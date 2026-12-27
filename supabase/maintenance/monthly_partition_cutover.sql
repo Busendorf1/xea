@@ -1,13 +1,46 @@
 -- ==============================================================================
--- Opt-In Maintenance Playbook: Monthly Range Partition Cutover
+-- Opt-In Maintenance Playbook: Partition Cutover Runbook (Recommendation #29)
 -- DO NOT run inside automated `supabase db push` migrations.
 -- Execute table-by-table in a planned maintenance window once a table nears
--- ~20M–50M rows or ~20+ GB, AFTER exporting historical partitions (>13 months)
--- to ClickHouse (`payments_archive`) / cold Parquet object storage (5–7 yr AML).
+-- ~20M–50M rows or ~20+ GB.
+--
+-- Partitioning Strategy Summary:
+--   A. public.webhook_events             -> RANGE (received_at)       [ephemeral 60d, safe DROP]
+--   B. public.ad_8h_engagement_windows   -> RANGE (window_started_at) [ephemeral 95d bm:% safety, safe DROP]
+--   C. public.ad_cta_clicks              -> RANGE (first_clicked_at)  [ephemeral 90d completed ads only]
+--   D. public.payments                   -> RANGE (created_at)        [FINANCIAL: archive-first, NEVER auto-drop]
+--   E. public.ledger_entries             -> RANGE (created_at)        [FINANCIAL Rec #5 superset: archive-first, NEVER auto-drop]
+--   F. public.ad_impressions             -> HASH  (user_email)        [NOT RANGE(last_viewed_at)! See note below]
+--
+-- IMPORTANT — PostgreSQL Partitioning Rules:
+--   1. Every PRIMARY KEY and UNIQUE constraint on a partitioned table MUST
+--      include ALL partition key columns.
+--   2. `CREATE TABLE ... (LIKE ... INCLUDING DEFAULTS INCLUDING CONSTRAINTS)`
+--      copies NOT NULL and CHECK constraints ONLY — it does NOT copy PRIMARY KEY,
+--      UNIQUE, FOREIGN KEY, triggers, RLS policies, sequence ownership, or indexes.
+--      Always verify `\d+ public.<table>` on the live DB and recreate every
+--      needed PK/UNIQUE/FK/trigger/policy/index explicitly before cutover.
+--   3. Do NOT call public.ensure_monthly_partitions(...) on HASH-partitioned
+--      public.ad_impressions (ensure_monthly_partitions guards partstrat = 'r'
+--      and safely skips non-RANGE tables).
+--   4. Renaming a partitioned parent (`ALTER TABLE foo_p RENAME TO foo`) does
+--      NOT rename child partitions created before the swap (`foo_p_mYYYYMM` and
+--      `foo_p_default`). New post-swap partitions created by
+--      `ensure_monthly_partitions('foo', ...)` are named `foo_mYYYYMM`. Rename
+--      pre-swap children right after cutover or always discover partition names
+--      via `pg_inherits`.
+--   5. Financial tables (payments, ledger_entries) must NEVER be auto-dropped.
+--      Always export >13m partitions to ClickHouse / Parquet, verify row-count
+--      and SUM(amount) / SUM(amount_kobo) parity, detach concurrently, and
+--      quarantine >= 7 days before any manual DROP TABLE.
 -- ==============================================================================
 
 -- ------------------------------------------------------------------------------
--- A. public.webhook_events (lowest risk — 60-day replay window)
+-- A. public.webhook_events (ephemeral — 60-day idempotency replay window)
+--    RANGE (received_at) | Safe O(1) DETACH/DROP strictly past 60 days.
+--    Note: PG cannot enforce global cross-month UNIQUE(provider, event_key)
+--    across RANGE partitions without including received_at. Ensure webhook
+--    callers handle replay dedup across month boundaries (e.g., Redis/lookup).
 -- ------------------------------------------------------------------------------
 -- CREATE TABLE public.webhook_events_p (
 --   provider TEXT NOT NULL,
@@ -19,80 +52,594 @@
 -- ) PARTITION BY RANGE (received_at);
 -- CREATE TABLE public.webhook_events_p_default PARTITION OF public.webhook_events_p DEFAULT;
 -- SELECT public.ensure_monthly_partitions('webhook_events_p', 2, 6);
+-- CREATE INDEX idx_webhook_events_p_received_at
+--   ON public.webhook_events_p (received_at ASC);
 -- ALTER TABLE public.webhook_events_p ENABLE ROW LEVEL SECURITY;
 -- REVOKE ALL ON TABLE public.webhook_events_p FROM PUBLIC, anon, authenticated;
 -- GRANT ALL ON TABLE public.webhook_events_p TO service_role;
--- -- Backfill last 60 days in bounded chunks, then swap inside a short lock window:
+--
+-- -- Keyset-paginated backfill (last 60 days; advance cursor variables each batch):
+-- --   First batch: :'cursor_ts' = (NOW() - INTERVAL '60 days'), :'cursor_provider' = '', :'cursor_key' = ''
+-- --   Subsequent batches: set cursors to the last row returned by the CTE below.
+-- --   WITH batch AS (
+-- --     SELECT provider, event_key, reference, payload_hash, received_at
+-- --     FROM public.webhook_events
+-- --     WHERE received_at >= NOW() - INTERVAL '60 days'
+-- --       AND (received_at, provider, event_key) > (:'cursor_ts'::timestamptz, :'cursor_provider', :'cursor_key')
+-- --     ORDER BY received_at ASC, provider ASC, event_key ASC
+-- --     LIMIT 5000
+-- --   ), ins AS (
+-- --     INSERT INTO public.webhook_events_p (provider, event_key, reference, payload_hash, received_at)
+-- --     SELECT provider, event_key, reference, payload_hash, received_at FROM batch
+-- --     ON CONFLICT (provider, event_key, received_at) DO NOTHING
+-- --   )
+-- --   SELECT MAX(received_at) AS next_ts, COUNT(*) AS batch_rows FROM batch;
+-- --
+-- -- Atomic swap (short lock window after delta catch-up):
 -- -- BEGIN;
+-- --   SET LOCAL lock_timeout = '3s';
 -- --   LOCK TABLE public.webhook_events IN ACCESS EXCLUSIVE MODE;
--- --   -- Catch up any delta received since backfill began
+-- --   INSERT INTO public.webhook_events_p (provider, event_key, reference, payload_hash, received_at)
+-- --   SELECT provider, event_key, reference, payload_hash, received_at
+-- --   FROM public.webhook_events
+-- --   WHERE received_at >= :'watermark_ts'::timestamptz
+-- --   ON CONFLICT (provider, event_key, received_at) DO NOTHING;
 -- --   ALTER TABLE public.webhook_events RENAME TO webhook_events_legacy;
 -- --   ALTER TABLE public.webhook_events_p RENAME TO webhook_events;
 -- -- COMMIT;
+-- --
+-- -- Optional post-swap child rename (aligns pre-swap `_p_mYYYYMM` & `_p_default` names):
+-- -- DO $$
+-- -- DECLARE r RECORD;
+-- -- BEGIN
+-- --   FOR r IN
+-- --     SELECT c.relname FROM pg_inherits i
+-- --     JOIN pg_class p ON p.oid = i.inhparent
+-- --     JOIN pg_namespace n ON n.oid = p.relnamespace
+-- --     JOIN pg_class c ON c.oid = i.inhrelid
+-- --     WHERE n.nspname = 'public' AND p.relname = 'webhook_events'
+-- --       AND c.relname LIKE 'webhook_events_p_%'
+-- --   LOOP
+-- --     EXECUTE format('ALTER TABLE public.%I RENAME TO %I',
+-- --       r.relname, replace(r.relname, 'webhook_events_p_', 'webhook_events_'));
+-- --   END LOOP;
+-- -- END $$;
+-- --
+-- -- Rollback (instant swap back):
+-- -- BEGIN;
+-- --   SET LOCAL lock_timeout = '3s';
+-- --   ALTER TABLE public.webhook_events RENAME TO webhook_events_p_aborted;
+-- --   ALTER TABLE public.webhook_events_legacy RENAME TO webhook_events;
+-- -- COMMIT;
+-- --
+-- -- Ephemeral retention drop (zero bloat; strictly older than 60 days):
+-- --   -- Verify exact partition name via pg_inherits (pre-swap partitions keep `_p_` infix unless renamed)
+-- --   ALTER TABLE public.webhook_events DETACH PARTITION public.webhook_events_m202501 CONCURRENTLY;
+-- --   DROP TABLE public.webhook_events_m202501;
 
 -- ------------------------------------------------------------------------------
--- B. public.payments (financial — preserve 13 months hot, archive older to ClickHouse/S3)
--- Note: verify exact column list on your live DB via `\d+ public.payments` before creating.
+-- B. public.ad_8h_engagement_windows (ephemeral — 48h normal / 95d bm:% dedup)
+--    RANGE (window_started_at) | Safe O(1) DETACH/DROP strictly past 95 days!
+--    CRITICAL: Do NOT drop partitions younger than 95 days — `bm:%` bookmark
+--    dedup fallback rows require 95-day retention (normal channels expire 48h).
+--    Rec #30 note: includes `user_id UUID` (20261223210000; add NOT NULL / FK
+--    `fk_ad_8h_engagement_windows_user_id` if Phase 4 20261225030000 already ran).
+--    NOTE: Update consume_ad_8h_window_quota(...) before cutover because PG
+--    requires the partition key in ON CONFLICT (user_email, ad_id, channel, window_started_at).
+-- ------------------------------------------------------------------------------
+-- CREATE TABLE public.ad_8h_engagement_windows_p (
+--   user_email TEXT NOT NULL,
+--   ad_id UUID NOT NULL,
+--   channel TEXT NOT NULL,
+--   window_started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+--   hit_count INTEGER NOT NULL DEFAULT 0,
+--   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+--   user_id UUID,
+--   PRIMARY KEY (user_email, ad_id, channel, window_started_at)
+-- ) PARTITION BY RANGE (window_started_at);
+-- CREATE TABLE public.ad_8h_engagement_windows_p_default
+--   PARTITION OF public.ad_8h_engagement_windows_p DEFAULT;
+-- SELECT public.ensure_monthly_partitions('ad_8h_engagement_windows_p', 4, 3);
+-- CREATE INDEX idx_ad_8h_windows_p_non_bm_expiry
+--   ON public.ad_8h_engagement_windows_p (window_started_at ASC)
+--   WHERE channel NOT LIKE 'bm:%';
+-- CREATE INDEX idx_ad_8h_windows_p_bm_expiry
+--   ON public.ad_8h_engagement_windows_p (window_started_at ASC)
+--   WHERE channel LIKE 'bm:%';
+-- CREATE INDEX idx_ad_8h_windows_p_user_id_ad_channel
+--   ON public.ad_8h_engagement_windows_p (user_id, ad_id, channel);
+-- DROP TRIGGER IF EXISTS trg_sync_user_id_from_email ON public.ad_8h_engagement_windows_p;
+-- CREATE TRIGGER trg_sync_user_id_from_email
+--   BEFORE INSERT OR UPDATE OF user_email ON public.ad_8h_engagement_windows_p
+--   FOR EACH ROW EXECUTE FUNCTION public.sync_row_user_id_from_email();
+-- ALTER TABLE public.ad_8h_engagement_windows_p ENABLE ROW LEVEL SECURITY;
+-- DROP POLICY IF EXISTS "service_role_full_access_ad_8h_windows" ON public.ad_8h_engagement_windows_p;
+-- CREATE POLICY "service_role_full_access_ad_8h_windows"
+--   ON public.ad_8h_engagement_windows_p
+--   FOR ALL TO service_role USING (true) WITH CHECK (true);
+-- REVOKE ALL ON TABLE public.ad_8h_engagement_windows_p FROM PUBLIC, anon, authenticated;
+-- GRANT ALL ON TABLE public.ad_8h_engagement_windows_p TO service_role;
+--
+-- -- Keyset-paginated backfill (last 95 days for bm:% safety):
+-- --   WITH batch AS (
+-- --     SELECT user_email, ad_id, channel, window_started_at, hit_count, updated_at, user_id
+-- --     FROM public.ad_8h_engagement_windows
+-- --     WHERE window_started_at >= NOW() - INTERVAL '95 days'
+-- --       AND (window_started_at, user_email, ad_id, channel)
+-- --         > (:'cursor_ts'::timestamptz, :'cursor_email', :'cursor_ad_id'::uuid, :'cursor_channel')
+-- --     ORDER BY window_started_at ASC, user_email ASC, ad_id ASC, channel ASC
+-- --     LIMIT 5000
+-- --   )
+-- --   INSERT INTO public.ad_8h_engagement_windows_p (user_email, ad_id, channel, window_started_at, hit_count, updated_at, user_id)
+-- --   SELECT user_email, ad_id, channel, window_started_at, hit_count, updated_at, user_id FROM batch
+-- --   ON CONFLICT (user_email, ad_id, channel, window_started_at) DO NOTHING;
+-- --
+-- -- Atomic swap (delta catch-up uses updated_at >= watermark):
+-- -- BEGIN;
+-- --   SET LOCAL lock_timeout = '3s';
+-- --   LOCK TABLE public.ad_8h_engagement_windows IN ACCESS EXCLUSIVE MODE;
+-- --   INSERT INTO public.ad_8h_engagement_windows_p (user_email, ad_id, channel, window_started_at, hit_count, updated_at, user_id)
+-- --   SELECT user_email, ad_id, channel, window_started_at, hit_count, updated_at, user_id
+-- --   FROM public.ad_8h_engagement_windows
+-- --   WHERE updated_at >= :'watermark_ts'::timestamptz
+-- --   ON CONFLICT (user_email, ad_id, channel, window_started_at) DO UPDATE SET
+-- --     hit_count = EXCLUDED.hit_count,
+-- --     updated_at = EXCLUDED.updated_at,
+-- --     user_id = COALESCE(EXCLUDED.user_id, public.ad_8h_engagement_windows_p.user_id);
+-- --   ALTER TABLE public.ad_8h_engagement_windows RENAME TO ad_8h_engagement_windows_legacy;
+-- --   ALTER TABLE public.ad_8h_engagement_windows_p RENAME TO ad_8h_engagement_windows;
+-- -- COMMIT;
+-- --
+-- -- Rollback: swap ad_8h_engagement_windows <-> ad_8h_engagement_windows_legacy inside BEGIN/COMMIT.
+-- --
+-- -- Ephemeral retention drop (strictly older than 95 days for bm:% safety;
+-- -- verify exact partition name via pg_inherits if pre-swap `_p_` infix remains):
+-- --   ALTER TABLE public.ad_8h_engagement_windows
+-- --     DETACH PARTITION public.ad_8h_engagement_windows_m202501 CONCURRENTLY;
+-- --   DROP TABLE public.ad_8h_engagement_windows_m202501;
+
+-- ------------------------------------------------------------------------------
+-- C. public.ad_cta_clicks (ephemeral analytics — 90d completed campaigns only)
+--    RANGE (first_clicked_at) — chosen over mutable last_clicked_at to avoid
+--    cross-partition row movement on repeat click updates!
+--    Rec #30 note: includes `user_id UUID` (20261223210000; add NOT NULL / FK
+--    `fk_ad_cta_clicks_user_id` if Phase 4 20261225030000 already ran).
+--    NOTE: Update BOTH record_ad_cta_click_atomic(...) AND flush_ad_cta_clicks_batch(...)
+--    before cutover because PG requires the partition key in
+--    UNIQUE (ad_id, user_email, click_type, first_clicked_at).
+-- ------------------------------------------------------------------------------
+-- CREATE TABLE public.ad_cta_clicks_p (
+--   id BIGSERIAL,
+--   ad_id UUID NOT NULL,
+--   user_email TEXT NOT NULL,
+--   click_type TEXT NOT NULL,
+--   click_count INT NOT NULL DEFAULT 1,
+--   first_clicked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+--   last_clicked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+--   user_id UUID,
+--   PRIMARY KEY (id, first_clicked_at),
+--   CONSTRAINT uq_ad_cta_clicks_p_ad_user_type_first
+--     UNIQUE (ad_id, user_email, click_type, first_clicked_at)
+-- ) PARTITION BY RANGE (first_clicked_at);
+-- CREATE TABLE public.ad_cta_clicks_p_default
+--   PARTITION OF public.ad_cta_clicks_p DEFAULT;
+-- SELECT public.ensure_monthly_partitions('ad_cta_clicks_p', 4, 3);
+-- CREATE INDEX idx_ad_cta_clicks_p_ad_last
+--   ON public.ad_cta_clicks_p (ad_id, last_clicked_at DESC);
+-- CREATE INDEX idx_ad_cta_clicks_p_user_last
+--   ON public.ad_cta_clicks_p (user_email, last_clicked_at DESC);
+-- CREATE INDEX idx_ad_cta_clicks_p_ad_count_desc
+--   ON public.ad_cta_clicks_p (ad_id, click_count DESC, last_clicked_at DESC);
+-- CREATE INDEX idx_ad_cta_clicks_p_lower_user_cover
+--   ON public.ad_cta_clicks_p (LOWER(user_email))
+--   INCLUDE (click_count, last_clicked_at);
+-- CREATE INDEX idx_ad_cta_clicks_p_last_clicked_at
+--   ON public.ad_cta_clicks_p (last_clicked_at ASC);
+-- CREATE INDEX idx_ad_cta_clicks_p_user_id_last
+--   ON public.ad_cta_clicks_p (user_id, last_clicked_at DESC);
+-- DROP TRIGGER IF EXISTS trg_sync_user_id_from_email ON public.ad_cta_clicks_p;
+-- CREATE TRIGGER trg_sync_user_id_from_email
+--   BEFORE INSERT OR UPDATE OF user_email ON public.ad_cta_clicks_p
+--   FOR EACH ROW EXECUTE FUNCTION public.sync_row_user_id_from_email();
+-- ALTER TABLE public.ad_cta_clicks_p ENABLE ROW LEVEL SECURITY;
+-- DROP POLICY IF EXISTS ad_cta_clicks_service_role_all ON public.ad_cta_clicks_p;
+-- CREATE POLICY ad_cta_clicks_service_role_all
+--   ON public.ad_cta_clicks_p
+--   FOR ALL TO service_role USING (true) WITH CHECK (true);
+-- REVOKE ALL ON TABLE public.ad_cta_clicks_p FROM PUBLIC, anon, authenticated;
+-- GRANT ALL ON TABLE public.ad_cta_clicks_p TO service_role;
+--
+-- -- Keyset-paginated backfill preserving original id values:
+-- --   WITH batch AS (
+-- --     SELECT id, ad_id, user_email, click_type, click_count, first_clicked_at, last_clicked_at, user_id
+-- --     FROM public.ad_cta_clicks
+-- --     WHERE (first_clicked_at, id) > (:'cursor_ts'::timestamptz, :'cursor_id'::bigint)
+-- --     ORDER BY first_clicked_at ASC, id ASC
+-- --     LIMIT 5000
+-- --   )
+-- --   INSERT INTO public.ad_cta_clicks_p (id, ad_id, user_email, click_type, click_count, first_clicked_at, last_clicked_at, user_id)
+-- --   SELECT id, ad_id, user_email, click_type, click_count, first_clicked_at, last_clicked_at, user_id FROM batch
+-- --   ON CONFLICT (ad_id, user_email, click_type, first_clicked_at) DO NOTHING;
+-- --
+-- -- Atomic swap (advance ad_cta_clicks_p_id_seq past max(id) before releasing writes):
+-- -- BEGIN;
+-- --   SET LOCAL lock_timeout = '3s';
+-- --   LOCK TABLE public.ad_cta_clicks IN ACCESS EXCLUSIVE MODE;
+-- --   INSERT INTO public.ad_cta_clicks_p (id, ad_id, user_email, click_type, click_count, first_clicked_at, last_clicked_at, user_id)
+-- --   SELECT id, ad_id, user_email, click_type, click_count, first_clicked_at, last_clicked_at, user_id
+-- --   FROM public.ad_cta_clicks
+-- --   WHERE last_clicked_at >= :'watermark_ts'::timestamptz
+-- --   ON CONFLICT (ad_id, user_email, click_type, first_clicked_at) DO UPDATE SET
+-- --     click_count = EXCLUDED.click_count,
+-- --     last_clicked_at = EXCLUDED.last_clicked_at,
+-- --     user_id = COALESCE(EXCLUDED.user_id, public.ad_cta_clicks_p.user_id);
+-- --   SELECT setval(
+-- --     pg_get_serial_sequence('public.ad_cta_clicks_p', 'id'),
+-- --     GREATEST(1, COALESCE((SELECT MAX(id) FROM public.ad_cta_clicks_p), 1))
+-- --   );
+-- --   ALTER TABLE public.ad_cta_clicks RENAME TO ad_cta_clicks_legacy;
+-- --   ALTER TABLE public.ad_cta_clicks_p RENAME TO ad_cta_clicks;
+-- -- COMMIT;
+-- --
+-- -- Rollback: swap ad_cta_clicks <-> ad_cta_clicks_legacy inside BEGIN/COMMIT.
+-- --
+-- -- Ephemeral retention drop (ONLY after confirming 0 active addsactive rows AND
+-- -- MAX(last_clicked_at) < NOW() - INTERVAL '90 days', because rows are
+-- -- partitioned by first_clicked_at rather than mutable last_clicked_at):
+-- --   SELECT
+-- --     COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM public.addsactive a WHERE a.id = c.ad_id)) AS active_ad_rows,
+-- --     COUNT(*) FILTER (WHERE c.last_clicked_at >= NOW() - INTERVAL '90 days') AS recent_click_rows
+-- --   FROM public.ad_cta_clicks_m202501 c;
+-- --   -- Proceed ONLY when active_ad_rows = 0 AND recent_click_rows = 0
+-- --   -- (and mirrored to ClickHouse default.ad_cta_clicks if desired):
+-- --   ALTER TABLE public.ad_cta_clicks DETACH PARTITION public.ad_cta_clicks_m202501 CONCURRENTLY;
+-- --   DROP TABLE public.ad_cta_clicks_m202501;
+
+-- ------------------------------------------------------------------------------
+-- D. public.payments (FINANCIAL — 13 months hot; 5–7 yr AML cold retention)
+--    RANGE (created_at) | NEVER auto-drop! Cold-archive to ClickHouse/Parquet first.
+--    Verify exact columns, UNIQUEs, FKs, triggers, and RLS policies on live DB
+--    via `\d+ public.payments` BEFORE creating `payments_p`.
 -- ------------------------------------------------------------------------------
 -- CREATE TABLE public.payments_p (
 --   LIKE public.payments INCLUDING DEFAULTS INCLUDING CONSTRAINTS
 -- ) PARTITION BY RANGE (created_at);
--- -- Update PRIMARY KEY / UNIQUE constraints to include `created_at` (Postgres requirement).
+-- -- LIKE ... INCLUDING CONSTRAINTS does NOT copy PRIMARY KEY or UNIQUE constraints,
+-- -- so add PRIMARY KEY (and any UNIQUE constraints) directly WITH `created_at`:
+-- ALTER TABLE public.payments_p ADD PRIMARY KEY (id, created_at);
+-- -- If live DB has UNIQUE(reference) or UNIQUE(idempotency_key), re-add with `, created_at`
+-- -- (e.g. ALTER TABLE public.payments_p ADD CONSTRAINT uq_payments_p_ref_created UNIQUE (reference, created_at);).
+-- -- Recreate any triggers/RLS policies discovered via `\d+ public.payments`.
 -- CREATE TABLE public.payments_p_default PARTITION OF public.payments_p DEFAULT;
 -- SELECT public.ensure_monthly_partitions('payments_p', 12, 6);
+-- -- Active non-redundant indexes (aligned with Rec #4 & Rec #27):
+-- CREATE INDEX idx_payments_p_user_created_id_desc
+--   ON public.payments_p (LOWER(user_email), created_at DESC, id DESC);
+-- CREATE INDEX idx_payments_p_status_type_amount
+--   ON public.payments_p (status, type, amount);
+-- CREATE INDEX idx_payments_p_withdrawal_status_created
+--   ON public.payments_p (status, created_at DESC)
+--   WHERE type = 'withdrawal';
+-- CREATE INDEX idx_payments_p_lower_user_earning_cover
+--   ON public.payments_p (LOWER(user_email), created_at DESC)
+--   INCLUDE (amount)
+--   WHERE type IN ('earning', 'earn', 'ad_earning', 'poll_earning')
+--     AND LOWER(status) = 'success'
+--     AND amount > 0;
 -- CREATE INDEX idx_payments_p_type_status_created
 --   ON public.payments_p (type, status, created_at DESC);
+-- CREATE INDEX idx_payments_p_transfers_reconcile_cursor
+--   ON public.payments_p (created_at ASC, id ASC)
+--   INCLUDE (type, amount)
+--   WHERE status = 'success' AND type IN ('transfer_sent', 'transfer_received');
 -- CREATE INDEX idx_payments_p_meta_ad_id
 --   ON public.payments_p ((metadata->>'ad_id'))
 --   WHERE type IN ('earning', 'earn', 'ad_earning', 'poll_earning');
 -- ALTER TABLE public.payments_p ENABLE ROW LEVEL SECURITY;
 -- REVOKE ALL ON TABLE public.payments_p FROM PUBLIC, anon, authenticated;
 -- GRANT ALL ON TABLE public.payments_p TO service_role;
+--
+-- -- Keyset-paginated backfill in chunks of 5,000 rows by (created_at, id):
+-- --   INSERT INTO public.payments_p
+-- --   SELECT * FROM public.payments
+-- --   WHERE (created_at, id) > (:'cursor_ts'::timestamptz, :'cursor_id'::uuid)
+-- --   ORDER BY created_at ASC, id ASC
+-- --   LIMIT 5000
+-- --   ON CONFLICT (id, created_at) DO NOTHING;
+-- --
+-- -- Verify COUNT(*) and SUM(amount) parity per (type, status), then atomic swap:
+-- -- BEGIN;
+-- --   SET LOCAL lock_timeout = '3s';
+-- --   LOCK TABLE public.payments IN ACCESS EXCLUSIVE MODE;
+-- --   INSERT INTO public.payments_p
+-- --   SELECT * FROM public.payments
+-- --   WHERE created_at >= :'watermark_ts'::timestamptz
+-- --   ON CONFLICT (id, created_at) DO NOTHING;
+-- --   ALTER TABLE public.payments RENAME TO payments_legacy;
+-- --   ALTER TABLE public.payments_p RENAME TO payments;
+-- -- COMMIT;
+-- -- Rollback: swap payments <-> payments_legacy inside BEGIN/COMMIT.
 
 -- ------------------------------------------------------------------------------
--- C. public.ledger_entries (financial — 5–7 yr AML cold retention)
+-- E. public.ledger_entries (FINANCIAL — Rec #5 reconciled superset schema!)
+--    Matches 20261223100000_reconcile_ledger_schema_and_claim_atomic.sql:
+--      - Variant A columns: sender_email, recipient_email
+--      - Variant B columns: account_id, counterparty_account_id
+--      - Immutability trigger: trg_ledger_entries_immutable (prevent_ledger_mutation)
+--      - Indexes from 20261223110000_ledger_entries_reconcile_indexes.sql
+--    RANGE (created_at) | 5–7 yr AML cold retention. NEVER auto-drop!
+--    NOTE: PostgreSQL requires `created_at` in PRIMARY KEY and UNIQUE constraints.
+--    Because UNIQUE (reference, created_at) is 2-column, write_double_entry_ledger_pair
+--    automatically falls back to pg_advisory_xact_lock(hashtextextended('ledger_ref:' ...))
+--    + WHERE NOT EXISTS so cross-partition idempotency stays safe.
+--    NOTE (Variant B DBs): `20261223100000` added `sender_email` / `recipient_email`
+--    nullable on legacy Variant B rows. Check for NULLs BEFORE backfilling into
+--    the NOT NULL columns below (and backfill via COALESCE if any exist).
 -- ------------------------------------------------------------------------------
 -- CREATE TABLE public.ledger_entries_p (
 --   id UUID NOT NULL DEFAULT gen_random_uuid(),
 --   reference TEXT NOT NULL,
 --   sender_email TEXT NOT NULL,
 --   recipient_email TEXT NOT NULL,
+--   account_id UUID NULL,
+--   counterparty_account_id UUID NULL,
 --   amount_kobo BIGINT NOT NULL CHECK (amount_kobo > 0),
 --   entry_type TEXT NOT NULL CHECK (entry_type IN ('CREDIT', 'DEBIT', 'TRANSFER')),
 --   status TEXT NOT NULL DEFAULT 'POSTED' CHECK (status IN ('PENDING', 'POSTED', 'REJECTED')),
---   metadata JSONB DEFAULT '{}'::jsonb,
+--   metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
 --   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
---   PRIMARY KEY (id, created_at)
+--   PRIMARY KEY (id, created_at),
+--   CONSTRAINT uq_ledger_entries_p_reference_created UNIQUE (reference, created_at)
 -- ) PARTITION BY RANGE (created_at);
 -- CREATE TABLE public.ledger_entries_p_default PARTITION OF public.ledger_entries_p DEFAULT;
 -- SELECT public.ensure_monthly_partitions('ledger_entries_p', 12, 6);
--- CREATE INDEX idx_ledger_p_sender ON public.ledger_entries_p (lower(sender_email));
--- CREATE INDEX idx_ledger_p_recipient ON public.ledger_entries_p (lower(recipient_email));
+-- CREATE INDEX idx_ledger_entries_p_reference
+--   ON public.ledger_entries_p (reference);
+-- CREATE INDEX idx_ledger_entries_p_sender_email_created
+--   ON public.ledger_entries_p (LOWER(sender_email), created_at DESC);
+-- CREATE INDEX idx_ledger_entries_p_recipient_email_created
+--   ON public.ledger_entries_p (LOWER(recipient_email), created_at DESC);
+-- CREATE INDEX idx_ledger_entries_p_account_created
+--   ON public.ledger_entries_p (account_id, created_at DESC);
+-- -- PostgreSQL 13+ automatically propagates this row-level trigger to all partitions:
+-- DROP TRIGGER IF EXISTS trg_ledger_entries_immutable ON public.ledger_entries_p;
+-- CREATE TRIGGER trg_ledger_entries_immutable
+--   BEFORE UPDATE OR DELETE ON public.ledger_entries_p
+--   FOR EACH ROW EXECUTE FUNCTION public.prevent_ledger_mutation();
 -- ALTER TABLE public.ledger_entries_p ENABLE ROW LEVEL SECURITY;
 -- REVOKE ALL ON TABLE public.ledger_entries_p FROM PUBLIC, anon, authenticated;
 -- GRANT ALL ON TABLE public.ledger_entries_p TO service_role;
+--
+-- -- Pre-backfill Variant B NULL check:
+-- --   SELECT COUNT(*) FROM public.ledger_entries
+-- --   WHERE sender_email IS NULL OR recipient_email IS NULL;
+-- --
+-- -- Keyset-paginated backfill in chunks of 5,000 rows by (created_at, id):
+-- --   INSERT INTO public.ledger_entries_p (
+-- --     id, reference, sender_email, recipient_email, account_id,
+-- --     counterparty_account_id, amount_kobo, entry_type, status, metadata, created_at
+-- --   )
+-- --   SELECT
+-- --     id, reference,
+-- --     COALESCE(sender_email, 'platform@paayh.com'),
+-- --     COALESCE(recipient_email, 'unknown@invalid'),
+-- --     account_id, counterparty_account_id, amount_kobo, entry_type,
+-- --     COALESCE(status, 'POSTED'), COALESCE(metadata, '{}'::jsonb), created_at
+-- --   FROM public.ledger_entries
+-- --   WHERE (created_at, id) > (:'cursor_ts'::timestamptz, :'cursor_id'::uuid)
+-- --   ORDER BY created_at ASC, id ASC
+-- --   LIMIT 5000
+-- --   ON CONFLICT (id, created_at) DO NOTHING;
+-- --
+-- -- Verify COUNT(*) and SUM(amount_kobo) parity per entry_type (DEBIT = CREDIT),
+-- -- then atomic rename swap:
+-- -- BEGIN;
+-- --   SET LOCAL lock_timeout = '3s';
+-- --   LOCK TABLE public.ledger_entries IN ACCESS EXCLUSIVE MODE;
+-- --   INSERT INTO public.ledger_entries_p (
+-- --     id, reference, sender_email, recipient_email, account_id,
+-- --     counterparty_account_id, amount_kobo, entry_type, status, metadata, created_at
+-- --   )
+-- --   SELECT
+-- --     id, reference,
+-- --     COALESCE(sender_email, 'platform@paayh.com'),
+-- --     COALESCE(recipient_email, 'unknown@invalid'),
+-- --     account_id, counterparty_account_id, amount_kobo, entry_type,
+-- --     COALESCE(status, 'POSTED'), COALESCE(metadata, '{}'::jsonb), created_at
+-- --   FROM public.ledger_entries
+-- --   WHERE created_at >= :'watermark_ts'::timestamptz
+-- --   ON CONFLICT (id, created_at) DO NOTHING;
+-- --   ALTER TABLE public.ledger_entries RENAME TO ledger_entries_legacy;
+-- --   ALTER TABLE public.ledger_entries_p RENAME TO ledger_entries;
+-- -- COMMIT;
+-- -- Rollback: swap ledger_entries <-> ledger_entries_legacy inside BEGIN/COMMIT.
 
 -- ------------------------------------------------------------------------------
--- D. public.ad_impressions (analytics — mirror to ClickHouse before pruning >13m)
--- Note: verify exact column list via `\d+ public.ad_impressions` before running.
+-- F. public.ad_impressions (hot OLTP + analytics)
+--    CRITICAL FIX: MUST BE PARTITION BY HASH — NEVER RANGE (last_viewed_at)!
+--    Why RANGE (last_viewed_at) was broken:
+--      - `last_viewed_at` is mutable (updated on every repeat view/earn).
+--      - PostgreSQL forbids UNIQUE (ad_id, user_email) without including the
+--        partition key, breaking ON CONFLICT upsert deduplication across months
+--        and causing cross-partition DELETE+INSERT row movement on updates.
+--    Current schema note (Rec #30 dependency):
+--      - `public.ad_impressions` currently uses `TEXT user_email` (NO `user_id`
+--        column exists in repository migrations as of 2026-12-23).
+--      - Partition by `HASH (user_email)` today. Once Rec #30 migrates
+--        `TEXT user_email` -> `UUID user_id`, switch to `HASH (user_id)`.
+--      - Do NOT call ensure_monthly_partitions('ad_impressions_p', ...) —
+--        HASH partitions are fixed (64 shards below) and do not rotate monthly.
+--    Verify exact columns/PK/triggers/policies via `\d+ public.ad_impressions`
+--    before running (LIKE ... INCLUDING CONSTRAINTS omits PK/UNIQUE/triggers/policies).
 -- ------------------------------------------------------------------------------
 -- CREATE TABLE public.ad_impressions_p (
 --   LIKE public.ad_impressions INCLUDING DEFAULTS INCLUDING CONSTRAINTS
--- ) PARTITION BY RANGE (last_viewed_at);
--- -- Include `last_viewed_at` in PRIMARY KEY / UNIQUE constraints.
--- CREATE TABLE public.ad_impressions_p_default PARTITION OF public.ad_impressions_p DEFAULT;
--- SELECT public.ensure_monthly_partitions('ad_impressions_p', 12, 6);
--- CREATE INDEX idx_ad_impressions_p_ad_focus
---   ON public.ad_impressions_p (ad_id, total_earned DESC, total_focus_seconds DESC);
+-- ) PARTITION BY HASH (user_email);
+-- -- Add PRIMARY KEY / UNIQUE explicitly including `user_email` (NEVER `last_viewed_at`).
+-- -- Match live uniqueness key (commonly (user_email, ad_id) or (ad_id, user_email)):
+-- ALTER TABLE public.ad_impressions_p ADD PRIMARY KEY (user_email, ad_id);
+-- DO $$
+-- DECLARE
+--   v_i INT;
+-- BEGIN
+--   FOR v_i IN 0..63 LOOP
+--     EXECUTE format(
+--       'CREATE TABLE IF NOT EXISTS public.ad_impressions_p_h%s PARTITION OF public.ad_impressions_p FOR VALUES WITH (MODULUS 64, REMAINDER %s)',
+--       lpad(v_i::text, 2, '0'),
+--       v_i
+--     );
+--   END LOOP;
+-- END $$;
+-- -- Active non-redundant indexes (aligned with Rec #27):
+-- CREATE INDEX idx_ad_impressions_p_user_ad_btree
+--   ON public.ad_impressions_p (user_email, ad_id);
+-- CREATE INDEX idx_ad_impressions_p_ad_id_user_email_exact
+--   ON public.ad_impressions_p (ad_id, user_email);
+-- CREATE INDEX idx_ad_impressions_p_ad_user_lower
+--   ON public.ad_impressions_p (ad_id, LOWER(user_email))
+--   INCLUDE (view_count, today_view_count, last_viewed_at);
+-- CREATE INDEX idx_ad_impressions_p_lower_user_ad
+--   ON public.ad_impressions_p (LOWER(user_email), ad_id, last_viewed_at DESC);
+-- CREATE INDEX idx_ad_impressions_p_lower_user_last_viewed_desc
+--   ON public.ad_impressions_p (LOWER(user_email), last_viewed_at DESC);
+-- CREATE INDEX idx_ad_impressions_p_ad_last_viewed_cover
+--   ON public.ad_impressions_p (ad_id, last_viewed_at DESC)
+--   INCLUDE (view_count);
+-- CREATE INDEX idx_ad_impressions_p_ad_earned_desc
+--   ON public.ad_impressions_p (ad_id, total_earned DESC);
+-- CREATE INDEX idx_ad_impressions_p_ad_focus_desc
+--   ON public.ad_impressions_p (ad_id, total_focus_seconds DESC);
 -- ALTER TABLE public.ad_impressions_p ENABLE ROW LEVEL SECURITY;
 -- REVOKE ALL ON TABLE public.ad_impressions_p FROM PUBLIC, anon, authenticated;
 -- GRANT ALL ON TABLE public.ad_impressions_p TO service_role;
+--
+-- -- Keyset-paginated backfill in chunks of 5,000 rows by (user_email, ad_id):
+-- --   INSERT INTO public.ad_impressions_p
+-- --   SELECT * FROM public.ad_impressions
+-- --   WHERE (user_email, ad_id) > (:'cursor_email', :'cursor_ad_id'::uuid)
+-- --   ORDER BY user_email ASC, ad_id ASC
+-- --   LIMIT 5000
+-- --   ON CONFLICT (user_email, ad_id) DO NOTHING;
+-- --
+-- -- Verify COUNT(*) parity, mirror cold analytics to ClickHouse `ad_impressions_v2`,
+-- -- then atomic rename swap:
+-- -- BEGIN;
+-- --   SET LOCAL lock_timeout = '3s';
+-- --   LOCK TABLE public.ad_impressions IN ACCESS EXCLUSIVE MODE;
+-- --   INSERT INTO public.ad_impressions_p
+-- --   SELECT * FROM public.ad_impressions
+-- --   WHERE last_viewed_at >= :'watermark_ts'::timestamptz
+-- --   ON CONFLICT (user_email, ad_id) DO UPDATE SET
+-- --     view_count = EXCLUDED.view_count,
+-- --     today_view_count = EXCLUDED.today_view_count,
+-- --     last_viewed_at = EXCLUDED.last_viewed_at,
+-- --     total_focus_seconds = EXCLUDED.total_focus_seconds,
+-- --     total_earned = EXCLUDED.total_earned;
+-- --   ALTER TABLE public.ad_impressions RENAME TO ad_impressions_legacy;
+-- --   ALTER TABLE public.ad_impressions_p RENAME TO ad_impressions;
+-- -- COMMIT;
+-- -- Rollback (instant swap back):
+-- -- BEGIN;
+-- --   SET LOCAL lock_timeout = '3s';
+-- --   ALTER TABLE public.ad_impressions RENAME TO ad_impressions_p_aborted;
+-- --   ALTER TABLE public.ad_impressions_legacy RENAME TO ad_impressions;
+-- -- COMMIT;
 
 -- ------------------------------------------------------------------------------
--- E. Cold-Archive Export Pattern (Before Dropping Any Partition > 13 Months)
+-- G. Financial Cold-Archive Pattern (MANDATORY Before Detaching >13m Partitions
+--    of public.payments or public.ledger_entries — NEVER auto-drop!)
+--    NOTE: `scripts/clickhouse/001_analytics_and_archive_schema.sql` currently
+--    defines `default.payments_archive` (7-yr TTL). There is NO ClickHouse
+--    `ledger_entries_archive` table yet — export `ledger_entries` to immutable
+--    compressed CSV/Parquet object storage (or bootstrap a matching ClickHouse
+--    archive table first).
 -- ------------------------------------------------------------------------------
--- 1. Export monthly partition to NDJSON/Parquet or directly into ClickHouse `payments_archive`:
---    \copy (SELECT * FROM public.payments_m202501) TO PROGRAM 'gzip > payments_202501.csv.gz' CSV HEADER
--- 2. Verify row count & SUM(amount) parity between Postgres partition and ClickHouse/S3.
--- 3. Detach concurrently (zero read/write blocking) and keep detached 7 days before DROP:
---    ALTER TABLE public.payments DETACH PARTITION public.payments_m202501 CONCURRENTLY;
+-- 1. Export monthly partition to compressed CSV/Parquet or ClickHouse
+--    (verify exact partition name via pg_inherits if pre-swap `_p_` infix remains):
+--      \copy (SELECT * FROM public.payments_m202501) TO PROGRAM 'gzip > payments_202501.csv.gz' CSV HEADER
+--      \copy (SELECT * FROM public.ledger_entries_m202501) TO PROGRAM 'gzip > ledger_entries_202501.csv.gz' CSV HEADER
+-- 2. Verify exact COUNT(*) and SUM(amount) / SUM(amount_kobo) parity between
+--    PostgreSQL partition and ClickHouse (`default.payments_archive`) / object
+--    storage BEFORE detaching.
+-- 3. Detach concurrently (non-blocking) and quarantine >= 7 days before manual
+--    operator DROP TABLE:
+--      ALTER TABLE public.payments DETACH PARTITION public.payments_m202501 CONCURRENTLY;
+--      ALTER TABLE public.ledger_entries DETACH PARTITION public.ledger_entries_m202501 CONCURRENTLY;
+--    (Wait >= 7 days + verify audits before issuing any manual DROP TABLE.)
+
+-- ------------------------------------------------------------------------------
+-- H. Ephemeral Partition Retention Discovery & Safe DROP Helper SQL (Rec #20)
+--    Matches Rec #29 retention windows:
+--      - public.webhook_events           : 60 days  (received_at)
+--      - public.ad_8h_engagement_windows : 95 days  (window_started_at; bm:% safety!)
+--      - public.ad_cta_clicks            : 90 days  (first_clicked_at + last_clicked_at < 90d AND 0 active addsactive)
+--    Strictly excludes financial tables (payments, ledger_entries).
+-- ------------------------------------------------------------------------------
+-- 1. Discover attached ephemeral partitions & exact names via pg_inherits
+--    (handles pre-swap `_p_mYYYYMM` and post-swap `_mYYYYMM` names uniformly):
+--
+-- SELECT
+--   p.relname AS parent_table,
+--   c.relname AS partition_name,
+--   pg_get_expr(c.relpartbound, c.oid) AS partition_bound,
+--   GREATEST(c.reltuples::BIGINT, 0) AS est_rows,
+--   pg_size_pretty(pg_total_relation_size(c.oid)) AS total_size
+-- FROM pg_inherits i
+-- JOIN pg_class p ON p.oid = i.inhparent
+-- JOIN pg_namespace n ON n.oid = p.relnamespace
+-- JOIN pg_class c ON c.oid = i.inhrelid
+-- WHERE n.nspname = 'public'
+--   AND p.relname IN ('webhook_events', 'ad_8h_engagement_windows', 'ad_cta_clicks')
+-- ORDER BY p.relname, c.relname;
+--
+-- 2. Preview safe-to-drop ephemeral partition DDL statements (read-only generator):
+--    Review EVERY generated command, especially ad_cta_clicks (must confirm 0 active
+--    addsactive rows and MAX(last_clicked_at) < NOW() - INTERVAL '90 days' first!).
+--
+-- WITH bounds AS (
+--   SELECT
+--     p.relname AS parent_table,
+--     c.relname AS partition_name,
+--     substring(c.relname FROM '_m([0-9]{6})$') AS ym,
+--     CASE p.relname
+--       WHEN 'webhook_events' THEN 60
+--       WHEN 'ad_8h_engagement_windows' THEN 95
+--       WHEN 'ad_cta_clicks' THEN 90
+--     END AS retention_days
+--   FROM pg_inherits i
+--   JOIN pg_class p ON p.oid = i.inhparent
+--   JOIN pg_namespace n ON n.oid = p.relnamespace
+--   JOIN pg_class c ON c.oid = i.inhrelid
+--   WHERE n.nspname = 'public'
+--     AND p.relname IN ('webhook_events', 'ad_8h_engagement_windows', 'ad_cta_clicks')
+--     AND c.relname ~ '_m[0-9]{6}$'
+-- )
+-- SELECT
+--   parent_table,
+--   partition_name,
+--   retention_days,
+--   (to_date(ym, 'YYYYMM') + INTERVAL '1 month') AS partition_upper_bound_utc,
+--   CASE
+--     WHEN parent_table = 'ad_cta_clicks' THEN format(
+--       '-- VERIFY 0 active addsactive & MAX(last_clicked_at) < 90d FIRST: ALTER TABLE public.%I DETACH PARTITION public.%I CONCURRENTLY; DROP TABLE public.%I;',
+--       parent_table, partition_name, partition_name
+--     )
+--     ELSE format(
+--       'ALTER TABLE public.%I DETACH PARTITION public.%I CONCURRENTLY; DROP TABLE public.%I;',
+--       parent_table, partition_name, partition_name
+--     )
+--   END AS operator_review_sql
+-- FROM bounds
+-- WHERE (to_date(ym, 'YYYYMM') + INTERVAL '1 month') < (NOW() AT TIME ZONE 'UTC') - make_interval(days => retention_days)
+-- ORDER BY parent_table, partition_name;
+--
+-- Note: Execute each `ALTER TABLE ... DETACH PARTITION ... CONCURRENTLY;` OUTSIDE any transaction block.
+--
+-- 3. Pre-cutover checklist (run before executing Sections A/B/C):
+--    - Inspect live schema with `\d+ public.<table>` to confirm PK, UNIQUE, FK, triggers, RLS.
+--    - For ad_8h_engagement_windows: deploy updated `consume_ad_8h_window_quota` before swap.
+--    - For ad_cta_clicks: deploy updated `record_ad_cta_click_atomic` AND `flush_ad_cta_clicks_batch` before swap.
+--    - If Phase 4 (20261225030000) added `fk_<table>_user_id` or `SET NOT NULL`, reapply on `*_p`
+--      via `NOT VALID` -> `VALIDATE CONSTRAINT` before swapping.
+--    - After cutover, verify `ensure_monthly_partitions('<table>', 1, 3)` reports `partitionsCreated >= 0`
+--      and schedule a monthly cron job (or call from maintenance runbook) for future months.

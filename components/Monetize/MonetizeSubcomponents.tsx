@@ -4,6 +4,7 @@ import React from "react";
 import { AlertTriangle, AlertCircle, X } from "lucide-react";
 import Skeleton from "@/components/ui/Skeleton";
 import Button from "@/components/ui/Button";
+import WalletPinField from "@/components/ui/WalletPinField";
 import pageStyles from "./page.module.css";
 import subStyles from "./MonetizeSubcomponents.module.css";
 
@@ -97,6 +98,11 @@ export function MonetizeLoadingSkeleton() {
 interface MonetizeCancelModalProps {
   confirmEmailInput: string;
   setConfirmEmailInput: (val: string) => void;
+  pinInput: string;
+  setPinInput: (val: string) => void;
+  pinError: string;
+  hasPinOverride: boolean | null;
+  onPinSetupSuccess: () => void;
   holdProgress: number;
   isSubmittingCancel: boolean;
   cancelError: string;
@@ -104,12 +110,21 @@ interface MonetizeCancelModalProps {
   startHold: () => void;
   cancelHold: () => void;
   onClose: () => void;
-  onExecuteCancel: (payload: { confirmEmail?: string; holdConfirmed?: boolean }) => Promise<void>;
+  onExecuteCancel: (payload: {
+    confirmEmail?: string;
+    holdConfirmed?: boolean;
+    pin?: string;
+  }) => Promise<void>;
 }
 
 export function MonetizeCancelModal({
   confirmEmailInput,
   setConfirmEmailInput,
+  pinInput,
+  setPinInput,
+  pinError,
+  hasPinOverride,
+  onPinSetupSuccess,
   holdProgress,
   isSubmittingCancel,
   cancelError,
@@ -122,6 +137,7 @@ export function MonetizeCancelModal({
   const radius = 9;
   const circumference = 2 * Math.PI * radius;
   const strokeDashoffset = circumference - (holdProgress / 100) * circumference;
+  const hasValidPin = /^\d{4}$/.test(pinInput.trim());
 
   return (
     <div className={subStyles.modalOverlay}>
@@ -133,6 +149,7 @@ export function MonetizeCancelModal({
           </h3>
           <button
             onClick={onClose}
+            disabled={isSubmittingCancel}
             className={subStyles.modalCloseBtn}
             aria-label="Close modal"
           >
@@ -144,6 +161,22 @@ export function MonetizeCancelModal({
           <strong>fully preserved and remains available for withdrawal</strong>.
         </p>
 
+        <div className={subStyles.modalPinWrap}>
+          <WalletPinField
+            id="monetize-cancel-wallet-pin"
+            value={pinInput}
+            onChange={setPinInput}
+            disabled={isSubmittingCancel}
+            error={pinError || null}
+            label="4-Digit Wallet PIN"
+            hint="Enter your 4-digit Wallet PIN to authorize cancelling monetization. Your wallet balance stays preserved."
+            setupSubtitle="Set a 4-digit Wallet PIN once to authorize cancelling monetization and protect your wallet."
+            setupSuccessText="Wallet PIN created! You can confirm cancellation now."
+            hasPinOverride={hasPinOverride}
+            onSetupSuccess={onPinSetupSuccess}
+          />
+        </div>
+
         <div className={subStyles.modalFieldGroup}>
           <label className={subStyles.modalLabel}>
             Type your email or username to confirm:
@@ -152,7 +185,11 @@ export function MonetizeCancelModal({
             type="text"
             placeholder="Enter Email or Username"
             value={confirmEmailInput}
-            onChange={(e) => setConfirmEmailInput(e.target.value)}
+            disabled={isSubmittingCancel}
+            onChange={(e) => {
+              setConfirmEmailInput(e.target.value);
+              if (cancelError) setCancelError("");
+            }}
             className={subStyles.modalInput}
             autoComplete="off"
             autoCorrect="off"
@@ -172,7 +209,9 @@ export function MonetizeCancelModal({
             onMouseLeave={cancelHold}
             onTouchStart={startHold}
             onTouchEnd={cancelHold}
-            disabled={isSubmittingCancel}
+            onTouchCancel={cancelHold}
+            onBlur={cancelHold}
+            disabled={isSubmittingCancel || !hasValidPin}
             className={subStyles.holdCancelBtn}
           >
             <svg width="20" height="20" viewBox="0 0 24 24" className={subStyles.holdRingSvg}>
@@ -196,12 +235,14 @@ export function MonetizeCancelModal({
                 strokeLinecap="round"
               />
             </svg>
-            <span>{holdProgress > 0 ? "Hold to confirm..." : "Hold 2s to Cancel"}</span>
+            <span>
+              {holdProgress > 0 ? "Hold to confirm..." : "Hold 2s to Cancel"}
+            </span>
           </button>
         </div>
 
         {cancelError && (
-          <div className={subStyles.modalError}>
+          <div className={subStyles.modalError} role="alert">
             <AlertCircle size={16} color="var(--danger)" />
             <span>{cancelError}</span>
           </div>
@@ -224,14 +265,14 @@ export function MonetizeCancelModal({
             variant="danger"
             size="md"
             loading={isSubmittingCancel}
-            disabled={isSubmittingCancel || !confirmEmailInput.trim()}
+            disabled={isSubmittingCancel || !confirmEmailInput.trim() || !hasValidPin}
             onClick={async () => {
               const input = confirmEmailInput.trim();
               if (!input) {
                 setCancelError("Please enter your email or username.");
                 return;
               }
-              await onExecuteCancel({ confirmEmail: input });
+              await onExecuteCancel({ confirmEmail: input, pin: pinInput.trim() });
             }}
             className={subStyles.modalConfirmBtn}
           >

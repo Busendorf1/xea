@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import { Check } from "lucide-react";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import Button from "./Button";
 import styles from "./FairAttentionModal.module.css";
 
@@ -14,6 +15,7 @@ interface Props {
 }
 
 export default function FairAttentionModal({ onAccept }: Props) {
+  const { t } = useI18n();
   const [isOpen, setIsOpen] = useState(false);
   const [agreed, setAgreed] = useState(false);
 
@@ -72,12 +74,15 @@ export default function FairAttentionModal({ onAccept }: Props) {
           >
             <div className={styles.headerRow}>
               <h2 id="fair-attention-title" className={styles.title}>
-                Goodwill &amp; Fair Attention
+                {t("goodwill.title", "Goodwill & Fair Attention")}
               </h2>
             </div>
 
             <p className={styles.subtitle}>
-              Give real focus with no scripts or bots so Promoters get genuine attention and rewards stay fair.
+              {t(
+                "goodwill.subtitle",
+                "Give real focus with no scripts or bots so Promoters get genuine attention and rewards stay fair."
+              )}
             </p>
 
             <div className={styles.actionRow}>
@@ -112,7 +117,7 @@ export default function FairAttentionModal({ onAccept }: Props) {
                   </AnimatePresence>
                 </motion.span>
                 <span className={styles.agreementText}>
-                  I pledge genuine attention
+                  {t("goodwill.pledge", "I pledge genuine attention")}
                 </span>
               </motion.button>
 
@@ -125,11 +130,11 @@ export default function FairAttentionModal({ onAccept }: Props) {
                 onClick={handleConfirm}
                 icon={<Check size={13} strokeWidth={2.6} />}
               >
-                Continue
+                {t("common.continue", "Continue")}
               </Button>
             </div>
 
-            <div className={styles.footerRow}>
+            <div className={`${styles.footerRow} notranslate`} translate="no" lang="en" dir="ltr">
               <span className={styles.footerNote}>
                 By continuing, you agree to our{" "}
                 <Link href="/terms" target="_blank" className={styles.legalLink}>

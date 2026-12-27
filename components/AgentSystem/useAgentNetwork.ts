@@ -48,6 +48,34 @@ let mutationVersion = 0;
 let activeMutationInFlight = false;
 const CACHE_TTL_MS = 20000;
 
+const VALID_REF_CODE_RE = /^[a-zA-Z0-9_.@-]{1,64}$/;
+
+function getInviteDedupKey(item: any): string {
+  return String(item?.inviteId || item?.id || item?.username || item?.refereeKey || "").trim();
+}
+
+function readPendingRefCode(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    return localStorage.getItem("paayh_ref_code")?.trim() || "";
+  } catch {
+    return "";
+  }
+}
+
+export function clearPendingRefAttribution(): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.removeItem("paayh_ref_code");
+  } catch {}
+  try {
+    if (typeof document !== "undefined") {
+      const secureFlag = window.location?.protocol === "https:" ? "; Secure" : "";
+      document.cookie = `paayh_ref_code=; path=/; max-age=0; SameSite=Lax${secureFlag}`;
+    }
+  } catch {}
+}
+
 export function clearAgentNetworkCache(): void {
   cachedEmailKey = "";
   cachedNetworkData = null;
@@ -102,8 +130,7 @@ export function useAgentNetwork(userEmail?: string | null) {
   const refreshNetwork = useCallback(
     async (force = false) => {
       const now = Date.now();
-      const hasPendingRef =
-        typeof window !== "undefined" && Boolean(localStorage.getItem("paayh_ref_code")?.trim());
+      const hasPendingRef = Boolean(readPendingRefCode());
 
       if (!force && !hasPendingRef && cachedNetworkData && now - cachedAt < CACHE_TTL_MS) {
         setData(cachedNetworkData);
@@ -121,55 +148,80 @@ export function useAgentNetwork(userEmail?: string | null) {
 
       const requestVersion = mutationVersion;
       const fetchTask = (async () => {
-        try {
-          const params = new URLSearchParams();
-          if (force) params.set("fresh", "1");
-          if (typeof window !== "undefined") {
-            const storedRef = localStorage.getItem("paayh_ref_code")?.trim();
-            if (storedRef) {
-              params.set("bindRef", storedRef);
+        const normalizeAndBroadcast = (json: any): AgentNetworkPayload | null => {
+          if (requestVersion !== mutationVersion) {
+            return null;
+          }
+          const list = Array.isArray(json.invites) ? json.invites : [];
+          const prevInvites = cachedNetworkData?.invites || [];
+          let mergedInvites = list;
+          let nextCursorVal = json.nextCursor ?? null;
+          let hasMoreVal = Boolean(json.hasMoreInvites);
+
+          // Preserve extra pages already loaded ONLY if user paginated beyond page 1 (cursor present)
+          if (prevInvites.length > list.length && Boolean(cachedNetworkData?.nextCursor)) {
+            const seenKeys = new Set(list.map((i: any) => getInviteDedupKey(i)));
+            const tail = prevInvites.filter((i) => !seenKeys.has(getInviteDedupKey(i)));
+            if (tail.length > 0) {
+              mergedInvites = [...list, ...tail];
+              nextCursorVal = cachedNetworkData!.nextCursor;
+              hasMoreVal = Boolean(cachedNetworkData!.hasMoreInvites);
             }
           }
+
+          const normalized: AgentNetworkPayload = {
+            ...json,
+            invites: mergedInvites,
+            nextCursor: nextCursorVal,
+            hasMoreInvites: hasMoreVal,
+            invitesCount: hasMoreVal
+              ? Math.max(mergedInvites.length, Number(json.invitesCount) || 0)
+              : mergedInvites.length,
+          };
+          broadcastUpdate(normalized);
+          return normalized;
+        };
+
+        try {
+          if (typeof window !== "undefined") {
+            const storedRef = readPendingRefCode();
+            if (storedRef) {
+              if (!VALID_REF_CODE_RE.test(storedRef)) {
+                clearPendingRefAttribution();
+              } else {
+                const bindRes = await fetch("/api/agent", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  cache: "no-store",
+                  body: JSON.stringify({ action: "bind", referralCode: storedRef }),
+                });
+                const bindJson = await bindRes.json().catch(() => ({}));
+                if (bindRes.ok && bindJson?.success) {
+                  clearPendingRefAttribution();
+                  return normalizeAndBroadcast(bindJson);
+                }
+                const isTerminalRejection =
+                  (bindRes.status === 400 || bindRes.status === 409 || bindRes.status === 422) &&
+                  bindJson?.retryable !== true;
+                if (isTerminalRejection) {
+                  clearPendingRefAttribution();
+                } else {
+                  // Transient error (401/403/404/405/408/429/5xx/retryable): preserve attribution for retry
+                  return null;
+                }
+              }
+            }
+          }
+
+          const params = new URLSearchParams();
+          if (force) params.set("fresh", "1");
           const qs = params.toString();
           const url = qs ? `/api/agent?${qs}` : "/api/agent";
           const res = await fetch(url, { cache: "no-store" });
           if (res.ok) {
             const json = await res.json();
             if (json && json.success) {
-              if (typeof window !== "undefined") {
-                localStorage.removeItem("paayh_ref_code");
-              }
-              if (requestVersion !== mutationVersion) {
-                return null;
-              }
-              const list = Array.isArray(json.invites) ? json.invites : [];
-              const prevInvites = cachedNetworkData?.invites || [];
-              let mergedInvites = list;
-              let nextCursorVal = json.nextCursor ?? null;
-              let hasMoreVal = Boolean(json.hasMoreInvites);
-
-              // Preserve extra pages already loaded ONLY if user paginated beyond page 1 (cursor present)
-              if (prevInvites.length > list.length && Boolean(cachedNetworkData?.nextCursor)) {
-                const seenKeys = new Set(list.map((i: any) => i.refereeKey));
-                const tail = prevInvites.filter((i) => !seenKeys.has(i.refereeKey));
-                if (tail.length > 0) {
-                  mergedInvites = [...list, ...tail];
-                  nextCursorVal = cachedNetworkData!.nextCursor;
-                  hasMoreVal = Boolean(cachedNetworkData!.hasMoreInvites);
-                }
-              }
-
-              const normalized: AgentNetworkPayload = {
-                ...json,
-                invites: mergedInvites,
-                nextCursor: nextCursorVal,
-                hasMoreInvites: hasMoreVal,
-                invitesCount: hasMoreVal
-                  ? Math.max(mergedInvites.length, Number(json.invitesCount) || 0)
-                  : mergedInvites.length,
-              };
-              broadcastUpdate(normalized);
-              return normalized;
+              return normalizeAndBroadcast(json);
             }
           }
         } catch {}
@@ -204,8 +256,8 @@ export function useAgentNetwork(userEmail?: string | null) {
         if (json && json.success && requestVersion === mutationVersion) {
           const nextPage = Array.isArray(json.invites) ? json.invites : [];
           const base = cachedNetworkData || data;
-          const seen = new Set(base.invites.map((i) => i.refereeKey));
-          const appended = [...base.invites, ...nextPage.filter((i: any) => !seen.has(i.refereeKey))];
+          const seen = new Set(base.invites.map((i) => getInviteDedupKey(i)));
+          const appended = [...base.invites, ...nextPage.filter((i: any) => !seen.has(getInviteDedupKey(i)))];
           const hasMore = Boolean(json.hasMoreInvites && json.nextCursor);
           const merged: AgentNetworkPayload = {
             ...base,

@@ -1,11 +1,30 @@
 import { errorResponse, jsonResponse } from "../_shared/cors.ts";
 import { upstashPipeline } from "../_shared/rateLimit.ts";
 import { invalidateEdgeAuthCacheForUser } from "../_shared/auth.ts";
+import { recordLocalWalletRevocationEdge } from "../_shared/walletPin.ts";
 
 const DEVICE_ID_RE = /^[a-zA-Z0-9_-]{16,128}$/;
+const DEVICE_COOKIE_NAME = "paayh_device_id";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DEVICE_REVOKED_TTL_SEC = 60 * 60 * 24 * 30;
 const DEVICE_TOUCH_THROTTLE_SEC = 300;
+const MIN_REVOCATION_EPOCH_MS = 1_000_000_000_000;
+
+function resolveRevocationTimestampMsEdge(raw?: unknown): number {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw >= MIN_REVOCATION_EPOCH_MS) {
+    return Math.floor(raw);
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed) {
+      const asNum = /^\d+$/.test(trimmed) ? Number(trimmed) : Date.parse(trimmed);
+      if (Number.isFinite(asNum) && asNum >= MIN_REVOCATION_EPOCH_MS) {
+        return Math.floor(asNum);
+      }
+    }
+  }
+  return Date.now();
+}
 
 export async function hashDeviceIdEdge(rawDeviceId: string): Promise<string> {
   const clean = String(rawDeviceId || "").trim();
@@ -23,7 +42,29 @@ export async function hashDeviceIdEdge(rawDeviceId: string): Promise<string> {
   }
 }
 
+function extractCookieValuesEdge(cookieHeader: string, name: string): string[] {
+  if (!cookieHeader) return [];
+  const values: string[] = [];
+  for (const part of cookieHeader.split(";")) {
+    const eqIdx = part.indexOf("=");
+    if (eqIdx <= 0) continue;
+    const k = part.slice(0, eqIdx).trim();
+    if (k === name) {
+      const v = part.slice(eqIdx + 1).trim();
+      if (v) values.push(v);
+    }
+  }
+  return values;
+}
+
 export function extractDeviceIdEdge(req: Request): string {
+  const cookieVals = extractCookieValuesEdge(req.headers.get("cookie") || "", DEVICE_COOKIE_NAME);
+  if (cookieVals.length > 0) {
+    const unique = new Set(cookieVals);
+    if (unique.size !== 1) return "";
+    const cookieVal = cookieVals[0];
+    return DEVICE_ID_RE.test(cookieVal) ? cookieVal : "";
+  }
   const raw = (req.headers.get("x-device-id") || "").trim();
   return raw && DEVICE_ID_RE.test(raw) ? raw : "";
 }
@@ -88,6 +129,7 @@ export async function handleListSessionsEdge(
   cleanEmail: string,
   req: Request,
   body?: Record<string, unknown>,
+  tokenIatMs?: number,
 ): Promise<Response> {
   const rawDev = extractDeviceIdEdge(req);
   const deviceIdHash = rawDev ? await hashDeviceIdEdge(rawDev) : "";
@@ -135,7 +177,10 @@ export async function handleListSessionsEdge(
         p_approx_location: meta.approxLocation,
         p_user_agent_summary: meta.userAgentSummary,
         p_reactivate: false,
-        p_session_epoch: null,
+        p_session_epoch:
+          typeof tokenIatMs === "number" && Number.isFinite(tokenIatMs) && tokenIatMs > 0
+            ? Math.floor(tokenIatMs)
+            : null,
         p_max_age_seconds: 86400,
         p_idle_timeout_seconds: meta.clientType === "web" ? 3600 : null,
         p_force_new: false,
@@ -147,9 +192,24 @@ export async function handleListSessionsEdge(
             : upsertRes?.reason === "inactive_1h"
             ? "SESSION_INACTIVE"
             : "SESSION_REVOKED";
-        await upstashPipeline([
-          ["SET", `session:revoked_dev:${cleanEmail}:${deviceIdHash}`, "1", "EX", DEVICE_REVOKED_TTL_SEC],
-        ]).catch(() => null);
+        const revokedAtMsNum = resolveRevocationTimestampMsEdge(upsertRes?.revokedAt);
+        const revokedAtMs = String(revokedAtMsNum);
+        recordLocalWalletRevocationEdge(cleanEmail, revokedAtMsNum);
+        const touchCmds: Array<Array<string | number>> = [
+          ["SET", `session:revoked_dev:${cleanEmail}:${deviceIdHash}`, revokedAtMs, "EX", DEVICE_REVOKED_TTL_SEC],
+          ["SET", `wallet_unlock_revoked_before:${cleanEmail}`, revokedAtMs, "EX", 600],
+        ];
+        const pipeRes = await upstashPipeline(touchCmds).catch(() => null);
+        if (
+          !Array.isArray(pipeRes) ||
+          pipeRes.length !== touchCmds.length ||
+          pipeRes.some((entry) => !entry || Boolean(entry.error))
+        ) {
+          console.warn(
+            "[sessions] Failed to persist revoked device flag or wallet unlock revocation in Upstash on touch; Postgres user_sessions.revoked_at remains authoritative.",
+          );
+        }
+        invalidateEdgeAuthCacheForUser(cleanEmail);
         return jsonResponse(
           {
             error:
@@ -241,14 +301,35 @@ export async function handleRevokeSessionEdge(
     : [];
 
   if (revokedDeviceIds.length > 0) {
+    const revokedAtMsNum = Date.now();
+    const revokedAtMs = String(revokedAtMsNum);
+    // Revoke pre-existing wut:v1 unlock tokens immediately on this isolate and in shared Upstash
+    // so a revoked device cannot keep authorizing transfers/wallet-pay/withdrawals for 5m.
+    recordLocalWalletRevocationEdge(cleanEmail, revokedAtMsNum);
     const cmds: Array<Array<string | number>> = revokedDeviceIds.map((h) => [
       "SET",
       `session:revoked_dev:${cleanEmail}:${h}`,
-      "1",
+      revokedAtMs,
       "EX",
       DEVICE_REVOKED_TTL_SEC,
     ]);
-    await upstashPipeline(cmds, 2500).catch(() => null);
+    cmds.push([
+      "SET",
+      `wallet_unlock_revoked_before:${cleanEmail}`,
+      revokedAtMs,
+      "EX",
+      600,
+    ]);
+    const pipeRes = await upstashPipeline(cmds, 2500).catch(() => null);
+    if (
+      !Array.isArray(pipeRes) ||
+      pipeRes.length !== cmds.length ||
+      pipeRes.some((entry) => !entry || Boolean(entry.error))
+    ) {
+      console.warn(
+        "[sessions] Failed to persist revoked device flag(s) or wallet unlock revocation in Upstash; Postgres user_sessions.revoked_at remains authoritative.",
+      );
+    }
     invalidateEdgeAuthCacheForUser(cleanEmail);
   }
 

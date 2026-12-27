@@ -62,9 +62,89 @@ export function setL1Upline(email: string, meta: FastUplineMeta) {
   l1UplineMeta.set(email, meta);
 }
 
+export async function delRedisKeysClusterSafe(
+  keys: Array<string | null | undefined>,
+  chunkSize = 200
+): Promise<void> {
+  const cleanKeys = Array.from(
+    new Set(keys.filter((k): k is string => typeof k === "string" && k.length > 0))
+  );
+  if (!isRedisReady() || cleanKeys.length === 0) return;
+
+  const safeChunkSize =
+    Number.isFinite(chunkSize) && chunkSize >= 1 ? Math.floor(chunkSize) : 200;
+  const client = redisConnection as any;
+  const hasPipeline = typeof client?.pipeline === "function";
+
+  for (let i = 0; i < cleanKeys.length; i += safeChunkSize) {
+    const chunk = cleanKeys.slice(i, i + safeChunkSize);
+    if (hasPipeline) {
+      const pipeline = client.pipeline();
+      for (const k of chunk) {
+        pipeline.del(k);
+      }
+      await Promise.resolve(pipeline.exec()).catch(() => {});
+    } else if (typeof client?.del === "function") {
+      await Promise.allSettled(chunk.map((k) => Promise.resolve(client.del(k))));
+    }
+  }
+}
+
+export async function getRedisValuesClusterSafe(
+  keys: string[],
+  chunkSize = 200
+): Promise<Array<string | null>> {
+  if (!isRedisReady() || keys.length === 0) {
+    return keys.map(() => null);
+  }
+
+  const safeChunkSize =
+    Number.isFinite(chunkSize) && chunkSize >= 1 ? Math.floor(chunkSize) : 200;
+  const client = redisConnection as any;
+  const hasPipeline = typeof client?.pipeline === "function";
+  const hasGet = typeof client?.get === "function";
+  const out: Array<string | null> = new Array(keys.length).fill(null);
+
+  for (let i = 0; i < keys.length; i += safeChunkSize) {
+    const chunk = keys.slice(i, i + safeChunkSize);
+    if (hasPipeline) {
+      try {
+        const pipeline = client.pipeline();
+        for (const k of chunk) {
+          pipeline.get(k);
+        }
+        const res = await Promise.resolve(pipeline.exec());
+        if (Array.isArray(res)) {
+          for (let j = 0; j < chunk.length; j++) {
+            const entry = res[j];
+            if (Array.isArray(entry)) {
+              out[i + j] = !entry[0] && typeof entry[1] === "string" ? entry[1] : null;
+            } else {
+              out[i + j] = typeof entry === "string" ? entry : null;
+            }
+          }
+        }
+      } catch {
+        // Leave chunk values as null on pipeline error
+      }
+    } else if (hasGet) {
+      const settled = await Promise.allSettled(
+        chunk.map((k) => Promise.resolve(client.get(k)))
+      );
+      for (let j = 0; j < settled.length; j++) {
+        const item = settled[j];
+        out[i + j] =
+          item.status === "fulfilled" && typeof item.value === "string" ? item.value : null;
+      }
+    }
+  }
+
+  return out;
+}
+
 export async function invalidateAgentCaches(emails: (string | null | undefined)[]) {
   const cleanList = Array.from(
-    new Set(emails.filter(Boolean).map((e) => String(e).toLowerCase().trim()))
+    new Set(emails.map((e) => String(e || "").toLowerCase().trim()).filter(Boolean))
   );
   for (const e of cleanList) {
     l1UplineMeta.delete(e);
@@ -75,7 +155,7 @@ export async function invalidateAgentCaches(emails: (string | null | undefined)[
     for (const e of cleanList) {
       keys.push(`agent:upline_fast:${e}`, `agent:net_cache:${e}`);
     }
-    await redisConnection.del(...keys).catch(() => {});
+    await delRedisKeysClusterSafe(keys);
   }
 }
 
@@ -111,7 +191,9 @@ export async function purgeDeletedUserFromAgentCaches(params: {
   if (!isRedisReady()) return;
   try {
     const pipeline = redisConnection.pipeline();
-    pipeline.del(`agent:edge:${email}`, `agent:downline:${email}`, `agent:status:${email}`);
+    pipeline.del(`agent:edge:${email}`);
+    pipeline.del(`agent:downline:${email}`);
+    pipeline.del(`agent:status:${email}`);
     if (referrer) pipeline.srem(`agent:downline:${referrer}`, email);
     for (const ref of referees) pipeline.del(`agent:edge:${ref}`);
     await pipeline.exec();

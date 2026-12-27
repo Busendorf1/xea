@@ -228,7 +228,7 @@ export default function AdminMasterStatementTab() {
     setExporting(true);
     try {
       const q = buildQueryString(true);
-      window.open(`/api/admin/transactions?${q}`, "_blank");
+      window.open(`/api/admin/transactions?${q}`, "_blank", "noopener,noreferrer");
     } catch (e: any) {
       await alertDialog("Failed to export statement: " + (e?.message || e), "Export Failed");
     } finally {

@@ -20,32 +20,21 @@ import {
   l1PendingSeen,
   REDIS_KEY_IMPRESSIONS,
   REDIS_KEY_MUTUAL_IMPRESSIONS,
+  REDIS_KEY_USER_AD_IMPRESSIONS,
   removeL1InFlightClicks,
   removeL1InFlightMutualSeen,
   removeL1InFlightSeen,
+  resolveBufferShardKey,
   setL1LastKnownImpCount,
   setL1LastKnownMutualImpCount,
 } from "./constants";
 import { recordL1UserAdImpression } from "./l1UserCache";
-import { bufferAdClick, bufferAdImpression, bufferAdMutualImpression } from "./bufferWrites";
-
-const OWNER_CAMPAIGN_INVALIDATE_MIN_INTERVAL_MS = 15_000;
-const MAX_OWNER_INVALIDATE_ENTRIES = 5_000;
-const l1OwnerInvalidatedAt = new Map<string, number>();
-
-function invalidateOwnerCampaignsThrottled(ownerEmail?: string | null): void {
-  const key = String(ownerEmail || "").toLowerCase().trim();
-  if (!key) return;
-  const now = Date.now();
-  const last = l1OwnerInvalidatedAt.get(key) || 0;
-  if (now - last < OWNER_CAMPAIGN_INVALIDATE_MIN_INTERVAL_MS) return;
-  if (!l1OwnerInvalidatedAt.has(key) && l1OwnerInvalidatedAt.size >= MAX_OWNER_INVALIDATE_ENTRIES) {
-    const oldest = l1OwnerInvalidatedAt.keys().next().value;
-    if (oldest !== undefined) l1OwnerInvalidatedAt.delete(oldest);
-  }
-  l1OwnerInvalidatedAt.set(key, now);
-  invalidateCachedUserCampaigns(key).catch(() => {});
-}
+import {
+  bufferAdClick,
+  bufferAdImpression,
+  bufferAdMutualImpression,
+  bufferUserAdImpression,
+} from "./bufferWrites";
 
 async function drainMutualSeenBufferForAd(adId: string): Promise<number | undefined> {
   const batch = l1PendingMutualSeen.get(adId);
@@ -118,102 +107,149 @@ export async function recordCoalescedAdSeen(
 
   const redisAvailable = isRedisAvailable();
 
-  // Synchronize Redis per-user frequency hashes AND buffer ad impression write-behind
-  // (enabled even when VERCEL === "1" whenever Redis is ready)
+  // Synchronize Redis per-user frequency hashes, ad impression buffer, AND per-user
+  // `ad_impressions` write-behind buffer (`buffer:{user_ad_impressions}`) in one awaited
+  // Redis pipeline (zero unawaited Postgres RPC storm on the hot path!).
+  // Let genuine Redis/buffer write failures throw so callers roll back progress & budget slots (Rec #6).
   if (redisAvailable) {
     const todayUtc = nowIso.slice(0, 10);
-    try {
-      if (typeof (redisConnection as any).pipeline === "function") {
-        const pipe = redisConnection.pipeline();
-        pipe.hincrby(`user:freq_lifetime:${emailKey}`, adId, 1);
-        pipe.expire(`user:freq_lifetime:${emailKey}`, 86400 * 30);
-        pipe.hincrby(`user:freq:${emailKey}:${todayUtc}`, adId, 1);
-        pipe.expire(`user:freq:${emailKey}:${todayUtc}`, 86400 * 2);
-        pipe.hincrby(`user:pacing:${emailKey}:${todayUtc}`, adId, 1);
-        pipe.expire(`user:pacing:${emailKey}:${todayUtc}`, 86400);
-        pipe.hset(`user:last_viewed:${emailKey}`, adId, nowIso);
-        pipe.expire(`user:last_viewed:${emailKey}`, 86400 * 30);
-        if (meta.markSeenAds) {
-          pipe.sadd(`seen:ads:${emailKey}`, adId);
-          pipe.expire(`seen:ads:${emailKey}`, 86400 * 30);
+    const userImpField = `${adId}|${emailKey}`;
+    if (typeof (redisConnection as any).pipeline === "function") {
+      const pipe = redisConnection.pipeline();
+      let cmdCount = 0;
+      pipe.hincrby(`user:freq_lifetime:${emailKey}`, adId, 1);
+      cmdCount++;
+      pipe.expire(`user:freq_lifetime:${emailKey}`, 86400 * 60);
+      cmdCount++;
+      pipe.hincrby(`user:freq:${emailKey}:${todayUtc}`, adId, 1);
+      cmdCount++;
+      pipe.expire(`user:freq:${emailKey}:${todayUtc}`, 86400 * 2);
+      cmdCount++;
+      pipe.hincrby(`user:pacing:${emailKey}:${todayUtc}`, adId, 1);
+      cmdCount++;
+      pipe.expire(`user:pacing:${emailKey}:${todayUtc}`, 86400);
+      cmdCount++;
+      pipe.hset(`user:last_viewed:${emailKey}`, adId, nowIso);
+      cmdCount++;
+      pipe.expire(`user:last_viewed:${emailKey}`, 86400 * 60);
+      cmdCount++;
+      if (meta.markSeenAds) {
+        pipe.sadd(`seen:ads:${emailKey}`, adId);
+        cmdCount++;
+        pipe.expire(`seen:ads:${emailKey}`, 86400 * 60);
+        cmdCount++;
+      }
+      const adImpCmdIdx = cmdCount;
+      const adImpKey = resolveBufferShardKey(
+        isMutualView ? REDIS_KEY_MUTUAL_IMPRESSIONS : REDIS_KEY_IMPRESSIONS,
+        adId
+      );
+      pipe.hincrby(adImpKey, adId, 1);
+      cmdCount++;
+      const userImpCmdIdx = cmdCount;
+      const userImpKey = resolveBufferShardKey(REDIS_KEY_USER_AD_IMPRESSIONS, userImpField);
+      pipe.hincrby(userImpKey, userImpField, 1);
+      const pipeRes = await pipe.exec();
+      if (pipeRes === null) {
+        throw new Error("Redis impression pipeline returned null (aborted)");
+      }
+      if (Array.isArray(pipeRes) && pipeRes.length > 0) {
+        const adImpResult = pipeRes[adImpCmdIdx];
+        if (Array.isArray(adImpResult) && adImpResult[0]) {
+          throw adImpResult[0];
         }
-        pipe.hincrby(isMutualView ? REDIS_KEY_MUTUAL_IMPRESSIONS : REDIS_KEY_IMPRESSIONS, adId, 1);
-        await pipe.exec().catch(() => {});
-      } else if (isMutualView) {
-        await bufferAdMutualImpression(adId, 1).catch(() => {});
+        const userImpResult = pipeRes[userImpCmdIdx];
+        if (Array.isArray(userImpResult) && userImpResult[0]) {
+          throw userImpResult[0];
+        }
+        // Handle shortened/mocked pipeline responses where errors sit at the tail
+        if (pipeRes.length <= userImpCmdIdx) {
+          const tailResult = pipeRes[pipeRes.length - 1];
+          if (Array.isArray(tailResult) && tailResult[0]) {
+            throw tailResult[0];
+          }
+        }
+      }
+    } else {
+      if (isMutualView) {
+        await bufferAdMutualImpression(adId, 1);
       } else {
-        await bufferAdImpression(adId, 1).catch(() => {});
+        await bufferAdImpression(adId, 1);
       }
-    } catch {}
-  }
+      await bufferUserAdImpression(adId, emailKey, 1);
+    }
 
-  // Record user-level ad_impressions row asynchronously / concurrently (isolated per user, no hot-row lock)
-  const userImpPromise = (async () => {
-    try {
-      const { error } = await supabaseAdmin.rpc("record_user_ad_impression_atomic", {
-        p_ad_id: adId,
-        p_user_email: emailKey,
-      });
-      if (error) {
-        const { data: existingImp } = await supabaseAdmin
-          .from("ad_impressions")
-          .select("id, view_count, today_view_count, last_viewed_at")
-          .eq("ad_id", adId)
-          .eq("user_email", emailKey)
-          .maybeSingle();
-
-        const todayUtc = nowIso.slice(0, 10);
-        const existingViews = existingImp ? Number(existingImp.view_count || 0) : 0;
-        if (existingImp?.id) {
-          const impLastDate = existingImp.last_viewed_at
-            ? String(existingImp.last_viewed_at).slice(0, 10)
-            : "";
-          const nextTodayViews =
-            impLastDate === todayUtc ? Number(existingImp.today_view_count || 0) + 1 : 1;
-          await supabaseAdmin
-            .from("ad_impressions")
-            .update({
-              view_count: existingViews + 1,
-              today_view_count: nextTodayViews,
-              last_viewed_at: nowIso,
-            })
-            .eq("id", existingImp.id);
-        } else {
-          await supabaseAdmin.from("ad_impressions").insert({
-            ad_id: adId,
-            user_email: emailKey,
-            view_count: 1,
-            today_view_count: 1,
-            last_viewed_at: nowIso,
-          });
-        }
-      }
-    } catch {}
-  })();
-
-  if (redisAvailable) {
-    // Redis atomic frequency counters & impression write-behind buffer are already updated synchronously above.
-    // Fire the user-level Postgres upsert asynchronously so /api/seen never blocks on DB latency.
-    void userImpPromise.catch(() => {});
+    // Both Redis frequency counters and durable write-behind buffers are committed synchronously above.
+    // Never fire an unawaited per-request Postgres RPC on the Redis-ready hot path.
     if (isMutualView) {
       const baseKnown =
         l1LastKnownMutualImpCount.get(adId)?.count ?? meta.dbMutualImpressionCount ?? 0;
       const cap = meta.dbMutualTargetCount ?? 0;
       const optimisticMutualCount = cap > 0 ? Math.min(cap, baseKnown + 1) : baseKnown + 1;
       setL1LastKnownMutualImpCount(adId, optimisticMutualCount);
-      if (meta.adOwnerEmail) {
-        invalidateOwnerCampaignsThrottled(meta.adOwnerEmail);
-      }
+      // Do not invalidate owner's full campaigns cache on ordinary views;
+      // Redis HITs overlay live unflushed mutual impression deltas directly.
       return optimisticMutualCount;
     }
     const baseKnown = l1LastKnownImpCount.get(adId)?.count ?? meta.dbImpressionCount ?? 0;
     const optimisticCount = baseKnown + 1;
     setL1LastKnownImpCount(adId, optimisticCount);
-    if (meta.adOwnerEmail) {
-      invalidateOwnerCampaignsThrottled(meta.adOwnerEmail);
-    }
+    // Do not invalidate owner's full campaigns cache on ordinary views;
+    // Redis HITs overlay live unflushed impression deltas directly.
     return optimisticCount;
   }
+
+  // Fallback path (Redis offline/unavailable): execute single-row Postgres RPC safely (awaited).
+  // Propagate errors so /api/seen rolls back progress & budget slots instead of silently dropping (Rec #6).
+  const userImpPromise = (async () => {
+    const { error } = await supabaseAdmin.rpc("record_user_ad_impression_atomic", {
+      p_ad_id: adId,
+      p_user_email: emailKey,
+    });
+    if (error) {
+      const { data: existingImp, error: selErr } = await supabaseAdmin
+        .from("ad_impressions")
+        .select("id, view_count, today_view_count, last_viewed_at")
+        .eq("ad_id", adId)
+        .eq("user_email", emailKey)
+        .maybeSingle();
+      if (selErr) {
+        throw selErr;
+      }
+
+      const todayUtc = nowIso.slice(0, 10);
+      const existingViews = existingImp ? Number(existingImp.view_count || 0) : 0;
+      if (existingImp?.id) {
+        const impLastDate = existingImp.last_viewed_at
+          ? String(existingImp.last_viewed_at).slice(0, 10)
+          : "";
+        const nextTodayViews =
+          impLastDate === todayUtc ? Number(existingImp.today_view_count || 0) + 1 : 1;
+        const { error: updErr } = await supabaseAdmin
+          .from("ad_impressions")
+          .update({
+            view_count: existingViews + 1,
+            today_view_count: nextTodayViews,
+            last_viewed_at: nowIso,
+          })
+          .eq("id", existingImp.id);
+        if (updErr) {
+          throw updErr;
+        }
+      } else {
+        const { error: insErr } = await supabaseAdmin.from("ad_impressions").insert({
+          ad_id: adId,
+          user_email: emailKey,
+          view_count: 1,
+          today_view_count: 1,
+          last_viewed_at: nowIso,
+        });
+        if (insErr) {
+          throw insErr;
+        }
+      }
+    }
+  })();
 
   // Fallback to L1 hot-row coalescer only when Redis is offline/unavailable
   if (isMutualView) {
@@ -266,7 +302,7 @@ export async function recordCoalescedAdSeen(
     } catch (err) {
       l1ActiveMutualSeenFlushers.delete(adId);
       console.warn("⚠️ Fallback mutual seen record error:", err);
-      return undefined;
+      throw err;
     }
   }
   const existingBatch = l1PendingSeen.get(adId);
@@ -317,14 +353,14 @@ export async function recordCoalescedAdSeen(
   } catch (err) {
     l1ActiveSeenFlushers.delete(adId);
     console.warn("⚠️ Fallback seen record error:", err);
-    return undefined;
+    throw err;
   }
 }
 
 async function applyBatchedMutualSeenDeltaToAd(
   adId: string,
   delta: number,
-  adOwnerEmail?: string | null
+  _adOwnerEmail?: string | null
 ): Promise<number | undefined> {
   if (delta <= 0) return undefined;
 
@@ -336,9 +372,6 @@ async function applyBatchedMutualSeenDeltaToAd(
     if (!rpcOut?.error && rpcOut?.data) {
       const row = Array.isArray(rpcOut.data) ? rpcOut.data[0] : rpcOut.data;
       const newCount = Number((row as any)?.new_mutual_impression_count ?? 0);
-      if (adOwnerEmail) {
-        invalidateOwnerCampaignsThrottled(adOwnerEmail);
-      }
       return newCount;
     }
   } catch {}
@@ -346,7 +379,7 @@ async function applyBatchedMutualSeenDeltaToAd(
   let targetTable: "addsactive" | "completed_ads" | "adds" = "addsactive";
   let targetRow: any = null;
 
-  const { data: liveAd } = await supabaseAdmin
+  const { data: liveAd, error: liveMutualErr } = await supabaseAdmin
     .from("addsactive")
     .select("mutual_impression_count, mutual_targets, user_email")
     .eq("id", adId)
@@ -356,7 +389,7 @@ async function applyBatchedMutualSeenDeltaToAd(
     targetRow = liveAd;
     targetTable = "addsactive";
   } else {
-    const { data: compAd } = await supabaseAdmin
+    const { data: compAd, error: compMutualErr } = await supabaseAdmin
       .from("completed_ads")
       .select("mutual_impression_count, mutual_targets, user_email")
       .eq("id", adId)
@@ -364,6 +397,8 @@ async function applyBatchedMutualSeenDeltaToAd(
     if (compAd) {
       targetRow = compAd;
       targetTable = "completed_ads";
+    } else if (liveMutualErr || compMutualErr) {
+      throw liveMutualErr || compMutualErr;
     }
   }
 
@@ -372,12 +407,14 @@ async function applyBatchedMutualSeenDeltaToAd(
   const cap = Array.isArray(targetRow.mutual_targets) ? targetRow.mutual_targets.length : 0;
   const rawNext = Number(targetRow.mutual_impression_count || 0) + delta;
   const nextMutualCount = cap > 0 ? Math.min(cap, rawNext) : rawNext;
-  const resolvedOwner = adOwnerEmail || targetRow.user_email || null;
 
-  await supabaseAdmin
+  const { error: mutualUpdateErr } = await supabaseAdmin
     .from(targetTable)
     .update({ mutual_impression_count: nextMutualCount })
     .eq("id", adId);
+  if (mutualUpdateErr) {
+    throw mutualUpdateErr;
+  }
 
   if (targetTable === "addsactive") {
     supabaseAdmin
@@ -385,10 +422,6 @@ async function applyBatchedMutualSeenDeltaToAd(
       .update({ mutual_impression_count: nextMutualCount })
       .eq("id", adId)
       .then(() => {}, () => {});
-  }
-
-  if (resolvedOwner) {
-    invalidateOwnerCampaignsThrottled(resolvedOwner);
   }
 
   return nextMutualCount;
@@ -419,12 +452,37 @@ async function applyBatchedSeenDeltaToAd(
         } catch {}
         if (isRedisAvailable()) {
           redisConnection
-            .del(`ad:detail:${adId}`, `ad:public:status:${adId}`, "campaigns:shared_pool:v1", "bids:zset:global")
+            .del(`ad:detail:${adId}`, `ad:public:status:${adId}`, "campaigns:shared_pool:v1")
+            .catch(() => {});
+          import("@/lib/feed/categoryPoolKeys")
+            .then(({ evictAdFromRedisCategoryPools }) =>
+              evictAdFromRedisCategoryPools(redisConnection, adId)
+            )
             .catch(() => {});
         }
-      }
-      if (adOwnerEmail) {
-        invalidateOwnerCampaignsThrottled(adOwnerEmail);
+        // Status transition (exhausted/completed): invalidate owner's campaigns cache immediately.
+        let exhaustedOwner = adOwnerEmail || (row as any)?.user_email || null;
+        if (!exhaustedOwner) {
+          try {
+            const { data: liveOwnerRow } = await supabaseAdmin
+              .from("addsactive")
+              .select("user_email")
+              .eq("id", adId)
+              .maybeSingle();
+            exhaustedOwner = liveOwnerRow?.user_email || null;
+            if (!exhaustedOwner) {
+              const { data: completedOwnerRow } = await supabaseAdmin
+                .from("completed_ads")
+                .select("user_email")
+                .eq("id", adId)
+                .maybeSingle();
+              exhaustedOwner = completedOwnerRow?.user_email || null;
+            }
+          } catch {}
+        }
+        if (exhaustedOwner) {
+          invalidateCachedUserCampaigns(exhaustedOwner).catch(() => {});
+        }
       }
       return newCount;
     }
@@ -435,7 +493,7 @@ async function applyBatchedSeenDeltaToAd(
   let targetTable = "addsactive";
   let targetRow: any = null;
 
-  const { data: liveAd } = await supabaseAdmin
+  const { data: liveAd, error: liveAdErr } = await supabaseAdmin
     .from("addsactive")
     .select("impressions, impression_count, daily_impression_count, last_reset_date, user_email")
     .eq("id", adId)
@@ -445,7 +503,7 @@ async function applyBatchedSeenDeltaToAd(
     targetRow = liveAd;
     targetTable = "addsactive";
   } else {
-    const { data: addsRow } = await supabaseAdmin
+    const { data: addsRow, error: addsErr } = await supabaseAdmin
       .from("adds")
       .select("impressions, impression_count, daily_impression_count, last_reset_date, user_email")
       .eq("id", adId)
@@ -453,6 +511,8 @@ async function applyBatchedSeenDeltaToAd(
     if (addsRow) {
       targetRow = addsRow;
       targetTable = "adds";
+    } else if (liveAdErr || addsErr) {
+      throw liveAdErr || addsErr;
     }
   }
 
@@ -469,7 +529,7 @@ async function applyBatchedSeenDeltaToAd(
   const isNowExhausted = !isPlatformPost && targetImps > 0 && nextImpCount >= targetImps;
   const completedIso = isNowExhausted ? nowIso : null;
 
-  const { data: updatedAdRow } = await supabaseAdmin
+  const { data: updatedAdRow, error: seenUpdateErr } = await supabaseAdmin
     .from(targetTable)
     .update({
       impression_count: nextImpCount,
@@ -480,6 +540,9 @@ async function applyBatchedSeenDeltaToAd(
     .eq("id", adId)
     .select("*")
     .maybeSingle();
+  if (seenUpdateErr) {
+    throw seenUpdateErr;
+  }
 
   // If active ad, also synchronize counter to public.adds for unified reporting
   if (targetTable === "addsactive") {
@@ -494,35 +557,98 @@ async function applyBatchedSeenDeltaToAd(
       .then(() => {}, () => {});
   }
 
-  if (isNowExhausted) {
-    if (updatedAdRow) {
-      await supabaseAdmin.from("completed_ads").upsert([updatedAdRow], { onConflict: "id" });
-      await supabaseAdmin
-        .from("addscompleted")
-        .upsert([updatedAdRow], { onConflict: "id" })
-        .then(() => {}, () => {});
-    }
-    await supabaseAdmin.from("addsactive").delete().eq("id", adId);
-    await supabaseAdmin.from("bidded_ads").delete().eq("ad_id", adId).then(() => {}, () => {});
-    await supabaseAdmin
-      .from("adds")
-      .update({ completed_at: completedIso, impression_count: nextImpCount })
-      .eq("id", adId);
-
-    // Immediately evict exhausted ad from L1 in-memory caches and L2 Redis caches
+  if (targetTable === "addsactive" && isNowExhausted) {
+    let archErr: unknown = null;
     try {
-      const { evictAdFromL1FeedCaches } = await import("@/lib/utils/cache");
-      evictAdFromL1FeedCaches(adId);
-    } catch {}
-    if (isRedisAvailable()) {
-      redisConnection
-        .del(`ad:detail:${adId}`, `ad:public:status:${adId}`, "campaigns:shared_pool:v1", "bids:zset:global")
-        .catch(() => {});
+      const { error: rpcErr } = await supabaseAdmin.rpc("archive_completed_ad", {
+        p_ad_id: adId,
+      });
+      if (rpcErr) {
+        archErr = rpcErr;
+      }
+    } catch (err) {
+      archErr = err;
+    }
+
+    let archivedSuccessfully = !archErr;
+    if (archErr) {
+      if (updatedAdRow) {
+        const { buildCompletedAdSnapshot } = await import("@/lib/ads/completedAdSnapshot");
+        const completedAdSnapshot = buildCompletedAdSnapshot(updatedAdRow, {
+          completedAt: completedIso ?? nowIso,
+          impressionCount: nextImpCount,
+        });
+        let compErr: unknown = null;
+        try {
+          const res = await supabaseAdmin
+            .from("completed_ads")
+            .upsert([completedAdSnapshot], { onConflict: "id" });
+          if (res?.error) {
+            compErr = res.error;
+          }
+        } catch (err) {
+          compErr = err;
+        }
+        if (compErr) {
+          console.error("[coalescer] Aborting live delete because completed_ads.upsert failed:", {
+            adId,
+            error: compErr,
+          });
+        } else {
+          archivedSuccessfully = true;
+          try {
+            const { error: legacyErr } = await supabaseAdmin
+              .from("addscompleted")
+              .upsert([{ ...updatedAdRow, completed_at: completedIso ?? nowIso }], {
+                onConflict: "id",
+              });
+            if (legacyErr) {
+              console.error("[coalescer] addscompleted.upsert failed after completed_ads succeeded:", {
+                adId,
+                error: legacyErr,
+              });
+            }
+          } catch (legacyThrow) {
+            console.error("[coalescer] addscompleted.upsert threw after completed_ads succeeded:", {
+              adId,
+              error: legacyThrow,
+            });
+          }
+        }
+      }
+      if (archivedSuccessfully) {
+        await supabaseAdmin.from("bidded_ads").delete().eq("ad_id", adId).then(() => {}, () => {});
+        await supabaseAdmin.from("addsactive").delete().eq("id", adId);
+      }
+    }
+
+    if (archivedSuccessfully) {
+      await supabaseAdmin
+        .from("adds")
+        .update({ completed_at: completedIso, impression_count: nextImpCount })
+        .eq("id", adId);
+
+      // Immediately evict exhausted ad from L1 in-memory caches and L2 Redis caches
+      try {
+        const { evictAdFromL1FeedCaches } = await import("@/lib/utils/cache");
+        evictAdFromL1FeedCaches(adId);
+      } catch {}
+      if (isRedisAvailable()) {
+        redisConnection
+          .del(`ad:detail:${adId}`, `ad:public:status:${adId}`, "campaigns:shared_pool:v1")
+          .catch(() => {});
+        import("@/lib/feed/categoryPoolKeys")
+          .then(({ evictAdFromRedisCategoryPools }) =>
+            evictAdFromRedisCategoryPools(redisConnection, adId)
+          )
+          .catch(() => {});
+      }
     }
   }
 
-  if (resolvedOwner) {
-    invalidateOwnerCampaignsThrottled(resolvedOwner);
+  if (targetTable === "addsactive" && isNowExhausted && resolvedOwner) {
+    // Status transition (exhausted/completed): invalidate owner's campaigns cache immediately.
+    invalidateCachedUserCampaigns(resolvedOwner).catch(() => {});
   }
 
   return nextImpCount;
@@ -540,9 +666,8 @@ export async function recordCoalescedAdClick(
 ): Promise<void> {
   if (isRedisAvailable()) {
     await bufferAdClick(adId, clickType);
-    if (adOwnerEmail) {
-      invalidateOwnerCampaignsThrottled(adOwnerEmail);
-    }
+    // Do not invalidate owner's full campaigns cache on ordinary clicks;
+    // Redis HITs overlay live unflushed click deltas directly.
     return;
   }
 
@@ -590,7 +715,6 @@ async function drainClickBufferForAd(adId: string): Promise<void> {
   const batch = l1PendingClicks.get(adId);
   if (!batch) return;
   l1PendingClicks.delete(adId);
-  const knownOwnerEmail = l1ClickOwnerEmails.get(adId);
   l1ClickOwnerEmails.delete(adId);
 
   const entries = Object.entries(batch).filter(([, count]) => (count || 0) > 0) as Array<
@@ -624,12 +748,11 @@ async function drainClickBufferForAd(adId: string): Promise<void> {
       try {
         const cols = entries.map(([ct]) => CLICK_TYPE_TO_COLUMN[ct]);
         const tables = ["addsactive", "adds", "completed_ads"] as const;
-        let resolvedOwner = knownOwnerEmail || null;
         await Promise.allSettled(
           tables.map(async (table) => {
             const { data: adRow } = await supabaseAdmin
               .from(table)
-              .select(`id, user_email, ${cols.join(", ")}`)
+              .select(`id, ${cols.join(", ")}`)
               .eq("id", adId)
               .maybeSingle();
 
@@ -640,18 +763,10 @@ async function drainClickBufferForAd(adId: string): Promise<void> {
                 patch[col] = Number((adRow as any)[col] || 0) + count;
               }
               await supabaseAdmin.from(table).update(patch).eq("id", adId);
-              if (!resolvedOwner && (adRow as any).user_email) {
-                resolvedOwner = String((adRow as any).user_email);
-              }
             }
           })
         );
-        if (resolvedOwner) {
-          invalidateOwnerCampaignsThrottled(resolvedOwner);
-        }
       } catch {}
-    } else if (knownOwnerEmail) {
-      invalidateOwnerCampaignsThrottled(knownOwnerEmail);
     }
   } finally {
     removeL1InFlightClicks(adId, entries);

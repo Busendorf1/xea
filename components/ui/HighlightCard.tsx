@@ -7,8 +7,17 @@ import Avatar from "./Avatar";
 import AdvertiserHoverCard, { AdvertiserProfileData } from "./AdvertiserHoverCard";
 import VerifiedBadge from "./VerifiedBadge";
 import { mediaAspectRatioCache, saveRatioToCache } from "./MediaCarousel";
+import HlsVideoPlayer from "./HlsVideoPlayer";
 import AiContentTag from "./AiContentTag";
+import { useInlineTranslation } from "./useInlineTranslation";
+import { useI18n } from "@/lib/i18n/I18nProvider";
+import {
+  buildTranslatableAdPayload,
+  splitTranslatedAdPayload,
+} from "@/lib/i18n/adTranslateClient";
 import { markFeedHighlightSeen24h } from "@/lib/hooks/useFeedHighlights";
+import { getHighlightImpressionKey } from "@/lib/utils/scopedClientStorage";
+import { toVercelCdnUrl } from "@/lib/utils/cdnUrl";
 import {
   resolveUserLogoUrl,
   isProfileMonetizedBadgeEligible,
@@ -21,6 +30,7 @@ const inFlightHighlightImpressions = new Set<string>();
 
 interface HighlightCardProps {
   ad: Ad;
+  userEmail?: string | null;
   style?: React.CSSProperties;
   formatTimestamp: (timestamp: string | null | undefined) => string;
   advertiserProfile?: AdvertiserProfileData | null;
@@ -29,11 +39,13 @@ interface HighlightCardProps {
 
 const HighlightCard: React.FC<HighlightCardProps> = ({
   ad,
+  userEmail,
   style,
   formatTimestamp: _formatTimestamp,
   advertiserProfile,
   advertiserProfiles,
 }) => {
+  const { t } = useI18n();
   const pubKey = typeof ad.publisher_key === "string" ? ad.publisher_key.trim() : "";
   const normalizedEmail = typeof ad.user_email === "string" ? ad.user_email.toLowerCase().trim() : "";
   const resolvedProfile =
@@ -76,14 +88,49 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
   const [isLightboxOpen, setIsLightboxOpen] = useState(false);
   const [isTextExpanded, setIsTextExpanded] = useState(false);
   const [swipeOffsetY, setSwipeOffsetY] = useState(0);
+  const showHighlightTitle = Boolean(ad.title && ad.title.trim() !== publisherName);
+  const highlightTranslatePayload = React.useMemo(
+    () =>
+      buildTranslatableAdPayload({
+        adType: ad.ad_type,
+        title: showHighlightTitle ? ad.title : "",
+        adContent: ad.ad_content,
+        isPlainPost: true,
+      }),
+    [ad.ad_type, ad.title, ad.ad_content, showHighlightTitle]
+  );
+  const hlTranslation = useInlineTranslation({
+    sourceText: highlightTranslatePayload?.combinedText || "",
+    scope: "highlight_content",
+  });
+  const translatedHighlightParts = React.useMemo(() => {
+    if (!hlTranslation.activeTranslation || !highlightTranslatePayload) return null;
+    return splitTranslatedAdPayload(
+      hlTranslation.activeTranslation.text,
+      highlightTranslatePayload
+    );
+  }, [hlTranslation.activeTranslation, highlightTranslatePayload]);
+  const displayHighlightTitle = translatedHighlightParts
+    ? translatedHighlightParts.title
+    : showHighlightTitle
+    ? ad.title
+    : undefined;
+  const displayHighlightBody = translatedHighlightParts
+    ? translatedHighlightParts.body
+    : ad.ad_content || "";
+  const highlightTextDir = hlTranslation.activeTranslation?.dir || "auto";
   const touchStartYRef = React.useRef<number | null>(null);
   const cardRef = React.useRef<HTMLDivElement | null>(null);
   const mediaBoxRef = React.useRef<HTMLDivElement | null>(null);
   const lightboxStageRef = React.useRef<HTMLDivElement | null>(null);
+  const seenExposureKeyRef = React.useRef<string | null>(null);
   const [isHighlightInView, setIsHighlightInView] = useState<boolean>(
     () => typeof IntersectionObserver === "undefined"
   );
-  const isVideoMedia = Boolean(ad.ad_media && /\.(mp4|webm|mov|m3u8)(\?|#|$)/i.test(ad.ad_media));
+  const normalizedMediaUrl = ad.ad_media ? toVercelCdnUrl(ad.ad_media) : "";
+  const isVideoMedia = Boolean(
+    normalizedMediaUrl && /\.(mp4|webm|mov|m3u8)(\?|#|$)/i.test(normalizedMediaUrl)
+  );
 
   useEffect(() => {
     if (!ad.is_highlight || !ad.id) return;
@@ -100,36 +147,98 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
         window.getComputedStyle(candidateRoot).overflowY.match(/(auto|scroll)/i) &&
         candidateRoot.scrollHeight > candidateRoot.clientHeight
     );
+    let dwellTimer: ReturnType<typeof setTimeout> | null = null;
+    let isCurrentlyEligible = false;
+    let hasRecordedView = false;
+
+    const clearDwellTimer = () => {
+      if (dwellTimer !== null) {
+        clearTimeout(dwellTimer);
+        dwellTimer = null;
+      }
+    };
+
+    const startDwellTimerIfReady = () => {
+      if (hasRecordedView || !isCurrentlyEligible) return;
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+        clearDwellTimer();
+        return;
+      }
+      if (dwellTimer !== null) return;
+      dwellTimer = setTimeout(() => {
+        dwellTimer = null;
+        if (
+          hasRecordedView ||
+          !isCurrentlyEligible ||
+          (typeof document !== "undefined" && document.visibilityState !== "visible")
+        ) {
+          return;
+        }
+        hasRecordedView = true;
+        setIsHighlightInView(true);
+        observer.disconnect();
+      }, 1000);
+    };
+
+    // IAB/MRC standard viewability: >=50% visible for >=1000ms continuous dwell while tab is visible.
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          if (
-            entry.isIntersecting &&
-            (entry.intersectionRatio >= 0.2 || entry.intersectionRect.height >= 120)
-          ) {
-            setIsHighlightInView(true);
-            observer.disconnect();
-            break;
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.5) {
+            isCurrentlyEligible = true;
+            startDwellTimerIfReady();
+          } else {
+            isCurrentlyEligible = false;
+            clearDwellTimer();
           }
         }
       },
-      { root: isScrollable ? candidateRoot : null, threshold: [0, 0.2, 0.5] }
+      { root: isScrollable ? candidateRoot : null, threshold: [0, 0.5, 1] }
     );
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        startDwellTimerIfReady();
+      } else {
+        clearDwellTimer();
+      }
+    };
+
     observer.observe(el);
-    return () => observer.disconnect();
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      clearDwellTimer();
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
   }, [ad.is_highlight, ad.id]);
 
   useEffect(() => {
     if (!ad.is_highlight || !ad.id || !isHighlightInView || typeof window === "undefined") return;
-    markFeedHighlightSeen24h(ad as unknown as Record<string, any>);
-    const recordedKey = `hl_impression_${ad.id}`;
+    const exposureGuardKey = `${String(userEmail || "").toLowerCase().trim()}:${String(ad.id)}`;
+    if (seenExposureKeyRef.current !== exposureGuardKey) {
+      seenExposureKeyRef.current = exposureGuardKey;
+      markFeedHighlightSeen24h(ad as unknown as Record<string, any>, Date.now(), userEmail);
+    }
+    const recordedKey = getHighlightImpressionKey(ad.id, userEmail);
     try {
+      sessionStorage.removeItem(`hl_impression_${ad.id}`);
       if (sessionStorage.getItem(recordedKey)) return;
     } catch {}
     if (inFlightHighlightImpressions.has(ad.id)) return;
 
+    const impToken =
+      typeof (ad as any).impression_token === "string" && (ad as any).impression_token.trim()
+        ? (ad as any).impression_token.trim()
+        : typeof (ad as any).impressionToken === "string" && (ad as any).impressionToken.trim()
+        ? (ad as any).impressionToken.trim()
+        : undefined;
+    if (!impToken) return;
     inFlightHighlightImpressions.add(ad.id);
-    const payload = JSON.stringify({ highlightId: ad.id });
+    const payload = JSON.stringify({
+      highlightId: ad.id,
+      impression_token: impToken,
+    });
     const sendImpression = () =>
       fetch("/api/highlights/impression", {
         method: "POST",
@@ -149,7 +258,7 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
             res = await sendImpression();
           }
         }
-        if (res.ok) {
+        if (res.ok || res.status === 429) {
           try {
             sessionStorage.setItem(recordedKey, "1");
           } catch {}
@@ -178,7 +287,7 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [ad.is_highlight, ad.id, isHighlightInView]);
+  }, [ad.is_highlight, ad.id, isHighlightInView, userEmail, (ad as any).impression_token, (ad as any).impressionToken]);
 
   useEffect(() => {
     if (!isLightboxOpen || typeof window === "undefined") return;
@@ -198,18 +307,19 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
   const imgRef = React.useRef<HTMLImageElement | null>(null);
 
   React.useEffect(() => {
-    if (!ad.ad_media) return;
-    if (mediaAspectRatioCache.has(ad.ad_media)) {
-      const cached = mediaAspectRatioCache.get(ad.ad_media)!;
+    if (!normalizedMediaUrl) return;
+    if (mediaAspectRatioCache.has(normalizedMediaUrl)) {
+      const cached = mediaAspectRatioCache.get(normalizedMediaUrl)!;
       setAspectRatio((prev) => (prev === cached ? prev : cached));
       return;
     }
+    if (isVideoMedia) return;
 
     const applyRatio = (w: number, h: number) => {
       if (w > 0 && h > 0) {
         const rawRatio = w / h;
         const clamped = Math.min(Math.max(rawRatio, 0.5625), 1.91);
-        if (ad.ad_media) saveRatioToCache(ad.ad_media, clamped);
+        saveRatioToCache(normalizedMediaUrl, clamped);
         setAspectRatio((prev) => (prev === clamped ? prev : clamped));
         return true;
       }
@@ -223,7 +333,7 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
     }
 
     const probe = new Image();
-    probe.src = ad.ad_media;
+    probe.src = normalizedMediaUrl;
     if (probe.complete) {
       applyRatio(probe.naturalWidth, probe.naturalHeight);
     } else {
@@ -231,7 +341,7 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
         applyRatio(probe.naturalWidth, probe.naturalHeight);
       };
     }
-  }, [ad.ad_media]);
+  }, [normalizedMediaUrl, isVideoMedia]);
 
   useLayoutEffect(() => {
     const box = mediaBoxRef.current;
@@ -306,38 +416,68 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
           </div>
         </div>
 
-        {ad.title && ad.title.trim() !== publisherName && (
-          <h4 className={hlStyles.highlightTitle}>{ad.title}</h4>
+        {displayHighlightTitle && (
+          <h4 className={hlStyles.highlightTitle} dir={highlightTextDir}>
+            {displayHighlightTitle}
+          </h4>
         )}
 
-        {ad.ad_content && (
-          <p className={`${styles.adText} ${hlStyles.highlightAdText}`}>
-            {!isTextExpanded && ad.ad_content.length > 260 ? (
+        {displayHighlightBody && (
+          <p
+            className={`${styles.adText} ${hlStyles.highlightAdText}`}
+            dir={highlightTextDir}
+          >
+            {!isTextExpanded && displayHighlightBody.length > 260 ? (
               <>
-                {ad.ad_content.slice(0, 260).trimEnd()}…{" "}
+                {displayHighlightBody.slice(0, 260).trimEnd()}…{" "}
                 <button
                   type="button"
                   className={styles.inlineReadMoreBtn}
                   onClick={() => setIsTextExpanded(true)}
                 >
-                  See more
+                  {t("common.seeMore", "See more")}
                 </button>
               </>
             ) : (
               <>
-                {ad.ad_content}{" "}
-                {ad.ad_content.length > 260 && (
+                {displayHighlightBody}{" "}
+                {displayHighlightBody.length > 260 && (
                   <button
                     type="button"
                     className={styles.inlineReadMoreBtn}
                     onClick={() => setIsTextExpanded(false)}
                   >
-                    See less
+                    {t("common.seeLess", "See less")}
                   </button>
                 )}
               </>
             )}
           </p>
+        )}
+
+        {highlightTranslatePayload && (
+          <div className={hlStyles.highlightTranslateRow}>
+            <button
+              type="button"
+              disabled={hlTranslation.isTranslating}
+              className={hlStyles.highlightTranslateBtn}
+              onClick={(e) => {
+                e.stopPropagation();
+                void hlTranslation.toggleTranslate();
+              }}
+            >
+              {hlTranslation.buttonLabel}
+            </button>
+            {hlTranslation.activeTranslation && (
+              <span className={hlStyles.highlightTranslateMeta}>
+                Translated to {hlTranslation.activeTranslation.languageName}
+                {hlTranslation.activeTranslation.isBeta ? " (Beta)" : ""}
+              </span>
+            )}
+            {hlTranslation.notice && (
+              <span className={hlStyles.highlightTranslateNotice}>{hlTranslation.notice}</span>
+            )}
+          </div>
         )}
 
         {ad.ad_media && (
@@ -364,20 +504,31 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
             }}
           >
             {isVideoMedia ? (
-              <video
-                src={ad.ad_media}
+              <HlsVideoPlayer
+                src={normalizedMediaUrl}
                 autoPlay
                 loop
                 muted
                 playsInline
                 controls
-                preload="metadata"
-                className={hlStyles.adImgElement}
+                viewportGated
+                preload="none"
+                aria-label={ad.title || "Highlight video"}
+                className={`${hlStyles.adImgElement} ${hlStyles.adVideoElement}`}
+                onLoadedMetadata={(e) => {
+                  const vid = e.currentTarget;
+                  if (vid.videoWidth && vid.videoHeight) {
+                    const rawRatio = vid.videoWidth / vid.videoHeight;
+                    const clamped = Math.min(Math.max(rawRatio, 0.5625), 1.91);
+                    if (normalizedMediaUrl) saveRatioToCache(normalizedMediaUrl, clamped);
+                    setAspectRatio(clamped);
+                  }
+                }}
               />
             ) : (
               <img
                 ref={imgRef}
-                src={ad.ad_media}
+                src={normalizedMediaUrl}
                 alt="Highlight Cover"
                 className={hlStyles.adImgElement}
                 onLoad={(e) => {
@@ -385,7 +536,7 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
                   if (img.naturalWidth && img.naturalHeight) {
                     const rawRatio = img.naturalWidth / img.naturalHeight;
                     const clamped = Math.min(Math.max(rawRatio, 0.5625), 1.91);
-                    if (ad.ad_media) saveRatioToCache(ad.ad_media, clamped);
+                    if (normalizedMediaUrl) saveRatioToCache(normalizedMediaUrl, clamped);
                     setAspectRatio(clamped);
                   }
                 }}
@@ -402,6 +553,7 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
         createPortal(
           <div
             className={hlStyles.lightboxOverlay}
+            translate="no"
             role="dialog"
             aria-modal="true"
             aria-label="Highlight media viewer"
@@ -411,7 +563,7 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
               className={hlStyles.lightboxDialog}
               onClick={(e) => e.stopPropagation()}
             >
-              <div className={hlStyles.lightboxTopBar}>
+              <div className={`${hlStyles.lightboxTopBar} notranslate`} translate="no" lang="en" dir="ltr">
                 <button
                   type="button"
                   className={hlStyles.lightboxIconBtn}
@@ -472,7 +624,7 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
                 }}
               >
                 <img
-                  src={ad.ad_media}
+                  src={normalizedMediaUrl}
                   alt={ad.title || "Highlight Media"}
                   className={hlStyles.lightboxImage}
                 />
@@ -480,8 +632,14 @@ const HighlightCard: React.FC<HighlightCardProps> = ({
 
               <div className={hlStyles.lightboxBottomBar}>
                 <div className={hlStyles.lightboxBottomInner}>
-                  {ad.ad_content && (
-                    <p className={hlStyles.lightboxCaption}>{ad.ad_content}</p>
+                  {displayHighlightBody && (
+                    <p
+                      className={hlStyles.lightboxCaption}
+                      translate="yes"
+                      dir={highlightTextDir}
+                    >
+                      {displayHighlightBody}
+                    </p>
                   )}
                 </div>
               </div>

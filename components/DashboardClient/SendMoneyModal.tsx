@@ -9,6 +9,7 @@ import { UserProfile } from "./types";
 import { TransferSuccessData } from "@/components/ui/TransferSuccessModal";
 import Avatar from "@/components/ui/Avatar";
 import Button from "@/components/ui/Button";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import type { TransferBeneficiary } from "@/lib/payments/beneficiariesHelper";
 import styles from "./DashboardModals.module.css";
 
@@ -55,6 +56,7 @@ export default function SendMoneyModal({
   onRefreshProfile,
   onFetchNotifications,
 }: SendMoneyModalProps) {
+  const { t } = useI18n();
   const [sendRecipientEmail, setSendRecipientEmail] = useState("");
   const [sendAmount, setSendAmount] = useState("");
   const [submittingSend, setSubmittingSend] = useState(false);
@@ -80,6 +82,7 @@ export default function SendMoneyModal({
   const lookupAbortRef = useRef<AbortController | null>(null);
   const beneficiariesAbortRef = useRef<AbortController | null>(null);
   const skipLookupKeyRef = useRef<string>("");
+  const selectedBeneficiaryRefRef = useRef<{ ref: string; displayInput: string } | null>(null);
   const needsFreshBeneficiariesRef = useRef<boolean>(false);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
@@ -417,8 +420,16 @@ export default function SendMoneyModal({
   const handleSelectBeneficiary = useCallback(
     (beneficiary: TransferBeneficiary, prefillAmount?: number) => {
       const targetInput = beneficiary.recipientInput;
+      const isMaskedNoHandle =
+        !beneficiary.handle && targetInput.includes("*") && Boolean(beneficiary.history?.[0]?.reference);
       const isEmail =
-        targetInput.includes("@") && targetInput.includes(".") && !targetInput.startsWith("@");
+        !isMaskedNoHandle &&
+        targetInput.includes("@") &&
+        targetInput.includes(".") &&
+        !targetInput.startsWith("@");
+      selectedBeneficiaryRefRef.current = isMaskedNoHandle
+        ? { ref: beneficiary.history[0].reference, displayInput: targetInput.toLowerCase() }
+        : null;
       skipLookupKeyRef.current = targetInput.toLowerCase();
       setSendRecipientEmail(targetInput);
       setRecipientLookup({
@@ -454,15 +465,31 @@ export default function SendMoneyModal({
     const rawRecipient = sendRecipientEmail.trim();
     const cleanEmail = rawRecipient.toLowerCase();
     const amountNum = parseFloat(sendAmount);
+    const activeBeneficiaryRef =
+      selectedBeneficiaryRefRef.current &&
+      selectedBeneficiaryRefRef.current.displayInput === cleanEmail
+        ? selectedBeneficiaryRefRef.current.ref
+        : null;
 
-    const validation = sendMoneySchema.safeParse({
-      recipientEmail: rawRecipient,
-      amount: amountNum,
-    });
+    if (activeBeneficiaryRef) {
+      if (!Number.isFinite(amountNum) || amountNum < 1 || amountNum > 1_000_000_000) {
+        setSendMoneyError(
+          !Number.isFinite(amountNum) || amountNum < 1
+            ? "Minimum transfer amount is ₦1"
+            : "Transfer limit exceeded"
+        );
+        return;
+      }
+    } else {
+      const validation = sendMoneySchema.safeParse({
+        recipientEmail: rawRecipient,
+        amount: amountNum,
+      });
 
-    if (!validation.success) {
-      setSendMoneyError(validation.error.issues[0]?.message || "Invalid transfer details.");
-      return;
+      if (!validation.success) {
+        setSendMoneyError(validation.error.issues[0]?.message || "Invalid transfer details.");
+        return;
+      }
     }
 
     const userHandle = (user?.username || "").toLowerCase().trim().replace(/^@/, "");
@@ -502,7 +529,7 @@ export default function SendMoneyModal({
     submittingSendRef.current = true;
     setSubmittingSend(true);
     try {
-      if (recipientLookup.key !== cleanEmail || recipientLookup.status !== "resolved") {
+      if (!activeBeneficiaryRef && (recipientLookup.key !== cleanEmail || recipientLookup.status !== "resolved")) {
         const precheck = await resolveRecipientNow(rawRecipient);
         if (precheck && (precheck.status === "not_found" || precheck.status === "error")) {
           setSendMoneyError(precheck.error || "Recipient account could not be verified.");
@@ -513,7 +540,8 @@ export default function SendMoneyModal({
       }
 
       // Reuse a stable idempotency key per (recipient, amount) intent so network retries never double-debit
-      const intentSig = `${cleanEmail}|${amountNum.toFixed(2)}`;
+      const intentKey = activeBeneficiaryRef || cleanEmail;
+      const intentSig = `${intentKey}|${amountNum.toFixed(2)}`;
       if (!transferIdempotencyRef.current || transferIdempotencyRef.current.sig !== intentSig) {
         const freshKey =
           typeof crypto !== "undefined" && crypto.randomUUID
@@ -530,7 +558,9 @@ export default function SendMoneyModal({
           "x-idempotency-key": idempotencyKey,
         },
         body: JSON.stringify({
-          recipientEmail: rawRecipient,
+          ...(activeBeneficiaryRef
+            ? { beneficiaryReference: activeBeneficiaryRef }
+            : { recipientEmail: rawRecipient }),
           amount: amountNum,
           idempotencyKey,
           walletUnlockToken,
@@ -540,6 +570,7 @@ export default function SendMoneyModal({
       const data = await res.json().catch(() => null);
       if (res.ok && data?.success) {
         transferIdempotencyRef.current = null;
+        selectedBeneficiaryRefRef.current = null;
         needsFreshBeneficiariesRef.current = true;
         skipLookupKeyRef.current = "";
         onClose();
@@ -615,7 +646,10 @@ export default function SendMoneyModal({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
-          className={`${styles.modalOverlay} ${keyboardOpen ? styles.modalOverlayKeyboardOpen : ""}`}
+          className={`${styles.modalOverlay} notranslate ${keyboardOpen ? styles.modalOverlayKeyboardOpen : ""}`}
+          translate="no"
+          lang="en"
+          dir="ltr"
           onClick={onClose}
         >
           <motion.div
@@ -628,7 +662,9 @@ export default function SendMoneyModal({
           >
             <div className={styles.modalHeader}>
               <h3>
-                {activeHistoryBeneficiary ? "Transfer History" : "Send Money to User"}
+                {activeHistoryBeneficiary
+                  ? t("transfer.historyTitle", "Transfer History")
+                  : t("transfer.title", "Send Money to User")}
               </h3>
               <button onClick={onClose} className={styles.closeBtn} aria-label="Close">
                 <X size={18} />
@@ -645,7 +681,7 @@ export default function SendMoneyModal({
                       onClick={() => setActiveHistoryBeneficiary(null)}
                     >
                       <ArrowLeft size={14} />
-                      <span>Back to Send</span>
+                      <span>{t("transfer.backToSend", "Back to Send")}</span>
                     </button>
                   </div>
 
@@ -675,19 +711,19 @@ export default function SendMoneyModal({
                       className={styles.historySendAgainBtn}
                       onClick={() => handleSelectBeneficiary(activeHistoryBeneficiary)}
                     >
-                      Send Again
+                      {t("transfer.sendAgain", "Send Again")}
                     </Button>
                   </div>
 
                   <div className={styles.historyStatsGrid}>
                     <div className={styles.historyStatBox}>
-                      <span className={styles.historyStatLabel}>Total Sent</span>
+                      <span className={styles.historyStatLabel}>{t("transfer.totalSent", "Total Sent")}</span>
                       <span className={styles.historyStatValue}>
                         {formatCurrency(activeHistoryBeneficiary.totalAmountSent)}
                       </span>
                     </div>
                     <div className={styles.historyStatBox}>
-                      <span className={styles.historyStatLabel}>Transfers</span>
+                      <span className={styles.historyStatLabel}>{t("transfer.transfers", "Transfers")}</span>
                       <span className={styles.historyStatValue}>
                         {activeHistoryBeneficiary.transferCount}
                       </span>
@@ -707,7 +743,7 @@ export default function SendMoneyModal({
                           </span>
                         </div>
                         <div className={styles.historyRowRight}>
-                          <span className={styles.historyStatusPill}>Sent</span>
+                          <span className={styles.historyStatusPill}>{t("transfer.sent", "Sent")}</span>
                           <button
                             type="button"
                             className={styles.historyRepeatBtn}
@@ -715,7 +751,7 @@ export default function SendMoneyModal({
                               handleSelectBeneficiary(activeHistoryBeneficiary, item.amount)
                             }
                           >
-                            Repeat
+                            {t("transfer.repeat", "Repeat")}
                           </button>
                         </div>
                       </div>
@@ -731,12 +767,12 @@ export default function SendMoneyModal({
                 className={styles.modalBody}
               >
                 <div className={styles.balanceRow}>
-                  <span>Available Balance:</span>
+                  <span>{t("transfer.availableBalance", "Available Balance:")}</span>
                   <span className={styles.balanceValue}>{formatCurrency(user.balance ?? 0)}</span>
                 </div>
 
                 <div className={styles.balanceRowSub}>
-                  <span>Max Transfer Limit (20%):</span>
+                  <span>{t("transfer.maxLimit", "Max Transfer Limit (20%):")}</span>
                   <span className={styles.maxAllowedValue}>
                     {formatCurrency((user.balance ?? 0) * 0.2)}
                   </span>
@@ -748,7 +784,7 @@ export default function SendMoneyModal({
                     <div className={styles.beneficiariesHeader}>
                       <div className={styles.beneficiariesTitleRow}>
                         <Users size={13} />
-                        <span className={styles.beneficiariesTitle}>Beneficiaries</span>
+                        <span className={styles.beneficiariesTitle}>{t("transfer.beneficiaries", "Beneficiaries")}</span>
                         {beneficiaries.length > 0 && (
                           <span className={styles.beneficiariesCountPill}>
                             {beneficiaries.length}
@@ -846,7 +882,7 @@ export default function SendMoneyModal({
                                   aria-label={`View transfer history with ${b.displayName}`}
                                 >
                                   <Clock size={10} />
-                                  <span>History ({b.transferCount})</span>
+                                  <span>{t("transfer.history", "History")} ({b.transferCount})</span>
                                 </button>
                               </div>
                             );
@@ -868,7 +904,7 @@ export default function SendMoneyModal({
                           onClick={() => setActiveHistoryBeneficiary(matchedBeneficiary)}
                         >
                           <Clock size={11} />
-                          <span>View History</span>
+                          <span>{t("transfer.viewHistory", "View History")}</span>
                         </button>
                       </div>
                     )}
@@ -876,7 +912,7 @@ export default function SendMoneyModal({
                 )}
 
                 <div className={styles.formGroup}>
-                  <label className={styles.formLabel}>Recipient (Username or Email)</label>
+                  <label className={styles.formLabel}>{t("transfer.recipientLabel", "Recipient (Username or Email)")}</label>
                   <input
                     type="text"
                     placeholder="Enter exact @username or email"
@@ -884,6 +920,7 @@ export default function SendMoneyModal({
                     onChange={(e) => {
                       const nextVal = e.target.value;
                       skipLookupKeyRef.current = "";
+                      selectedBeneficiaryRefRef.current = null;
                       setSendRecipientEmail(nextVal);
                       setRecipientLookup({ status: "idle", key: nextVal.trim().toLowerCase() });
                       if (sendMoneyError) setSendMoneyError("");
@@ -895,7 +932,7 @@ export default function SendMoneyModal({
                     className={styles.formInput}
                   />
                   {recipientLookup.status === "resolving" && (
-                    <div className={styles.resolvingPill}>Verifying recipient...</div>
+                    <div className={styles.resolvingPill}>{t("transfer.verifyingRecipient", "Verifying recipient...")}</div>
                   )}
                   {recipientLookup.status === "resolved" && (
                     <div className={styles.resolvedPill}>
@@ -920,7 +957,7 @@ export default function SendMoneyModal({
                 </div>
 
                 <div className={styles.formGroup}>
-                  <label className={styles.formLabel}>Amount to Send (₦)</label>
+                  <label className={styles.formLabel}>{t("transfer.amountLabel", "Amount to Send")} (₦)</label>
                   <input
                     ref={amountInputRef}
                     type="number"
@@ -965,7 +1002,7 @@ export default function SendMoneyModal({
                   }
                   className={styles.submitBtn}
                 >
-                  Send Funds Instantly
+                  {t("transfer.sendBtn", "Send Funds Instantly")}
                 </Button>
               </form>
             )}

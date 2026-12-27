@@ -12,6 +12,7 @@ import {
 } from "@/lib/security/walletPinHelper";
 import { getRawDeviceIdFromRequest, hashDeviceId, parseDeviceMetadata } from "@/lib/security/deviceSessions";
 import { recordUserSecurityEvent } from "@/lib/security/sessionHistoryService";
+import { resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
 
 const SECURITY_HOLD_SECONDS = 24 * 60 * 60; // 24 hours
 
@@ -22,6 +23,24 @@ export function formatTryAgainMins(mins: number): string {
 
 // Circuit-breaker timestamp if `wallet_pin_hash` column is not yet present in DB
 let walletPinColumnMissingUntil = 0;
+
+export function __resetWalletPinColumnMissingCacheForTests(): void {
+  walletPinColumnMissingUntil = 0;
+}
+
+export function isMissingColumnError(error: any, columnName?: string): boolean {
+  if (!error) return false;
+  const code = String(error.code || "").toUpperCase();
+  const msg = String(error.message || "");
+  const isMissingCode = code === "42703" || code === "PGRST204";
+  const isMissingMessage =
+    /column .* does not exist|could not find the .* column|schema cache/i.test(msg);
+  if (!isMissingCode && !(!code && isMissingMessage)) {
+    return false;
+  }
+  if (!columnName) return true;
+  return msg.toLowerCase().includes(columnName.toLowerCase());
+}
 
 export async function fetchUserForPin(emailLower: string): Promise<{
   user: Record<string, any> | null;
@@ -41,27 +60,26 @@ export async function fetchUserForPin(emailLower: string): Promise<{
       return { user: data, usePassphraseFallback: false, error: null };
     }
 
-    if (
-      error.code === "42703" ||
-      String(error.message || "").includes("wallet_pin_hash") ||
-      String(error.message || "").includes("wallet_pin_")
-    ) {
-      if (String(error.message || "").includes("wallet_pin_hash")) {
+    const missingPinHashCol = isMissingColumnError(error, "wallet_pin_hash");
+    const missingLockoutCol =
+      isMissingColumnError(error, "wallet_pin_failed_attempts") ||
+      isMissingColumnError(error, "wallet_pin_locked_until");
+
+    if (missingPinHashCol) {
+      walletPinColumnMissingUntil = Date.now() + 10 * 60 * 1000;
+    } else if (missingLockoutCol) {
+      const { data: basicData, error: basicErr } = await supabaseAdmin
+        .from("users")
+        .select("id, email, phone, username, passphrase, wallet_pin_hash")
+        .eq("email", emailLower)
+        .maybeSingle();
+      if (!basicErr) {
+        return { user: basicData, usePassphraseFallback: false, error: null };
+      }
+      if (isMissingColumnError(basicErr, "wallet_pin_hash")) {
         walletPinColumnMissingUntil = Date.now() + 10 * 60 * 1000;
       } else {
-        const { data: basicData, error: basicErr } = await supabaseAdmin
-          .from("users")
-          .select("id, email, phone, username, passphrase, wallet_pin_hash")
-          .eq("email", emailLower)
-          .maybeSingle();
-        if (!basicErr) {
-          return { user: basicData, usePassphraseFallback: false, error: null };
-        }
-        if (basicErr.code === "42703" || String(basicErr.message || "").includes("wallet_pin_hash")) {
-          walletPinColumnMissingUntil = Date.now() + 10 * 60 * 1000;
-        } else {
-          return { user: null, usePassphraseFallback: false, error: basicErr };
-        }
+        return { user: null, usePassphraseFallback: false, error: basicErr };
       }
     } else {
       return { user: null, usePassphraseFallback: false, error };
@@ -82,29 +100,34 @@ export async function saveUserPinHash(
   userId: string,
   hashedPin: string,
   usePassphraseFallback: boolean,
-  expectedCurrentHash?: string
+  expectedCurrentHash?: string,
+  options?: { requireNullPinHash?: boolean; expectedPassphrase?: string | null }
 ): Promise<{ error: any; updated?: boolean }> {
+  const requireNullPinHash = Boolean(options?.requireNullPinHash);
   if (!usePassphraseFallback) {
     const baseQ = supabaseAdmin
       .from("users")
       .update({ wallet_pin_hash: hashedPin })
       .eq("id", userId);
-    const guardedQ =
-      expectedCurrentHash && typeof (baseQ as any)?.eq === "function"
-        ? (baseQ as any).eq("wallet_pin_hash", expectedCurrentHash)
-        : baseQ;
+    let guardedQ: any = baseQ;
+    if (expectedCurrentHash && typeof guardedQ?.eq === "function") {
+      guardedQ = guardedQ.eq("wallet_pin_hash", expectedCurrentHash);
+    } else if (requireNullPinHash && typeof guardedQ?.is === "function") {
+      guardedQ = guardedQ.is("wallet_pin_hash", null);
+    }
+    const shouldCheckRowCount = Boolean(expectedCurrentHash || requireNullPinHash);
     const res =
-      expectedCurrentHash && typeof (guardedQ as any)?.select === "function"
-        ? await (guardedQ as any).select("id")
+      shouldCheckRowCount && typeof guardedQ?.select === "function"
+        ? await guardedQ.select("id")
         : await guardedQ;
     const { error, data } = res || {};
 
     if (!error) {
-      const updated = expectedCurrentHash ? !Array.isArray(data) || data.length > 0 : true;
+      const updated = shouldCheckRowCount ? !Array.isArray(data) || data.length > 0 : true;
       return { error: null, updated };
     }
 
-    if (error.code === "42703" || String(error.message || "").includes("wallet_pin_hash")) {
+    if (isMissingColumnError(error, "wallet_pin_hash")) {
       walletPinColumnMissingUntil = Date.now() + 10 * 60 * 1000;
     } else {
       return { error, updated: false };
@@ -115,17 +138,28 @@ export async function saveUserPinHash(
     .from("users")
     .update({ passphrase: hashedPin })
     .eq("id", userId);
-  const guardedFbQ =
-    expectedCurrentHash && usePassphraseFallback && typeof (baseFbQ as any)?.eq === "function"
-      ? (baseFbQ as any).eq("passphrase", expectedCurrentHash)
-      : baseFbQ;
+  let guardedFbQ: any = baseFbQ;
+  let shouldCheckFbRowCount = false;
+  if (expectedCurrentHash && usePassphraseFallback && typeof guardedFbQ?.eq === "function") {
+    guardedFbQ = guardedFbQ.eq("passphrase", expectedCurrentHash);
+    shouldCheckFbRowCount = true;
+  } else if (requireNullPinHash) {
+    const expectedPass = options?.expectedPassphrase;
+    if (expectedPass && typeof guardedFbQ?.eq === "function") {
+      guardedFbQ = guardedFbQ.eq("passphrase", expectedPass);
+      shouldCheckFbRowCount = true;
+    } else if (typeof guardedFbQ?.is === "function") {
+      guardedFbQ = guardedFbQ.is("passphrase", null);
+      shouldCheckFbRowCount = true;
+    }
+  }
   const fbRes =
-    expectedCurrentHash && usePassphraseFallback && typeof (guardedFbQ as any)?.select === "function"
-      ? await (guardedFbQ as any).select("id")
+    shouldCheckFbRowCount && typeof guardedFbQ?.select === "function"
+      ? await guardedFbQ.select("id")
       : await guardedFbQ;
   const { error: fbErr, data: fbData } = fbRes || {};
   const fbUpdated =
-    !fbErr && (expectedCurrentHash && usePassphraseFallback ? !Array.isArray(fbData) || fbData.length > 0 : true);
+    !fbErr && (shouldCheckFbRowCount ? !Array.isArray(fbData) || fbData.length > 0 : true);
 
   return { error: fbErr, updated: fbUpdated };
 }
@@ -181,21 +215,25 @@ export async function saveUserPinHashWithSecurityHold(params: {
       .update(singleUpdatePayload)
       .eq("id", userId);
 
-    if (
-      updateErr &&
-      (updateErr.code === "42703" || String(updateErr.message || "").includes("wallet_pin"))
-    ) {
-      const fallbackPayload: Record<string, any> = {
-        ...(usePassphraseFallback || String(updateErr.message || "").includes("wallet_pin_hash")
-          ? { passphrase: hashedPin }
-          : { wallet_pin_hash: hashedPin }),
-        security_hold_until: securityHoldUntil,
-      };
-      const fbRes = await supabaseAdmin
-        .from("users")
-        .update(fallbackPayload)
-        .eq("id", userId);
-      updateErr = fbRes.error;
+    if (updateErr) {
+      const missingPinHashCol = isMissingColumnError(updateErr, "wallet_pin_hash");
+      const missingFailedAttemptsCol = isMissingColumnError(updateErr, "wallet_pin_failed_attempts");
+      const missingLockedUntilCol = isMissingColumnError(updateErr, "wallet_pin_locked_until");
+      if (missingPinHashCol || missingFailedAttemptsCol || missingLockedUntilCol) {
+        const fallbackPayload: Record<string, any> = {
+          ...(usePassphraseFallback || missingPinHashCol
+            ? { passphrase: hashedPin }
+            : { wallet_pin_hash: hashedPin }),
+          security_hold_until: securityHoldUntil,
+          ...(missingFailedAttemptsCol ? {} : { wallet_pin_failed_attempts: 0 }),
+          ...(missingLockedUntilCol ? {} : { wallet_pin_locked_until: null }),
+        };
+        const fbRes = await supabaseAdmin
+          .from("users")
+          .update(fallbackPayload)
+          .eq("id", userId);
+        updateErr = fbRes.error;
+      }
     }
 
     if (updateErr) {
@@ -214,14 +252,20 @@ export async function saveUserPinHashWithSecurityHold(params: {
         : null;
     if (pipe && typeof (pipe as any).set === "function" && typeof (pipe as any).del === "function") {
       pipe.set(`security:hold:${emailLower}`, securityHoldUntil, "EX", SECURITY_HOLD_SECONDS);
-      pipe.del(pinAttemptBucket, resetAttemptBucket);
+      pipe.del(pinAttemptBucket);
+      pipe.del(resetAttemptBucket);
+      pipe.del(`pin_db_locked:${pinAttemptBucket}`);
+      pipe.del(`pin_db_locked:${resetAttemptBucket}`);
       await pipe.exec().catch(() => {});
     } else {
       await Promise.all([
         redisConnection
           .set(`security:hold:${emailLower}`, securityHoldUntil, "EX", SECURITY_HOLD_SECONDS)
           .catch(() => {}),
-        redisConnection.del(pinAttemptBucket, resetAttemptBucket).catch(() => {}),
+        redisConnection.del(pinAttemptBucket).catch(() => {}),
+        redisConnection.del(resetAttemptBucket).catch(() => {}),
+        redisConnection.del(`pin_db_locked:${pinAttemptBucket}`).catch(() => {}),
+        redisConnection.del(`pin_db_locked:${resetAttemptBucket}`).catch(() => {}),
       ]);
     }
   })();
@@ -233,17 +277,18 @@ export async function saveUserPinHashWithSecurityHold(params: {
       ? "Your 4-digit Wallet PIN was recently changed. For your security, outgoing transfers, incoming transfers, wallet-pay payments, and withdrawals are placed on a 24-hour security hold."
       : "Your 4-digit Wallet PIN was recently reset after recent re-authentication. For your security, outgoing transfers, incoming transfers, wallet-pay payments, and withdrawals are placed on a 24-hour security hold.";
 
-  const notificationPromise = Promise.resolve(
-    supabaseAdmin.from("notifications").insert({
+  const notificationPromise = (async () => {
+    const resolvedUserId = await resolveUserIdByEmail(emailLower).catch(() => null);
+    await supabaseAdmin.from("notifications").insert({
       user_email: emailLower,
+      ...(resolvedUserId ? { user_id: resolvedUserId } : {}),
       title: notificationTitle,
       message: notificationMessage,
       read: false,
       is_global: false,
-    })
-  )
-    .then(() => invalidateUserNotificationCaches(emailLower).catch(() => {}))
-    .catch(() => {});
+    });
+    await invalidateUserNotificationCaches(emailLower).catch(() => {});
+  })().catch(() => {});
 
   const rawDev = params.req ? getRawDeviceIdFromRequest(params.req) : null;
   const devMeta = params.req ? parseDeviceMetadata(params.req) : null;
@@ -299,22 +344,34 @@ export async function handleWalletPinReset(params: {
     );
   }
 
-  // Require recent step-up authentication (auth_time / loginAt / JWT iat within 5 minutes)
-  // before allowing a Wallet PIN reset (never rely solely on confirmEmail === emailLower).
+  // Require recent step-up authentication (verified auth_time / authTime / loginAt derived from auth_time
+  // within 5 minutes, allowing at most 60s forward clock skew) before allowing a Wallet PIN reset.
+  // Never fall back to JWT `iat` (silent token refresh renews `iat` without interactive re-auth)
+  // and never rely solely on confirmEmail === emailLower.
   const STEP_UP_MAX_AGE_MS = 5 * 60 * 1000;
+  const STEP_UP_MAX_FUTURE_SKEW_MS = 60 * 1000;
+  const nowMs = Date.now();
+  const isStepUpAuthTimeFresh = (authTimeMs: number | null): boolean => {
+    if (authTimeMs === null || !Number.isFinite(authTimeMs) || authTimeMs <= 0) {
+      return false;
+    }
+    const ageMs = nowMs - authTimeMs;
+    return ageMs >= -STEP_UP_MAX_FUTURE_SKEW_MS && ageMs <= STEP_UP_MAX_AGE_MS;
+  };
   let stepUpVerified = false;
-  let authChecked = false;
+  const authHeader = req.headers.get("Authorization") || "";
+  const hasBearerHeader = authHeader.toLowerCase().startsWith("bearer ");
   try {
-    const authHeader = req.headers.get("Authorization") || "";
-    if (authHeader.startsWith("Bearer ")) {
+    if (hasBearerHeader) {
       const token = authHeader.slice(7).trim();
       const parts = token.split(".");
-      if (parts.length === 3) {
+      if (parts.length === 3 && /^[A-Za-z0-9_-]+$/.test(parts[1])) {
         const payloadJson = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
-        const authTimeSec = Number(payloadJson?.auth_time ?? payloadJson?.iat ?? 0);
-        if (Number.isFinite(authTimeSec) && authTimeSec > 0) {
-          authChecked = true;
-          stepUpVerified = Date.now() - authTimeSec * 1000 <= STEP_UP_MAX_AGE_MS;
+        if (payloadJson && typeof payloadJson === "object" && !Array.isArray(payloadJson)) {
+          const rawAuthTime = payloadJson.auth_time;
+          if (typeof rawAuthTime === "number" && Number.isFinite(rawAuthTime) && rawAuthTime > 0) {
+            stepUpVerified = isStepUpAuthTimeFresh(rawAuthTime * 1000);
+          }
         }
       }
     } else {
@@ -324,47 +381,79 @@ export async function handleWalletPinReset(params: {
         (await (auth0 as any).getSession(req).catch(() => null));
       const userObj = session?.user as Record<string, unknown> | undefined;
       if (userObj) {
-        const loginAtMs = Number(userObj.loginAt ?? 0);
-        const authTimeSec = Number(userObj.auth_time ?? userObj.iat ?? 0);
-        const bestMs =
-          Number.isFinite(loginAtMs) && loginAtMs > 0
-            ? loginAtMs
-            : Number.isFinite(authTimeSec) && authTimeSec > 0
-            ? authTimeSec * 1000
-            : 0;
-        if (bestMs > 0) {
-          authChecked = true;
-          stepUpVerified = Date.now() - bestMs <= STEP_UP_MAX_AGE_MS;
-        }
+        // Strictly require `auth_time` (raw claim from Auth0 ID token, seconds) or `authTime`
+        // (ms derived exclusively by hardened beforeSessionSaved from verified `auth_time`).
+        // NEVER trust bare `loginAt` — pre-deploy session cookies remain valid for up to 24h
+        // and had `loginAt = Date.now()` fabricated on stale SSO sessions.
+        const rawAuthTimeSec = userObj.auth_time;
+        const rawAuthTimeMs = userObj.authTime;
+        const hasAuthTimeSec = rawAuthTimeSec !== undefined && rawAuthTimeSec !== null;
+        const hasAuthTimeMs = rawAuthTimeMs !== undefined && rawAuthTimeMs !== null;
+        const bestMs = hasAuthTimeSec
+          ? typeof rawAuthTimeSec === "number" && Number.isFinite(rawAuthTimeSec) && rawAuthTimeSec > 0
+            ? rawAuthTimeSec * 1000
+            : null
+          : hasAuthTimeMs
+          ? typeof rawAuthTimeMs === "number" && Number.isFinite(rawAuthTimeMs) && rawAuthTimeMs > 0
+            ? rawAuthTimeMs
+            : null
+          : null;
+        stepUpVerified = isStepUpAuthTimeFresh(bestMs);
       }
     }
   } catch {
-    authChecked = false;
+    // Fail closed — never bypass step-up verification when session resolution throws
+    stepUpVerified = false;
   }
 
-  // Optional step-up OTP verification if configured
+  // Optional step-up OTP verification if configured (with Redis single-use replay protection)
   const otpSecret = (process.env.PIN_RESET_OTP_SECRET || "").trim();
   if (!stepUpVerified && otpSecret && typeof body?.stepUpOtpToken === "string") {
     try {
       const crypto = await import("crypto");
-      const [expStr, sigHex] = body.stepUpOtpToken.trim().split(":");
-      const expMs = Number(expStr);
-      if (Number.isFinite(expMs) && expMs > Date.now() && sigHex?.length === 64) {
-        const expected = crypto
-          .createHmac("sha256", otpSecret)
-          .update(`pin_reset:${emailLower}:${expStr}`)
-          .digest();
-        const provided = Buffer.from(sigHex, "hex");
-        if (provided.length === expected.length && crypto.timingSafeEqual(provided, expected)) {
-          stepUpVerified = true;
-          authChecked = true;
+      const trimmedToken = body.stepUpOtpToken.trim();
+      const parts = trimmedToken.split(":");
+      if (parts.length === 2) {
+        const [expStr, sigHex] = parts;
+        if (/^\d+$/.test(expStr) && /^[0-9a-fA-F]{64}$/.test(sigHex)) {
+          const expMs = Number(expStr);
+          if (Number.isFinite(expMs) && expMs > nowMs) {
+            const expected = crypto
+              .createHmac("sha256", otpSecret)
+              .update(`pin_reset:${emailLower}:${expStr}`)
+              .digest();
+            const provided = Buffer.from(sigHex, "hex");
+            if (provided.length === expected.length && crypto.timingSafeEqual(provided, expected)) {
+              let replayBlocked = false;
+              const isProdLike =
+                process.env.NODE_ENV === "production" ||
+                process.env.VERCEL_ENV === "production" ||
+                process.env.RENDER === "true";
+              if (isRedisReady() && typeof (redisConnection as any).set === "function") {
+                const tokenDigest = crypto.createHash("sha256").update(trimmedToken).digest("hex");
+                const ttlSec = Math.max(1, Math.ceil((expMs - nowMs) / 1000));
+                const consumed = await redisConnection
+                  .set(`stepup_otp_used:${emailLower}:${tokenDigest}`, "1", "EX", ttlSec, "NX")
+                  .catch(() => null);
+                if (!consumed) {
+                  replayBlocked = true;
+                }
+              } else if (isProdLike) {
+                // Fail closed in production when single-use OTP replay store is unavailable
+                replayBlocked = true;
+              }
+              if (!replayBlocked) {
+                stepUpVerified = true;
+              }
+            }
+          }
         }
       }
     } catch {}
   }
 
-  const isStrictProd = process.env.NODE_ENV === "production" && !process.env.VITEST;
-  if (!stepUpVerified && (authChecked || isStrictProd)) {
+  // Always fail closed across all environments (no non-production bypass when auth0.getSession throws)
+  if (!stepUpVerified) {
     return NextResponse.json(
       {
         error: "Recent re-authentication required. Please sign in again (within the last 5 minutes) to reset your Wallet PIN.",
@@ -382,11 +471,21 @@ export async function handleWalletPinReset(params: {
   const confirmPin = String(body?.confirmPin ?? newPin).trim();
 
   if (!confirmEmail || confirmEmail !== emailLower) {
-    const failInfo = await recordFailedPinAttempt(resetAttemptBucket);
+    const failInfo = await recordFailedPinAttempt(resetAttemptBucket, { userId: user.id });
+    if (failInfo.serviceUnavailable) {
+      return NextResponse.json(
+        {
+          error: "Wallet PIN verification is temporarily unavailable. Please try again in a moment.",
+          code: "PIN_SERVICE_UNAVAILABLE",
+        },
+        { status: 503 }
+      );
+    }
     if (failInfo.locked) {
       return NextResponse.json(
         {
           error: `Too many failed reset attempts. Try again in ${formatTryAgainMins(failInfo.minsLeft)}.`,
+          code: "PIN_LOCKED",
         },
         { status: 429 }
       );

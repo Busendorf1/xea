@@ -1,0 +1,31 @@
+-- ==============================================================================
+-- Migration: 20261226180100_prune_overlapping_withdrawal_indexes_rec8.sql
+-- Purpose:
+--   Drop confirmed strictly redundant withdrawal partial index from
+--   20261220040000_admin_rbac_dual_approval_and_scale_prep.sql (Rec #8).
+--
+--   DROPPED:
+--     - public.idx_payments_withdrawals_keyset
+--       Key:       (created_at DESC, id DESC)
+--       Predicate: WHERE type = 'withdrawal'
+--       Strictly superseded by public.idx_payments_withdrawals_reconcile_window
+--       (created 20261225170100):
+--       Key:       (created_at DESC, id DESC) INCLUDE (status, amount, reference)
+--       Predicate: WHERE type = 'withdrawal'
+--       Dropping removes duplicate B-tree write amplification & bloat with zero
+--       query-plan regressions.
+--
+--   RETAINED (distinct key order / selectivity):
+--     - idx_payments_withdrawal_status_created  (status, created_at DESC) WHERE type = 'withdrawal'
+--     - idx_payments_withdrawals_hot_queue      (status, created_at ASC, id ASC) WHERE type = 'withdrawal' AND status IN ('queued','pending','processing')
+--     - idx_payments_withdrawals_user_recent    (user_email, created_at DESC) WHERE type = 'withdrawal' (small partial index vs full payments table for heavy users)
+--     - idx_payments_auto_restore_active        (created_at ASC, id ASC) WHERE type = 'withdrawal' AND status IN ('queued','pending','processing')
+--     - idx_payments_auto_restore_unrefunded_failed (un-refunded failed partial index)
+--
+-- IMPORTANT EXECUTION NOTES:
+--   - Intentionally NOT wrapped in BEGIN;/COMMIT; and contains NO DO $$ block
+--     so PostgreSQL executes DROP INDEX CONCURRENTLY without blocking reads/writes.
+--   - Execute standalone in the Supabase SQL Editor.
+-- ==============================================================================
+
+DROP INDEX CONCURRENTLY IF EXISTS public.idx_payments_withdrawals_keyset;

@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useMemo, useCallback } from "react";
-import supabase from "@/lib/utils/db";
 import { Ad, AnalyticsSeriesPoint, AnalyticsSummary } from "./types";
 import {
   getAdSeenCount,
@@ -20,7 +19,6 @@ interface UseMyAdsDerivedAndRealtimeArgs {
   reviewAds: Ad[];
   activeAds: Ad[];
   setReviewAds: React.Dispatch<React.SetStateAction<Ad[]>>;
-  setActiveAds: React.Dispatch<React.SetStateAction<Ad[]>>;
   setActiveTab: React.Dispatch<React.SetStateAction<FilterTab>>;
   setNoticeModal: React.Dispatch<React.SetStateAction<NoticeModalData | null>>;
   setUserWalletBalance: React.Dispatch<React.SetStateAction<number>>;
@@ -31,7 +29,11 @@ interface UseMyAdsDerivedAndRealtimeArgs {
   timeNow: number;
   apiAnalyticsSeries: AnalyticsSeriesPoint[] | null;
   apiAnalyticsSummary: AnalyticsSummary | null;
-  fetchAds: (bypassCache?: boolean, silent?: boolean) => Promise<void>;
+  fetchAds: (
+    bypassCache?: boolean,
+    silent?: boolean,
+    options?: { revalidate?: boolean }
+  ) => Promise<void>;
 }
 
 export function useMyAdsDerivedAndRealtime({
@@ -39,7 +41,6 @@ export function useMyAdsDerivedAndRealtime({
   reviewAds,
   activeAds,
   setReviewAds,
-  setActiveAds,
   setActiveTab,
   setNoticeModal,
   setUserWalletBalance,
@@ -134,47 +135,6 @@ export function useMyAdsDerivedAndRealtime({
     window.addEventListener("paayh_campaign_resubmitted", handleResubmitted);
     return () => window.removeEventListener("paayh_campaign_resubmitted", handleResubmitted);
   }, [fetchAds, setActiveTab, setReviewAds]);
-
-  useEffect(() => {
-    if (!userEmail) return;
-    const channel = supabase
-      .channel("campaigns_realtime")
-      .on("broadcast", { event: "campaign_impression" }, (msg: any) => {
-        const p = msg?.payload;
-        if (!p?.adId) return;
-        const updateImp = (ad: Ad) => {
-          if (String(ad.id) !== String(p.adId)) return ad;
-          const isMutualPayload =
-            p.isMutualView === true || typeof p.mutualImpressionCount === "number";
-          return {
-            ...ad,
-            ...(isMutualPayload
-              ? {
-                  mutual_impression_count:
-                    typeof p.mutualImpressionCount === "number"
-                      ? Math.max(Number(ad.mutual_impression_count || 0), p.mutualImpressionCount)
-                      : Number(ad.mutual_impression_count || 0) + 1,
-                }
-              : {}),
-            ...(!p.isMutualView
-              ? {
-                  impression_count:
-                    typeof p.impressionCount === "number"
-                      ? Math.max(Number(ad.impression_count || 0), p.impressionCount)
-                      : Number(ad.impression_count || 0) + 1,
-                }
-              : {}),
-          };
-        };
-        setActiveAds((prev) => prev.map(updateImp));
-        setReviewAds((prev) => prev.map(updateImp));
-      })
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel).catch(() => {});
-    };
-  }, [userEmail, setActiveAds, setReviewAds]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -344,6 +304,12 @@ export function useMyAdsDerivedAndRealtime({
     [activeAds]
   );
   const totalFraudIntercepted = useMemo(() => {
+    if (
+      typeof apiAnalyticsSummary?.totalFraudIntercepted === "number" &&
+      Number.isFinite(apiAnalyticsSummary.totalFraudIntercepted)
+    ) {
+      return Math.max(0, apiAnalyticsSummary.totalFraudIntercepted);
+    }
     const seenIds = new Set<string>();
     let sum = 0;
     for (const ad of [...activeAds, ...reviewAds]) {
@@ -352,7 +318,7 @@ export function useMyAdsDerivedAndRealtime({
       if (id) seenIds.add(id);
       sum += Math.max(0, Number(ad.fraud_intercepted_count || 0));
     }
-    return Math.max(sum, Number(apiAnalyticsSummary?.totalFraudIntercepted || 0));
+    return sum;
   }, [activeAds, reviewAds, apiAnalyticsSummary?.totalFraudIntercepted]);
 
   const analyticsSeries = useMemo(
@@ -366,12 +332,41 @@ export function useMyAdsDerivedAndRealtime({
   const analyticsSummary = useMemo(() => {
     const fallback = computeFallbackAnalyticsSummary(activeAds);
     if (!apiAnalyticsSummary) return fallback;
-    const totalSpend = Math.max(Number(apiAnalyticsSummary.totalSpend || 0), fallback.totalSpend);
-    const totalViews = Math.max(Number(apiAnalyticsSummary.totalViews || 0), totalImpressionsDelivered);
-    const totalClicks = Math.max(Number(apiAnalyticsSummary.totalClicks || 0), totalClicksCount);
-    const avgCtr = totalViews > 0 ? Number(((totalClicks / totalViews) * 100).toFixed(2)) : 0;
-    const effectiveCpc = totalClicks > 0 ? Number((totalSpend / totalClicks).toFixed(2)) : 0;
-    const effectiveCpv = totalViews > 0 ? Number((totalSpend / totalViews).toFixed(2)) : 0;
+    const rawSpend = apiAnalyticsSummary.totalSpend;
+    const rawViews = apiAnalyticsSummary.totalViews;
+    const rawClicks = apiAnalyticsSummary.totalClicks;
+    const totalSpend =
+      typeof rawSpend === "number" && Number.isFinite(rawSpend)
+        ? Math.max(0, rawSpend)
+        : fallback.totalSpend;
+    const totalViews =
+      typeof rawViews === "number" && Number.isFinite(rawViews)
+        ? Math.max(0, rawViews)
+        : totalImpressionsDelivered;
+    const totalClicks =
+      typeof rawClicks === "number" && Number.isFinite(rawClicks)
+        ? Math.max(0, rawClicks)
+        : totalClicksCount;
+    const avgCtr =
+      typeof apiAnalyticsSummary.avgCtr === "number" && Number.isFinite(apiAnalyticsSummary.avgCtr)
+        ? Math.max(0, apiAnalyticsSummary.avgCtr)
+        : totalViews > 0
+        ? Number(((totalClicks / totalViews) * 100).toFixed(2))
+        : 0;
+    const effectiveCpc =
+      typeof apiAnalyticsSummary.effectiveCpc === "number" &&
+      Number.isFinite(apiAnalyticsSummary.effectiveCpc)
+        ? Math.max(0, apiAnalyticsSummary.effectiveCpc)
+        : totalClicks > 0
+        ? Number((totalSpend / totalClicks).toFixed(2))
+        : 0;
+    const effectiveCpv =
+      typeof apiAnalyticsSummary.effectiveCpv === "number" &&
+      Number.isFinite(apiAnalyticsSummary.effectiveCpv)
+        ? Math.max(0, apiAnalyticsSummary.effectiveCpv)
+        : totalViews > 0
+        ? Number((totalSpend / totalViews).toFixed(2))
+        : 0;
     return {
       ...apiAnalyticsSummary,
       totalSpend: Number(totalSpend.toFixed(2)),
@@ -380,10 +375,7 @@ export function useMyAdsDerivedAndRealtime({
       avgCtr,
       effectiveCpc,
       effectiveCpv,
-      totalFraudIntercepted: Math.max(
-        Number(apiAnalyticsSummary.totalFraudIntercepted || 0),
-        totalFraudIntercepted
-      ),
+      totalFraudIntercepted,
     };
   }, [apiAnalyticsSummary, activeAds, totalImpressionsDelivered, totalClicksCount, totalFraudIntercepted]);
 

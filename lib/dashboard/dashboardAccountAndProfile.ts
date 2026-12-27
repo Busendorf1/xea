@@ -137,10 +137,12 @@ export async function reconcileDashboardUserStatus(params: {
 }): Promise<DashboardProfileResult | null> {
   const { email, user, prefetchedLiveClicksStr, prefetchedCooldownStr, dbFetchedProfile } = params;
 
-  if (user.ad_account_status === "perm_banned") {
+  const acctStatus = String(user.ad_account_status || "").toLowerCase().trim();
+  if (acctStatus === "perm_banned" || acctStatus === "banned") {
     await invalidateCachedProfile(email).catch(() => {});
     if (isRedisReady()) {
       await redisConnection.set(`perm_banned:${email}`, "1", "EX", 315360000).catch(() => {});
+      await redisConnection.del(`auth:status:${email}`).catch(() => {});
     }
     return {
       error: "Account has been permanently banned.",
@@ -148,10 +150,11 @@ export async function reconcileDashboardUserStatus(params: {
     };
   }
 
-  if (user.ad_account_status === "deactivated") {
+  if (acctStatus === "deactivated") {
     await invalidateCachedProfile(email).catch(() => {});
     if (isRedisReady()) {
       await redisConnection.set(`deactivated:${email}`, "1", "EX", 2592000).catch(() => {});
+      await redisConnection.del(`auth:status:${email}`).catch(() => {});
     }
     return {
       error: "Account has been permanently deactivated.",
@@ -323,23 +326,83 @@ export async function enforceDormantInactivityForfeiture(email: string, user: an
   if (!user.last_active_at || isExemptFromBarriersAndInactivity(email, user as any)) {
     return;
   }
+  const acctStatus = String(user.ad_account_status || "").toLowerCase().trim();
+  if (acctStatus === "deactivated" || acctStatus === "perm_banned" || acctStatus === "banned") {
+    return;
+  }
   const lastActiveMs = new Date(user.last_active_at).getTime();
   if (Number.isNaN(lastActiveMs)) return;
 
   const daysInactive = Math.max(0, Math.floor((Date.now() - lastActiveMs) / (1000 * 60 * 60 * 24)));
-  if (daysInactive >= 60 && Number(user.balance || 0) > 0) {
+  const bal = Number(user.balance || 0);
+  if (daysInactive >= 60 && bal > 0) {
     try {
-      const { error: singleForfeitErr } = await supabaseAdmin.rpc(
+      const { isProtectedAdminAccount } = await import("@/lib/security/adminRbac");
+      if (await isProtectedAdminAccount(email)) {
+        return;
+      }
+
+      // Guard against pending/processing/held withdrawals (fail closed on lookup error)
+      const pendingQuery: any = supabaseAdmin
+        .from("payments")
+        .select("id")
+        .eq("user_email", email.toLowerCase().trim())
+        .eq("type", "withdrawal");
+      const pendingRes =
+        typeof pendingQuery?.or === "function"
+          ? await pendingQuery
+              .or(
+                "status.in.(pending,processing,queued,hold_review,pending_recon),metadata->>security_status.in.(hold_review,pending_recon)"
+              )
+              .limit(1)
+          : typeof pendingQuery?.in === "function"
+          ? await pendingQuery
+              .in("status", ["pending", "processing", "queued", "hold_review", "pending_recon"])
+              .limit(1)
+          : { data: null, error: null };
+      if (pendingRes?.error || (Array.isArray(pendingRes?.data) && pendingRes.data.length > 0)) {
+        return;
+      }
+
+      const { data: singleForfeitData, error: singleForfeitErr } = await supabaseAdmin.rpc(
         "forfeit_single_dormant_user_60_days",
         { p_email: email }
       );
       if (singleForfeitErr) {
-        const bal = Number(user.balance || 0);
+        // Atomic conditional balance zeroing (never blindly zeroing on stale snapshot,
+        // concurrent re-activation, or concurrent permanent ban/deactivation).
+        const sixtyDaysAgoIso = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000).toISOString();
+        const emailLower = email.toLowerCase().trim();
+        let updQuery: any = supabaseAdmin
+          .from("users")
+          .update({
+            balance: 0,
+            monetized: "false",
+            monetization_clicks: 0,
+            atw_tier: "ATW1",
+          })
+          .eq("email", emailLower)
+          .eq("balance", bal)
+          .gt("balance", 0);
+        if (typeof updQuery?.lt === "function") {
+          updQuery = updQuery.lt("last_active_at", sixtyDaysAgoIso);
+        }
+        if (typeof updQuery?.or === "function") {
+          updQuery = updQuery.or(
+            "ad_account_status.is.null,ad_account_status.not.in.(perm_banned,banned,deactivated)"
+          );
+        }
+        const updRes =
+          typeof updQuery?.select === "function" ? await updQuery.select("id") : await updQuery;
+        const updatedRows = Array.isArray(updRes?.data) ? updRes.data : [];
+        if (updRes?.error || updatedRows.length === 0) {
+          return;
+        }
         const nowIso = new Date().toISOString();
         await supabaseAdmin
           .from("forfeited_balances")
           .insert({
-            user_email: email,
+            user_email: emailLower,
             username: user.username || null,
             amount: bal,
             currency: "NGN",
@@ -351,20 +414,21 @@ export async function enforceDormantInactivityForfeiture(email: string, user: an
             () => {},
             () => {}
           );
-        await supabaseAdmin
-          .from("users")
-          .update({
-            balance: 0,
-            monetized: "false",
-            monetization_clicks: 0,
-            atw_tier: "ATW1",
-          })
-          .eq("email", email);
+      } else if (
+        singleForfeitData &&
+        typeof singleForfeitData === "object" &&
+        (singleForfeitData as any).forfeited !== true
+      ) {
+        return;
       }
+
       user.balance = 0;
       user.monetized = false;
       user.monetization_clicks = 0;
       await invalidateCachedProfile(email);
+      if (typeof authHelper.invalidateAuthStatusCache === "function") {
+        await authHelper.invalidateAuthStatusCache(email).catch(() => {});
+      }
     } catch {}
   }
 }

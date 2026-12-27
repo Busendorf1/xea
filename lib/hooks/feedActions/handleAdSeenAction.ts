@@ -44,12 +44,14 @@ export async function executeAdSeenAction(
   seenIdsRef.current.add(ad.id);
   setProcessingAds((prev) => (prev.includes(ad.id) ? prev : [...prev, ad.id]));
   setSeenAds((prev) => (prev.includes(ad.id) ? prev : [...prev, ad.id]));
+  const hasCpiMetric = ad.cost_per_impression !== undefined && ad.cost_per_impression !== null;
+  const hasImpMetric = ad.impressions !== undefined && ad.impressions !== null;
   const isPlatform = Boolean(
-    ad.is_admin_post ||
-      !ad.cost_per_impression ||
-      Number(ad.cost_per_impression) <= 0 ||
-      !ad.impressions ||
-      Number(ad.impressions) <= 0
+    ad.is_platform_post === true ||
+      ad.is_admin_post ||
+      (ad.is_platform_post !== false &&
+        ((hasCpiMetric && Number(ad.cost_per_impression) <= 0) ||
+          (hasImpMetric && Number(ad.impressions) <= 0)))
   );
   if (!isPlatform) {
     incrementClicks?.(1);
@@ -97,42 +99,45 @@ export async function executeAdSeenAction(
     }
 
     if (!response.ok) {
-      if (response.status === 429) {
-        const errData = await response.json().catch(() => ({}));
-        if (errData?.code === "COOLDOWN_ACTIVE") {
-          seenIdsRef.current.delete(ad.id);
-          setSeenAds((prev) => prev.filter((id) => id !== ad.id));
-          if (!isPlatform) incrementClicks?.(-1);
-          if (setViewerProfile) {
-            setViewerProfile((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    cooldown_until: errData.cooldownUntil || prev.cooldown_until,
-                    cooldown_type: errData.cooldownType || "pacing_15m",
-                  }
-                : null
-            );
-          }
-          return false;
-        }
+      const errData = await response.json().catch(() => ({}));
+      const errCode = typeof errData?.code === "string" ? errData.code.toUpperCase().trim() : "";
+
+      // Only treat explicit server idempotent / already-seen / cooldown-settled codes as settled;
+      // roll back the optimistic click increment because no new impression/click was counted.
+      const IDEMPOTENT_SEEN_CODES = new Set([
+        "ALREADY_SEEN",
+        "RETARGET_COOLDOWN",
+        "DAILY_CAP_REACHED",
+        "FREQUENCY_CAP_REACHED",
+      ]);
+      if (IDEMPOTENT_SEEN_CODES.has(errCode)) {
+        if (!isPlatform) incrementClicks?.(-1);
         return true;
       }
-      if (response.status === 401) {
-        seenIdsRef.current.delete(ad.id);
-        setSeenAds((prev) => prev.filter((id) => id !== ad.id));
-        if (!isPlatform) incrementClicks?.(-1);
-        return false;
+
+      // Roll back optimistic seen state & click count on ALL non-idempotent 4xx / 429 / 5xx errors
+      seenIdsRef.current.delete(ad.id);
+      setSeenAds((prev) => prev.filter((id) => id !== ad.id));
+      if (!isPlatform) incrementClicks?.(-1);
+
+      if (response.status === 429 && errCode === "COOLDOWN_ACTIVE" && setViewerProfile) {
+        setViewerProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                cooldown_until: errData.cooldownUntil || prev.cooldown_until,
+                cooldown_type: errData.cooldownType || "pacing_15m",
+              }
+            : null
+        );
       }
+
       if (response.status >= 500 || response.status === 408) {
-        seenIdsRef.current.delete(ad.id);
-        setSeenAds((prev) => prev.filter((id) => id !== ad.id));
-        if (!isPlatform) incrementClicks?.(-1);
         console.warn("⚠️ Transient status recording ad seen:", response.status);
-        return false;
+      } else if (response.status !== 401) {
+        console.warn("⚠️ Rejected status recording ad seen:", response.status, errCode || undefined);
       }
-      console.warn("⚠️ Non-critical status recording ad seen:", response.status);
-      return true;
+      return false;
     }
 
     try {

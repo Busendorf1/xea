@@ -36,18 +36,36 @@ export async function GET(request: NextRequest) {
     const url = new URL(request.url);
     const mode = url.searchParams.get("mode");
     if (mode === "summary" || url.searchParams.get("summary") === "1") {
-      const summary = await getBookmarkSummaryForUser(email);
+      const rawAdIdsParams = [
+        ...url.searchParams.getAll("adIds"),
+        ...url.searchParams.getAll("ad_ids"),
+      ];
+      const requestedAdIds = Array.from(
+        new Set(
+          rawAdIdsParams
+            .flatMap((v) => String(v || "").split(","))
+            .map((v) => v.trim())
+            .filter(Boolean)
+        )
+      ).slice(0, 200);
+
+      const summary = await getBookmarkSummaryForUser(email, {
+        adIds: requestedAdIds.length > 0 ? requestedAdIds : undefined,
+      });
       const etag =
         summary.etag ||
         computeWeakEtag({
+          v: summary.version ?? 1,
           unreadCount: summary.unreadCount,
           totalBookmarks: summary.totalBookmarks,
-          bookmarkedAdIds: summary.bookmarkedAdIds,
+          updatedAt: summary.updatedAt ?? 0,
+          ...(summary.bookmarkedAdIds ? { bookmarkedAdIds: summary.bookmarkedAdIds } : {}),
         });
       const xCache = summary.cacheState || "MISS";
       const ifNoneMatch = request.headers.get("if-none-match");
+      const skipCache = Boolean(summary.degraded || summary.membershipSkipped);
 
-      if (!summary.degraded && isIfNoneMatchHit(ifNoneMatch, etag)) {
+      if (!skipCache && isIfNoneMatchHit(ifNoneMatch, etag)) {
         return new NextResponse(null, {
           status: 304,
           headers: {
@@ -60,7 +78,7 @@ export async function GET(request: NextRequest) {
 
       const headers: Record<string, string> = {
         ETag: etag,
-        "Cache-Control": SUMMARY_CACHE_CONTROL,
+        "Cache-Control": skipCache ? "no-store, no-cache, must-revalidate, max-age=0" : SUMMARY_CACHE_CONTROL,
         "X-Cache": xCache,
       };
       if (summary.degraded) {

@@ -66,7 +66,10 @@ export default function PaymentConfirmationModal({
     <AnimatePresence>
       {isOpen && (
         <div
-          className={styles.backdrop}
+          className={`${styles.backdrop} notranslate`}
+          translate="no"
+          lang="en"
+          dir="ltr"
           role="dialog"
           aria-modal="true"
           aria-labelledby="payment-confirmation-title"

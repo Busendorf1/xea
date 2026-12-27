@@ -7,6 +7,7 @@ import styles from "./adminStyles";
 import campaignStyles from "./AdminCampaignsExtras.module.css";
 import { AdminAdMediaBox } from "./AdminDashboardModals";
 import { formatCurrency as globalFormatCurrency } from "@/lib/utils/currency";
+import { parseMediaUrls } from "@/lib/utils/parsers";
 import { formatCampaignSchedule } from "./AdminHighlightCard";
 import { AdminPollResultsBox } from "./AdminPollResultsBox";
 import {
@@ -175,7 +176,7 @@ export const AdminAdCard = React.memo(function AdminAdCard({
   const isRejected = (ad.admin_statement || "").toUpperCase().startsWith("REJECTED:");
   const scheduleInfo = formatCampaignSchedule(ad.created_at, ad.campaign_days, false);
 
-  const mediaUrls = ad.ad_media ? String(ad.ad_media).split(",").map((u: string) => u.trim()).filter(Boolean) : [];
+  const mediaUrls = parseMediaUrls(ad.ad_media);
   const hasMedia = mediaUrls.length > 0;
   const isVideo = ad.ad_media_type === "video" || (hasMedia && /\.(mp4|webm)$/i.test(mediaUrls[0]));
 

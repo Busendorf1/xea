@@ -283,6 +283,28 @@
   color: var(--foreground);
   line-height: 1.4;
 }
+.translationMetaBar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: -4px 0 10px 0;
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+}
+.translationToggleBtn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--primary);
+  font-family: inherit;
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+.translationToggleBtn:hover {
+  text-decoration: underline;
+}
 
 /* ───── Action Bar & Product Sales CTA Bar ───── */
 .actionButtons {

@@ -53,6 +53,7 @@ describe("H1: Geo-currency arbitrage protection in POST /api/update", () => {
       decryptSensitiveField: vi.fn((v: string) => v),
       hashPassphraseOneWay: vi.fn((v: string) => `hash:${v}`),
       blindHashPII: vi.fn((v: string) => `blind:${v}`),
+      getPhoneBlindHashCandidates: vi.fn((v: string) => [`blind:${v}`]),
       coarsenDobToBirthYear: vi.fn((v: string) => v),
     }));
     vi.doMock("@/lib/redis", () => ({
@@ -332,6 +333,13 @@ describe("H6: Concurrent PIN attempt race protection in supabase/functions/user-
             return { result: "OK" };
           }
           if (op === "EVAL") {
+            const lua = String(cmd[1] || "");
+            if (lua.includes("INCR")) {
+              const key = String(cmd[3]);
+              const next = (rateCounts.get(key) || 0) + 1;
+              rateCounts.set(key, next);
+              return { result: [next, 60] };
+            }
             const key = String(cmd[3]);
             heldLocks.delete(key);
             return { result: 1 };
@@ -375,6 +383,7 @@ describe("H6: Concurrent PIN attempt race protection in supabase/functions/user-
       hashAndFormatPin: vi.fn(),
       isWeakWalletPin: vi.fn(() => false),
       mintWalletUnlockTokenEdge: vi.fn(),
+      readRedisPinFailCountEdge: vi.fn(async () => ({ attempts: 0, ttlSeconds: 0 })),
       recordPinAttemptDb: recordAttemptSpy,
       resetWalletPinEdge: vi.fn(),
     }));
@@ -599,7 +608,7 @@ describe("Edge cache invalidation in supabase/functions/_shared/paymentResourceA
     globalThis.fetch = origFetch;
   });
 
-  it("invalidates Redis ad & highlight cache keys (including SCAN/DEL pool:country:zset:* and highlights:*) on publish_ad, continue_campaign, and publish_highlight", async () => {
+  it("invalidates Redis ad & highlight cache keys (including SCAN/DEL pool:cat:zset:*:business and highlights:*) on publish_ad, continue_campaign, and publish_highlight", async () => {
     const envMap: Record<string, string> = {
       UPSTASH_REDIS_REST_URL: "https://redis.upstash.test",
       UPSTASH_REDIS_REST_TOKEN: "edge-token",
@@ -613,8 +622,11 @@ describe("Edge cache invalidation in supabase/functions/_shared/paymentResourceA
       const cmds: Array<Array<string | number>> = JSON.parse(String(init?.body || "[]"));
       executedCommands.push(...cmds);
       const responses = cmds.map((cmd) => {
-        if (cmd[0] === "SCAN" && cmd[3] === "pool:country:zset:*") {
-          return { result: ["0", ["pool:country:zset:ng", "pool:country:zset:us"]] };
+        if (cmd[0] === "SCAN" && cmd[3] === "pool:cat:zset:*:business") {
+          return { result: ["0", ["pool:cat:zset:ng:business", "pool:cat:zset:us:business"]] };
+        }
+        if (cmd[0] === "SCAN" && cmd[3] === "pool:cat:zset:*:targeting_all") {
+          return { result: ["0", ["pool:cat:zset:ng:targeting_all"]] };
         }
         if (cmd[0] === "SCAN" && cmd[3] === "highlights:*") {
           return { result: ["0", ["highlights:v3:1:all:all:tech", "highlights:v3:ver"]] };
@@ -702,22 +714,24 @@ describe("Edge cache invalidation in supabase/functions/_shared/paymentResourceA
     expect(executedCommands).toContainEqual([
       "DEL",
       "campaigns:shared_pool:v1",
-      "bids:zset:global",
       "ad:detail:ad-live-1",
       "ad:public:status:ad-live-1",
+      "user:campaigns:adv@paayh.com",
+      "edge:campaigns:v1:adv@paayh.com",
+      "user:campaign_analytics:adv@paayh.com",
     ]);
     expect(executedCommands).toContainEqual([
       "SCAN",
       "0",
       "MATCH",
-      "pool:country:zset:*",
+      "pool:cat:zset:*:business",
       "COUNT",
       100,
     ]);
     expect(executedCommands).toContainEqual([
       "DEL",
-      "pool:country:zset:ng",
-      "pool:country:zset:us",
+      "pool:cat:zset:ng:business",
+      "pool:cat:zset:us:business",
     ]);
 
     // 2. continue_campaign
@@ -735,10 +749,17 @@ describe("Edge cache invalidation in supabase/functions/_shared/paymentResourceA
         (cmd) =>
           cmd[0] === "DEL" &&
           cmd.includes("campaigns:shared_pool:v1") &&
-          cmd.includes("bids:zset:global") &&
           cmd.includes("ad:detail:ad-live-1")
       )
     ).toBe(true);
+    expect(executedCommands).toContainEqual([
+      "SCAN",
+      "0",
+      "MATCH",
+      "pool:cat:zset:*:business",
+      "COUNT",
+      100,
+    ]);
 
     // 3. publish_highlight
     executedCommands.length = 0;

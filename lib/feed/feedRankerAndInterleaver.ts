@@ -4,7 +4,11 @@ import {
   rankAndFilterTargetedAds,
   ViewerTargetingProfile,
 } from "@/lib/targetingEngine";
-import { getEffectiveBidPrice } from "./poolLoader";
+import {
+  getEffectiveBidPrice,
+  isBiddedAdCandidate,
+  resolveAdPoolCategory,
+} from "./categoryPoolKeys";
 import { evaluateFreshCohortEnrollment } from "@/lib/ads/retargetCohort";
 
 export interface UserImpressionInfo {
@@ -158,7 +162,9 @@ export function buildOrderedCandidateFeed(params: BuildFeedCandidatesParams): {
     }
   });
 
-  // Helper: 3:1 Bidded-to-Floor auction interleaver with lossless, case-insensitive advertiser dedup
+  // Helper: Strictly per-category 3:1 Bidded-to-Floor auction interleaver with fair
+  // cross-category round-robin and lossless, case-insensitive advertiser dedup.
+  // Bidded ads outrank floor ads ONLY within their own advert category.
   const getOwnerKey = (ad: Ad): string =>
     String((ad as any).user_email || (ad as any).email || "").toLowerCase().trim();
 
@@ -183,48 +189,164 @@ export function buildOrderedCandidateFeed(params: BuildFeedCandidatesParams): {
       return tB - tA;
     });
 
-  const interleaveBiddedAndFloor = (sourceList: Ad[]): Ad[] => {
-    const biddedTier: Ad[] = [];
-    const standardTier: Ad[] = [];
+  interface CategoryAuctionBucket {
+    category: string;
+    biddedQueue: Ad[];
+    standardQueue: Ad[];
+    biddedStreak: number;
+    maxRelevance: number;
+    maxEffectivePrice: number;
+    latestCreatedAtMs: number;
+  }
+
+  const pickFromBucket = (
+    bucket: CategoryAuctionBucket,
+    prevOwner: string,
+    requireNonPrevOwner: boolean
+  ): Ad | null => {
+    const preferStandard =
+      bucket.standardQueue.length > 0 &&
+      (bucket.biddedQueue.length === 0 || bucket.biddedStreak >= 3);
+
+    const primary = preferStandard ? bucket.standardQueue : bucket.biddedQueue;
+    const secondary = preferStandard ? bucket.biddedQueue : bucket.standardQueue;
+
+    if (requireNonPrevOwner && prevOwner) {
+      const pIdx = primary.findIndex((item) => getOwnerKey(item) !== prevOwner);
+      if (pIdx >= 0) {
+        const picked = primary.splice(pIdx, 1)[0];
+        bucket.biddedStreak = preferStandard ? 0 : bucket.biddedStreak + 1;
+        return picked;
+      }
+      const sIdx = secondary.findIndex((item) => getOwnerKey(item) !== prevOwner);
+      if (sIdx >= 0) {
+        const picked = secondary.splice(sIdx, 1)[0];
+        bucket.biddedStreak = preferStandard ? bucket.biddedStreak + 1 : 0;
+        return picked;
+      }
+      return null;
+    }
+
+    if (primary.length > 0) {
+      const picked = pickNextDeduped(primary, prevOwner);
+      bucket.biddedStreak = preferStandard ? 0 : bucket.biddedStreak + 1;
+      return picked;
+    }
+    if (secondary.length > 0) {
+      const picked = pickNextDeduped(secondary, prevOwner);
+      bucket.biddedStreak = preferStandard ? bucket.biddedStreak + 1 : 0;
+      return picked;
+    }
+    return null;
+  };
+
+  const interleaveBiddedAndFloorByCategory = (sourceList: Ad[]): Ad[] => {
+    const bucketMap = new Map<string, CategoryAuctionBucket>();
 
     sourceList.forEach((ad: Ad) => {
-      const isBiddedAd =
-        Boolean((ad as any).is_bidded) ||
-        (Number((ad as any).bid_price || 0) > Number(ad.cost_per_impression || 0));
-      if (isBiddedAd) {
-        biddedTier.push(ad);
+      const category = resolveAdPoolCategory(ad);
+      let bucket = bucketMap.get(category);
+      if (!bucket) {
+        bucket = {
+          category,
+          biddedQueue: [],
+          standardQueue: [],
+          biddedStreak: 0,
+          maxRelevance: 0,
+          maxEffectivePrice: 0,
+          latestCreatedAtMs: 0,
+        };
+        bucketMap.set(category, bucket);
+      }
+
+      const rel = Number((ad as any)._relevanceScore || 0);
+      const effPrice = Math.max(0, getEffectiveBidPrice(ad));
+      const createdMs = ad.created_at ? new Date(ad.created_at).getTime() || 0 : 0;
+      if (rel > bucket.maxRelevance) bucket.maxRelevance = rel;
+      if (effPrice > bucket.maxEffectivePrice) bucket.maxEffectivePrice = effPrice;
+      if (createdMs > bucket.latestCreatedAtMs) bucket.latestCreatedAtMs = createdMs;
+
+      if (isBiddedAdCandidate(ad)) {
+        bucket.biddedQueue.push(ad);
       } else {
-        standardTier.push(ad);
+        bucket.standardQueue.push(ad);
       }
     });
 
-    const biddedQueue = sortTierByAuctionBid(biddedTier);
-    const standardQueue = sortTierByAuctionBid(standardTier);
+    const buckets = Array.from(bucketMap.values());
+    buckets.forEach((bucket) => {
+      bucket.biddedQueue = sortTierByAuctionBid(bucket.biddedQueue);
+      bucket.standardQueue = sortTierByAuctionBid(bucket.standardQueue);
+    });
+
+    // Order category rotation by targeting relevance, then category-neutral effective price
+    // (so e.g. Politics ₦748 floor takes priority over Individual ₦26 bid on equal relevance).
+    buckets.sort(
+      (a, b) =>
+        b.maxRelevance - a.maxRelevance ||
+        b.maxEffectivePrice - a.maxEffectivePrice ||
+        b.latestCreatedAtMs - a.latestCreatedAtMs ||
+        a.category.localeCompare(b.category)
+    );
 
     const out: Ad[] = [];
+    while (true) {
+      const activeBuckets = buckets.filter(
+        (b) => b.biddedQueue.length > 0 || b.standardQueue.length > 0
+      );
+      if (activeBuckets.length === 0) break;
 
-    while (biddedQueue.length > 0 || standardQueue.length > 0) {
-      for (let k = 0; k < 3 && biddedQueue.length > 0; k++) {
+      if (activeBuckets.length === 1) {
+        const only = activeBuckets[0];
         const prevOwner = out.length > 0 ? getOwnerKey(out[out.length - 1]) : "";
-        out.push(pickNextDeduped(biddedQueue, prevOwner));
+        const picked = pickFromBucket(only, prevOwner, false);
+        if (picked) out.push(picked);
+        continue;
       }
-      if (standardQueue.length > 0) {
+
+      // One fair slot per active category per round
+      for (const bucket of activeBuckets) {
+        if (bucket.biddedQueue.length === 0 && bucket.standardQueue.length === 0) continue;
         const prevOwner = out.length > 0 ? getOwnerKey(out[out.length - 1]) : "";
-        out.push(pickNextDeduped(standardQueue, prevOwner));
+        let picked = pickFromBucket(bucket, prevOwner, Boolean(prevOwner));
+        if (!picked) {
+          // Try another active category with a different advertiser before repeating prevOwner
+          const altBucket = activeBuckets.find(
+            (cand) =>
+              cand !== bucket &&
+              (cand.biddedQueue.some((i) => getOwnerKey(i) !== prevOwner) ||
+                cand.standardQueue.some((i) => getOwnerKey(i) !== prevOwner))
+          );
+          if (altBucket) {
+            picked = pickFromBucket(altBucket, prevOwner, true);
+          } else {
+            picked = pickFromBucket(bucket, prevOwner, false);
+          }
+        }
+        if (picked) out.push(picked);
       }
     }
+
     return out;
   };
 
   // Retarget-completion-first prioritization:
   // Due enrolled retargeted ads (`0 < view_count < effectiveUserCap`, past spacing & daily cap)
   // are served FIRST ahead of fresh ads so advertisers complete their full target frequency.
-  // Within each tier, the 3:1 bidded-to-floor auction interleaver & advertiser dedup still apply.
-  const orderedRetargeted = interleaveBiddedAndFloor(retargetedAdsList);
-  const orderedFresh = interleaveBiddedAndFloor(freshAdsList);
+  // Within each tier, per-category 3:1 auction interleaving & cross-category round-robin apply.
+  const orderedRetargeted = interleaveBiddedAndFloorByCategory(retargetedAdsList);
+  const orderedFresh = interleaveBiddedAndFloorByCategory(freshAdsList);
+  const orderedCandidateAds = [...orderedRetargeted, ...orderedFresh].map((ad) => {
+    if ("_relevanceScore" in (ad as any)) {
+      const cleaned = { ...(ad as any) };
+      delete cleaned._relevanceScore;
+      return cleaned as Ad;
+    }
+    return ad;
+  });
 
   return {
-    orderedCandidateAds: [...orderedRetargeted, ...orderedFresh],
+    orderedCandidateAds,
     completedOrCappedAdIds,
   };
 }

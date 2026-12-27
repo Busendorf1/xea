@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import * as redisModule from "./redis";
 import redisConnection from "./redis";
+import { getTrustedClientIpFromHeaders } from "./security/clientIp";
+
+export const ATOMIC_INCR_EXPIRE_LUA =
+  "local c = redis.call('INCR', KEYS[1]); if c == 1 or redis.call('TTL', KEYS[1]) < 0 then redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1])) end; local t = redis.call('TTL', KEYS[1]); return {c, t}";
 
 function checkRedisAvailable(): boolean {
   try {
@@ -22,29 +26,12 @@ export interface RateLimitConfig {
 const MAX_MEMORY_RATE_ENTRIES = 10_000;
 
 /**
- * Extracts the trusted client IP without trusting spoofable leftmost X-Forwarded-For headers (H-01).
- * Priority: Vercel edge header -> Cloudflare connecting IP -> X-Real-IP -> rightmost X-Forwarded-For hop.
+ * Extracts the canonical, validated client IP using the unified proxy header priority
+ * shared with `middleware.ts` (`lib/security/clientIp.ts`):
+ *   cf-connecting-ip -> x-real-ip -> x-vercel-forwarded-for (rightmost) -> x-forwarded-for (rightmost).
  */
 export function getTrustedClientIp(request: NextRequest): string {
-  const vercelForwarded = request.headers.get("x-vercel-forwarded-for");
-  if (vercelForwarded) {
-    const parts = vercelForwarded.split(",").map((p) => p.trim()).filter(Boolean);
-    if (parts.length > 0) return parts[parts.length - 1];
-  }
-  const cfConnectingIp = request.headers.get("cf-connecting-ip");
-  if (cfConnectingIp) {
-    return cfConnectingIp.trim();
-  }
-  const xRealIp = request.headers.get("x-real-ip");
-  if (xRealIp) {
-    return xRealIp.trim();
-  }
-  const xForwardedFor = request.headers.get("x-forwarded-for");
-  if (xForwardedFor) {
-    const parts = xForwardedFor.split(",").map((p) => p.trim()).filter(Boolean);
-    if (parts.length > 0) return parts[parts.length - 1];
-  }
-  return "127.0.0.1";
+  return getTrustedClientIpFromHeaders(request.headers) || "127.0.0.1";
 }
 
 export function getClientIp(request: NextRequest): string {
@@ -106,6 +93,44 @@ export function clearInMemoryRateLimitPrefix(identifierPrefix: string): number {
     }
   }
   return deleted;
+}
+
+/**
+ * Non-mutating check to see whether a rate-limit bucket has already reached or exceeded
+ * its ceiling (without incrementing it). Useful to short-circuit expensive auth calls on
+ * public endpoints when an IP is already flooding invalid credentials.
+ */
+export async function isRateLimitExceeded(
+  request: NextRequest,
+  config: Pick<RateLimitConfig, "limit" | "windowSeconds" | "identifierPrefix" | "identifier">
+): Promise<boolean> {
+  const clientIp = getClientIp(request);
+  const normalizedId =
+    typeof config.identifier === "string" ? config.identifier.toLowerCase().trim() : "";
+  const subject = normalizedId || clientIp;
+  const key = `ratelimit:${config.identifierPrefix}:${subject}`;
+
+  if (!checkRedisAvailable()) {
+    const now = Date.now();
+    const record = memoryStore.get(key);
+    if (!record) return false;
+    if (record.blockedUntil && record.blockedUntil > now) return true;
+    if (now - record.windowStart > config.windowSeconds * 1000) return false;
+    return record.count >= config.limit;
+  }
+
+  try {
+    const raw = await redisConnection.get(key);
+    const count = Number(raw || 0);
+    return Number.isFinite(count) && count >= config.limit;
+  } catch {
+    const now = Date.now();
+    const record = memoryStore.get(key);
+    if (!record) return false;
+    if (record.blockedUntil && record.blockedUntil > now) return true;
+    if (now - record.windowStart > config.windowSeconds * 1000) return false;
+    return record.count >= config.limit;
+  }
 }
 
 function checkInMemoryRateLimit(
@@ -231,7 +256,9 @@ async function checkRateLimitInner(
     } catch {}
   }
 
-  const subject = config.identifier ? config.identifier.toLowerCase().trim() : clientIp;
+  const normalizedId =
+    typeof config.identifier === "string" ? config.identifier.toLowerCase().trim() : "";
+  const subject = normalizedId || clientIp;
   const key = `ratelimit:${config.identifierPrefix}:${subject}`;
   const blockKey = `ratelimit:block:${config.identifierPrefix}:${subject}`;
 
@@ -265,23 +292,65 @@ async function checkRateLimitInner(
       }
     }
 
-    // 2. Atomic INCR + EXPIRE via Redis pipeline for sub-millisecond execution
-    const pipeline = redisConnection.pipeline();
-    pipeline.incr(key);
-    pipeline.ttl(key);
+    // 2. Atomic INCR + EXPIRE via Lua script (prevents permanent TTL-less lockouts on mid-flight crash/timeout)
+    const safeWindowSeconds = Math.max(1, Math.floor(config.windowSeconds));
+    let currentCount: number | null = null;
+    let ttl = safeWindowSeconds;
+    const evalFn = (redisConnection as any)?.eval;
 
-    const results = await pipeline.exec();
-    if (!results || results.length < 2) {
-      return checkInMemoryRateLimit(key, config);
+    if (typeof evalFn === "function") {
+      try {
+        const evalRes = await evalFn.call(
+          redisConnection,
+          ATOMIC_INCR_EXPIRE_LUA,
+          1,
+          key,
+          String(safeWindowSeconds)
+        );
+        if (Array.isArray(evalRes) && evalRes.length >= 2) {
+          const parsedCount = Number(evalRes[0]);
+          if (Number.isFinite(parsedCount) && parsedCount >= 1) {
+            currentCount = parsedCount;
+            ttl = Number(evalRes[1] ?? safeWindowSeconds);
+            if (!Number.isFinite(ttl) || ttl < 0) ttl = safeWindowSeconds;
+          }
+        }
+      } catch (evalErr: any) {
+        const msg = String(evalErr?.message || "").toLowerCase();
+        const unsupportedEval =
+          msg.includes("unknown command") ||
+          msg.includes("not supported") ||
+          msg.includes("not implemented") ||
+          msg.includes("not allowed") ||
+          msg.includes("noperm") ||
+          msg.includes("eval is not a function");
+        if (!unsupportedEval) {
+          throw evalErr;
+        }
+      }
     }
 
-    const currentCount = Number(results[0][1] || 1);
-    let ttl = Number(results[1][1] || -1);
+    // Fallback for Redis mocks/servers lacking EVAL support
+    if (currentCount === null) {
+      if (typeof (redisConnection as any)?.pipeline !== "function") {
+        return checkInMemoryRateLimit(key, config);
+      }
+      const pipeline = redisConnection.pipeline();
+      pipeline.incr(key);
+      pipeline.ttl(key);
 
-    // Set expiration on initial key creation
-    if (ttl === -1) {
-      await redisConnection.expire(key, config.windowSeconds);
-      ttl = config.windowSeconds;
+      const results = await pipeline.exec();
+      if (!results || results.length < 2) {
+        return checkInMemoryRateLimit(key, config);
+      }
+
+      currentCount = Number(results[0][1] || 1);
+      ttl = Number(results[1][1] ?? -1);
+
+      if (currentCount === 1 || ttl < 0) {
+        await redisConnection.expire(key, safeWindowSeconds);
+        ttl = safeWindowSeconds;
+      }
     }
 
     const remaining = Math.max(0, config.limit - currentCount);

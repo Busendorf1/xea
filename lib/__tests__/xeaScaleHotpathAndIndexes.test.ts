@@ -69,15 +69,11 @@ describe("XEA 500M+ Database Indexes & Hot-Path Scale Optimizations", () => {
     });
   });
 
-  // ── 2. Non-Blocking Seen Coalescer ─────────────────────────────────────────
-  describe("2. lib/impressions/coalescer.ts non-blocking DB write when Redis is available", () => {
-    it("updates Redis frequency counters synchronously and returns optimisticCount immediately without awaiting slow userImpPromise", async () => {
+  // ── 2. Write-Behind Seen Coalescer (Rec #19) ───────────────────────────────
+  describe("2. lib/impressions/coalescer.ts Redis write-behind buffering when Redis is available", () => {
+    it("updates Redis frequency counters and buffer:{user_ad_impressions} synchronously with ZERO unawaited Postgres RPC storm", async () => {
       const pipeOps: Array<{ op: string; args: unknown[] }> = [];
-      let resolveDbRpc!: (val: { data: unknown; error: unknown }) => void;
-      const slowRpcPromise = new Promise<{ data: unknown; error: unknown }>((resolve) => {
-        resolveDbRpc = resolve;
-      });
-      const rpcMock = vi.fn(() => slowRpcPromise);
+      const rpcMock = vi.fn(async () => ({ data: null, error: null }));
 
       const mockRedis = {
         status: "ready",
@@ -122,44 +118,53 @@ describe("XEA 500M+ Database Indexes & Hot-Path Scale Optimizations", () => {
 
       const { recordCoalescedAdSeen } = await import("@/lib/impressions/coalescer");
 
-      // DB RPC is intentionally unresolved; recordCoalescedAdSeen MUST return immediately!
-      const result = await Promise.race([
-        recordCoalescedAdSeen("ad-fast-seen-1", "viewer@paayh.com", {
-          userCap: 3,
-          isPlatformPost: false,
-          adOwnerEmail: "owner@paayh.com",
-          dbImpressionCount: 41,
-          markSeenAds: true,
-        }),
-        new Promise<string>((resolve) => setTimeout(() => resolve("TIMED_OUT"), 150)),
-      ]);
+      const result = await recordCoalescedAdSeen("ad-fast-seen-1", "viewer@paayh.com", {
+        userCap: 3,
+        isPlatformPost: false,
+        adOwnerEmail: "owner@paayh.com",
+        dbImpressionCount: 41,
+        markSeenAds: true,
+      });
 
       expect(result).toBe(42);
       expect(mockRedis.pipeline).toHaveBeenCalledTimes(1);
-      expect(pipeOps.some((o) => o.op === "hincrby" && o.args[0] === "buffer:ad_impressions" && o.args[1] === "ad-fast-seen-1")).toBe(true);
+      expect(pipeOps.some((o) => o.op === "hincrby" && o.args[0] === "buffer:{ad_impressions}" && o.args[1] === "ad-fast-seen-1")).toBe(true);
+      expect(pipeOps.some((o) => o.op === "hincrby" && o.args[0] === "buffer:{user_ad_impressions}" && o.args[1] === "ad-fast-seen-1|viewer@paayh.com")).toBe(true);
       expect(pipeOps.some((o) => o.op === "hincrby" && String(o.args[0]).startsWith("user:freq_lifetime:viewer@paayh.com"))).toBe(true);
       expect(pipeOps.some((o) => o.op === "sadd" && o.args[0] === "seen:ads:viewer@paayh.com")).toBe(true);
-      // Async DB write was fired (not skipped), just not awaited on the HTTP hot path
-      expect(rpcMock).toHaveBeenCalledWith("record_user_ad_impression_atomic", {
-        p_ad_id: "ad-fast-seen-1",
-        p_user_email: "viewer@paayh.com",
-      });
-
-      // Cleanly settle the background RPC promise
-      resolveDbRpc({ data: null, error: null });
-      await slowRpcPromise;
+      // Rec #19: NO unawaited per-request Postgres RPC storm on Redis-ready hot path
+      expect(rpcMock).not.toHaveBeenCalled();
     });
 
-    it("swallows background userImpPromise rejection silently without unhandled rejection", async () => {
+    it("throws on Redis pipeline failure on buffer:{user_ad_impressions} so Rec #6 rollback fires", async () => {
       const mockRedis = {
         status: "ready",
         pipeline: vi.fn(() => {
+          const keys: string[] = [];
           const pipe = {
-            hincrby: vi.fn(() => pipe),
-            expire: vi.fn(() => pipe),
-            hset: vi.fn(() => pipe),
-            sadd: vi.fn(() => pipe),
-            exec: vi.fn(async () => []),
+            hincrby: vi.fn((key: string) => {
+              keys.push(key);
+              return pipe;
+            }),
+            expire: vi.fn(() => {
+              keys.push("expire");
+              return pipe;
+            }),
+            hset: vi.fn(() => {
+              keys.push("hset");
+              return pipe;
+            }),
+            sadd: vi.fn(() => {
+              keys.push("sadd");
+              return pipe;
+            }),
+            exec: vi.fn(async () =>
+              keys.map((k) =>
+                k === "buffer:{user_ad_impressions}"
+                  ? [new Error("Simulated Redis write failure"), null]
+                  : [null, 1]
+              )
+            ),
           };
           return pipe;
         }),
@@ -172,9 +177,7 @@ describe("XEA 500M+ Database Indexes & Hot-Path Scale Optimizations", () => {
       }));
       vi.doMock("@/lib/utils/dbAdmin", () => ({
         default: {
-          rpc: vi.fn(async () => {
-            throw new Error("Simulated Postgres saturation");
-          }),
+          rpc: vi.fn(),
           from: vi.fn(),
         },
       }));
@@ -183,14 +186,13 @@ describe("XEA 500M+ Database Indexes & Hot-Path Scale Optimizations", () => {
       }));
 
       const { recordCoalescedAdSeen } = await import("@/lib/impressions/coalescer");
-      const count = await recordCoalescedAdSeen("ad-reject-safe", "u@paayh.com", {
-        userCap: 1,
-        isPlatformPost: false,
-        dbImpressionCount: 9,
-      });
-
-      expect(count).toBe(10);
-      await new Promise((r) => setTimeout(r, 15));
+      await expect(
+        recordCoalescedAdSeen("ad-reject-safe", "u@paayh.com", {
+          userCap: 1,
+          isPlatformPost: false,
+          dbImpressionCount: 9,
+        })
+      ).rejects.toThrow(/Simulated Redis write failure/);
     });
   });
 
@@ -198,10 +200,10 @@ describe("XEA 500M+ Database Indexes & Hot-Path Scale Optimizations", () => {
   describe("3. lib/impressions/metricsOverlay.ts targeted HMGET vs HGETALL fallback", () => {
     it("uses a single Redis pipeline with targeted HMGET (zero HGETALL) when adIds are provided", async () => {
       const hashes = new Map<string, Map<string, string>>([
-        ["buffer:ad_impressions", new Map([["ad-1", "10"], ["ad-2", "5"], ["ad-other", "999"]])],
-        ["buffer:clicks_phone", new Map([["ad-1", "2"], ["ad-other", "50"]])],
-        ["buffer:clicks_whatsapp", new Map([["ad-2", "3"], ["ad-other", "40"]])],
-        ["buffer:highlight_impressions", new Map([["hl-1", "7"], ["hl-other", "300"]])],
+        ["buffer:{ad_impressions}", new Map([["ad-1", "10"], ["ad-2", "5"], ["ad-other", "999"]])],
+        ["buffer:{clicks_phone}", new Map([["ad-1", "2"], ["ad-other", "50"]])],
+        ["buffer:{clicks_whatsapp}", new Map([["ad-2", "3"], ["ad-other", "40"]])],
+        ["buffer:{highlight_impressions}", new Map([["hl-1", "7"], ["hl-other", "300"]])],
       ]);
 
       const hmgetCalls: Array<{ key: string; fields: string[] }> = [];
@@ -239,7 +241,7 @@ describe("XEA 500M+ Database Indexes & Hot-Path Scale Optimizations", () => {
       const adOnlyTotals = await getGlobalPendingMetricsTotals(["ad-1", "ad-2"]);
       expect(pipelineSpy).toHaveBeenCalledTimes(1);
       expect(hgetallSpy).not.toHaveBeenCalled();
-      expect(hmgetCalls.some((c) => c.key === "buffer:highlight_impressions")).toBe(false);
+      expect(hmgetCalls.some((c) => c.key === "buffer:{highlight_impressions}")).toBe(false);
       expect(adOnlyTotals.pendingImpressions).toBe(15);
       expect(adOnlyTotals.pendingClicks).toBe(5);
       expect(adOnlyTotals.pendingClicksByType.phone).toBe(2);
@@ -259,9 +261,9 @@ describe("XEA 500M+ Database Indexes & Hot-Path Scale Optimizations", () => {
       expect(scopedTotals.pendingClicks).toBe(2);
       expect(scopedTotals.pendingHighlightImpressions).toBe(7);
 
-      // Case C: no IDs passed -> falls back to HGETALL across all 12 hashes
+      // Case C: no IDs passed -> falls back to HGETALL across all 13 hashes (2 impression + 11 click incl. clicks_share)
       const globalTotals = await getGlobalPendingMetricsTotals();
-      expect(hgetallSpy).toHaveBeenCalledTimes(12);
+      expect(hgetallSpy).toHaveBeenCalledTimes(13);
       expect(globalTotals.pendingImpressions).toBe(1014);
       expect(globalTotals.pendingClicks).toBe(95);
       expect(globalTotals.pendingHighlightImpressions).toBe(307);

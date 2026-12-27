@@ -138,7 +138,7 @@ export default function AccountNavLinks({
           </div>
         )}
       </div>
-      <Link href="/user/logout" className={styles.menuButton}>
+      <Link href="/user/logout?scope=device&reason=signout" className={styles.menuButton}>
         <LogOut size={20} strokeWidth={2} />
         <span>{t("nav.logout")}</span>
       </Link>

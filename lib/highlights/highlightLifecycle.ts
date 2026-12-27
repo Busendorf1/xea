@@ -55,6 +55,95 @@ export function normalizeHighlightType(raw?: unknown): HighlightType {
   return String(raw || "").trim().toLowerCase() === "feed" ? "feed" : "status";
 }
 
+export type HighlightSurfaceFilter = "feed" | "status" | "all";
+
+export function normalizeHighlightSurfaceFilter(raw?: unknown): HighlightSurfaceFilter {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "feed") return "feed";
+  if (s === "sidebar" || s === "status" || s === "news") return "status";
+  return "all";
+}
+
+export function normalizeHighlightCountryKey(country?: string | null): string {
+  const raw = String(country || "").trim().toLowerCase();
+  if (!raw || raw === "all" || raw === "global" || raw === "placeholder" || raw === "__global__") {
+    return "__global__";
+  }
+  return raw.replace(/:/g, "_").replace(/\s+/g, " ");
+}
+
+export function normalizeHighlightGeoKey(raw?: string | null): string {
+  const cleaned = String(raw || "")
+    .toLowerCase()
+    .replace(/\b(state|province|region|county|district|lga)\b/g, "")
+    .replace(/[\u0000-\u001f\u007f:]/g, "_")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 64);
+  return cleaned || "all";
+}
+
+function hashKeySegmentShort(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ ch, 0x85ebca6b) >>> 0;
+  }
+  return `h_${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
+}
+
+export const HIGHLIGHTS_POOL_VERSION_KEY = "highlights:v4:ver";
+export const HIGHLIGHTS_POOL_SHARD_PREFIX = "highlights:active_pool:v4";
+export const HIGHLIGHTS_RESULT_CACHE_PREFIX = "highlights:v4";
+
+export function getHighlightPoolShardKey(
+  version: string,
+  countryKey: string,
+  typeKey: HighlightType
+): string {
+  const safeVer = String(version || "0").trim().replace(/:/g, "_") || "0";
+  const safeCountry = normalizeHighlightCountryKey(countryKey).slice(0, 64);
+  const safeType: HighlightType = typeKey === "feed" ? "feed" : "status";
+  return `${HIGHLIGHTS_POOL_SHARD_PREFIX}:${safeVer}:${safeCountry}:${safeType}`;
+}
+
+export function getHighlightResultCacheKey(
+  version: string,
+  country: string | null | undefined,
+  state: string | null | undefined,
+  city: string | null | undefined,
+  interests: string[],
+  surfaceType: HighlightSurfaceFilter = "all"
+): string {
+  const safeVer = String(version || "0").trim().replace(/:/g, "_") || "0";
+  const normCountry = normalizeHighlightGeoKey(country);
+  const normState = normalizeHighlightGeoKey(state);
+  const normCity = normalizeHighlightGeoKey(city);
+  const normSurface: HighlightSurfaceFilter =
+    surfaceType === "feed" || surfaceType === "status" ? surfaceType : "all";
+  const dedupedInterests = Array.from(
+    new Set(
+      (interests || [])
+        .map((s) =>
+          String(s || "")
+            .toLowerCase()
+            .replace(/[\u0000-\u001f\u007f:,]/g, " ")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 40)
+        )
+        .filter(Boolean)
+    )
+  )
+    .sort()
+    .slice(0, 20);
+  const joined = dedupedInterests.join(",");
+  const interestSegment = joined.length > 128 ? hashKeySegmentShort(joined) : joined;
+  return `${HIGHLIGHTS_RESULT_CACHE_PREFIX}:${safeVer}:${normCountry}:${normState}:${normCity}:${normSurface}:${interestSegment}`;
+}
+
 export function clampDailyRetargetCap(raw?: unknown): 1 | 2 | 3 {
   const num = Math.floor(Number(raw || 1));
   if (num >= 3) return 3;
@@ -125,6 +214,8 @@ export function resolveHighlightBrandKey(item: Record<string, any>): string {
     .trim()
     .toLowerCase();
   if (explicitBrand) return `brand:${explicitBrand}`;
+  const pubKey = String(item?.publisher_key || "").trim().toLowerCase();
+  if (pubKey) return `pub:${pubKey}`;
   const email = String(item?.user_email || "").trim().toLowerCase();
   if (email) return `user:${email}`;
   return `hl:${String(item?.id || "unknown")}`;
@@ -181,7 +272,12 @@ export function interleaveSafeFeedHighlights<
     const prev = lastSeenTsById.get(id) || 0;
     if (ts > prev) lastSeenTsById.set(id, ts);
   }
-  const sortedQueue = [...feedEligible].sort(sortHighlightsByBidAndRecency);
+  const hasBidMetadata = feedEligible.some(
+    (h) => h?.bid_price !== undefined || h?.is_bidded !== undefined
+  );
+  const sortedQueue = hasBidMetadata
+    ? [...feedEligible].sort(sortHighlightsByBidAndRecency)
+    : [...feedEligible];
 
   const pickNextHighlight = (): THl | null => {
     for (let idx = 0; idx < sortedQueue.length; idx++) {

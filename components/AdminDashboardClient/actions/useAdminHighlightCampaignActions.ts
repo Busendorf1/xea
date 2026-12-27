@@ -70,8 +70,13 @@ export function useAdminHighlightCampaignActions(params: AdminHighlightCampaignP
 
   const handleApproveHighlight = async (highlight: any) => {
     if (campaignActionLoading) return;
+    const isPaid = String(highlight.payment_status || "").toLowerCase().trim() === "paid";
     const confirmed = await confirmDialog(
-      `Are you sure you want to APPROVE this Highlight ("${highlight.title || highlight.id}")? It will go live immediately.`,
+      `Are you sure you want to APPROVE this Highlight ("${highlight.title || highlight.id}")? ${
+        isPaid
+          ? "It will go live immediately."
+          : "The advertiser will have 3 days to complete payment and publish it live."
+      }`,
       "Approve Highlight",
       false
     );

@@ -260,14 +260,29 @@ export async function purgeExpiredHighlightsTask(
     const nowIsoPre = new Date().toISOString();
     const { data: preExpiredNews } = await supabaseAdmin
       .from("newsactive")
-      .select("image_url, user_email")
+      .select("id, image_url, user_email")
       .or(`expires_at.lt.${nowIsoPre},scheduled_end_at.lt.${nowIsoPre}`)
       .limit(500);
     const { error: errNews } = await supabaseAdmin.rpc("delete_expired_news");
     if (!errNews && Array.isArray(preExpiredNews) && preExpiredNews.length > 0) {
+      // Only purge storage media for highlights confirmed deleted by the RPC
+      const preIds = preExpiredNews.map((n: any) => String(n?.id || "")).filter(Boolean);
+      let stillExistingIds = new Set<string>();
+      if (preIds.length > 0) {
+        const { data: remainingRows, error: remainErr } = await supabaseAdmin
+          .from("newsactive")
+          .select("id")
+          .in("id", preIds);
+        if (remainErr) {
+          stillExistingIds = new Set(preIds);
+        } else if (Array.isArray(remainingRows)) {
+          stillExistingIds = new Set(remainingRows.map((r: any) => String(r?.id || "")).filter(Boolean));
+        }
+      }
       const preByOwner = new Map<string, string[]>();
       for (const n of preExpiredNews as any[]) {
-        if (!n?.image_url) continue;
+        const id = String(n?.id || "");
+        if (!id || stillExistingIds.has(id) || !n?.image_url) continue;
         const ownerKey = String(n.user_email || "__orphan_expired_hl__").toLowerCase().trim();
         const list = preByOwner.get(ownerKey) || [];
         list.push(String(n.image_url));
@@ -283,32 +298,56 @@ export async function purgeExpiredHighlightsTask(
         errNews.message
       );
       const nowMs = Date.now();
-      const { data: activeNews } = await supabaseAdmin.from("newsactive").select("*").limit(1000);
+      const maxBatches = 5;
+      let totalDeleted = 0;
+      let scanOffset = 0;
 
-      const expiredRows = (activeNews || []).filter((n: any) => {
-        const createdMs = n.created_at ? new Date(n.created_at).getTime() : nowMs;
-        const scheduledStartMs = n.scheduled_start_at
-          ? new Date(n.scheduled_start_at).getTime()
-          : NaN;
-        const startMs =
-          !isNaN(scheduledStartMs) && scheduledStartMs > 0
-            ? Math.max(createdMs, scheduledStartMs)
-            : createdMs;
-        const explicitEndMs = n.expires_at
-          ? new Date(n.expires_at).getTime()
-          : n.scheduled_end_at
-            ? new Date(n.scheduled_end_at).getTime()
+      for (let batchIdx = 0; batchIdx < maxBatches; batchIdx++) {
+        let pageQuery = supabaseAdmin
+          .from("newsactive")
+          .select("*")
+          .order("created_at", { ascending: true });
+        const supportsRange = typeof (pageQuery as any).range === "function";
+        pageQuery = supportsRange
+          ? pageQuery.range(scanOffset, scanOffset + CRON_DELETE_BATCH_SIZE - 1)
+          : pageQuery.limit(CRON_DELETE_BATCH_SIZE);
+        const { data: activeNews, error: fetchErr } = await pageQuery;
+
+        if (fetchErr || !Array.isArray(activeNews) || activeNews.length === 0) {
+          break;
+        }
+
+        const expiredRows = activeNews.filter((n: any) => {
+          const createdMs = n.created_at ? new Date(n.created_at).getTime() : nowMs;
+          const scheduledStartMs = n.scheduled_start_at
+            ? new Date(n.scheduled_start_at).getTime()
             : NaN;
-        const days = Math.max(1, Math.min(90, Number(n.campaign_days || 1)));
-        const endMs =
-          !isNaN(explicitEndMs) && explicitEndMs > startMs
-            ? explicitEndMs
-            : startMs + days * 86_400_000;
-        return nowMs > endMs;
-      });
+          const startMs =
+            !isNaN(scheduledStartMs) && scheduledStartMs > 0
+              ? Math.max(createdMs, scheduledStartMs)
+              : createdMs;
+          if (nowMs < startMs) return false;
+          const explicitEndMs = n.expires_at
+            ? new Date(n.expires_at).getTime()
+            : n.scheduled_end_at
+              ? new Date(n.scheduled_end_at).getTime()
+              : NaN;
+          const days = Math.max(1, Math.min(90, Number(n.campaign_days || 1)));
+          const endMs =
+            !isNaN(explicitEndMs) && explicitEndMs > startMs
+              ? explicitEndMs
+              : startMs + days * 86_400_000;
+          return nowMs > endMs;
+        });
 
-      if (expiredRows.length > 0) {
-        await ctx.archiveRows({
+        if (expiredRows.length === 0) {
+          if (!supportsRange || activeNews.length < CRON_DELETE_BATCH_SIZE) break;
+          scanOffset += activeNews.length;
+          continue;
+        }
+
+        // Fail-closed: archive MUST succeed before deleting rows or purging storage media
+        const archivedBatchId = await ctx.archiveRows({
           actionType: "cron_expired_highlight",
           sourceTable: "newsactive",
           rows: expiredRows,
@@ -316,14 +355,40 @@ export async function purgeExpiredHighlightsTask(
           deletedBy: "cron:database-cleanup",
           reason: "Active highlight exceeded campaign duration",
         });
-        const expiredIds = expiredRows.map((n: any) => n.id).filter(Boolean);
+
+        if (!archivedBatchId) {
+          console.warn(
+            "⚠️ Cron: Skipping expired highlight delete because recovery_trash archive failed."
+          );
+          break;
+        }
+
+        const expiredIds = expiredRows.map((n: any) => String(n.id || "")).filter(Boolean);
+        const deletedIdSet = new Set<string>();
         for (let i = 0; i < expiredIds.length; i += CRON_DELETE_BATCH_SIZE) {
           const chunk = expiredIds.slice(i, i + CRON_DELETE_BATCH_SIZE);
-          await supabaseAdmin.from("newsactive").delete().in("id", chunk);
+          const { data: deletedRows, error: delErr } = await supabaseAdmin
+            .from("newsactive")
+            .delete()
+            .in("id", chunk)
+            .select("id");
+          if (delErr) {
+            console.warn("⚠️ Cron: Error deleting expired highlights chunk:", delErr.message);
+            continue;
+          }
+          if (Array.isArray(deletedRows)) {
+            for (const r of deletedRows as any[]) {
+              const id = String(r?.id || "");
+              if (id) deletedIdSet.add(id);
+            }
+          }
         }
+
+        totalDeleted += deletedIdSet.size;
         const expiredByOwner = new Map<string, string[]>();
         for (const n of expiredRows as any[]) {
-          if (!n?.image_url) continue;
+          const id = String(n?.id || "");
+          if (!id || !deletedIdSet.has(id) || !n?.image_url) continue;
           const ownerKey = String(n.user_email || "__orphan_expired_hl__").toLowerCase().trim();
           const list = expiredByOwner.get(ownerKey) || [];
           list.push(String(n.image_url));
@@ -332,6 +397,14 @@ export async function purgeExpiredHighlightsTask(
         for (const [ownerKey, urls] of expiredByOwner.entries()) {
           await purgeStorageMedia(urls, "news", ownerKey);
         }
+
+        if (!supportsRange || activeNews.length < CRON_DELETE_BATCH_SIZE) {
+          break;
+        }
+        scanOffset += Math.max(0, activeNews.length - deletedIdSet.size);
+      }
+
+      if (totalDeleted > 0) {
         try {
           const { invalidateAllHighlights } = await import("@/lib/utils/cache");
           await invalidateAllHighlights();
@@ -551,6 +624,47 @@ export async function resetInactiveMonetizedUsersTask(
             attention_worth_score: 0.1,
           })
           .in("id", resetIds);
+
+        try {
+          const { default: redis, isRedisReady } = await import("@/lib/redis");
+          if (isRedisReady()) {
+            const {
+              getBufferRoutedAndLegacyKeys,
+              REDIS_KEY_ATW_BUFFER,
+              REDIS_KEY_USER_CLICK_PROGRESS,
+            } = await import("@/lib/impressions/constants");
+            const resetEmails = Array.from(
+              new Set(
+                resetRows
+                  .map((u: any) => String(u?.email || "").toLowerCase().trim())
+                  .filter(Boolean)
+              )
+            );
+            const hasHdel = typeof (redis as any).hdel === "function";
+            for (let i = 0; i < resetEmails.length; i += 50) {
+              const slice = resetEmails.slice(i, i + 50);
+              const tasks: Array<Promise<unknown>> = [];
+              for (const em of slice) {
+                tasks.push(
+                  Promise.resolve(redis.del(`user:live_clicks:v2:${em}`)).catch(() => {}),
+                  Promise.resolve(redis.del(`user:live_clicks:${em}`)).catch(() => {}),
+                  Promise.resolve(redis.del(`user:live_atw_score:v2:${em}`)).catch(() => {}),
+                  Promise.resolve(redis.del(`monetize:status:v2:${em}`)).catch(() => {}),
+                  Promise.resolve(redis.del(`monetize:status:${em}`)).catch(() => {})
+                );
+                if (hasHdel) {
+                  for (const k of getBufferRoutedAndLegacyKeys(REDIS_KEY_ATW_BUFFER, em)) {
+                    tasks.push(Promise.resolve((redis as any).hdel(k, em)).catch(() => {}));
+                  }
+                  for (const k of getBufferRoutedAndLegacyKeys(REDIS_KEY_USER_CLICK_PROGRESS, em)) {
+                    tasks.push(Promise.resolve((redis as any).hdel(k, em)).catch(() => {}));
+                  }
+                }
+              }
+              await Promise.allSettled(tasks);
+            }
+          }
+        } catch {}
       }
     } else {
       console.log(
@@ -600,66 +714,267 @@ export async function forfeitDormantAccountsTask(
       const sixtyDaysAgo = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000).toISOString();
       const { data: candidateUsers } = await supabaseAdmin
         .from("users")
-        .select("*")
+        .select(
+          "id, email, username, balance, ad_account_status, is_affiliate, is_career, is_admin, role, last_active_at, referral_code"
+        )
         .lt("last_active_at", sixtyDaysAgo)
-        .neq("ad_account_status", "deactivated")
+        .or("ad_account_status.is.null,ad_account_status.neq.deactivated")
         .limit(500);
 
-      const eligibleUsers = (candidateUsers || []).filter(
-        (u: any) => !isExemptFromBarriersAndInactivity(u.email, u)
+      const eligibleUsers = (candidateUsers || []).filter((u: any) => {
+        const status = String(u?.ad_account_status || "").toLowerCase().trim();
+        if (status === "deactivated" || status === "perm_banned" || status === "banned") {
+          return false;
+        }
+        return !isExemptFromBarriersAndInactivity(u.email, u);
+      });
+
+      const { isProtectedAdminAccount } = await import("@/lib/security/adminRbac");
+      const { recordDeactivatedTombstonePreservingReason } = await import(
+        "@/lib/security/deactivatedTombstone"
       );
 
       let forfeitedCount = 0;
       const nowIso = new Date().toISOString();
       for (const u of eligibleUsers) {
         const emailLower = String(u.email || "").toLowerCase().trim();
-        const bal = Number(u.balance || 0);
-        await ctx.archiveRows({
-          actionType: "cron_dormancy_forfeiture",
-          sourceTable: "users",
-          rows: [u],
-          batchId: ctx.cronBatchId,
-          restoreMode: "update_fields",
-          deletedBy: "cron:database-cleanup",
-          reason: `60-day dormant inactivity forfeiture & deactivation (pre-forfeit balance: ${bal})`,
-        });
-        if (bal > 0) {
-          await supabaseAdmin.from("forfeited_balances").insert({
-            user_email: emailLower,
-            username: u.username || null,
-            amount: bal,
-            currency: "NGN",
-            reason: "60-day dormant inactivity forfeiture",
-            status: "PENDING",
-            created_at: nowIso,
-          });
-          forfeitedCount++;
+        if (!emailLower) continue;
+
+        // Protect active RBAC / env admins before touching balance or calling RPC
+        if (await isProtectedAdminAccount(emailLower)) {
+          console.warn(
+            `⚠️ Cron dormancy fallback skipped protected admin account id=${String(u.id || "")}`
+          );
+          continue;
         }
 
-        await supabaseAdmin
-          .from("users")
-          .update({
-            balance: 0,
-            monetized: "false",
-            monetization_clicks: 0,
-            atw_tier: "ATW1",
-            ad_account_status: "deactivated",
-          })
-          .eq("id", u.id);
+        // Guard against pending/processing/held withdrawals (fail closed on DB errors)
+        const pendingQ: any = supabaseAdmin
+          .from("payments")
+          .select("id")
+          .eq("user_email", emailLower)
+          .eq("type", "withdrawal");
+        const pendingRes =
+          typeof pendingQ?.or === "function"
+            ? await pendingQ
+                .or(
+                  "status.in.(pending,processing,queued,hold_review,pending_recon),metadata->>security_status.in.(hold_review,pending_recon)"
+                )
+                .limit(1)
+            : typeof pendingQ?.in === "function"
+            ? await pendingQ
+                .in("status", ["pending", "processing", "queued", "hold_review", "pending_recon"])
+                .limit(1)
+            : { data: null, error: null };
+        if (pendingRes?.error || (Array.isArray(pendingRes?.data) && pendingRes.data.length > 0)) {
+          console.warn(
+            `⚠️ Cron dormancy fallback skipped user id=${String(u.id || "")} due to pending withdrawal or lookup failure.`
+          );
+          continue;
+        }
 
-        try {
-          await supabaseAdmin.rpc("deactivate_user_atomic", { p_email: emailLower });
-        } catch {
+        const bal = Number(u.balance || 0);
+        let deactivated = false;
+        let forfeitPseudonym = emailLower;
+        let forfeitedAmount = bal;
+
+        // Run deactivate_user_atomic FIRST and check non-throwing JSONB codes
+        // (`ADMIN_PROTECTED`, `LOCK_TIMEOUT`, `DEACTIVATION_FAILED`) BEFORE zeroing
+        // balance or inserting `forfeited_balances`. Never archive raw PII `users`
+        // rows into `recovery_trash`.
+        const { data: rpcRes, error: rpcErr } = await supabaseAdmin
+          .rpc("deactivate_user_atomic", { p_email: emailLower })
+          .then(
+            (r: any) => r,
+            (err: any) => ({ data: null, error: err })
+          );
+
+        if (!rpcErr && rpcRes && typeof rpcRes === "object") {
+          const rpcCode = String((rpcRes as any).code || "").trim();
+          if (
+            rpcCode === "ADMIN_PROTECTED" ||
+            rpcCode === "LOCK_TIMEOUT" ||
+            rpcCode === "DEACTIVATION_FAILED" ||
+            (rpcRes as any).success === false
+          ) {
+            console.warn(
+              `⚠️ Cron dormancy fallback skipped user id=${String(u.id || "")} (deactivate_user_atomic returned ${rpcCode || "success=false"}).`
+            );
+            continue;
+          }
+          if ((rpcRes as any).success === true) {
+            deactivated = true;
+            if ((rpcRes as any).has_more_downlines === true) {
+              try {
+                const { error: enqueueErr } = await supabaseAdmin.rpc(
+                  "enqueue_deactivated_downline_job",
+                  {
+                    p_email: emailLower,
+                    p_referral_code: u.referral_code || null,
+                  }
+                );
+                if (enqueueErr) {
+                  console.error(
+                    "⚠️ Cron dormancy failed to enqueue deactivated downline job:",
+                    enqueueErr.message || enqueueErr
+                  );
+                }
+              } catch (enqueueEx) {
+                console.error(
+                  "⚠️ Cron dormancy exception enqueuing deactivated downline job:",
+                  enqueueEx
+                );
+              }
+            }
+            if (typeof (rpcRes as any).ledger_pseudonym === "string" && (rpcRes as any).ledger_pseudonym.trim()) {
+              forfeitPseudonym = (rpcRes as any).ledger_pseudonym.trim();
+            }
+            if (
+              (rpcRes as any).previous_balance !== undefined &&
+              (rpcRes as any).previous_balance !== null &&
+              Number.isFinite(Number((rpcRes as any).previous_balance)) &&
+              Number((rpcRes as any).previous_balance) >= 0
+            ) {
+              forfeitedAmount = Number((rpcRes as any).previous_balance);
+            }
+          }
+        }
+
+        if (!deactivated) {
+          // RPC unavailable: conditionally deactivate & zero balance FIRST (with balance,
+          // last_active_at, and non-perm-ban status guards) so concurrent re-activation,
+          // balance change, or permanent ban never causes a false tombstone or bogus forfeiture.
+          let updQ: any = supabaseAdmin
+            .from("users")
+            .update({
+              balance: 0,
+              monetized: "false",
+              monetization_clicks: 0,
+              atw_tier: "ATW1",
+              ad_account_status: "deactivated",
+            })
+            .eq("id", u.id)
+            .eq("balance", bal);
+          if (typeof updQ?.lt === "function") {
+            updQ = updQ.lt("last_active_at", sixtyDaysAgo);
+          }
+          if (typeof updQ?.or === "function") {
+            updQ = updQ.or("ad_account_status.is.null,ad_account_status.not.in.(perm_banned,banned,deactivated)");
+          }
+          const updFinal =
+            typeof updQ?.select === "function" ? await updQ.select("id") : await updQ;
+          if (updFinal?.error) {
+            console.error(
+              `❌ Cron dormancy fallback failed to zero user id=${String(u.id || "")}:`,
+              updFinal.error.message || updFinal.error
+            );
+            continue;
+          }
+          if (Array.isArray(updFinal?.data) && updFinal.data.length === 0) {
+            console.warn(
+              `⚠️ Cron dormancy fallback skipped user id=${String(u.id || "")} (row modified concurrently).`
+            );
+            continue;
+          }
+          const tombRes = await recordDeactivatedTombstonePreservingReason(supabaseAdmin, {
+            email: emailLower,
+            reason: "60_day_inactivity",
+            deactivatedAt: nowIso,
+          });
+          if (!tombRes.ok) {
+            console.error(
+              `❌ Cron dormancy fallback failed to record tombstone for user id=${String(u.id || "")}`
+            );
+          }
+          deactivated = true;
+        }
+
+        if (deactivated && forfeitedAmount > 0) {
+          const isPseudo = forfeitPseudonym !== emailLower;
           await supabaseAdmin
-            .from("deactivated_users")
-            .upsert(
-              { email: emailLower, reason: "60_day_inactivity", deactivated_at: nowIso },
-              { onConflict: "email" }
-            )
+            .from("forfeited_balances")
+            .insert({
+              user_email: forfeitPseudonym,
+              username: isPseudo ? null : (u.username || null),
+              amount: forfeitedAmount,
+              currency: "NGN",
+              reason: "60-day dormant inactivity forfeiture",
+              status: "PENDING",
+              created_at: nowIso,
+            })
             .then(
               () => {},
               () => {}
             );
+          forfeitedCount++;
+        }
+
+        try {
+          const { default: redis, isRedisReady } = await import("@/lib/redis");
+          if (isRedisReady()) {
+            await Promise.allSettled([
+              redis.set(`deactivated:${emailLower}`, "1", "EX", 2592000),
+              redis.del(`auth:status:${emailLower}`),
+              redis.del(`user:profile:${emailLower}`),
+              redis.del(`profile:${emailLower}`),
+            ]);
+          }
+        } catch {}
+
+        // Best-effort ClickHouse GDPR erasure + anti-resurrection tombstone for dormant-deactivated accounts
+        let ch: Record<string, any> | null = null;
+        const persistDeferredErasure = async (mod: Record<string, any> | null) => {
+          if (!mod) return "";
+          let userHash = "";
+          try {
+            if (typeof mod.hashUserEmailForClickHouse === "function") {
+              userHash = String(mod.hashUserEmailForClickHouse(emailLower) || "");
+            }
+          } catch {}
+          if (!userHash) return "";
+          await Promise.allSettled([
+            typeof mod.recordClickHouseUserErasureTombstone === "function"
+              ? Promise.resolve().then(() => mod.recordClickHouseUserErasureTombstone(userHash))
+              : Promise.resolve(),
+            typeof mod.enqueuePendingClickHouseErasure === "function"
+              ? Promise.resolve().then(() => mod.enqueuePendingClickHouseErasure(userHash))
+              : Promise.resolve(),
+          ]);
+          return userHash;
+        };
+        try {
+          ch = (await import("@/lib/clickhouse")) as Record<string, any>;
+          if (typeof ch.deleteClickHouseUserData === "function") {
+            const erased = await ch.deleteClickHouseUserData(emailLower);
+            if (erased === false) {
+              const userHash = await persistDeferredErasure(ch);
+              console.error(
+                JSON.stringify({
+                  level: "error",
+                  severity: "CRITICAL",
+                  event: "clickhouse_user_erasure_deferred",
+                  source: "cron_dormancy_forfeiture",
+                  has_hash: Boolean(userHash),
+                  ts: new Date().toISOString(),
+                })
+              );
+            }
+          }
+        } catch (chErr: any) {
+          const userHash = await persistDeferredErasure(ch);
+          console.error(
+            JSON.stringify({
+              level: "error",
+              severity: "CRITICAL",
+              event: "clickhouse_user_erasure_exception",
+              source: "cron_dormancy_forfeiture",
+              has_hash: Boolean(userHash),
+              error: String(chErr?.message || chErr || "unknown")
+                .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, "[REDACTED_EMAIL]")
+                .slice(0, 200),
+              ts: new Date().toISOString(),
+            })
+          );
         }
       }
 
@@ -734,7 +1049,13 @@ export async function pruneEphemeralOperationalTablesTask(): Promise<void> {
       totalBmWindows += bm;
       totalWebhooks += wh;
       totalCta += cta;
-      if (w < 5000 && bm < 5000 && wh < 5000 && cta < 5000) break;
+      const hasMoreFlag = (data as any)?.hasMore;
+      const stoppedEarly = Boolean((data as any)?.stoppedEarly);
+      if (hasMoreFlag === false || stoppedEarly) break;
+      if (w === 0 && bm === 0 && wh === 0 && cta === 0) break;
+      if (typeof hasMoreFlag !== "boolean" && w < 5000 && bm < 5000 && wh < 5000 && cta < 5000) {
+        break;
+      }
     }
     if (totalWindows > 0 || totalBmWindows > 0 || totalWebhooks > 0 || totalCta > 0) {
       console.log(

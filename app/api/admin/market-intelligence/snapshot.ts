@@ -25,6 +25,13 @@ export const CACHE_TTL_SECONDS = 45;
 export const MARKET_RATES_TTL_SECONDS = 15;
 export const ROLLUP_STALE_MS = 5 * 60 * 1000;
 
+// Tight bounded caps when rollup RPC/tables are unavailable so Node.js never scans ~86k rows
+export const FALLBACK_AD_SAMPLE_LIMIT = 200;
+export const FALLBACK_LEGACY_SAMPLE_LIMIT = 100;
+export const FALLBACK_PAYMENT_SAMPLE_LIMIT = 250;
+export const FALLBACK_IMPRESSION_SAMPLE_LIMIT = 250;
+export const FALLBACK_PROFILE_HYDRATE_CAP = 50;
+
 const EARNING_TYPES = ["earning", "earn", "ad_earning", "poll_earning"];
 const HIGHLIGHT_PAYMENT_TYPES = [
   "highlight",
@@ -36,7 +43,7 @@ const PAID_WITHDRAWAL_STATUSES = new Set(["success", "completed", "paid"]);
 const PENDING_WITHDRAWAL_STATUSES = new Set(["pending", "processing", "queued"]);
 
 export const AD_PRIMARY_COLS =
-  'id, user_email, ad_type, ad_content, ad_media, ad_media_type, product_name, custom_brand_name, custom_sponsor_name, post_style, is_admin_post, is_paused, is_bidded, bid_price, cost_per_impression, total_cost, boosted_amount, impressions, impression_count, country, state, created_at, completed_at, mutual_adds_count, clicks_phone, clicks_whatsapp, clicks_website, clicks_email, clicks_product_cta, clicks_ios, clicks_android, clicks_watch_now, clicks_read_more, clicks_poll, poll_question, poll_options, poll_vote_counts, poll_total_votes, fraud_intercepted_count';
+  'id, user_email, ad_type, ad_content, ad_media, ad_media_type, product_name, custom_brand_name, custom_sponsor_name, post_style, is_admin_post, is_paused, is_bidded, bid_price, cost_per_impression, total_cost, boosted_amount, impressions, impression_count, country, state, created_at, completed_at, mutual_adds_count, clicks_phone, clicks_whatsapp, clicks_website, clicks_share, clicks_email, clicks_product_cta, clicks_ios, clicks_android, clicks_watch_now, clicks_read_more, clicks_poll, poll_question, poll_options, poll_vote_counts, poll_total_votes, fraud_intercepted_count';
 export const AD_FALLBACK_COLS =
   'id, user_email, ad_type, ad_content, ad_media, ad_media_type, product_name, is_admin_post, is_paused, cost_per_impression, total_cost, boosted_amount, impressions, impression_count, country, state, created_at, completed_at, mutual_adds_count, clicks_phone, clicks_whatsapp, clicks_website, clicks_email, clicks_product_cta, clicks_ios, clicks_android, clicks_watch_now, clicks_read_more';
 
@@ -120,9 +127,17 @@ export async function safeSelectTable(
   table: string,
   selectPrimary: string,
   selectFallback?: string,
-  options?: { limit?: number; orderCol?: string; ascending?: boolean }
+  options?: {
+    limit?: number;
+    orderCol?: string;
+    ascending?: boolean;
+    onError?: (err: unknown) => void;
+  }
 ): Promise<Array<Record<string, any>>> {
-  if (!dbClient || typeof dbClient.from !== "function") return [];
+  if (!dbClient || typeof dbClient.from !== "function") {
+    options?.onError?.(new Error("db_unavailable"));
+    return [];
+  }
   const limit = options?.limit ?? 5000;
   try {
     let q = dbClient.from(table).select(selectPrimary);
@@ -147,26 +162,36 @@ export async function safeSelectTable(
       }
       res = await fq;
     }
-    if (res?.error || !Array.isArray(res?.data)) return [];
+    if (res?.error || !Array.isArray(res?.data)) {
+      options?.onError?.(res?.error || new Error(`invalid_table_response:${table}`));
+      return [];
+    }
     return res.data;
-  } catch {
+  } catch (err) {
+    options?.onError?.(err);
     return [];
   }
 }
 
 export async function fetchProfilesMapByEmails(
   dbClient: any,
-  emails: string[]
+  emails: string[],
+  options?: { maxEmails?: number }
 ): Promise<Record<string, Partial<AdvertiserProfileLite>>> {
-  const uniqueEmails = Array.from(
+  const uniqueAll = Array.from(
     new Set(emails.map((e) => String(e || "").trim().toLowerCase()).filter(Boolean))
   );
+  const maxEmails =
+    typeof options?.maxEmails === "number" && options.maxEmails > 0
+      ? Math.floor(options.maxEmails)
+      : uniqueAll.length;
+  const uniqueEmails = uniqueAll.slice(0, maxEmails);
   const map: Record<string, Partial<AdvertiserProfileLite>> = {};
   if (uniqueEmails.length === 0 || !dbClient || typeof dbClient.from !== "function") {
     return map;
   }
 
-  const chunkSize = 200;
+  const chunkSize = 100;
   for (let i = 0; i < uniqueEmails.length; i += chunkSize) {
     const chunk = uniqueEmails.slice(i, i + chunkSize);
     try {
@@ -212,17 +237,17 @@ export async function computeMarketSnapshot(dbClient: any) {
     ctaClickRows,
   ] = await Promise.all([
     safeSelectTable(dbClient, "addsactive", AD_PRIMARY_COLS, AD_FALLBACK_COLS, {
-      limit: 5000,
+      limit: FALLBACK_AD_SAMPLE_LIMIT,
       orderCol: "created_at",
       ascending: false,
     }),
     safeSelectTable(dbClient, "completed_ads", AD_PRIMARY_COLS, AD_FALLBACK_COLS, {
-      limit: 5000,
+      limit: FALLBACK_AD_SAMPLE_LIMIT,
       orderCol: "completed_at",
       ascending: false,
     }),
     safeSelectTable(dbClient, "addscompleted", AD_PRIMARY_COLS, AD_FALLBACK_COLS, {
-      limit: 2000,
+      limit: FALLBACK_LEGACY_SAMPLE_LIMIT,
       orderCol: "created_at",
       ascending: false,
     }),
@@ -231,21 +256,21 @@ export async function computeMarketSnapshot(dbClient: any) {
       "adds",
       "id, user_email, ad_type, is_admin_post, is_bidded, bid_price, cost_per_impression, total_cost, boosted_amount, impressions, created_at",
       "id, user_email, ad_type, is_admin_post, cost_per_impression, total_cost, boosted_amount, impressions, created_at",
-      { limit: 2000 }
+      { limit: FALLBACK_LEGACY_SAMPLE_LIMIT }
     ),
     safeSelectTable(
       dbClient,
       "newsactive",
       "id, user_email, title, interest, is_bidded, bid_price, total_cost, boosted_amount, campaign_days, is_admin_post, impression_count, total_clicks, created_at",
       "id, user_email, title, interest, bid_price, total_cost, campaign_days, is_admin_post, impression_count, created_at",
-      { limit: 2000 }
+      { limit: FALLBACK_LEGACY_SAMPLE_LIMIT }
     ),
     safeSelectTable(
       dbClient,
       "news",
       "id, user_email, title, interest, is_bidded, bid_price, total_cost, boosted_amount, campaign_days, is_admin_post, created_at",
       "id, user_email, title, interest, bid_price, total_cost, campaign_days, is_admin_post, created_at",
-      { limit: 2000 }
+      { limit: FALLBACK_LEGACY_SAMPLE_LIMIT }
     ),
     (async () => {
       try {
@@ -270,7 +295,7 @@ export async function computeMarketSnapshot(dbClient: any) {
           .in("type", EARNING_TYPES)
           .eq("status", "success")
           .order("created_at", { ascending: false })
-          .limit(10000);
+          .limit(FALLBACK_PAYMENT_SAMPLE_LIMIT);
         return !res?.error && Array.isArray(res?.data) ? res.data : [];
       } catch {
         return [];
@@ -283,7 +308,7 @@ export async function computeMarketSnapshot(dbClient: any) {
           .select("amount, status, created_at")
           .eq("type", "withdrawal")
           .order("created_at", { ascending: false })
-          .limit(10000);
+          .limit(FALLBACK_PAYMENT_SAMPLE_LIMIT);
         return !res?.error && Array.isArray(res?.data) ? res.data : [];
       } catch {
         return [];
@@ -296,7 +321,7 @@ export async function computeMarketSnapshot(dbClient: any) {
           .select("amount, status")
           .in("type", HIGHLIGHT_PAYMENT_TYPES)
           .eq("status", "success")
-          .limit(5000);
+          .limit(FALLBACK_LEGACY_SAMPLE_LIMIT);
         return !res?.error && Array.isArray(res?.data) ? res.data : [];
       } catch {
         return [];
@@ -316,7 +341,7 @@ export async function computeMarketSnapshot(dbClient: any) {
             "follower_commission",
           ])
           .eq("status", "success")
-          .limit(10000);
+          .limit(FALLBACK_PAYMENT_SAMPLE_LIMIT);
         return !res?.error && Array.isArray(res?.data) ? res.data : [];
       } catch {
         return [];
@@ -327,14 +352,14 @@ export async function computeMarketSnapshot(dbClient: any) {
       "ad_impressions",
       "ad_id, user_email, view_count, total_focus_seconds, total_earned, platform_retained_revenue, last_viewed_at",
       "ad_id, user_email, view_count, last_viewed_at",
-      { limit: 10000, orderCol: "last_viewed_at", ascending: false }
+      { limit: FALLBACK_IMPRESSION_SAMPLE_LIMIT, orderCol: "last_viewed_at", ascending: false }
     ),
     safeSelectTable(
       dbClient,
       "ad_cta_clicks",
       "ad_id, user_email, click_type, click_count, last_clicked_at",
       undefined,
-      { limit: 10000, orderCol: "last_clicked_at", ascending: false }
+      { limit: FALLBACK_IMPRESSION_SAMPLE_LIMIT, orderCol: "last_clicked_at", ascending: false }
     ),
   ]);
 
@@ -353,7 +378,7 @@ export async function computeMarketSnapshot(dbClient: any) {
   let totalWalletBalances = Number(overviewRpcRes?.data?.totalBalance ?? NaN);
   if (!Number.isFinite(totalWalletBalances)) {
     const userBalRows = await safeSelectTable(dbClient, "users", "balance", undefined, {
-      limit: 10000,
+      limit: FALLBACK_AD_SAMPLE_LIMIT,
     });
     totalWalletBalances = userBalRows.reduce(
       (sum, r) => sum + Math.max(0, Number(r?.balance || 0) || 0),
@@ -418,7 +443,12 @@ export async function computeMarketSnapshot(dbClient: any) {
     if (em) emailsToHydrate.add(em);
   }
 
-  const profilesMap = await fetchProfilesMapByEmails(dbClient, Array.from(emailsToHydrate));
+  // Cap profile hydration/PII decryption strictly on bounded fallback path
+  const profilesMap = await fetchProfilesMapByEmails(
+    dbClient,
+    Array.from(emailsToHydrate),
+    { maxEmails: FALLBACK_PROFILE_HYDRATE_CAP }
+  );
 
   const categories = aggregateCategoryCirculation(
     active,
@@ -501,6 +531,8 @@ export async function computeMarketSnapshot(dbClient: any) {
   });
 
   return {
+    degraded: true as const,
+    degradedReason: "rollup_unavailable_bounded_sample",
     summary,
     categories,
     categoryMarketBoard,

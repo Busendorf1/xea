@@ -7,6 +7,8 @@ import Avatar from "./Avatar";
 import VerifiedBadge from "./VerifiedBadge";
 import RoleStarBadges from "./RoleStarBadges";
 import { Calendar, MapPin } from "lucide-react";
+import { useI18n } from "@/lib/i18n/I18nProvider";
+import { useInlineTranslation } from "./useInlineTranslation";
 import {
   isEmailLikeString,
   isProfileMonetizedBadgeEligible,
@@ -54,6 +56,7 @@ export default function AdvertiserHoverCard({
   isPlatformPost = false,
   userEmail,
 }: AdvertiserHoverCardProps) {
+  const { language, t } = useI18n();
   const [isOpen, setIsOpen] = useState(false);
   const [isLogoZoomed, setIsLogoZoomed] = useState(false);
   const pinnedByClickRef = useRef(false);
@@ -212,7 +215,7 @@ export default function AdvertiserHoverCard({
   const displayName = resolvePublisherDisplayName({
     customName,
     profile,
-    fallbackName: isPlatformPost ? "Paayh" : "Advertiser",
+    fallbackName: isPlatformPost ? "Paayh" : t("advertiser.fallbackName", "Advertiser"),
   });
 
   const handleText = (() => {
@@ -234,14 +237,31 @@ export default function AdvertiserHoverCard({
 
   const avatarSrc = customLogo || profile?.profileImage || null;
 
-  const bioText = (() => {
+  const rawUserBio = (() => {
     if (customBio && customBio.trim() !== "") return customBio.trim();
     if (profile?.bio && profile.bio.trim() !== "") return profile.bio.trim();
-    if (isPlatformPost) {
-      return "The decentralized attention & reward network. Get paid for your attention on high-value campaigns.";
-    }
     return "";
   })();
+
+  const bioText =
+    rawUserBio ||
+    (isPlatformPost
+      ? t(
+          "advertiser.platformBio",
+          "The decentralized attention & reward network. Get paid for your attention on high-value campaigns."
+        )
+      : "");
+
+  const bioTranslation = useInlineTranslation({
+    sourceText: rawUserBio,
+    scope: "advertiser_bio",
+  });
+
+  const bioTranslateLabel = bioTranslation.isTranslating
+    ? t("translate.translating", "Translating...")
+    : bioTranslation.activeTranslation
+    ? t("translate.showOriginal", "Show original text")
+    : t("translate.highlight", "Translate");
 
   const locationText = (() => {
     const parts = [profile?.location, profile?.country].filter(Boolean);
@@ -252,7 +272,7 @@ export default function AdvertiserHoverCard({
     if (profile?.created_at) {
       try {
         const d = new Date(profile.created_at);
-        return `Joined ${d.toLocaleString("default", { month: "short", year: "numeric" })}`;
+        return `${t("advertiser.joined", "Joined")} ${d.toLocaleString("default", { month: "short", year: "numeric" })}`;
       } catch {}
     }
     return null;
@@ -288,12 +308,13 @@ export default function AdvertiserHoverCard({
           <div
             ref={popoverRef}
             className={styles.hoverCardPopover}
+            translate="no"
             onMouseEnter={handleMouseEnter}
             onMouseLeave={handleMouseLeave}
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header with Expandable Logo inside the Modal (Hover on Desktop / Click on Mobile) */}
-            <div className={styles.popoverHeader}>
+            <div className={`${styles.popoverHeader} notranslate`} translate="no" dir="ltr">
               <div
                 className={`${styles.popoverAvatar} ${isLogoZoomed ? styles.popoverAvatarZoomed : ""}`}
                 onMouseEnter={handleAvatarMouseEnter}
@@ -307,7 +328,7 @@ export default function AdvertiserHoverCard({
                   }
                   setIsLogoZoomed((prev) => !prev);
                 }}
-                title="View logo"
+                title={t("advertiser.viewLogo", "View logo")}
                 role="button"
                 tabIndex={0}
               >
@@ -324,7 +345,12 @@ export default function AdvertiserHoverCard({
               <div className={styles.popoverNames}>
                 <div className={styles.popoverDisplayNameRow}>
                   <span className={styles.popoverDisplayName}>{displayName}</span>
-                  {isVerified && <VerifiedBadge size={14} title="Verified Account" />}
+                  {isVerified && (
+                    <VerifiedBadge
+                      size={14}
+                      title={t("advertiser.verifiedAccount", "Verified Account")}
+                    />
+                  )}
                   <RoleStarBadges
                     email={profile?.email}
                     isCareer={profile?.is_career}
@@ -336,13 +362,13 @@ export default function AdvertiserHoverCard({
                     onBadgeClick={handleRoleBadgeClick}
                   />
                 </div>
-                <div className={styles.popoverHandle}>{handleText}</div>
+                <div className={styles.popoverHandle} dir="ltr">{handleText}</div>
               </div>
             </div>
 
             {/* Bounded inline role badges revealed when Career / Affiliate stars are clicked */}
             {(revealedRoleLabels.career || revealedRoleLabels.affiliate) && (
-              <div className={styles.revealedRolesRow}>
+              <div className={`${styles.revealedRolesRow} notranslate`} translate="no" lang="en" dir="ltr">
                 {revealedRoleLabels.career && (
                   <span className={`${styles.revealedRolePill} ${styles.revealedRolePillCareer}`}>
                     <span>{revealedRoleLabels.career}</span>
@@ -357,13 +383,41 @@ export default function AdvertiserHoverCard({
             )}
 
             {/* User Bio Section */}
-            <div className={styles.popoverBio}>
-              {bioText ? bioText : <span className={styles.emptyBio}>No bio provided.</span>}
+            <div className={styles.popoverBio} translate="yes" dir="auto">
+              {bioTranslation.activeTranslation ? (
+                <span dir={bioTranslation.activeTranslation.dir}>
+                  {bioTranslation.activeTranslation.text}
+                </span>
+              ) : bioText ? (
+                bioText
+              ) : (
+                <span className={styles.emptyBio} translate="no">
+                  {t("advertiser.noBio", "No bio provided.")}
+                </span>
+              )}
             </div>
+            {rawUserBio && (language !== "en" || bioTranslation.activeTranslation || bioTranslation.notice) && (
+              <div className={`${styles.bioTranslateRow} notranslate`} translate="no">
+                <button
+                  type="button"
+                  className={styles.bioTranslateBtn}
+                  disabled={bioTranslation.isTranslating}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void bioTranslation.toggleTranslate();
+                  }}
+                >
+                  {bioTranslateLabel}
+                </button>
+                {bioTranslation.notice && (
+                  <span className={styles.bioTranslateNotice}>{bioTranslation.notice}</span>
+                )}
+              </div>
+            )}
 
             {/* Metadata Footer */}
             {(locationText || joinedText) && (
-              <div className={styles.popoverMetaRow}>
+              <div className={`${styles.popoverMetaRow} notranslate`} translate="no" lang="en" dir="ltr">
                 {locationText && (
                   <div className={styles.metaItem}>
                     <MapPin size={12} />

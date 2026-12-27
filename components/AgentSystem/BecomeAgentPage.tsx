@@ -179,21 +179,23 @@ export function BecomeAgentPage({
       {showNetworkModal &&
         typeof document !== "undefined" &&
         createPortal(
-          <AgentNetworkModal
-            data={data}
-            initialTab="invites"
-            actionLoading={actionLoading}
-            activeActionKey={activeActionKey}
-            feedback={feedback}
-            formatCurrency={fmt}
-            onClose={() => setShowNetworkModal(false)}
-            onTriggerOptOut={triggerOptOutAction}
-            onRegisterAgent={registerAgent}
-            onRefresh={refreshNetwork}
-            onLoadMoreInvites={loadMoreInvites}
-            loadingMore={loadingMore}
-            onNavigateToAgentPage={() => setShowNetworkModal(false)}
-          />,
+          <div className="notranslate" translate="no" lang="en" dir="ltr">
+            <AgentNetworkModal
+              data={data}
+              initialTab="invites"
+              actionLoading={actionLoading}
+              activeActionKey={activeActionKey}
+              feedback={feedback}
+              formatCurrency={fmt}
+              onClose={() => setShowNetworkModal(false)}
+              onTriggerOptOut={triggerOptOutAction}
+              onRegisterAgent={registerAgent}
+              onRefresh={refreshNetwork}
+              onLoadMoreInvites={loadMoreInvites}
+              loadingMore={loadingMore}
+              onNavigateToAgentPage={() => setShowNetworkModal(false)}
+            />
+          </div>,
           document.body
         )}
     </div>

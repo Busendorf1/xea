@@ -42,7 +42,6 @@ async function requireAdmin(
   permission: "payouts:read" | "caps:update"
 ): Promise<{ email: string } | Response> {
   const { getAuthenticatedEmail } = await import("@/lib/authHelper");
-  const { recordSecuritySignal } = await import("@/lib/security/securitySignals");
   const sessionEmail = await getAuthenticatedEmail(req);
   if (!sessionEmail) {
     return NextResponse.json(
@@ -52,11 +51,6 @@ async function requireAdmin(
   }
   const gate = await requireAdminAccess(req, permission);
   if (gate.response) {
-    void recordSecuritySignal("admin_access_denied", {
-      req,
-      email: sessionEmail,
-      detail: `Denied access on /api/admin/payouts/cap (${permission})`,
-    });
     return gate.response;
   }
   return gate.admin;
@@ -163,6 +157,12 @@ export async function POST(req: NextRequest) {
     if (dailyCapNgn !== undefined && dailyCapNgn < hourlyCapNgn) {
       return NextResponse.json(
         { error: "dailyCapNgn must be greater than or equal to hourlyCapNgn." },
+        { status: 400, headers: NO_STORE_HEADERS }
+      );
+    }
+    if (instantMaxNgn !== undefined && instantMaxNgn > hourlyCapNgn) {
+      return NextResponse.json(
+        { error: "instantMaxNgn must be less than or equal to hourlyCapNgn." },
         { status: 400, headers: NO_STORE_HEADERS }
       );
     }

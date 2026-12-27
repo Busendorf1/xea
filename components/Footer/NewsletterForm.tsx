@@ -6,8 +6,10 @@ import { newsletterSchema } from "@/lib/validationSchemas";
 import { Info } from "lucide-react";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
 import Button from "@/components/ui/Button";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 
 export default function NewsletterForm() {
+  const { t } = useI18n();
   const [newsletterSubmitting, setNewsletterSubmitting] = useState(false);
 
   return (
@@ -67,7 +69,7 @@ export default function NewsletterForm() {
       <input
         type="email"
         name="newsletterEmail"
-        placeholder="Enter your email"
+        placeholder={t("footer.newsletterPlaceholder", "Enter your email")}
         required
         disabled={newsletterSubmitting}
         className={styles.newsletterInput}
@@ -80,10 +82,10 @@ export default function NewsletterForm() {
         disabled={newsletterSubmitting}
         className={styles.newsletterBtn}
       >
-        Subscribe
+        {t("footer.subscribe", "Subscribe")}
       </Button>
 
-      <div className={styles.newsletterPrivacy}>
+      <div className={`${styles.newsletterPrivacy} notranslate`} translate="no" lang="en" dir="ltr">
         <Info size={14} color="#6366f1" className={styles.newsletterPrivacyIcon} />
         <span>
           <strong>Privacy Notice:</strong> Your email is stored securely on access-controlled servers strictly for Paayh updates and is never publicly displayed or shared.

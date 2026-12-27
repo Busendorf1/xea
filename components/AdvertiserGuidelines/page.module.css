@@ -43,7 +43,6 @@
 .noticeBox {
   background-color: rgba(16, 185, 129, 0.08);
   border: 1px solid rgba(16, 185, 129, 0.25);
-  border-left: 4px solid var(--primary);
   border-radius: 8px;
   padding: 1.25rem;
   color: var(--foreground);
@@ -53,7 +52,6 @@
 .warningBox {
   background-color: rgba(239, 68, 68, 0.08);
   border: 1px solid rgba(239, 68, 68, 0.25);
-  border-left: 4px solid var(--danger);
   border-radius: 8px;
   padding: 1.25rem;
   color: var(--foreground);
@@ -68,8 +66,6 @@
   font-size: 1.35rem;
   font-weight: 700;
   color: var(--primary);
-  border-left: 4px solid var(--primary);
-  padding-left: 0.75rem;
   margin-bottom: 0.85rem;
   margin-top: 0.5rem;
 }

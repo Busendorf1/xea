@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminAccess } from "@/lib/security/adminRbac";
+import { recordAdminAuditTrail } from "@/lib/security/adminGuard";
 import {
   flushTrafficRollupsToDB,
   getAdminTrafficAnalytics,
@@ -46,6 +47,18 @@ export async function POST(req: NextRequest) {
 
     const res = await flushTrafficRollupsToDB(7);
     const payload = await getAdminTrafficAnalytics(30, { fresh: true });
+    await recordAdminAuditTrail({
+      adminEmail: gate.admin.email,
+      action: "flush_traffic_rollups",
+      targetId: "traffic_rollups",
+      targetType: "system_rollup",
+      reason: "Manual flush of Redis hot traffic counters to Postgres rollups",
+      newState: {
+        flushedDays: res.flushedDays,
+        flushedGeoRows: res.flushedGeoRows,
+      },
+      req,
+    });
     return NextResponse.json(
       { ...payload, flushed: res },
       { status: 200, headers: NO_STORE_HEADERS }

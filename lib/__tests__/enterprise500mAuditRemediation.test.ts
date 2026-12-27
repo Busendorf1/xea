@@ -32,11 +32,18 @@ describe("Enterprise 500M Audit Remediation Verification Suite", () => {
 
     const nextConfigSrc = fs.readFileSync(path.join(root, "next.config.ts"), "utf8");
     expect(nextConfigSrc).not.toContain("checkout.paystack.com");
-    expect(nextConfigSrc).toContain("frame-ancestors 'none'");
-    expect(nextConfigSrc).toContain('const isProd = process.env.NODE_ENV === "production";');
-    expect(nextConfigSrc).toContain(
-      '? "script-src \'self\' \'unsafe-inline\' https://challenges.cloudflare.com https://cdn.auth0.com;"'
+    expect(nextConfigSrc).not.toContain('key: "Content-Security-Policy"');
+
+    const { buildContentSecurityPolicy } = await import("../security/csp");
+    const prodCsp = buildContentSecurityPolicy("test-nonce-123", { isProd: true });
+    expect(prodCsp).not.toContain("checkout.paystack.com");
+    expect(prodCsp).toContain("frame-ancestors 'none'");
+    expect(prodCsp).toContain(
+      "script-src 'self' 'nonce-test-nonce-123' 'strict-dynamic' https://challenges.cloudflare.com https://cdn.auth0.com;"
     );
+    expect(prodCsp).not.toMatch(/script-src[^;]*'unsafe-inline'/);
+    expect(prodCsp).not.toMatch(/img-src[^;]*\shttps:(?!\/\/)/);
+    expect(prodCsp).not.toMatch(/connect-src[^;]*\s(?:https|wss):(?!\/\/)/);
 
     const faqSrc = fs.readFileSync(path.join(root, "components/FaqAccordion.tsx"), "utf8");
     expect(faqSrc.toLowerCase()).not.toContain("paystack");

@@ -183,11 +183,15 @@ describe("Beneficiaries Aggregation, APIs, and Real-Time Member Counter", () => 
     expect(alex.history[0].reference).toBe("trf_2");
     expect(alex.history[1].reference).toBe("trf_1");
 
-    // Undecryptable ENC:v1: firstName must never leak
+    // Undecryptable ENC:v1: firstName and raw email must never leak
     const noname = result.beneficiaries[1];
     expect(noname.displayName).toBe("Verified Paayh User");
     expect(noname.displayName).not.toContain("ENC:v1:");
-    expect(noname.recipientInput).toBe("noname@example.com");
+    expect(noname.recipientInput).toBe("n***@example.com");
+    expect(noname.id).toBe(
+      `email:${crypto.createHash("sha256").update("noname@example.com").digest("hex").slice(0, 16)}`
+    );
+    expect(JSON.stringify(noname)).not.toContain("noname@example.com");
     expect(noname.transferCount).toBe(1);
     expect(noname.totalAmountSent).toBe(750);
   });
@@ -536,25 +540,30 @@ describe("Beneficiaries Aggregation, APIs, and Real-Time Member Counter", () => 
     expect(resWithProfiles.totalBeneficiaries).toBe(2);
     expect(resWithProfiles.totalTransfers).toBe(3);
 
-    const john = resWithProfiles.beneficiaries.find((b) => b.id === "email:john.doe@gmail.com")!;
+    const johnHashId = `email:${crypto.createHash("sha256").update("john.doe@gmail.com").digest("hex").slice(0, 16)}`;
+    const alexHashId = `email:${crypto.createHash("sha256").update("alex@paayh.com").digest("hex").slice(0, 16)}`;
+
+    const john = resWithProfiles.beneficiaries.find((b) => b.id === johnHashId)!;
     expect(john.displayName).toBe("John");
     expect(john.handle).toBeNull();
-    expect(john.recipientInput).toBe("john.doe@gmail.com");
+    expect(john.recipientInput).toBe("j***@gmail.com");
+    expect(JSON.stringify(john)).not.toContain("john.doe@gmail.com");
 
-    const alex = resWithProfiles.beneficiaries.find((b) => b.id === "email:alex@paayh.com")!;
+    const alex = resWithProfiles.beneficiaries.find((b) => b.id === alexHashId)!;
     expect(alex.displayName).toBe("Alex");
     expect(alex.handle).toBe("@newalex");
     expect(alex.recipientInput).toBe("@newalex");
     expect(alex.transferCount).toBe(2);
     expect(alex.totalAmountSent).toBe(2500);
 
-    // Without live profiles (e.g. profile query failed), synthetic @john.doe must still be suppressed
+    // Without live profiles (e.g. profile query failed), synthetic @john.doe and raw email must still be suppressed
     const resWithoutProfiles = aggregateTransferBeneficiaries({
       rows: [rows[0]],
       senderEmail: "me@paayh.com",
     });
     expect(resWithoutProfiles.beneficiaries[0].handle).toBeNull();
-    expect(resWithoutProfiles.beneficiaries[0].recipientInput).toBe("john.doe@gmail.com");
+    expect(resWithoutProfiles.beneficiaries[0].recipientInput).toBe("j***@gmail.com");
+    expect(JSON.stringify(resWithoutProfiles.beneficiaries[0])).not.toContain("john.doe@gmail.com");
     expect(resWithoutProfiles.beneficiaries[0].displayName).toBe("Verified Paayh User");
   });
 

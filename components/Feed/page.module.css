@@ -92,7 +92,7 @@
   font-size: var(--font-size-sm);
   font-weight: var(--font-weight-semibold, 600);
   letter-spacing: -0.01em;
-  z-index: 999999;
+  z-index: 1000002;
   pointer-events: none;
   white-space: nowrap;
   display: inline-flex;

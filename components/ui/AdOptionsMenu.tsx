@@ -1,7 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { MoreVertical, UserX, EyeOff, X } from "lucide-react";
+import { MoreVertical, Flag, UserX, EyeOff, Languages, X } from "lucide-react";
 import Button from "./Button";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import styles from "./ad-card/AdOptionsMenu.module.css";
 
 export type AdReportType = "ad" | "advertiser" | "dont_show";
@@ -21,6 +22,10 @@ interface AdOptionsMenuProps {
   onToggleMenu: (show: boolean) => void;
   onDismiss?: (adId: string, advertiserEmail?: string, reportType?: AdReportType) => void;
   onShowToast?: (msg: string) => void;
+  onTranslate?: () => void;
+  isTranslated?: boolean;
+  isTranslating?: boolean;
+  translateLanguageLabel?: string;
 }
 
 const AdOptionsMenu: React.FC<AdOptionsMenuProps> = ({
@@ -30,7 +35,12 @@ const AdOptionsMenu: React.FC<AdOptionsMenuProps> = ({
   onToggleMenu,
   onDismiss,
   onShowToast,
+  onTranslate,
+  isTranslated = false,
+  isTranslating = false,
+  translateLanguageLabel,
 }) => {
+  const { t } = useI18n();
   const menuRef = useRef<HTMLDivElement>(null);
   const triggerBtnRef = useRef<HTMLButtonElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -55,7 +65,7 @@ const AdOptionsMenu: React.FC<AdOptionsMenuProps> = ({
       const rect = btn.getBoundingClientRect();
       const viewportH = window.innerHeight || 800;
       const viewportW = window.innerWidth || 400;
-      const measuredMenuHeight = dropdownRef.current?.offsetHeight || 176;
+      const measuredMenuHeight = dropdownRef.current?.offsetHeight || 216;
       const bottomSafeInset = viewportW <= 768 ? 84 : 20;
       const spaceBelow = viewportH - bottomSafeInset - rect.bottom;
       const spaceAbove = rect.top - 12;
@@ -217,8 +227,8 @@ const AdOptionsMenu: React.FC<AdOptionsMenuProps> = ({
           e.stopPropagation();
           onToggleMenu(!showThreeDotMenu);
         }}
-        title="Ad Options"
-        aria-label="Ad options menu"
+        title={t("menu.adOptions", "Ad Options")}
+        aria-label={t("menu.adOptions", "Ad Options")}
       >
         <MoreVertical size={15} />
       </button>
@@ -229,18 +239,44 @@ const AdOptionsMenu: React.FC<AdOptionsMenuProps> = ({
         createPortal(
           <div
             ref={dropdownRef}
-            className={styles.adCardDropdown}
+            className={`${styles.adCardDropdown} notranslate`}
+            translate="no"
+            lang="en"
+            dir="ltr"
             style={dropdownStyle}
             onClick={(e) => e.stopPropagation()}
           >
+            {onTranslate && (
+              <button
+                type="button"
+                className={styles.dropdownOption}
+                disabled={submittingType !== null || isTranslating}
+                onClick={() => {
+                  onToggleMenu(false);
+                  onTranslate();
+                }}
+              >
+                <Languages size={14} className={styles.dropdownIconMuted} />
+                <span>
+                  {isTranslating
+                    ? t("translate.translating", "Translating...")
+                    : isTranslated
+                    ? t("translate.showOriginal", "Show original text")
+                    : translateLanguageLabel
+                    ? `${t("translate.ad", "Translate Ad")} (${translateLanguageLabel})`
+                    : t("translate.ad", "Translate Ad")}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               className={styles.dropdownOption}
               disabled={submittingType !== null}
               onClick={() => handleOpenReportModal("ad")}
             >
-              
-              <span>Block &amp; report Ad</span>
+              <Flag size={14} className={styles.dropdownIconDanger} />
+              <span>{t("menu.reportAd", "Block & report Ad")}</span>
             </button>
 
             <button
@@ -250,7 +286,7 @@ const AdOptionsMenu: React.FC<AdOptionsMenuProps> = ({
               onClick={() => handleOpenReportModal("advertiser")}
             >
               <UserX size={14} className={styles.dropdownIconDanger} />
-              <span>Block &amp; report Advertiser</span>
+              <span>{t("menu.reportAdvertiser", "Block & report Advertiser")}</span>
             </button>
 
             <button
@@ -260,7 +296,11 @@ const AdOptionsMenu: React.FC<AdOptionsMenuProps> = ({
               onClick={() => void submitReport("dont_show")}
             >
               <EyeOff size={14} className={styles.dropdownIconMuted} />
-              <span>{submittingType === "dont_show" ? "Hiding Ad..." : "Don\u2019t show this Ad again"}</span>
+              <span>
+                {submittingType === "dont_show"
+                  ? "Hiding Ad..."
+                  : t("menu.dontShow", "Don\u2019t show this Ad again")}
+              </span>
             </button>
           </div>,
           document.body
@@ -278,7 +318,10 @@ const AdOptionsMenu: React.FC<AdOptionsMenuProps> = ({
                 : "Block and report ad"
             }
             onClick={() => !submittingType && setModalReportType(null)}
-            className={styles.reportOverlay}
+            className={`${styles.reportOverlay} notranslate`}
+            translate="no"
+            lang="en"
+            dir="ltr"
           >
             <form
               onSubmit={handleConfirmModalReport}
@@ -289,7 +332,9 @@ const AdOptionsMenu: React.FC<AdOptionsMenuProps> = ({
                 <div className={styles.reportHeaderTitleGroup}>
                   {modalReportType === "advertiser" ? (
                     <UserX size={18} className={styles.reportHeaderIcon} />
-                  ) : null}
+                  ) : (
+                    <Flag size={18} className={styles.reportHeaderIcon} />
+                  )}
                   <h3 className={styles.reportTitle}>
                     {modalReportType === "advertiser"
                       ? "Block & Report Advertiser"
@@ -355,7 +400,7 @@ const AdOptionsMenu: React.FC<AdOptionsMenuProps> = ({
                   onClick={() => setModalReportType(null)}
                   className={styles.reportCancelBtn}
                 >
-                  Cancel
+                  {t("common.cancel", "Cancel")}
                 </Button>
                 <Button
                   type="submit"
@@ -365,7 +410,7 @@ const AdOptionsMenu: React.FC<AdOptionsMenuProps> = ({
                   disabled={Boolean(submittingType)}
                   className={styles.reportSubmitBtn}
                 >
-                  Submit &amp; Block
+                  {t("common.submitBlock", "Submit & Block")}
                 </Button>
               </div>
             </form>

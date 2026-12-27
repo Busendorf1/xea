@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import supabaseAdmin from "./dbAdmin";
+import { parseMediaUrls } from "./parsers";
 
 export interface PurgedStorageObjectRef {
   bucket: string;
@@ -8,10 +9,34 @@ export interface PurgedStorageObjectRef {
 
 const BUCKET_ALIAS_MAP: Record<string, string> = {
   adds: "ad-media",
-  avatars: "dp",
 };
 
-const ALLOWED_STORAGE_BUCKETS = new Set(["ad-media", "news", "dp"]);
+const ALLOWED_STORAGE_BUCKETS = new Set(["ad-media", "news", "dp", "avatars"]);
+
+const EXTERNAL_NON_STORAGE_HOSTS = new Set([
+  "cdn.auth0.com",
+  "auth0.com",
+  "s.gravatar.com",
+  "gravatar.com",
+  "ui-avatars.com",
+  "lh3.googleusercontent.com",
+  "googleusercontent.com",
+  "avatars.githubusercontent.com",
+  "api.dicebear.com",
+  "avatar.vercel.sh",
+]);
+
+function isExternalProviderUrl(rawUrl: string): boolean {
+  if (!/^https?:\/\//i.test(rawUrl)) return false;
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    if (EXTERNAL_NON_STORAGE_HOSTS.has(host)) return true;
+    if (host.endsWith(".googleusercontent.com") || host.endsWith(".gravatar.com")) return true;
+    return false;
+  } catch {
+    return true;
+  }
+}
 
 const STORAGE_OWNERSHIP_TABLES: ReadonlyArray<{
   table: string;
@@ -22,12 +47,14 @@ const STORAGE_OWNERSHIP_TABLES: ReadonlyArray<{
   { table: "adds", column: "ad_media", buckets: ["ad-media"] },
   { table: "addsactive", column: "ad_media", buckets: ["ad-media"] },
   { table: "completed_ads", column: "ad_media", buckets: ["ad-media"] },
+  { table: "addscompleted", column: "ad_media", buckets: ["ad-media"] },
   { table: "adds", column: "custom_sponsor_logo", buckets: ["ad-media"] },
   { table: "addsactive", column: "custom_sponsor_logo", buckets: ["ad-media"] },
   { table: "completed_ads", column: "custom_sponsor_logo", buckets: ["ad-media"] },
+  { table: "addscompleted", column: "custom_sponsor_logo", buckets: ["ad-media"] },
   { table: "news", column: "image_url", buckets: ["news"] },
   { table: "newsactive", column: "image_url", buckets: ["news"] },
-  { table: "users", column: "profileImage", emailColumn: "email", buckets: ["dp"] },
+  { table: "users", column: "profileImage", emailColumn: "email", buckets: ["dp", "avatars"] },
 ];
 
 export function getOwnerSha256StoragePrefix(email: string): string {
@@ -79,6 +106,14 @@ function pathMatchesOwnerPrefix(
   return false;
 }
 
+function buildBucketSegmentRegex(bucket: string): RegExp {
+  const escaped = escapeRegex(bucket);
+  return new RegExp(
+    `^(?:https?:\\/\\/[^/]+(?:\\/storage\\/v1\\/(?:object|render\\/image)\\/(?:public|sign|authenticated)|\\/cdn\\/storage|\\/storage|\\/api\\/media)?|\\/(?:storage\\/v1\\/(?:object|render\\/image)\\/(?:public|sign|authenticated)|cdn\\/storage|storage|api\\/media))?\\/${escaped}\\/(.+)$`,
+    "i"
+  );
+}
+
 async function isStoragePathReferencedByAnotherUser(
   storagePath: string,
   targetBucket: string,
@@ -86,6 +121,7 @@ async function isStoragePathReferencedByAnotherUser(
 ): Promise<boolean> {
   const escapedPath = escapeLikePattern(storagePath);
   const pattern = `%/${escapedPath}%`;
+  const boundaryRe = new RegExp(`/${escapeRegex(storagePath)}(?:$|[?#,'"\\]\\s])`);
 
   const relevantTables = STORAGE_OWNERSHIP_TABLES.filter(
     (entry) => !entry.buckets || entry.buckets.includes(targetBucket)
@@ -93,10 +129,11 @@ async function isStoragePathReferencedByAnotherUser(
 
   const checks = await Promise.all(
     relevantTables.map(async ({ table, column, emailColumn = "user_email" }) => {
+      const selectCol = column === "profileImage" ? '"profileImage"' : column;
       try {
         const { data, error } = await supabaseAdmin
           .from(table)
-          .select(`id, ${emailColumn}, ${column}`)
+          .select(`id, ${emailColumn}, ${selectCol}`)
           .like(column, pattern)
           .neq(emailColumn, ownerEmailLower)
           .limit(5);
@@ -123,12 +160,7 @@ async function isStoragePathReferencedByAnotherUser(
           const extracted = extractStoragePaths(rawMedia, targetBucket);
           if (extracted.includes(storagePath)) return true;
           const rawStr = Array.isArray(rawMedia) ? rawMedia.join(",") : String(rawMedia || "");
-          return (
-            rawStr.includes(`/${storagePath}`) &&
-            (rawStr.endsWith(`/${storagePath}`) ||
-              rawStr.includes(`/${storagePath}?`) ||
-              rawStr.includes(`/${storagePath},`))
-          );
+          return boundaryRe.test(rawStr);
         });
       } catch (err: any) {
         console.warn(
@@ -158,34 +190,33 @@ export function extractStoragePaths(
 ): string[] {
   if (!mediaUrls) return [];
   const normalizedBucket = normalizeStorageBucketName(bucketName);
-  const urls = Array.isArray(mediaUrls) ? mediaUrls : String(mediaUrls).split(",");
+  const bucketRe = buildBucketSegmentRegex(normalizedBucket);
+  const urls = parseMediaUrls(mediaUrls);
   const paths: string[] = [];
 
   urls.forEach((url) => {
     if (typeof url !== "string") return;
     const trimmed = url.trim();
-    const marker = `/${normalizedBucket}/`;
-    if (trimmed.includes(marker)) {
-      const pathWithQuery = trimmed.split(marker).slice(1).join(marker);
-      const rawPath = pathWithQuery.split("?")[0];
-      if (!rawPath) return;
-      let cleanPath = "";
-      try {
-        cleanPath = decodeURIComponent(rawPath).trim();
-      } catch {
-        return;
-      }
-      if (
-        !cleanPath ||
-        cleanPath.startsWith("/") ||
-        cleanPath.includes("\\") ||
-        cleanPath.includes("\0") ||
-        cleanPath.split("/").some((seg) => seg === ".." || seg === ".")
-      ) {
-        return;
-      }
-      paths.push(cleanPath);
+    if (!trimmed || isExternalProviderUrl(trimmed)) return;
+    const withoutQuery = trimmed.split("?")[0].split("#")[0];
+    const match = bucketRe.exec(withoutQuery);
+    if (!match || !match[1]) return;
+    let cleanPath = "";
+    try {
+      cleanPath = decodeURIComponent(match[1]).trim();
+    } catch {
+      return;
     }
+    if (
+      !cleanPath ||
+      cleanPath.startsWith("/") ||
+      cleanPath.includes("\\") ||
+      cleanPath.includes("\0") ||
+      cleanPath.split("/").some((seg) => seg === ".." || seg === ".")
+    ) {
+      return;
+    }
+    paths.push(cleanPath);
   });
 
   return Array.from(new Set(paths));
@@ -196,6 +227,7 @@ export function extractStoragePaths(
  * the removed `{ bucket, path }` list so callers can record 30-day rollback refs.
  * Because Object Versioning is ENABLED on `ad-media`, `news`, and `dp`, `.remove()`
  * writes a delete marker while preserving prior versions for 30 days.
+ * `"avatars"` is also supported for Mobile profile images (distinct from `"dp"`).
  *
  * When `ownerEmail` is provided (user-facing delete/cancel endpoints), each path is
  * verified before deletion: allowed if it matches the caller's sanitized email prefix

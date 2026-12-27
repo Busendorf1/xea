@@ -37,7 +37,6 @@ export interface EarnOutcome {
 
 export interface InteractionData {
   telemetry?: KinematicVector[];
-  turnstileToken?: string;
   bonusSeconds?: number;
   focusDurationSeconds?: number;
   viewStartedAt?: number;
@@ -71,5 +70,6 @@ export type PersistMonotonicMonetizeCacheFn = (
   clicksCount: number,
   isMonetized: boolean,
   atwTier?: string,
-  forceDisabled?: boolean
+  forceDisabled?: boolean,
+  adminDisabled?: boolean
 ) => void;

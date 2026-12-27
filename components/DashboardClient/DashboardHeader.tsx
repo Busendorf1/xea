@@ -6,6 +6,7 @@ import { Sun, Moon, Compass, User, Bell, Coins, Plus, Trash2, ArrowUpRight, Arro
 import headerStyles from "./DashboardHeader.module.css";
 import notifStyles from "./DashboardNotifications.module.css";
 import { useI18n } from "@/lib/i18n/I18nProvider";
+import { NotificationTranslateControl } from "@/components/ui/NotificationTranslateControl";
 
 const styles = { ...headerStyles, ...notifStyles };
 
@@ -178,8 +179,8 @@ export default function DashboardHeader({
           }
         }}
         className={styles.notificationBell}
-        title="Notifications"
-        aria-label="Toggle notifications panel"
+        title={t("notif.title", "Notifications")}
+        aria-label={t("notif.title", "Notifications")}
       >
         <Bell size={20} />
         {unreadCount > 0 && <span className={styles.notificationBadge}>{unreadCount}</span>}
@@ -189,11 +190,11 @@ export default function DashboardHeader({
         <div className={styles.notificationDropdown}>
           <div className={styles.notificationHeader}>
             <div className={styles.notificationHeaderTop}>
-              <h4>Notifications</h4>
+              <h4>{t("notif.title", "Notifications")}</h4>
               <div className={styles.notificationActionsGroup}>
                 {unreadCount > 0 && !isSelectionMode && (
                   <button onClick={onMarkAllAsRead} className={styles.markAllBtn}>
-                    Mark all as read
+                    {t("notif.markAllRead", "Mark all as read")}
                   </button>
                 )}
                 {notifications.length > 0 && (
@@ -206,13 +207,13 @@ export default function DashboardHeader({
                         return !prev;
                       });
                     }}
-                    title={isSelectionMode ? "Cancel selection" : "Delete notifications"}
+                    title={isSelectionMode ? t("common.cancel", "Cancel") : t("notif.delete", "Delete")}
                     className={`${styles.notifToggleSelectionBtn} ${
                       isSelectionMode ? styles.notifToggleSelectionBtnActive : ""
                     }`}
                   >
                     <Trash2 size={15} />
-                    {isSelectionMode && <span>Cancel</span>}
+                    {isSelectionMode && <span>{t("common.cancel", "Cancel")}</span>}
                   </button>
                 )}
               </div>
@@ -230,7 +231,9 @@ export default function DashboardHeader({
                     selectedNotifs.length === notifications.length ? styles.notifSelectAllBtnActive : ""
                   }`}
                 >
-                  {selectedNotifs.length === notifications.length ? "Deselect All" : "Select All"}
+                  {selectedNotifs.length === notifications.length
+                    ? t("notif.deselectAll", "Deselect All")
+                    : t("notif.selectAll", "Select All")}
                 </button>
 
                 <button
@@ -244,7 +247,7 @@ export default function DashboardHeader({
                     selectedNotifs.length === 0 || isDeletingNotifs ? styles.notifDeleteSelectedBtnDisabled : ""
                   }`}
                 >
-                  <Trash2 size={12} /> Delete ({selectedNotifs.length})
+                  <Trash2 size={12} /> {t("notif.delete", "Delete")} ({selectedNotifs.length})
                 </button>
 
                 <button
@@ -256,7 +259,7 @@ export default function DashboardHeader({
                   disabled={isDeletingNotifs}
                   className={styles.notifDeleteAllBtn}
                 >
-                  Delete All
+                  {t("notif.deleteAll", "Delete All")}
                 </button>
               </div>
             )}
@@ -264,7 +267,7 @@ export default function DashboardHeader({
 
           <div className={styles.notificationList}>
             {notifications.length === 0 ? (
-              <div className={styles.emptyNotifications}>No notifications yet</div>
+              <div className={styles.emptyNotifications}>{t("notif.empty", "No notifications yet")}</div>
             ) : (
               notifications.map((n) => (
                 <div
@@ -285,8 +288,17 @@ export default function DashboardHeader({
                     {getNotificationIcon(n.title || "", n.message || "")}
                   </div>
                   <div className={styles.notificationContent}>
-                    <div className={styles.notificationTitle}>{stripEmoji(n.title)}</div>
-                    <div className={styles.notificationMsg}>{stripEmoji(n.message)}</div>
+                    <NotificationTranslateControl
+                      title={stripEmoji(n.title)}
+                      message={stripEmoji(n.message)}
+                      onRender={({ displayTitle, displayMessage, dir, controls }) => (
+                        <>
+                          <div className={styles.notificationTitle} dir={dir}>{displayTitle}</div>
+                          <div className={styles.notificationMsg} dir={dir}>{displayMessage}</div>
+                          {controls}
+                        </>
+                      )}
+                    />
                     <span className={styles.notificationTime}>
                       {new Date(n.created_at).toLocaleDateString()} at{" "}
                       {new Date(n.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
@@ -351,7 +363,7 @@ export default function DashboardHeader({
         >
           <div className={styles.nameBlock}>
             <span className={styles.appName}>Paayh</span>
-            <span className={styles.appSub}>Your feeds are ads</span>
+            <span className={styles.appSub}>{t("header.tagline", "Your feeds are ads")}</span>
           </div>
         </div>
 
@@ -404,11 +416,11 @@ export default function DashboardHeader({
                 type="button"
                 onClick={onToggleHighlightsMobile}
                 className={`${styles.duoHighlightsBtn} ${showHighlightsMobile ? styles.duoHighlightsBtnActive : ""}`}
-                title="Toggle Daily Business Highlights"
+                title={t("header.highlights", "Highlights")}
                 aria-expanded={showHighlightsMobile}
               >
                 <Compass size={15} strokeWidth={2} />
-                <span>Highlights</span>
+                <span>{t("header.highlights", "Highlights")}</span>
               </button>
             )}
             {isTablet && !isDualScreen && (
@@ -417,7 +429,7 @@ export default function DashboardHeader({
                 className={`${styles.tabletToggleBtn} ${showProfileTablet ? styles.tabletToggleBtnActive : ""}`}
               >
                 <User size={16} />
-                <span>{showProfileTablet ? "View Highlights" : "View Profile"}</span>
+                <span>{showProfileTablet ? t("header.viewHighlights", "View Highlights") : t("header.viewProfile", "View Profile")}</span>
               </button>
             )}
             <div className={styles.desktopNav}>

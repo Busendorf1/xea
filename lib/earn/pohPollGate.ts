@@ -5,8 +5,40 @@ import { l1AdDetailsCache } from "@/lib/feed/feedCaches";
 import { getUserPollVoteOption, normalizePollOptionsArray } from "@/lib/feed/pollVoteCache";
 import { EarnSecurityCheckResult } from "./pohTokenBurn";
 
+function isMissingColumnError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = String((err as { code?: unknown }).code || "").trim();
+  return code === "42703";
+}
+
+function buildPollCheckUnavailableResult(
+  resolvedAdDetail: Record<string, any> | null,
+  verifiedViewDurationMs: number
+): {
+  resolvedAdDetail: Record<string, any> | null;
+  errorResult: EarnSecurityCheckResult;
+} {
+  return {
+    resolvedAdDetail,
+    errorResult: {
+      errorResponse: NextResponse.json(
+        {
+          success: false,
+          code: "POLL_CHECK_UNAVAILABLE",
+          error: "Unable to verify poll requirement right now. Please try again.",
+        },
+        { status: 503 }
+      ),
+      verifiedViewDurationMs,
+      bonusSeconds: 0,
+      attentionSharePercent: 0.492,
+    },
+  };
+}
+
 /**
  * Server-Side Poll Gate: Before burning earn_token / attention_pace, ensure viewer voted if ad has a poll.
+ * Fails open STRICTLY on Postgres undefined_column (`42703`) — all other DB/timeout/unexpected errors fail closed (503).
  */
 export async function enforceEarnPollGate(params: {
   adId: string;
@@ -56,7 +88,22 @@ export async function enforceEarnPollGate(params: {
             eqRes && typeof eqRes.maybeSingle === "function"
               ? await eqRes.maybeSingle()
               : { data: null, error: null };
-          if (!pollErr && pollRow) {
+          if (pollErr) {
+            if (isMissingColumnError(pollErr)) {
+              // Strictly fail open only when DB schema does not yet have poll_options column (42703)
+              return { resolvedAdDetail };
+            }
+            if (rapidClickLockKey && isRedisReady()) {
+              await redisConnection.del(rapidClickLockKey).catch(() => {});
+            }
+            console.warn("⚠️ pohPollGate DB error (failing closed):", {
+              adId,
+              code: (pollErr as { code?: unknown })?.code,
+              message: (pollErr as { message?: unknown })?.message,
+            });
+            return buildPollCheckUnavailableResult(resolvedAdDetail, verifiedViewDurationMs);
+          }
+          if (pollRow) {
             pollOptions = normalizePollOptionsArray(pollRow.poll_options);
           }
         }
@@ -87,8 +134,19 @@ export async function enforceEarnPollGate(params: {
         };
       }
     }
-  } catch {
-    // Fail open only if DB schema does not yet have poll columns
+  } catch (err) {
+    if (isMissingColumnError(err)) {
+      // Strictly fail open only on Postgres missing-column error code 42703
+      return { resolvedAdDetail };
+    }
+    if (rapidClickLockKey && isRedisReady()) {
+      await redisConnection.del(rapidClickLockKey).catch(() => {});
+    }
+    console.warn("⚠️ pohPollGate unexpected exception (failing closed):", {
+      adId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return buildPollCheckUnavailableResult(resolvedAdDetail, verifiedViewDurationMs);
   }
 
   return { resolvedAdDetail };

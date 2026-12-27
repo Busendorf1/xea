@@ -504,7 +504,11 @@ describe("Web Ad & Highlight Logos, Monetized Badges, Feed Hydration & Draft Per
     vi.doMock("@/lib/utils/parsers", () => ({
       safeParseArray: vi.fn((v: unknown) => (Array.isArray(v) ? v : [])),
     }));
+    const realHlLifecycle = await vi.importActual<typeof import("@/lib/highlights/highlightLifecycle")>(
+      "@/lib/highlights/highlightLifecycle"
+    );
     vi.doMock("@/lib/highlights/highlightLifecycle", () => ({
+      ...realHlLifecycle,
       isHighlightCurrentlyActive: vi.fn().mockReturnValue(true),
       sortHighlightsByBidAndRecency: vi.fn((list: unknown[]) => list),
     }));
@@ -794,7 +798,7 @@ describe("Web Ad & Highlight Logos, Monetized Badges, Feed Hydration & Draft Per
       undefined
     );
     await newsDisplayMount.act();
-    const cachedRaw = sessionStorage.getItem("paayh_highlights_cache");
+    const cachedRaw = sessionStorage.getItem("paayh_highlights_cache:sidebar:anon");
     expect(cachedRaw).toBeTruthy();
     const parsedCache = JSON.parse(cachedRaw!);
     expect(parsedCache.items).toHaveLength(1);

@@ -79,8 +79,8 @@ export function buildMonetizationAmountCopy(params: {
   if (!isLiveEarning) {
     const explanation =
       params.totalTimeSpentSeconds > 0
-        ? `Estimated value of ${durationText} of verified attention if monetized at the current base rate (51% share) — about ${params.formattedPerMin}/min. Unlock monetization at 500 verified clicks to receive live payouts.`
-        : "Shows what your verified time spent would be worth if monetized at the current base rate (51% share). No live payouts apply until you reach 500 verified clicks.";
+        ? `Estimated value of ${durationText} of verified attention if monetized at the current base rate (49.2% share) — about ${params.formattedPerMin}/min. Unlock monetization at 500 verified clicks to receive live payouts.`
+        : "Shows what your verified time spent would be worth if monetized at the current base rate (49.2% share). No live payouts apply until you reach 500 verified clicks.";
     return {
       title: "Time Spent vs. Amount if Monetized",
       eyebrow: "Projected Value (Not Yet Monetized)",

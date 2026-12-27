@@ -5,6 +5,10 @@ import { Lock } from "lucide-react";
 import styles from "./ad-card/AdCardInteraction.module.css";
 import { EarnOutcome } from "@/lib/hooks/useFeedActions";
 import { computeEffectiveMonetizationStatus } from "@/lib/utils/monetizationStatus";
+import {
+  hashViewerEmailForStorage,
+  registerInMemoryAuthCacheClearer,
+} from "@/lib/utils/scopedClientStorage";
 import { ATTEND_TIMER_SECONDS, useInteractionChallenges } from "./ad-card/useInteractionChallenges";
 import {
   AdInteractionStagesView,
@@ -19,6 +23,21 @@ const MAX_POH_RETRIES_PER_AD = 2;
 const MAX_SHARED_VIEW_START_ENTRIES = 200;
 const perAdPohStatusMap = new Map<string, { retries: number; intercepted: boolean; message?: string }>();
 const sharedViewStartMap = new Map<string, { adId: string; viewStartedAt: number; viewToken: string }>();
+
+export function buildSharedViewStartKey(
+  userEmail: string | null | undefined,
+  adId: string,
+  adServedAt: string
+): string {
+  return `${hashViewerEmailForStorage(userEmail)}:${adId}:${adServedAt}`;
+}
+
+export function clearSharedViewStartCaches(): void {
+  sharedViewStartMap.clear();
+  perAdPohStatusMap.clear();
+}
+
+registerInMemoryAuthCacheClearer(clearSharedViewStartCaches);
 
 function setSharedViewStart(
   cacheKey: string,
@@ -85,7 +104,7 @@ function getSharedInteractionObserver(root: Element | null = null): Intersection
 
 export default function AdInteractionHandler({
   ad,
-  userEmail: _userEmail,
+  userEmail,
   isPlatformPost,
   isMutualTarget,
   isAlreadyMutual,
@@ -114,7 +133,7 @@ export default function AdInteractionHandler({
   const [observedInView, setObservedInView] = useState(false);
   const [tabVisible, setTabVisible] = useState(true);
   const [localStage, setLocalStage] = useState<"countdown" | "challenge" | "unlocked">("countdown");
-  const pohStatusKey = ad?.id ? `${String(_userEmail || "anon").toLowerCase().trim()}:${ad.id}` : "";
+  const pohStatusKey = ad?.id ? `${hashViewerEmailForStorage(userEmail)}:${ad.id}` : "";
   const [pohRetryCount, setPohRetryCount] = useState<number>(() =>
     pohStatusKey ? perAdPohStatusMap.get(pohStatusKey)?.retries ?? 0 : 0
   );
@@ -145,7 +164,7 @@ export default function AdInteractionHandler({
 
   const isMonetizedUser = viewerProfile
     ? computeEffectiveMonetizationStatus({
-        email: viewerProfile.email ?? _userEmail,
+        email: viewerProfile.email ?? userEmail,
         monetized: viewerProfile.monetization_disabled ? "no" : viewerProfile.monetized,
         monetization_clicks: viewerProfile.monetization_clicks,
         has_cancelled_monetization: viewerProfile.has_cancelled_monetization,
@@ -170,7 +189,7 @@ export default function AdInteractionHandler({
   const setStage = onStageChange || setLocalStage;
   const inView = forceInView || observedInView;
 
-  const resolvedViewerEmail = (_userEmail || (viewerProfile as any)?.email || "").toLowerCase().trim();
+  const resolvedViewerEmail = (userEmail || (viewerProfile as any)?.email || "").toLowerCase().trim();
   const isOwner = Boolean(
     ad?.is_own_ad === true ||
       (resolvedViewerEmail && ad?.user_email && ad.user_email.toLowerCase().trim() === resolvedViewerEmail)
@@ -243,7 +262,7 @@ export default function AdInteractionHandler({
   const ensureViewStarted = useCallback(
     async (debounceMs = 0) => {
       if (isPlatformPost || isOwner || isMutualAd || !isMonetizedUser || !adId) return null;
-      const cacheKey = `${adId}:${adServedAt}`;
+      const cacheKey = buildSharedViewStartKey(userEmail, adId, adServedAt);
       if (
         viewStartDataRef.current &&
         viewStartDataRef.current.adId === adId &&
@@ -297,7 +316,7 @@ export default function AdInteractionHandler({
         if (viewStartInFlightRef.current === task) viewStartInFlightRef.current = null;
       }
     },
-    [adId, adToken, adServedAt, isPlatformPost, isOwner, isMutualAd, isMonetizedUser]
+    [userEmail, adId, adToken, adServedAt, isPlatformPost, isOwner, isMutualAd, isMonetizedUser]
   );
 
   useEffect(() => {
@@ -441,15 +460,16 @@ export default function AdInteractionHandler({
     };
   }, [isPlatformPost, isOwner, isMutualAd, isMonetizedUser, isFocusRevealed, inView, tabVisible, secondsLeft, stage, setSecondsLeft, challenges.activateRandomChallenge]);
 
+  const hasCpiMetric = ad.cost_per_impression !== undefined && ad.cost_per_impression !== null;
+  const hasImpMetric = ad.impressions !== undefined && ad.impressions !== null;
   if (
     isPlatformPost ||
     isOwner ||
     ad.is_admin_post ||
     String(ad.post_style || "").toLowerCase() === "plain" ||
-    !ad.cost_per_impression ||
-    Number(ad.cost_per_impression) <= 0 ||
-    !ad.impressions ||
-    Number(ad.impressions) <= 0
+    (ad.is_platform_post !== false &&
+      ((hasCpiMetric && Number(ad.cost_per_impression) <= 0) ||
+        (hasImpMetric && Number(ad.impressions) <= 0)))
   ) {
     return null;
   }
@@ -533,7 +553,7 @@ export default function AdInteractionHandler({
           return false;
         }
         if (outcome?.code === "VIEW_START_REQUIRED" || outcome?.code === "INVALID_VIEW_TOKEN") {
-          sharedViewStartMap.delete(`${ad.id}:${adServedAt}`);
+          sharedViewStartMap.delete(buildSharedViewStartKey(userEmail, ad.id, adServedAt));
           viewStartDataRef.current = null;
           hasTakenAction.current = false;
           bonusTimerCancelled.current = false;
@@ -541,7 +561,7 @@ export default function AdInteractionHandler({
           return false;
         }
         if (outcome?.code === "TOKEN_REPLAYED" || outcome?.code === "TOKEN_EXPIRED") {
-          sharedViewStartMap.delete(`${ad.id}:${adServedAt}`);
+          sharedViewStartMap.delete(buildSharedViewStartKey(userEmail, ad.id, adServedAt));
           viewStartDataRef.current = null;
           hasTakenAction.current = false;
           bonusTimerCancelled.current = false;

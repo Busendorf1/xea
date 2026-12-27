@@ -9,24 +9,42 @@ import {
   assessAdDeliveryCapacity,
   toPublicAdCapacityResponse,
 } from "@/lib/ads/capacityEstimator";
-import { getCanonicalHighlightFloorRateNgn, getUserCurrency, convertUsdToNgn } from "@/lib/utils/currency";
+import { getCanonicalHighlightFloorRateNgn, convertUsdToNgn } from "@/lib/utils/currency";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { normalizeMutualTargets } from "@/lib/ads/mutualTargets";
+import { validateTrustedMediaUrl } from "@/lib/security/mediaUrlValidation";
 
 export async function POST(request: NextRequest) {
+  // Generous pre-auth IP DDoS shield (CGNAT-safe; per-user limit enforces 15/min below)
+  const ipGuard = await checkRateLimit(request, {
+    limit: 300,
+    windowSeconds: 60,
+    identifierPrefix: "campaigns_create_ip_guard",
+  });
+  if (!ipGuard.allowed && ipGuard.response) {
+    return ipGuard.response;
+  }
+
   try {
+    const email = await getAuthenticatedEmail(request, { allowMobileHeader: true });
+    if (!email) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const cleanEmail = (email || "").toLowerCase().trim();
+    if (!cleanEmail) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    // User-keyed rate limit (CGNAT-safe): 15/min per authenticated user (matching submit routes)
     const rateLimit = await checkRateLimit(request, {
       limit: 15,
       windowSeconds: 60,
       identifierPrefix: "campaigns_create",
+      identifier: cleanEmail,
     });
     if (!rateLimit.allowed && rateLimit.response) {
       return rateLimit.response;
-    }
-
-    const email = await getAuthenticatedEmail(request, { allowMobileHeader: true });
-    if (!email) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
     const body = await request.json();
@@ -40,7 +58,6 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Invalid type. Must be 'ad' or 'highlight'" }, { status: 400 });
     }
 
-    const cleanEmail = email.toLowerCase().trim();
     const userIsAdmin = isAdminEmail(cleanEmail);
 
     // Check advertiser account restrictions, country, and mutuals
@@ -262,24 +279,69 @@ export async function POST(request: NextRequest) {
       if (!title || !content) {
         return NextResponse.json({ error: "Highlight title and content are required." }, { status: 400 });
       }
-      const days = Math.max(1, Math.min(90, Math.floor(Number(payload.campaign_days ?? 1))));
-      const floorNgn = getCanonicalHighlightFloorRateNgn(userProfile?.country);
-      const isUsd = getUserCurrency(userProfile?.country) === "USD";
-      const rawBid = payload.bid_price ? Number(payload.bid_price) : 0;
-      const bidNgn = rawBid > 0 ? (isUsd && rawBid < 500 ? convertUsdToNgn(rawBid) : rawBid) : floorNgn;
-      const dailyRateNgn = userIsAdmin ? 0 : Math.max(floorNgn, bidNgn);
+      const rawDays = Number(payload.campaign_days ?? payload.campaignDays ?? 1);
+      if (!Number.isFinite(rawDays) || rawDays < 1 || rawDays > 90) {
+        return NextResponse.json({ error: "Campaign duration must be between 1 and 90 days." }, { status: 400 });
+      }
+      const days = Math.floor(rawDays);
+
+      const rawHlType = String(payload.highlight_type ?? payload.highlightType ?? "").trim().toLowerCase();
+      if (rawHlType && rawHlType !== "status" && rawHlType !== "feed") {
+        return NextResponse.json(
+          { error: "Invalid highlight_type. Must be 'status' or 'feed'." },
+          { status: 400 }
+        );
+      }
+      const highlightType: "status" | "feed" = rawHlType === "feed" ? "feed" : "status";
+      const rawRetargetCap = Number(payload.daily_retarget_cap ?? payload.dailyRetargetCap ?? 1);
+      const dailyRetargetCap =
+        highlightType === "feed"
+          ? Math.max(1, Math.min(3, Math.floor(Number.isFinite(rawRetargetCap) ? rawRetargetCap : 1)))
+          : 1;
+
+      const baseFloorNgn = getCanonicalHighlightFloorRateNgn(userProfile?.country || null, highlightType);
+      let tierFloorNgn = baseFloorNgn;
+      if (highlightType === "feed") {
+        for (let i = 1; i < dailyRetargetCap; i++) {
+          tierFloorNgn = Number((tierFloorNgn * 2.75).toFixed(2));
+        }
+      }
+
+      const imageCheck = validateTrustedMediaUrl(payload.image_url ?? payload.imageUrl);
+      if (!imageCheck.valid) {
+        return NextResponse.json(
+          { error: imageCheck.error || "Invalid highlight image URL." },
+          { status: 400 }
+        );
+      }
+
+      const explicitCurrency = String(payload.currency ?? body.currency ?? "").trim().toUpperCase();
+      const isExplicitUsdInput = explicitCurrency === "USD";
+      const rawBidInput = payload.bid_price ?? payload.bidPrice;
+      const rawBid =
+        rawBidInput !== undefined && rawBidInput !== null && rawBidInput !== ""
+          ? Number(rawBidInput)
+          : 0;
+      if (!Number.isFinite(rawBid) || rawBid < 0) {
+        return NextResponse.json({ error: "Invalid highlight bid price." }, { status: 400 });
+      }
+      const bidNgn = rawBid > 0 ? (isExplicitUsdInput ? convertUsdToNgn(rawBid) : rawBid) : tierFloorNgn;
+      const dailyRateNgn = userIsAdmin ? 0 : Math.max(tierFloorNgn, bidNgn);
+      const isBidded = !userIsAdmin && dailyRateNgn > tierFloorNgn + 0.01;
       Object.assign(sanitizedPayload, {
         title,
         content,
-        image_url: payload.image_url ?? null,
+        image_url: imageCheck.sanitized,
         interest: payload.interest ?? null,
         country: payload.country ?? null,
         state: payload.state ?? null,
         province: payload.province ?? null,
         campaign_days: days,
-        is_bidded: !userIsAdmin && dailyRateNgn > floorNgn,
-        bid_price: dailyRateNgn,
-        total_cost: Math.round(dailyRateNgn * days),
+        highlight_type: highlightType,
+        daily_retarget_cap: dailyRetargetCap,
+        is_bidded: isBidded,
+        bid_price: isBidded ? dailyRateNgn : 0,
+        total_cost: Number((dailyRateNgn * days).toFixed(2)),
         is_ai_content: Boolean(payload.is_ai_content ?? payload.isAiContent),
       });
     }
@@ -306,14 +368,15 @@ export async function POST(request: NextRequest) {
     try {
       const { default: redisConnection, isRedisReady } = await import("@/lib/redis");
       if (isRedisReady()) {
-        await redisConnection
-          .del(
-            "admin:campaigns:ad-approvals:0:10:",
-            "admin:campaigns:highlight-approvals:0:10:",
-            "admin:overview:stats",
-            "admin:overview:stats:v2"
-          )
-          .catch(() => {});
+        await Promise.allSettled([
+          typeof (redisConnection as any).incr === "function"
+            ? redisConnection.incr("admin:campaigns:version")
+            : redisConnection.del(
+                "admin:campaigns:ad-approvals:0:10:",
+                "admin:campaigns:highlight-approvals:0:10:"
+              ),
+          redisConnection.del("admin:overview:stats", "admin:overview:stats:v2"),
+        ]);
       }
     } catch {}
 

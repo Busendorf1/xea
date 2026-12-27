@@ -1,13 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { getAuthenticatedEmail, isAdminEmail } from "@/lib/authHelper";
+import { resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { streamImpressionsToClickHouse } from "@/lib/clickhouse";
+import { resolveClickHouseCountry, resolveClickHouseDeviceType } from "@/lib/utils/deviceType";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { computeCampaignBroadeningPlan, getEarnTokenCandidateSecrets, verifyHmacSignature } from "@/lib/targetingEngine";
 import { env } from "@/lib/env";
+import * as impressionBuffer from "@/lib/impressionBuffer";
 import { recordCoalescedAdSeen } from "@/lib/impressionBuffer";
+import {
+  getBufferRoutedAndLegacyKeys,
+  REDIS_KEY_USER_AD_IMPRESSIONS,
+} from "@/lib/impressions/constants";
+import { evictExhaustedAdCaches } from "@/lib/earn/claimPostProcess";
 import { recordFraudIntercepted } from "@/lib/security/fraudTelemetry";
 import { dispatchImpressionWebhook } from "@/lib/webhookDispatcher";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
@@ -26,12 +34,19 @@ export const dynamic = "force-dynamic";
 const l1SeenLocks = new Map<string, number>();
 const l1PaceLocks = new Map<string, number>();
 
-const DECREMENT_BUDGET_IF_INIT_LUA = `
+// 3-state atomic budget reservation matching lib/impressions/budgetReservation.ts:
+// returns {1, nextRem} when reserved, {0, 0} when exhausted, {-1, 0} when uninitialized.
+const RESERVE_BUDGET_IF_INIT_LUA = `
 local cur = redis.call("GET", KEYS[1])
-if cur and tonumber(cur) and tonumber(cur) > 0 then
-  return redis.call("DECR", KEYS[1])
+if not cur then
+  return {-1, 0}
 end
-return -1
+local rem = tonumber(cur)
+if not rem or rem <= 0 then
+  return {0, 0}
+end
+local nextRem = redis.call("DECR", KEYS[1])
+return {1, nextRem}
 `;
 
 export async function POST(request: NextRequest) {
@@ -81,50 +96,58 @@ export async function POST(request: NextRequest) {
     const now = Date.now();
     const nowIso = new Date(now).toISOString();
 
-    // 2. Cryptographic HMAC Token Verification (timing-safe + 30m expiry — M-09)
-    if (token || servedAt || process.env.NODE_ENV === "production") {
-      if (!token || !servedAt) {
-        return NextResponse.json(
-          { error: "Verification token and timestamp required." },
-          { status: 403 }
-        );
-      }
-      const candidateKeys = getEarnTokenCandidateSecrets();
-      const rawEmail = (email || "").trim();
-      const isSharedToken = tokenStr.startsWith("sh:");
-      const verifyHex = isSharedToken ? tokenStr.slice(3) : tokenStr;
-      const payloads = isSharedToken
-        ? [`sh:${adId}:${emailKey}:${servedAt}`, `sh:${adId}:${rawEmail}:${servedAt}`]
-        : [`${adId}:${emailKey}:${servedAt}`, `${adId}:${rawEmail}:${servedAt}`];
-      const isValidToken = verifyHmacSignature(payloads, verifyHex, candidateKeys);
-      if (!isValidToken) {
-        console.warn("🚨 Potential fraud: Invalid verification token on ad seen:", adId);
-        await recordFraudIntercepted(String(adId)).catch(() => {});
-        import("@/lib/security/securitySignals")
-          .then((m) =>
-            m.recordSecuritySignal("poh_fraud_spoofing", {
-              req: request,
-              email: emailKey,
-              detail: `seen invalid token ad=${adId}`,
-            })
-          )
-          .catch(() => {});
-        return NextResponse.json(
-          { error: "Cryptographic token verification failed. Seen rejected.", code: "FRAUD_INTERCEPTED", intercepted: true },
-          { status: 403 }
-        );
-      }
-      const parsedServedAt = Number.parseInt(String(servedAt), 10);
-      if (!Number.isFinite(parsedServedAt) || parsedServedAt > now + 60_000 || now - parsedServedAt > 1_800_000) {
-        return NextResponse.json(
-          { error: "Feed token expired. Please refresh feed." },
-          { status: 403 }
-        );
-      }
+    // 2. Cryptographic HMAC Token Verification (mandatory unconditionally across all envs + timing-safe + 30m expiry)
+    if (!token || !servedAt) {
+      return NextResponse.json(
+        { error: "Verification token and timestamp required." },
+        { status: 403 }
+      );
+    }
+    const candidateKeys = getEarnTokenCandidateSecrets();
+    if (candidateKeys.length === 0) {
+      return NextResponse.json({ error: "Server configuration error" }, { status: 500 });
+    }
+    const rawEmail = (email || "").trim();
+    const isSharedToken = tokenStr.startsWith("sh:");
+    const verifyHex = isSharedToken ? tokenStr.slice(3) : tokenStr;
+    const payloads = isSharedToken
+      ? [`sh:${adId}:${emailKey}:${servedAt}`, `sh:${adId}:${rawEmail}:${servedAt}`]
+      : [`${adId}:${emailKey}:${servedAt}`, `${adId}:${rawEmail}:${servedAt}`];
+    const isValidToken = verifyHmacSignature(payloads, verifyHex, candidateKeys);
+    if (!isValidToken) {
+      console.warn("🚨 Potential fraud: Invalid verification token on ad seen:", adId);
+      await recordFraudIntercepted(String(adId)).catch(() => {});
+      import("@/lib/security/securitySignals")
+        .then((m) =>
+          m.recordSecuritySignal("poh_fraud_spoofing", {
+            req: request,
+            email: emailKey,
+            detail: `seen invalid token ad=${adId}`,
+          })
+        )
+        .catch(() => {});
+      return NextResponse.json(
+        { error: "Cryptographic token verification failed. Seen rejected.", code: "FRAUD_INTERCEPTED", intercepted: true },
+        { status: 403 }
+      );
+    }
+    const parsedServedAt = Number.parseInt(String(servedAt), 10);
+    if (!Number.isFinite(parsedServedAt) || parsedServedAt > now + 60_000 || now - parsedServedAt > 1_800_000) {
+      return NextResponse.json(
+        { error: "Feed token expired. Please refresh feed." },
+        { status: 403 }
+      );
     }
 
     // L1 In-Memory Anti-Bot Pacing & Deduplication Lock
+    // (Only written AFTER Redis confirms locks, so a Redis outage never poisons L1.)
     const l1SeenKey = `${emailKey}:${adId}`;
+    const lockKey = `lock:click:${emailKey}:${adId}:seen`;
+    const globalPaceKey = `lock:seen_pace:${emailKey}`;
+    let redisSeenLockAcquired = false;
+    let redisPaceLockAcquired = false;
+    let l1LocksSet = false;
+    let seenWriteCommitted = false;
     const existingSeenExpiry = l1SeenLocks.get(l1SeenKey);
     const existingPaceExpiry = l1PaceLocks.get(emailKey);
     const isSameAdLocked = Boolean(existingSeenExpiry && existingSeenExpiry > now);
@@ -141,19 +164,30 @@ export async function POST(request: NextRequest) {
         isMonetized: fallbackClicks !== undefined ? fallbackClicks >= 500 : undefined,
       });
     }
-    l1SeenLocks.set(l1SeenKey, now + 2500);
-    l1PaceLocks.set(emailKey, now + 250);
-    if (l1SeenLocks.size > 5000) {
-      for (const [k, exp] of l1SeenLocks) {
-        if (exp <= now) l1SeenLocks.delete(k);
-      }
-    }
-    if (l1PaceLocks.size > 5000) {
-      for (const [k, exp] of l1PaceLocks) {
-        if (exp <= now) l1PaceLocks.delete(k);
-      }
-    }
 
+    const releaseSeenDedupLocks = async () => {
+      if (l1LocksSet) {
+        l1SeenLocks.delete(l1SeenKey);
+        l1PaceLocks.delete(emailKey);
+        l1LocksSet = false;
+      }
+      if (isRedisReady() && typeof (redisConnection as any).del === "function") {
+        const dels: Promise<unknown>[] = [];
+        if (redisSeenLockAcquired) {
+          redisSeenLockAcquired = false;
+          dels.push(redisConnection.del(lockKey).catch(() => {}));
+        }
+        if (redisPaceLockAcquired) {
+          redisPaceLockAcquired = false;
+          dels.push(redisConnection.del(globalPaceKey).catch(() => {}));
+        }
+        if (dels.length > 0) {
+          await Promise.allSettled(dels);
+        }
+      }
+    };
+
+    try {
     // 3. Server-side Anti-Bot Pacing Lock, Token Burn & Atomic Frequency Cap Enforcement
     let userCap = 1;
     let maxPossibleCap = 3;
@@ -170,7 +204,10 @@ export async function POST(request: NextRequest) {
     let adMetaForCap: Record<string, any> | null = null;
 
     let existingLifetimeCached: string | null = null;
-    let freqSeeded = false;
+    let hasValidCachedLifetime = false;
+    let hadCorruptCachedLifetime = false;
+    let skipProgressBecauseMutualAlreadyCredited = false;
+    let paidAfterMutualClaimKey = "";
 
     if (!isRedisReady() && token && process.env.NODE_ENV === "production" && !process.env.VITEST) {
       return NextResponse.json(
@@ -184,8 +221,14 @@ export async function POST(request: NextRequest) {
 
     if (isRedisReady()) {
       try {
-        const lockKey = `lock:click:${emailKey}:${adId}:seen`;
-        const globalPaceKey = `lock:seen_pace:${emailKey}`;
+        const earlySeenTokHash = token
+          ? crypto.createHash("sha256").update(String(token)).digest("hex")
+          : "";
+        const tokenBurnKey = earlySeenTokHash ? `used:feed_progress:${earlySeenTokHash}` : "";
+        // Read-only check on used:feed_token:* so already-earned/monetized tokens return duplicate:true.
+        // NEVER write used:feed_token:* from /api/seen — Earn+ runs after auto-seen with the same
+        // feed token and treats used:feed_token:* as 409 TOKEN_REPLAYED.
+        const feedTokenKey = earlySeenTokHash ? `used:feed_token:${earlySeenTokHash}` : "";
 
         const [
           lockAcquired,
@@ -193,17 +236,41 @@ export async function POST(request: NextRequest) {
           cached,
           existingLifetimeStr,
           activeCooldownRaw,
-          freqSeededRaw,
+          progressAlreadyBurnedRaw,
+          feedTokenAlreadyBurnedRaw,
         ] = await Promise.all([
-          redisConnection.set(lockKey, "1", "EX", 3, "NX"),
-          redisConnection.set(globalPaceKey, "1", "PX", 250, "NX"),
+          redisConnection.set(lockKey, "1", "EX", 3, "NX").then((res) => {
+            if (res) redisSeenLockAcquired = true;
+            return res;
+          }),
+          redisConnection.set(globalPaceKey, "1", "PX", 250, "NX").then((res) => {
+            if (res) redisPaceLockAcquired = true;
+            return res;
+          }),
           redisConnection.get(`ad:detail:${adId}`).catch(() => null),
           redisConnection.hget(`user:freq_lifetime:${emailKey}`, adId).catch(() => null),
           redisConnection.get(`user:cooldown:${emailKey}`).catch(() => null),
-          redisConnection.get(`user:freq_seeded:${emailKey}`).catch(() => null),
+          tokenBurnKey && typeof (redisConnection as any).exists === "function"
+            ? (redisConnection as any).exists(tokenBurnKey).catch(() => 0)
+            : Promise.resolve(0),
+          feedTokenKey && typeof (redisConnection as any).exists === "function"
+            ? (redisConnection as any).exists(feedTokenKey).catch(() => 0)
+            : Promise.resolve(0),
         ]);
         existingLifetimeCached = existingLifetimeStr;
-        freqSeeded = freqSeededRaw === "1";
+        if (existingLifetimeCached !== null && existingLifetimeCached !== undefined) {
+          if (String(existingLifetimeCached).trim() !== "") {
+            const parsedViews = Number(existingLifetimeCached);
+            if (Number.isFinite(parsedViews) && parsedViews >= 0) {
+              currentLifetimeViews = Math.floor(parsedViews);
+              hasValidCachedLifetime = true;
+            } else {
+              hadCorruptCachedLifetime = true;
+            }
+          } else {
+            hadCorruptCachedLifetime = true;
+          }
+        }
 
         if (activeCooldownRaw) {
           try {
@@ -226,10 +293,6 @@ export async function POST(request: NextRequest) {
         if (!lockAcquired || !paceAcquired) {
           const fallbackClicks = Number(await redisConnection.get(`user:live_clicks:v2:${emailKey}`).catch(() => 0)) || undefined;
           const isRedisPaceOnly = Boolean(lockAcquired && !paceAcquired);
-          if (isRedisPaceOnly) {
-            l1SeenLocks.delete(l1SeenKey);
-            await redisConnection.del(lockKey).catch(() => {});
-          }
           return NextResponse.json({
             success: true,
             duplicate: true,
@@ -239,16 +302,29 @@ export async function POST(request: NextRequest) {
           });
         }
 
-        if (token) {
-          const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex");
-          const tokenBurnKey = `used:feed_progress:${tokenHash}`;
-          const tokenFresh = await redisConnection.set(tokenBurnKey, "1", "EX", 1800, "NX");
-          if (!tokenFresh) {
+        if (token && Number(feedTokenAlreadyBurnedRaw || 0) > 0) {
+          return NextResponse.json({ success: true, duplicate: true });
+        }
+
+        if (token && Number(progressAlreadyBurnedRaw || 0) > 0) {
+          const seenTokHashEarly = earlySeenTokHash;
+          const [fromMutualRaw, paidClaimedRaw] = await Promise.all([
+            typeof (redisConnection as any).exists === "function"
+              ? (redisConnection as any).exists(`used:feed_progress_mutual:${seenTokHashEarly}`).catch(() => 0)
+              : Promise.resolve(0),
+            typeof (redisConnection as any).exists === "function"
+              ? (redisConnection as any).exists(`used:feed_progress_paid:${seenTokHashEarly}`).catch(() => 0)
+              : Promise.resolve(0),
+          ]);
+          if (Number(fromMutualRaw || 0) > 0 && Number(paidClaimedRaw || 0) === 0) {
+            // Mutual+ credited monetization_clicks (+1) earlier without reserving ad:budget_rem
+            // or recording the paid impression; let /api/seen record the impression once and skip
+            // recordUserClickProgress so monetization_clicks stays at +1.
+            skipProgressBecauseMutualAlreadyCredited = true;
+          } else {
             return NextResponse.json({ success: true, duplicate: true });
           }
         }
-
-        currentLifetimeViews = Number(existingLifetimeStr || 0);
 
         if (cached) {
           try {
@@ -274,7 +350,30 @@ export async function POST(request: NextRequest) {
             checkedFromCache = true;
           } catch {}
         }
-      } catch {}
+      } catch (redisLockErr) {
+        console.error("[api/seen] Redis dedup/pace lock error:", redisLockErr);
+        return NextResponse.json(
+          {
+            error: "Replay protection service temporarily unavailable. Please retry shortly.",
+            code: "REPLAY_GUARD_UNAVAILABLE",
+          },
+          { status: 503, headers: { "Cache-Control": "no-store, max-age=0" } }
+        );
+      }
+    }
+
+    l1SeenLocks.set(l1SeenKey, now + 2500);
+    l1PaceLocks.set(emailKey, now + 250);
+    l1LocksSet = true;
+    if (l1SeenLocks.size > 5000) {
+      for (const [k, exp] of l1SeenLocks) {
+        if (exp <= now) l1SeenLocks.delete(k);
+      }
+    }
+    if (l1PaceLocks.size > 5000) {
+      for (const [k, exp] of l1PaceLocks) {
+        if (exp <= now) l1PaceLocks.delete(k);
+      }
     }
 
     // Resolve ad metadata BEFORE evaluating frequency cap when cache misses
@@ -331,62 +430,75 @@ export async function POST(request: NextRequest) {
     }
 
     // Enforce per-user frequency cap BEFORE incrementing monetization_clicks or ad impressions.
-    // Skip Postgres ad_impressions SELECT when Redis freq_lifetime is already seeded for this user!
-    if ((existingLifetimeCached === null || existingLifetimeCached === undefined) && !freqSeeded) {
+    // On any per-ad cache miss (including LRU eviction while user:freq_seeded may still exist),
+    // perform an exact O(1) (ad_id, user_email) lookup — NEVER trust user:freq_seeded=1 and
+    // NEVER truncate older history with an unordered LIMIT 1000 scan.
+    if (!hasValidCachedLifetime) {
       try {
-        const { data: seedRows, error: seedErr } = await supabaseAdmin
+        const userId = await resolveUserIdByEmail(emailKey);
+        let impQuery = supabaseAdmin
           .from("ad_impressions")
-          .select("ad_id, view_count")
-          .eq("user_email", emailKey)
-          .limit(1000);
+          .select("view_count")
+          .eq("ad_id", adId);
+        impQuery = userId
+          ? impQuery.eq("user_id", userId)
+          : impQuery.eq("user_email", emailKey);
+        const { data: impRow, error: impErr } = await impQuery.maybeSingle();
 
-        if (!seedErr && Array.isArray(seedRows)) {
-          const seedMap: Record<string, string> = {};
-          for (const row of seedRows) {
-            const rowAdId = String((row as any)?.ad_id || "");
-            const views = Number((row as any)?.view_count || 0);
-            if (rowAdId) {
-              seedMap[rowAdId] = String(views);
-              if (rowAdId === adId) {
-                currentLifetimeViews = views;
+        if (!impErr) {
+          const dbLifetimeViews = impRow
+            ? Math.max(0, Math.floor(Number(impRow.view_count || 0)))
+            : 0;
+          let pendingBufferedViews = 0;
+          if (isRedisReady() && typeof (redisConnection as any).hget === "function") {
+            const field = `${adId}|${emailKey}`;
+            const targetKeys = getBufferRoutedAndLegacyKeys(REDIS_KEY_USER_AD_IMPRESSIONS, field);
+            const pendingRaws = await Promise.all(
+              targetKeys.map((k) => redisConnection.hget(k, field).catch(() => null))
+            );
+            for (const pendingRaw of pendingRaws) {
+              const parsedPending = Number(pendingRaw);
+              if (Number.isFinite(parsedPending) && parsedPending > 0) {
+                pendingBufferedViews += Math.floor(parsedPending);
               }
             }
           }
+          currentLifetimeViews = dbLifetimeViews + pendingBufferedViews;
           if (isRedisReady()) {
             const freqKey = `user:freq_lifetime:${emailKey}`;
-            const entries = Object.entries(seedMap);
+            const valStr = String(currentLifetimeViews);
+            // Use HSET when overwriting a corrupt/invalid cached string (HSETNX cannot self-heal it),
+            // and HSETNX on genuine cache miss so concurrent HINCRBY increments are never clobbered.
+            const useOverwriteHset = hadCorruptCachedLifetime;
             if (typeof (redisConnection as any).pipeline === "function") {
               const pipe = (redisConnection as any).pipeline();
-              pipe.set(`user:freq_seeded:${emailKey}`, "1", "EX", 86400 * 30);
-              if (entries.length > 0) {
-                for (const [k, v] of entries) {
-                  pipe.hset(freqKey, k, v);
-                }
-                pipe.expire(freqKey, 86400 * 30);
+              if (!useOverwriteHset && typeof pipe?.hsetnx === "function") {
+                pipe.hsetnx(freqKey, adId, valStr);
+              } else if (typeof pipe?.hset === "function") {
+                pipe.hset(freqKey, adId, valStr);
               }
-              void pipe.exec().catch(() => {});
+              if (typeof pipe?.expire === "function") {
+                pipe.expire(freqKey, 86400 * 60);
+              }
+              if (typeof pipe?.exec === "function") {
+                void Promise.resolve(pipe.exec()).catch(() => {});
+              }
             } else {
-              const tasks: Promise<unknown>[] = [
-                redisConnection.set(`user:freq_seeded:${emailKey}`, "1", "EX", 86400 * 30).catch(() => {}),
-              ];
-              if (entries.length > 0 && typeof (redisConnection as any).hset === "function") {
-                for (const [k, v] of entries) {
-                  tasks.push(redisConnection.hset(freqKey, k, v).catch(() => {}));
-                }
-                tasks.push(redisConnection.expire(freqKey, 86400 * 30).catch(() => {}));
-              }
-              Promise.allSettled(tasks).catch(() => {});
+              const writeOp =
+                !useOverwriteHset && typeof (redisConnection as any).hsetnx === "function"
+                  ? (redisConnection as any).hsetnx(freqKey, adId, valStr)
+                  : typeof (redisConnection as any).hset === "function"
+                  ? (redisConnection as any).hset(freqKey, adId, valStr)
+                  : Promise.resolve();
+              const expireOp =
+                typeof (redisConnection as any).expire === "function"
+                  ? (redisConnection as any).expire(freqKey, 86400 * 60)
+                  : Promise.resolve();
+              Promise.allSettled([
+                Promise.resolve(writeOp).catch(() => {}),
+                Promise.resolve(expireOp).catch(() => {}),
+              ]).catch(() => {});
             }
-          }
-        } else {
-          const { data: impRow } = await supabaseAdmin
-            .from("ad_impressions")
-            .select("view_count")
-            .eq("ad_id", adId)
-            .eq("user_email", emailKey)
-            .maybeSingle();
-          if (impRow) {
-            currentLifetimeViews = Number(impRow.view_count || 0);
           }
         }
       } catch {}
@@ -405,7 +517,7 @@ export async function POST(request: NextRequest) {
         if (isPlatformPost || isMutualView || currentLifetimeViews >= effectiveMaxCap) {
           ops.push(
             redisConnection.sadd(`seen:ads:${emailKey}`, adId).catch(() => {}),
-            redisConnection.expire(`seen:ads:${emailKey}`, 86400 * 30).catch(() => {})
+            redisConnection.expire(`seen:ads:${emailKey}`, 86400 * 60).catch(() => {})
           );
         }
         await Promise.all(ops);
@@ -431,6 +543,15 @@ export async function POST(request: NextRequest) {
         dailyRetargetMultiplier: seenRetargetMultiplier,
         supabaseAdmin,
       });
+      if (seenQuota.unavailable) {
+        return NextResponse.json(
+          {
+            error: "Seen quota verification temporarily unavailable. Please try again shortly.",
+            code: "QUOTA_GUARD_UNAVAILABLE",
+          },
+          { status: 503, headers: { "Cache-Control": "no-store, max-age=0" } }
+        );
+      }
       if (!seenQuota.allowed) {
         return NextResponse.json(
           {
@@ -446,86 +567,254 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Token and dwell time soft verification for paid advertiser campaigns
-    if (!isPlatformPost && (!token || !servedAt)) {
-      console.log("ℹ️ Seen recorded via client feed interaction without verification token for ad:", adId);
-    }
-
     // Extract client device type and geo headers for ClickHouse telemetry
-    const ua = request.headers.get("user-agent") || "";
-    const deviceType = /Mobile|Android|iP(hone|od|ad)/i.test(ua) ? "mobile" : "desktop";
-    const geoCountry =
-      request.headers.get("x-vercel-ip-country") ||
-      request.headers.get("cf-ipcountry") ||
-      "Global";
+    const deviceType = resolveClickHouseDeviceType(request);
+    const geoCountry = resolveClickHouseCountry(request);
 
     const newLifetimeViews = currentLifetimeViews + 1;
     const markSeenAds = isPlatformPost || isMutualView || newLifetimeViews >= effectiveMaxCap;
 
-    // Run impression recording (+ optional budget decrement & referral qualification) and click progress concurrently
+    // Check campaign budget exhaustion BEFORE burning used:feed_progress, recording impressions,
+    // or incrementing monetization_clicks. Mutual target views and platform posts MUST NEVER
+    // touch or be blocked by paid ad:budget_rem!
+    let budgetReservedInRedis = false;
+    let reserveSlotFn: typeof impressionBuffer.reserveAdBudgetSlot | undefined;
+    let releaseSlotFn: typeof impressionBuffer.releaseAdBudgetSlot | undefined;
+    try {
+      reserveSlotFn =
+        typeof impressionBuffer.reserveAdBudgetSlot === "function"
+          ? impressionBuffer.reserveAdBudgetSlot
+          : undefined;
+      releaseSlotFn =
+        typeof impressionBuffer.releaseAdBudgetSlot === "function"
+          ? impressionBuffer.releaseAdBudgetSlot
+          : undefined;
+    } catch {}
+
+    if (!isPlatformPost && !isMutualView) {
+      let isExhausted = false;
+      let shouldCheckDbCap = true;
+
+      if (reserveSlotFn && isRedisReady()) {
+        const budgetCheck = await reserveSlotFn(adId);
+        isExhausted = Boolean(budgetCheck?.exhausted);
+        budgetReservedInRedis = Boolean(budgetCheck?.reserved);
+        shouldCheckDbCap = Boolean(budgetCheck?.fallbackToDbCounter);
+      } else if (isRedisReady() && typeof (redisConnection as any).eval === "function") {
+        const evalRes = (await (redisConnection as any)
+          .eval(RESERVE_BUDGET_IF_INIT_LUA, 1, `ad:budget_rem:${adId}`)
+          .catch(() => null)) as [number, number] | null;
+        if (Array.isArray(evalRes)) {
+          const status = Number(evalRes[0]);
+          if (status === 0) {
+            isExhausted = true;
+            shouldCheckDbCap = false;
+          } else if (status === 1) {
+            budgetReservedInRedis = true;
+            shouldCheckDbCap = false;
+          }
+        }
+      }
+
+      if (shouldCheckDbCap && dbImpressionsTarget > 0 && dbImpressionCount >= dbImpressionsTarget) {
+        isExhausted = true;
+      }
+
+      if (isExhausted) {
+        await evictExhaustedAdCaches(adId).catch(() => {});
+        return NextResponse.json(
+          {
+            success: false,
+            code: "CAMPAIGN_COMPLETED",
+            exhausted: true,
+            error: "This campaign has already reached its purchased impression limit.",
+          },
+          { status: 400, headers: { "Cache-Control": "no-store, max-age=0" } }
+        );
+      }
+    }
+
+    // Burn used:feed_progress ONLY after all eligibility & budget checks pass so rejected /
+    // exhausted / owner / frequency-capped / 8h-capped requests never falsely tell /api/earn
+    // that progress was already counted!
+    const seenTokenHash = token
+      ? crypto.createHash("sha256").update(String(token)).digest("hex")
+      : "";
+    const progressBurnKey =
+      seenTokenHash && isRedisReady()
+        ? `used:feed_progress:${seenTokenHash}`
+        : "";
+    let burnedProgressKeyThisReq = false;
+    let burnedPaidAfterMutualThisReq = false;
+    if (progressBurnKey && skipProgressBecauseMutualAlreadyCredited) {
+      paidAfterMutualClaimKey = `used:feed_progress_paid:${seenTokenHash}`;
+      const paidFresh = await redisConnection
+        .set(paidAfterMutualClaimKey, "1", "EX", 7500, "NX")
+        .catch(() => "ERROR");
+      if (paidFresh === "ERROR") {
+        if (budgetReservedInRedis && typeof releaseSlotFn === "function") {
+          await releaseSlotFn(adId).catch(() => {});
+        }
+        if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
+          return NextResponse.json(
+            {
+              error: "Replay protection service temporarily unavailable. Please retry shortly.",
+              code: "REPLAY_GUARD_UNAVAILABLE",
+            },
+            { status: 503 }
+          );
+        }
+      } else if (!paidFresh) {
+        if (budgetReservedInRedis && typeof releaseSlotFn === "function") {
+          await releaseSlotFn(adId).catch(() => {});
+        }
+        return NextResponse.json({ success: true, duplicate: true });
+      } else {
+        burnedPaidAfterMutualThisReq = true;
+      }
+    } else if (progressBurnKey) {
+      // EX 7500 matches POST /api/monetize & POST /api/earn 2h token lifetime + 5m clock skew
+      const tokenFresh = await redisConnection.set(progressBurnKey, "1", "EX", 7500, "NX").catch(() => "ERROR");
+      if (tokenFresh === "ERROR") {
+        if (budgetReservedInRedis && typeof releaseSlotFn === "function") {
+          await releaseSlotFn(adId).catch(() => {});
+        }
+        if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
+          return NextResponse.json(
+            {
+              error: "Replay protection service temporarily unavailable. Please retry shortly.",
+              code: "REPLAY_GUARD_UNAVAILABLE",
+            },
+            { status: 503 }
+          );
+        }
+      } else if (!tokenFresh) {
+        if (budgetReservedInRedis && typeof releaseSlotFn === "function") {
+          await releaseSlotFn(adId).catch(() => {});
+        }
+        return NextResponse.json({ success: true, duplicate: true });
+      } else {
+        burnedProgressKeyThisReq = true;
+      }
+    }
+
+    // Record impression FIRST and gate `recordUserClickProgress`, ClickHouse streaming, telemetry,
+    // webhooks, and HTTP 200 strictly behind `recordCoalescedAdSeen` succeeding.
     let impressionCount: number | undefined;
     let mutualImpressionCount: number | undefined;
 
-    const [, progressResult] = await Promise.all([
-      (async () => {
-        try {
-          // Mutual target views are tracked separately and MUST NEVER decrement paid ad:budget_rem!
-          const budgetTask =
-            !isPlatformPost &&
-            !isMutualView &&
-            isRedisReady() &&
-            typeof (redisConnection as any).eval === "function"
-              ? (redisConnection as any)
-                  .eval(DECREMENT_BUDGET_IF_INIT_LUA, 1, `ad:budget_rem:${adId}`)
-                  .catch(() => null)
-              : Promise.resolve(null);
+    try {
+      const updatedCount = await recordCoalescedAdSeen(adId, emailKey, {
+        userCap: effectiveUserCap,
+        isPlatformPost,
+        isMutualView,
+        adOwnerEmail,
+        dbImpressionsTarget,
+        dbImpressionCount,
+        dbMutualImpressionCount,
+        dbMutualTargetCount,
+        markSeenAds,
+      });
+      seenWriteCommitted = true;
+      if (typeof updatedCount === "number") {
+        if (isMutualView) {
+          mutualImpressionCount = updatedCount;
+          impressionCount = dbImpressionCount;
+        } else {
+          impressionCount = updatedCount;
+        }
+      }
+    } catch (seenErr) {
+      console.error("[api/seen] recordCoalescedAdSeen failed; rolling back budget, burn key & locks:", {
+        adId,
+        email: emailKey,
+        error: seenErr,
+      });
+      if (budgetReservedInRedis && typeof releaseSlotFn === "function") {
+        await releaseSlotFn(adId).catch(() => {});
+      }
+      if (burnedPaidAfterMutualThisReq && paidAfterMutualClaimKey && isRedisReady()) {
+        await redisConnection.del(paidAfterMutualClaimKey).catch(() => {});
+      } else if (burnedProgressKeyThisReq && progressBurnKey && isRedisReady()) {
+        await redisConnection.del(progressBurnKey).catch(() => {});
+      }
+      return NextResponse.json(
+        {
+          error: "Failed to record ad view. Please retry shortly.",
+          code: "SEEN_RECORD_UNAVAILABLE",
+        },
+        { status: 503, headers: { "Cache-Control": "no-store, max-age=0" } }
+      );
+    }
 
-          const [updatedCount] = await Promise.all([
-            recordCoalescedAdSeen(adId, emailKey, {
-              userCap: effectiveUserCap,
-              isPlatformPost,
-              isMutualView,
-              adOwnerEmail,
-              dbImpressionsTarget,
-              dbImpressionCount,
-              dbMutualImpressionCount,
-              dbMutualTargetCount,
-              markSeenAds,
-            }),
-            budgetTask,
-          ]);
-          if (typeof updatedCount === "number") {
-            if (isMutualView) {
-              mutualImpressionCount = updatedCount;
-              impressionCount = dbImpressionCount;
-            } else {
-              impressionCount = updatedCount;
+    const viewEventId = seenTokenHash
+      ? `${isMutualView ? "mutual_view" : "view"}_${adId}_${seenTokenHash.slice(0, 32)}`
+      : undefined;
+    streamImpressionsToClickHouse([
+      {
+        ...(viewEventId ? { event_id: viewEventId } : {}),
+        ad_id: adId,
+        user_email: emailKey,
+        cost_per_impression: isMutualView ? 0 : adCpi,
+        interaction_type: isMutualView ? "mutual_view" : "view",
+        device_type: deviceType,
+        country: geoCountry,
+      },
+    ]).catch(() => {});
+
+    const progressResult = skipProgressBecauseMutualAlreadyCredited
+      ? await (async () => {
+          const [cachedClicksRaw, cachedMonetizedRaw] = isRedisReady()
+            ? await Promise.all([
+                redisConnection.get(`user:live_clicks:v2:${emailKey}`).catch(() => null),
+                redisConnection.get(`monetize:status:v2:${emailKey}`).catch(() => null),
+              ])
+            : [null, null];
+          const clicksCount = Number(cachedClicksRaw) || 0;
+          let isMonetized = clicksCount >= 500;
+          if (!isMonetized && cachedMonetizedRaw) {
+            try {
+              const parsed = JSON.parse(cachedMonetizedRaw);
+              isMonetized = Boolean(parsed?.isMonetized ?? parsed?.monetized);
+            } catch {
+              isMonetized = cachedMonetizedRaw === "true";
             }
           }
-        } catch {}
-
-        streamImpressionsToClickHouse([
-          {
-            ad_id: adId,
-            user_email: emailKey,
-            cost_per_impression: isMutualView ? 0 : adCpi,
-            interaction_type: "view",
-            device_type: deviceType,
-            country: geoCountry,
-          },
-        ]).catch(() => {});
-      })(),
-      recordUserClickProgress({
-        email: emailKey,
-        count: 1,
-        nowIso,
-      }),
-    ]);
+          if (!isMonetized && clicksCount === 0) {
+            const { data: uRow } = await supabaseAdmin
+              .from("users")
+              .select("monetized, monetization_clicks, has_cancelled_monetization")
+              .eq("email", emailKey)
+              .maybeSingle();
+            if (uRow) {
+              const cancelled = Boolean((uRow as any).has_cancelled_monetization);
+              const rawM = String((uRow as any).monetized ?? "").trim().toLowerCase();
+              const dbClicks = Number((uRow as any).monetization_clicks || 0);
+              isMonetized = !cancelled && (rawM === "true" || rawM === "1" || rawM === "yes" || rawM === "t" || dbClicks >= 500);
+            }
+          }
+          return {
+            clicksCount,
+            isMonetized,
+            atwTier: undefined,
+            attentionWorthScore: undefined,
+            isExempt: isAdminEmail(emailKey),
+            milestoneNotified: false,
+            monetizationUnlocked: false,
+            atwUpgraded: false,
+          };
+        })()
+      : await recordUserClickProgress({
+          email: emailKey,
+          count: 1,
+          nowIso,
+          mode: "buffered",
+        });
 
     const isViewerMonetized = Boolean(progressResult.isMonetized || progressResult.isExempt);
     if (!isPlatformPost && (!adOwnerEmail || adOwnerEmail.toLowerCase().trim() !== emailKey)) {
       const platformRetainedDelta = !isMutualView && !isViewerMonetized && adCpi > 0 ? adCpi : 0;
-      bufferAdImpressionTelemetry(adId, emailKey, 16, 0, 1, platformRetainedDelta).catch(() => {});
+      bufferAdImpressionTelemetry(adId, emailKey, 20, 0, 1, platformRetainedDelta).catch(() => {});
       recordLiveTimeseriesTick("views", 1).catch(() => {});
       if (platformRetainedDelta > 0) {
         recordLiveTimeseriesTick("unmonetized_revenue", platformRetainedDelta).catch(() => {});
@@ -572,6 +861,13 @@ export async function POST(request: NextRequest) {
         headers: { "Cache-Control": "no-store, max-age=0" },
       }
     );
+    } finally {
+      // Release only locks acquired by this request and only when no impression write committed.
+      // Never clear replay/burn keys or anti-bot pace locks after a committed write.
+      if (!seenWriteCommitted) {
+        await releaseSeenDedupLocks();
+      }
+    }
   } catch (err: any) {
     console.error("❌ Unexpected error in POST /api/seen:", err);
     return NextResponse.json({ error: "Try again later" }, { status: 500 });

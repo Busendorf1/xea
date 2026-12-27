@@ -1,10 +1,16 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
 import { encodeAdBlurbToken, extractSharedAdIdFromSearchParams } from "@/lib/utils/adShare";
 import { parseNormalizedSearchParams } from "@/lib/utils/searchParams";
 import { VALID_TABS, type TabKey } from "@/lib/utils/loggedInTabs";
+import {
+  MONETIZE_CACHE_LEGACY_KEY,
+  MONETIZE_CACHE_V2_LEGACY_KEY,
+  getMonetizeCacheKey,
+  removeLegacyMonetizeCacheKeys,
+} from "@/lib/utils/scopedClientStorage";
 
 export { VALID_TABS, type TabKey };
 
@@ -68,11 +74,14 @@ function hasValidEmailMatch(rawJson: string | null, expectedEmail: string): bool
 
 interface UseLoggedInNavigationParams {
   initialTab: TabKey;
+  initialOpenPinReset?: boolean;
   initialSharedAdId?: string | null;
   initialSharedAdUnavailable?: boolean;
   email?: string;
   sessionEmail?: string;
   initialMonetized?: boolean;
+  initialHasCancelled?: boolean;
+  initialMonetizationDisabled?: boolean;
   initialClicks?: number;
   initialAtwTier?: string;
   user?: any;
@@ -87,11 +96,14 @@ interface UseLoggedInNavigationParams {
 
 export function useLoggedInNavigation({
   initialTab,
+  initialOpenPinReset = false,
   initialSharedAdId,
   initialSharedAdUnavailable,
   email,
   sessionEmail,
   initialMonetized,
+  initialHasCancelled,
+  initialMonetizationDisabled,
   initialClicks,
   initialAtwTier,
   user,
@@ -113,6 +125,20 @@ export function useLoggedInNavigation({
   };
 
   const pendingDispatchTimersRef = useRef<number[]>([]);
+  const openPinResetCapturedRef = useRef<boolean>(Boolean(initialOpenPinReset));
+  const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+  useIsomorphicLayoutEffect(() => {
+    if (typeof window === "undefined") return;
+    if (initialOpenPinReset) {
+      openPinResetCapturedRef.current = true;
+      return;
+    }
+    const params = parseNormalizedSearchParams(window.location.search);
+    if (params.get("openPinReset") === "1") {
+      openPinResetCapturedRef.current = true;
+    }
+  }, [initialOpenPinReset]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -291,11 +317,15 @@ export function useLoggedInNavigation({
         verifyPaymentCallback(paymentRefParam);
       }
 
+      const isOpenPinReset =
+        openPinResetCapturedRef.current ||
+        Boolean(initialOpenPinReset) ||
+        urlParams.get("openPinReset") === "1";
       const sharedParamId =
         extractSharedAdIdFromSearchParams(urlParams) || initialSharedAdId || null;
       const sharedUnavailable =
         urlParams.get("adStatus") === "unavailable" || Boolean(initialSharedAdUnavailable);
-      if (sharedParamId || sharedUnavailable) {
+      if (sharedParamId || sharedUnavailable || isOpenPinReset) {
         finalTab = "feed";
       } else if (viewParam && (VALID_TABS.includes(viewParam as TabKey) || viewParam === "mynews")) {
         finalTab = viewParam === "mynews" ? "myads" : (viewParam as TabKey);
@@ -338,7 +368,7 @@ export function useLoggedInNavigation({
         viewParam === "mynews" ||
         subParam === "highlights" ||
         safeSessionGet("paayh_boost_type") === "highlight";
-      const targetUrl = buildLoggedInTargetUrl
+      const baseTargetUrl = buildLoggedInTargetUrl
         ? buildLoggedInTargetUrl(finalTab, sharedParamId, sharedUnavailable, isHighlights)
         : finalTab === "feed"
         ? sharedParamId
@@ -350,12 +380,22 @@ export function useLoggedInNavigation({
         ? "/logged-in?view=myads&tab=highlights"
         : `/logged-in?view=${finalTab}`;
 
+      const currentParams = parseNormalizedSearchParams(window.location.search);
+      const shouldPreserveOpenPinReset =
+        currentParams.get("openPinReset") === "1" && finalTab === "feed";
+      const targetUrl = shouldPreserveOpenPinReset
+        ? baseTargetUrl.includes("?")
+          ? `${baseTargetUrl}&openPinReset=1`
+          : `${baseTargetUrl}?openPinReset=1`
+        : baseTargetUrl;
+
       window.history.replaceState({ tab: finalTab }, "", targetUrl);
     };
 
     checkAndSetTab();
 
     const handleTabChangeEvent = (event?: Event) => {
+      openPinResetCapturedRef.current = false;
       const detailTab = (event as CustomEvent<{ tab?: string }> | undefined)?.detail?.tab;
       const stored = safeSessionGet("paayh_active_tab") || "feed";
       const targetTab = detailTab || stored;
@@ -386,6 +426,7 @@ export function useLoggedInNavigation({
     };
 
     const handlePopState = () => {
+      openPinResetCapturedRef.current = false;
       const params = parseNormalizedSearchParams(window.location.search);
       const rawView = params.get("view");
       const subParam = params.get("tab") || params.get("sub");
@@ -420,6 +461,7 @@ export function useLoggedInNavigation({
     };
   }, [
     initialTab,
+    initialOpenPinReset,
     initialSharedAdId,
     initialSharedAdUnavailable,
     email,
@@ -439,20 +481,25 @@ export function useLoggedInNavigation({
 
   useEffect(() => {
     const resolvedEmail = (email || sessionEmail || "").toLowerCase().trim();
-    const isSharedAdMode = Boolean(initialSharedAdId || initialSharedAdUnavailable);
     if (typeof window !== "undefined" && resolvedEmail) {
       try {
-        const existingMonetize = safeSessionGet("paayh_monetize_cache");
+        removeLegacyMonetizeCacheKeys();
+        safeSessionRemove(MONETIZE_CACHE_LEGACY_KEY);
+        safeSessionRemove(MONETIZE_CACHE_V2_LEGACY_KEY);
+        const monetizeCacheKey = getMonetizeCacheKey(resolvedEmail);
+        const existingMonetize = safeSessionGet(monetizeCacheKey);
         const monetizeOwned = hasValidEmailMatch(existingMonetize, resolvedEmail);
         if (existingMonetize && !monetizeOwned) {
-          safeSessionRemove("paayh_monetize_cache");
+          safeSessionRemove(monetizeCacheKey);
         }
         if (typeof initialMonetized === "boolean" && (!existingMonetize || !monetizeOwned)) {
           safeSessionSet(
-            "paayh_monetize_cache",
+            monetizeCacheKey,
             JSON.stringify({
               email: resolvedEmail,
               isMonetized: initialMonetized,
+              hasCancelled: Boolean(initialHasCancelled),
+              monetizationDisabled: Boolean(initialMonetizationDisabled),
               clicksCount: initialClicks || 0,
               clicksRemaining: Math.max(0, 500 - (initialClicks || 0)),
               atwTier: initialAtwTier || "ATW1",
@@ -467,74 +514,16 @@ export function useLoggedInNavigation({
         }
       } catch {}
     }
-
-    if (isSharedAdMode) {
-      return;
-    }
-
-    const conn = typeof navigator !== "undefined" ? (navigator as any).connection : undefined;
-    const isSlowOrSaveData =
-      Boolean(conn?.saveData) ||
-      conn?.effectiveType === "slow-2g" ||
-      conn?.effectiveType === "2g";
-    if (isSlowOrSaveData) {
-      return;
-    }
-
-    const warmIdleResources = () => {
-      void import("@/components/Ad/page");
-      void import("@/components/Monetize/page");
-      void import("@/components/MyAds/page");
-      void import("@/components/MyNews/page");
-      void import("@/components/News/page");
-      void import("@/components/Statement/page");
-      void import("@/components/Analytics/ClientAnalyticsPage");
-      void import("@/components/Update/page");
-      void import("@/components/Deactivate/page");
-
-      if (typeof window !== "undefined" && resolvedEmail) {
-        const cachedStmt = safeSessionGet("paayh_statement_cache");
-        if (!hasValidEmailMatch(cachedStmt, resolvedEmail)) {
-          fetch("/api/payments/history?type=all")
-            .then((r) => (r.ok ? r.json() : null))
-            .then((unifiedData) => {
-              if (unifiedData) {
-                safeSessionSet(
-                  "paayh_statement_cache",
-                  JSON.stringify({
-                    email: resolvedEmail,
-                    profile: user || null,
-                    payments: Array.isArray(unifiedData.payments) ? unifiedData.payments : [],
-                    withdrawals: Array.isArray(unifiedData.withdrawals)
-                      ? unifiedData.withdrawals
-                      : [],
-                  })
-                );
-              }
-            })
-            .catch(() => {});
-        }
-      }
-    };
-
-    const idleCallback = typeof window !== "undefined" && (window as any).requestIdleCallback;
-    if (idleCallback) {
-      const id = idleCallback(warmIdleResources, { timeout: 2500 });
-      return () => {
-        if ((window as any).cancelIdleCallback) (window as any).cancelIdleCallback(id);
-      };
-    }
-    const timer = window.setTimeout(warmIdleResources, 1200);
-    return () => window.clearTimeout(timer);
+    // Route chunks (next/dynamic) and payment history now load strictly on-intent
+    // when the user opens the corresponding tab — no eager mount-time preload.
   }, [
     email,
     sessionEmail,
     initialMonetized,
+    initialHasCancelled,
+    initialMonetizationDisabled,
     initialClicks,
     initialAtwTier,
-    user,
-    initialSharedAdId,
-    initialSharedAdUnavailable,
   ]);
 
   useEffect(() => {

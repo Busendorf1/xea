@@ -5,6 +5,7 @@ import type { Ad } from "../AdCard";
 import type { AdvertiserProfileData } from "../AdvertiserHoverCard";
 import type { AdReportType } from "../AdOptionsMenu";
 import type { InteractionData } from "@/lib/hooks/useFeedActions";
+import { parseMediaUrls } from "@/lib/utils/parsers";
 
 export interface AdCardProps {
   ad: Ad;
@@ -52,11 +53,7 @@ export function useAdCardModalsAndCopy({
   const [isDismissing, setIsDismissing] = useState(false);
   const dismissTimerRef = useRef<NodeJS.Timeout | null>(null);
 
-  const mediaUrls = useMemo(() => {
-    return ad.ad_media
-      ? ad.ad_media.split(",").map((url) => url.trim()).filter(Boolean)
-      : [];
-  }, [ad.ad_media]);
+  const mediaUrls = useMemo(() => parseMediaUrls(ad.ad_media), [ad.ad_media]);
 
   const isTextOnlyAd = mediaUrls.length === 0 && !ad.hls_url;
 

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { recordAdminAudit } from "./adminAudit";
+import { isProtectedAdminAccount } from "@/lib/security/adminRbac";
 
 export async function handleRemoveFollower(adminEmail: string, userId: string, payload: any) {
   const { refereeEmail, reason } = payload || {};
@@ -60,6 +61,13 @@ export async function handleRemoveAllFollowers(adminEmail: string, userId: strin
 
   if (!agentEmail) {
     return NextResponse.json({ error: "Agent email or target user not found" }, { status: 404 });
+  }
+
+  if (await isProtectedAdminAccount(agentEmail)) {
+    return NextResponse.json(
+      { error: "Cannot remove followers from an administrator account." },
+      { status: 403 }
+    );
   }
 
   const { removeAllAgentFollowers } = await import("@/lib/agentSystem");

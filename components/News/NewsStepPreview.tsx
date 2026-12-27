@@ -2,6 +2,7 @@
 
 import React from "react";
 import { motion } from "framer-motion";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import styles from "./page.module.css";
 import previewStyles from "./NewsStepPreview.module.css";
 import TermsAgreementCheckbox from "@/components/ui/TermsAgreementCheckbox/TermsAgreementCheckbox";
@@ -86,6 +87,7 @@ export const NewsStepPreview = React.memo(function NewsStepPreview({
   handleInitiateSubmit,
   capitalizeFirst,
 }: NewsStepPreviewProps) {
+  const { t } = useI18n();
   const resolvedEmail = userProfile?.email || userEmail || null;
   const resolvedLogo = resolveUserLogoUrl(customSponsorLogo, userProfile, userImage);
   const resolvedName = resolvePublisherDisplayName({
@@ -103,7 +105,7 @@ export const NewsStepPreview = React.memo(function NewsStepPreview({
       : null
   );
 
-  const pricingCountry = billingCountry || country;
+  const pricingCountry = billingCountry || null;
   const baseFloor = getHighlightDailyFloorRateNgn(highlightType, pricingCountry);
   const tierFloor =
     highlightType === "feed"
@@ -173,19 +175,19 @@ export const NewsStepPreview = React.memo(function NewsStepPreview({
       {/* Flush Apple Cost Breakdown on Review & Submit */}
       <div data-testid="highlight-review-cost" className={previewStyles.reviewCostSummary}>
         <div className={previewStyles.reviewCostRow}>
-          <span className={previewStyles.reviewCostLabel}>Placement</span>
+          <span className={previewStyles.reviewCostLabel}>{t("highlight.placement", "Placement")}</span>
           <strong className={previewStyles.reviewCostValue}>
             {highlightType === "feed" ? `Feed (${dailyRetargetCap}x/day)` : "Flash Highlights (Tray)"}
           </strong>
         </div>
         <div className={previewStyles.reviewCostRow}>
-          <span className={previewStyles.reviewCostLabel}>Daily Rate</span>
+          <span className={previewStyles.reviewCostLabel}>{t("highlight.dailyRate", "Daily Rate")}</span>
           <strong className={previewStyles.reviewCostValueNumeric}>
             {formatCurrency(dailyRate, pricingCountry, { convertFromNgn: true })}/day
           </strong>
         </div>
         <div className={previewStyles.reviewCostRow}>
-          <span className={previewStyles.reviewCostLabel}>Duration</span>
+          <span className={previewStyles.reviewCostLabel}>{t("highlight.duration", "Duration")}</span>
           <strong className={previewStyles.reviewCostValueNumeric}>
             {safeDays} {safeDays === 1 ? "day" : "days"}
           </strong>
@@ -218,7 +220,7 @@ export const NewsStepPreview = React.memo(function NewsStepPreview({
 
       <div className={previewStyles.aiDisclosureBox}>
         <div className={previewStyles.aiDisclosureTextContainer}>
-          <span className={previewStyles.aiDisclosureTitle}>AI-generated content</span>
+          <span className={previewStyles.aiDisclosureTitle}>{t("ad.aiContentTitle", "AI-generated content")}</span>
           <span className={previewStyles.aiDisclosureDesc}>Toggle if AI-assisted.</span>
         </div>
         <label className={previewStyles.aiSwitch}>

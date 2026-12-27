@@ -1,20 +1,79 @@
 // supabase/functions/_shared/bookmarkSendToken.ts
-// Signed HMAC-SHA256 tokens proving advertiser ownership, active status, and recipientCount > 0
-// for zero-DB-read bookmark reminder enqueues in Edge Functions.
+// Signed CNSA 2.0 HMAC-SHA-384 tokens (with temporary v1 SHA-256 verify fallback)
+// proving advertiser ownership and recipientCount > 0 for bookmark reminder enqueues in Edge Functions.
 
 const DEFAULT_TTL_SEC = 900;
 const encoder = new TextEncoder();
 
-function resolveBookmarkSendTokenSecret(): string {
-  return (
-    Deno.env.get("EARN_TOKEN_SECRET") ||
-    Deno.env.get("AUTH0_SECRET") ||
-    Deno.env.get("NEXTAUTH_SECRET") ||
+function isEdgeStrictProd(): boolean {
+  const envName = (
+    Deno.env.get("DENO_ENV") ||
+    Deno.env.get("ENVIRONMENT") ||
+    Deno.env.get("NODE_ENV") ||
     ""
+  ).toLowerCase().trim();
+  if (envName === "development" || envName === "dev" || envName === "test" || envName === "local") {
+    return false;
+  }
+  return (
+    envName === "production" ||
+    envName === "prod" ||
+    Boolean(Deno.env.get("DENO_DEPLOYMENT_ID")) ||
+    (Deno.env.get("SUPABASE_URL") || "").toLowerCase().includes(".supabase.co")
   );
 }
 
-function buildBookmarkSendPayload(
+let warnedEdgeFallbackSecret = false;
+
+function isEdgeLegacyV1Allowed(): boolean {
+  const flag = (Deno.env.get("ALLOW_LEGACY_BOOKMARK_SEND_TOKEN_V1") || "")
+    .trim()
+    .toLowerCase();
+  if (isEdgeStrictProd()) {
+    return flag === "true";
+  }
+  return flag !== "false";
+}
+
+function resolveBookmarkSendTokenSecret(): string {
+  const dedicated = (Deno.env.get("BOOKMARK_SEND_TOKEN_SECRET") || "").trim();
+  if (dedicated.length >= 16) return dedicated;
+  if (isEdgeStrictProd()) {
+    // Production strictly requires dedicated BOOKMARK_SEND_TOKEN_SECRET with zero fallback.
+    if (!warnedEdgeFallbackSecret) {
+      warnedEdgeFallbackSecret = true;
+      console.error(
+        "[bookmarkSendTokenEdge] BOOKMARK_SEND_TOKEN_SECRET (>=16 chars) is required in production.",
+      );
+    }
+    return "";
+  }
+  const earnSecret = (Deno.env.get("EARN_TOKEN_SECRET") || "").trim();
+  const fallback =
+    dedicated ||
+    earnSecret ||
+    Deno.env.get("AUTH0_SECRET") ||
+    Deno.env.get("NEXTAUTH_SECRET") ||
+    "";
+  if (fallback.trim() && !warnedEdgeFallbackSecret) {
+    warnedEdgeFallbackSecret = true;
+    console.warn(
+      "[bookmarkSendTokenEdge] BOOKMARK_SEND_TOKEN_SECRET is unset; using non-production fallback secret.",
+    );
+  }
+  return fallback;
+}
+
+function buildBookmarkSendPayloadV2(
+  adId: string,
+  advertiserEmail: string,
+  safeCount: number,
+  expSec: number,
+): string {
+  return `bm_send:v2:${adId.trim()}:${advertiserEmail.toLowerCase().trim()}:${safeCount}:${expSec}`;
+}
+
+function buildBookmarkSendPayloadV1(
   adId: string,
   advertiserEmail: string,
   safeCount: number,
@@ -23,11 +82,15 @@ function buildBookmarkSendPayload(
   return `bm_send:v1:${adId.trim()}:${advertiserEmail.toLowerCase().trim()}:${safeCount}:${expSec}`;
 }
 
-async function computeHmacSha256Hex(secret: string, payload: string): Promise<string> {
+async function computeHmacHex(
+  algo: "SHA-384" | "SHA-256",
+  secret: string,
+  payload: string,
+): Promise<string> {
   const key = await crypto.subtle.importKey(
     "raw",
     encoder.encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
+    { name: "HMAC", hash: algo },
     false,
     ["sign"],
   );
@@ -47,8 +110,7 @@ function constantTimeEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
 }
 
 /**
- * Signs a short-lived HMAC-SHA256 token authorizing a bookmark sales reminder
- * without requiring a DB read during the enqueue path.
+ * Signs a short-lived CNSA 2.0 HMAC-SHA-384 token authorizing a bookmark sales reminder.
  */
 export async function signBookmarkSendTokenEdge(
   adId: string,
@@ -67,18 +129,20 @@ export async function signBookmarkSendTokenEdge(
   const safeTtl = Math.max(1, Math.floor(Number(ttlSec) || DEFAULT_TTL_SEC));
   const expSec = Math.floor(Date.now() / 1000) + safeTtl;
   try {
-    const hmacHex = await computeHmacSha256Hex(
+    const hmacHex = await computeHmacHex(
+      "SHA-384",
       secret,
-      buildBookmarkSendPayload(cleanAdId, cleanEmail, safeCount, expSec),
+      buildBookmarkSendPayloadV2(cleanAdId, cleanEmail, safeCount, expSec),
     );
-    return `v1.${expSec}.${safeCount}.${hmacHex}`;
+    return `v2.${expSec}.${safeCount}.${hmacHex}`;
   } catch {
     return null;
   }
 }
 
 /**
- * Verifies a bookmark send token using constant-time byte comparison and expiry checks.
+ * Verifies a bookmark send token (v2 HMAC-SHA-384 primary, temporary v1 HMAC-SHA-256 fallback)
+ * using constant-time byte comparison and expiry checks.
  */
 export async function verifyBookmarkSendTokenEdge(
   token: unknown,
@@ -101,12 +165,9 @@ export async function verifyBookmarkSendTokenEdge(
     return { valid: false, recipientCount: 0 };
   }
   const [version, expStr, countStr, hmacHex] = parts;
-  if (
-    version !== "v1" ||
-    !/^\d+$/.test(expStr) ||
-    !/^\d+$/.test(countStr) ||
-    !/^[0-9a-f]{64}$/.test(hmacHex)
-  ) {
+  const isV2 = version === "v2" && /^[0-9a-f]{96}$/i.test(hmacHex);
+  const isV1 = isEdgeLegacyV1Allowed() && version === "v1" && /^[0-9a-f]{64}$/i.test(hmacHex);
+  if ((!isV2 && !isV1) || !/^\d+$/.test(expStr) || !/^\d+$/.test(countStr)) {
     return { valid: false, recipientCount: 0 };
   }
 
@@ -123,11 +184,14 @@ export async function verifyBookmarkSendTokenEdge(
   }
 
   try {
-    const expectedHex = await computeHmacSha256Hex(
+    const expectedHex = await computeHmacHex(
+      isV2 ? "SHA-384" : "SHA-256",
       secret,
-      buildBookmarkSendPayload(cleanAdId, cleanEmail, recipientCount, expSec),
+      isV2
+        ? buildBookmarkSendPayloadV2(cleanAdId, cleanEmail, recipientCount, expSec)
+        : buildBookmarkSendPayloadV1(cleanAdId, cleanEmail, recipientCount, expSec),
     );
-    const providedBytes = encoder.encode(hmacHex);
+    const providedBytes = encoder.encode(hmacHex.toLowerCase());
     const expectedBytes = encoder.encode(expectedHex);
     if (!constantTimeEqualBytes(providedBytes, expectedBytes)) {
       return { valid: false, recipientCount: 0 };

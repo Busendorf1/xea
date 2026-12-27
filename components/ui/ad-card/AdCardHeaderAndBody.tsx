@@ -7,6 +7,7 @@ import AdvertiserHoverCard, { type AdvertiserProfileData } from "../AdvertiserHo
 import VerifiedBadge from "../VerifiedBadge";
 import AiContentTag from "../AiContentTag";
 import AdOptionsMenu, { type AdReportType } from "../AdOptionsMenu";
+import type { ActiveAdTranslation } from "./useAdTranslation";
 import { isProfileMonetizedBadgeEligible } from "@/lib/utils/profileDisplay";
 import type { Ad } from "../AdCard";
 
@@ -69,6 +70,10 @@ export function AdCardHeaderRow({
   onToggleMenu,
   onDismiss,
   onShowToast,
+  onTranslate,
+  isTranslated,
+  isTranslating,
+  translateLanguageLabel,
 }: {
   ad: Ad;
   advertiserProfile: AdvertiserProfileData | null;
@@ -84,6 +89,10 @@ export function AdCardHeaderRow({
   onToggleMenu: (show: boolean) => void;
   onDismiss: (adId: string, advertiserEmail?: string, reportType?: AdReportType) => void;
   onShowToast: (msg: string) => void;
+  onTranslate?: () => void;
+  isTranslated?: boolean;
+  isTranslating?: boolean;
+  translateLanguageLabel?: string;
 }) {
   const sponsorBadgeText = (() => {
     if (isMutualTarget || isAlreadyMutual) return "Mutual Ad";
@@ -140,6 +149,10 @@ export function AdCardHeaderRow({
           onToggleMenu={onToggleMenu}
           onDismiss={onDismiss}
           onShowToast={onShowToast}
+          onTranslate={onTranslate}
+          isTranslated={isTranslated}
+          isTranslating={isTranslating}
+          translateLanguageLabel={translateLanguageLabel}
         />
       </div>
     </div>
@@ -150,6 +163,8 @@ export function AdCardCopySection({
   ad,
   isPlainPost,
   formattedAdContent,
+  activeTranslation,
+  onShowOriginalTranslation,
   canOpenTextReader,
   hasMedia,
   onOpenTextReader,
@@ -159,12 +174,38 @@ export function AdCardCopySection({
   ad: Ad;
   isPlainPost: boolean;
   formattedAdContent: string;
+  activeTranslation?: ActiveAdTranslation | null;
+  onShowOriginalTranslation?: () => void;
   canOpenTextReader: boolean;
   hasMedia: boolean;
   onOpenTextReader: () => void;
   onOpenLightboxFirst: () => void;
-  onReadMoreClick: () => void;
+  onReadMoreClick: (e?: React.MouseEvent) => void;
 }) {
+  const displayBody = activeTranslation
+    ? activeTranslation.body
+    : formattedAdContent;
+  const displayProductTitle =
+    !isPlainPost && ad.ad_type === "product_sales"
+      ? activeTranslation
+        ? activeTranslation.title
+        : ad.product_name
+      : undefined;
+  const effectiveCanOpenTextReader =
+    canOpenTextReader ||
+    Boolean(!isPlainPost && ad.ad_type !== "product_sales" && displayBody.length > 220);
+  const displayProductBody =
+    !isPlainPost && ad.ad_type === "product_sales"
+      ? activeTranslation
+        ? activeTranslation.body
+        : ad.ad_content
+        ? ad.ad_content.trim().charAt(0).toUpperCase() + ad.ad_content.trim().slice(1)
+        : ""
+      : "";
+  const copyLang = activeTranslation ? activeTranslation.targetLang : undefined;
+  const copyDir = activeTranslation ? activeTranslation.dir : undefined;
+  const copyTranslateAttr = activeTranslation ? "no" : undefined;
+
   return (
     <>
       {isPlainPost && ad.title && (
@@ -173,10 +214,24 @@ export function AdCardCopySection({
 
       {!isPlainPost && ad.ad_type === "product_sales" && (
         <>
-          {ad.product_name && <h4 className={styles.productNameTitle}>{ad.product_name}</h4>}
-          {ad.ad_content && (
-            <p className={styles.productDescriptionText}>
-              {ad.ad_content.trim().charAt(0).toUpperCase() + ad.ad_content.trim().slice(1)}
+          {displayProductTitle && (
+            <h4
+              className={styles.productNameTitle}
+              lang={copyLang}
+              dir={copyDir}
+              translate={copyTranslateAttr}
+            >
+              {displayProductTitle}
+            </h4>
+          )}
+          {displayProductBody && (
+            <p
+              className={styles.productDescriptionText}
+              lang={copyLang}
+              dir={copyDir}
+              translate={copyTranslateAttr}
+            >
+              {displayProductBody}
             </p>
           )}
         </>
@@ -185,14 +240,17 @@ export function AdCardCopySection({
       {(isPlainPost || ad.ad_type !== "product_sales") && (
         <p
           className={`${styles.adText} ${
-            !isPlainPost && (canOpenTextReader || hasMedia) ? styles.adTextClickable : ""
+            !isPlainPost && (effectiveCanOpenTextReader || hasMedia) ? styles.adTextClickable : ""
           }`}
+          lang={copyLang}
+          dir={copyDir}
+          translate={copyTranslateAttr}
           onClick={(e) => {
             if (isPlainPost) return;
-            if (canOpenTextReader) {
+            if (effectiveCanOpenTextReader) {
               e.stopPropagation();
               onOpenTextReader();
-              onReadMoreClick();
+              onReadMoreClick(e);
             } else if (hasMedia) {
               e.stopPropagation();
               onOpenLightboxFirst();
@@ -200,7 +258,7 @@ export function AdCardCopySection({
           }}
           title={
             !isPlainPost
-              ? canOpenTextReader
+              ? effectiveCanOpenTextReader
                 ? "Click to read full post"
                 : hasMedia
                 ? "Click to view media"
@@ -208,24 +266,46 @@ export function AdCardCopySection({
               : undefined
           }
         >
-          {!isPlainPost && formattedAdContent.length > 220
-            ? `${formattedAdContent.slice(0, 220)}...`
-            : formattedAdContent}
+          {!isPlainPost && displayBody.length > 220
+            ? `${displayBody.slice(0, 220)}...`
+            : displayBody}
           {!isPlainPost &&
-            (formattedAdContent.length > 220 || ad.ad_action_buttons?.includes("read_more")) && (
+            (displayBody.length > 220 || ad.ad_action_buttons?.includes("read_more")) && (
               <button
                 type="button"
                 className={styles.inlineReadMoreBtn}
                 onClick={(e) => {
                   e.stopPropagation();
                   onOpenTextReader();
-                  onReadMoreClick();
+                  onReadMoreClick(e);
                 }}
               >
                 Read more
               </button>
             )}
         </p>
+      )}
+
+      {!isPlainPost && activeTranslation && (
+        <div className={styles.translationMetaBar} translate="no" lang="en" dir="ltr">
+          <span>
+            Translated to {activeTranslation.languageName}
+            {activeTranslation.isBeta ? " (Beta)" : ""}
+            {activeTranslation.wasTruncated ? " · First 1,500 chars" : ""}
+          </span>
+          {onShowOriginalTranslation && (
+            <button
+              type="button"
+              className={styles.translationToggleBtn}
+              onClick={(e) => {
+                e.stopPropagation();
+                onShowOriginalTranslation();
+              }}
+            >
+              Show original
+            </button>
+          )}
+        </div>
       )}
     </>
   );

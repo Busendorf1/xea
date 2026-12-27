@@ -274,28 +274,56 @@ describe("Active Bidded & Boosted Ad Sectors + Scale Tradeoff Fixes", () => {
     const queriedTables: string[] = [];
 
     const makeBuilder = (table: string) => {
+      const filters: Record<string, any> = {};
+      const applyCityFilter = (rows: Array<Record<string, any>>) =>
+        rows.filter((r) => {
+          if (filters.eq_city !== undefined && String(r.city || "") !== filters.eq_city) return false;
+          if (filters.neq_city !== undefined && String(r.city || "") === filters.neq_city) return false;
+          return true;
+        });
+
       const b: any = {
         select: () => b,
-        gte: () => b,
-        lt: () => b,
+        gte: (c: string, v: any) => {
+          filters[`gte_${c}`] = v;
+          return b;
+        },
+        lte: (c: string, v: any) => {
+          filters[`lte_${c}`] = v;
+          return b;
+        },
+        lt: (c: string, v: any) => {
+          filters[`lt_${c}`] = v;
+          return b;
+        },
+        eq: (c: string, v: any) => {
+          filters[`eq_${c}`] = v;
+          return b;
+        },
+        neq: (c: string, v: any) => {
+          filters[`neq_${c}`] = v;
+          return b;
+        },
         order: () => b,
         limit: async () => {
           if (table === "traffic_geo_monthly") {
             return {
-              data: [{ month_start: "2026-11-01", country_code: "NG", city: "Lagos", visits: 500 }],
+              data: applyCityFilter([
+                { month_start: "2026-11-01", country_code: "NG", city: "Lagos", visits: 500 },
+              ]),
               error: null,
             };
           }
           if (table === "traffic_geo_daily") {
             return {
-              data: [
+              data: applyCityFilter([
                 {
                   day_date: new Date().toISOString().slice(0, 10),
                   country_code: "NG",
                   city: "Lagos",
                   visits: 40,
                 },
-              ],
+              ]),
               error: null,
             };
           }

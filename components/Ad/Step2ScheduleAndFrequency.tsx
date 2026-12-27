@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import {
   FREQUENCY_CAP_PRESETS,
   FREQUENCY_CAP_SLIDER_MAX_POS,
@@ -31,6 +32,7 @@ export default function Step2ScheduleAndFrequency({
   setFreqInputText,
   handleSetFrequencyCap,
 }: Step2ScheduleAndFrequencyProps) {
+  const { t } = useI18n();
   const dailySummary = computeAudienceDailyViewSummary(
     formSelections.impressions,
     formSelections.campaignDays,
@@ -55,7 +57,7 @@ export default function Step2ScheduleAndFrequency({
     <>
       <div className={styles.formGroup}>
         <label className={`${step2Styles.labelBlock} ${styles.fieldLabelBold}`}>
-          When Ad Should Start
+          {t("ad.whenStart", "When Ad Should Start")}
         </label>
         <div
           className={`${step2Styles.genderSegmentGroup} ${step2Styles.startModeGroup} ${
@@ -78,7 +80,7 @@ export default function Step2ScheduleAndFrequency({
                 : ""
             }`}
           >
-            <span>Start Upon Approval</span>
+            <span>{t("ad.startUponApproval", "Start Upon Approval")}</span>
           </button>
           <button
             type="button"
@@ -97,7 +99,7 @@ export default function Step2ScheduleAndFrequency({
                 : ""
             }`}
           >
-            <span>Pick Start Date (Calendar)</span>
+            <span>{t("ad.pickStartDate", "Pick Start Date (Calendar)")}</span>
           </button>
         </div>
 
@@ -106,7 +108,7 @@ export default function Step2ScheduleAndFrequency({
             <label
               className={`${step2Styles.scheduleDateLabel} ${styles.fieldLabelBold}`}
             >
-              Start Day
+              {t("ad.startDay", "Start Day")}
             </label>
             <input
               type="date"
@@ -125,13 +127,13 @@ export default function Step2ScheduleAndFrequency({
 
         <div className={step2Styles.scheduleSummaryCard}>
           <div>
-            <strong>Start Day:</strong>{" "}
+            <strong>{t("ad.startDay", "Start Day")}:</strong>{" "}
             {formSelections.scheduledStartAt
               ? fmt(validStart)
               : `${fmt(validStart)} (Upon Approval)`}
           </div>
           <div>
-            <strong>Ends On:</strong>{" "}
+            <strong>{t("ad.endsOn", "Ends On")}:</strong>{" "}
             <span className={step2Styles.scheduleEndDateAccent}>
               {fmt(endDate)}
             </span>{" "}
@@ -147,7 +149,7 @@ export default function Step2ScheduleAndFrequency({
           <label
             className={`${step2Styles.labelBlock} ${styles.fieldLabelBold} ${step2Styles.labelNoMargin}`}
           >
-            Frequency Cap
+            {t("ad.frequencyCap", "Frequency Cap")}
           </label>
           <span className={step2Styles.freqValueBadge}>
             {formSelections.userFrequencyCap.toLocaleString()}x / user
@@ -224,7 +226,7 @@ export default function Step2ScheduleAndFrequency({
         <div className={step2Styles.freqSummaryPanel}>
           <div className={step2Styles.freqSummaryHeader}>
             <span className={step2Styles.freqSummaryHeading}>
-              Approximate Daily View
+              {t("ad.approxDailyView", "Approximate Daily View")}
             </span>
             <span className={step2Styles.freqSummaryContext}>
               {dailySummary.targetAttentions.toLocaleString()} attentions ·{" "}
@@ -235,7 +237,7 @@ export default function Step2ScheduleAndFrequency({
           <div className={step2Styles.freqSummaryGrid}>
             <div className={step2Styles.freqSummaryItem}>
               <span className={step2Styles.freqSummaryLabel}>
-                Est. daily delivery
+                {t("ad.estDailyDelivery", "Est. daily delivery")}
               </span>
               <span className={step2Styles.freqSummaryValue}>
                 ~{dailySummary.approxDailyAttentions.toLocaleString()}/day
@@ -243,7 +245,7 @@ export default function Step2ScheduleAndFrequency({
             </div>
             <div className={step2Styles.freqSummaryItem}>
               <span className={step2Styles.freqSummaryLabel}>
-                Max per viewer
+                {t("ad.maxPerViewer", "Max per viewer")}
               </span>
               <span className={step2Styles.freqSummaryValue}>
                 ~{dailySummary.maxViewsPerViewerPerDay.toLocaleString()}/day
@@ -251,7 +253,7 @@ export default function Step2ScheduleAndFrequency({
             </div>
             <div className={step2Styles.freqSummaryItem}>
               <span className={step2Styles.freqSummaryLabel}>
-                Min. unique audience
+                {t("ad.minUniqueAudience", "Min. unique audience")}
               </span>
               <span className={step2Styles.freqSummaryValue}>
                 ~{dailySummary.minUniqueAudience.toLocaleString()} viewers

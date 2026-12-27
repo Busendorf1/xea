@@ -157,7 +157,7 @@ describe("Phase 3: 500M+ Scale Monetization, Seen, Clicks, Polls, Flush Buffers 
     expect(res3.isMonetized).toBe(true);
   });
 
-  it("POST /api/seen skips Postgres ad_impressions SELECT when user:freq_seeded=1, skips removed referral RPC, and decrements ad:budget_rem", async () => {
+  it("POST /api/seen verifies exact ad_impressions on HGET miss even when user:freq_seeded=1 (Rec #18), skips removed referral RPC, and decrements ad:budget_rem", async () => {
     const redisStore = new Map<string, string>([
       ["user:freq_seeded:seeded@paayh.com", "1"],
       ["ad:budget_rem:ad-paid-1", "10"],
@@ -191,13 +191,23 @@ describe("Phase 3: 500M+ Scale Monetization, Seen, Clicks, Polls, Flush Buffers 
         redisStore.delete(k);
         return 1;
       }),
-      eval: vi.fn(async (_script: string, _n: number, key: string) => {
+      eval: vi.fn(async (script: string, _n: number, key: string, arg1?: string, arg2?: string) => {
+        if (script.includes("local lim = tonumber(ARGV[1])") || String(key).startsWith("ad:8h_win:")) {
+          const cur = Number(redisStore.get(key) || "0");
+          const lim = Number(arg1 ?? 0);
+          const ttl = Number(arg2 ?? 28800);
+          if (cur >= lim) return [0, cur, ttl];
+          const next = cur + 1;
+          redisStore.set(key, String(next));
+          return [1, next, ttl];
+        }
+        if (!redisStore.has(key)) return [-1, 0];
         const cur = Number(redisStore.get(key) || "0");
         if (cur > 0) {
           redisStore.set(key, String(cur - 1));
-          return cur - 1;
+          return [1, cur - 1];
         }
-        return -1;
+        return [0, 0];
       }),
       pipeline: vi.fn(() => {
         const pipe: Record<string, unknown> = {
@@ -273,8 +283,17 @@ describe("Phase 3: 500M+ Scale Monetization, Seen, Clicks, Polls, Flush Buffers 
       },
     }));
 
+    const { signAdImpressionToken } = await import("../targetingEngine");
+    const seenServedAt = Date.now() - 2000;
+    const seenToken = signAdImpressionToken("ad-paid-1", "seeded@paayh.com", seenServedAt);
     const { POST } = await import("../../app/api/seen/route");
-    const res = await POST(makeJsonReq("http://localhost:3000/api/seen", "POST", { adId: "ad-paid-1" }));
+    const res = await POST(
+      makeJsonReq("http://localhost:3000/api/seen", "POST", {
+        adId: "ad-paid-1",
+        token: seenToken,
+        servedAt: seenServedAt,
+      })
+    );
     const json = await res.json();
 
     expect(res.status).toBe(200);
@@ -283,7 +302,8 @@ describe("Phase 3: 500M+ Scale Monetization, Seen, Clicks, Polls, Flush Buffers 
       expect.anything(),
       expect.objectContaining({ identifierPrefix: "seen", identifier: "seeded@paayh.com" })
     );
-    expect(fromTables).not.toContain("ad_impressions");
+    expect(fromTables).toContain("ad_impressions");
+    expect(mockRedis.get).not.toHaveBeenCalledWith("user:freq_seeded:seeded@paayh.com");
     expect(rpcCalls).not.toContain("qualify_referral_on_interaction");
     expect(redisStore.get("ad:budget_rem:ad-paid-1")).toBe("9");
   });
@@ -317,15 +337,60 @@ describe("Phase 3: 500M+ Scale Monetization, Seen, Clicks, Polls, Flush Buffers 
       }),
       hincrby: vi.fn(async () => 1),
       del: vi.fn(async () => 1),
+      eval: vi.fn(async (script: string, _numKeys: number, key: string, arg1?: string, arg2?: string) => {
+        if (script.includes('redis.call("GET", KEYS[1]) == ARGV[1]')) {
+          if (redisStore.get(key) === String(arg1 ?? "")) {
+            redisStore.delete(key);
+            return 1;
+          }
+          return 0;
+        }
+        if (script.includes("local lim = tonumber(ARGV[1])")) {
+          const cur = Number(redisStore.get(key) ?? "0");
+          const lim = Number(arg1 ?? 0);
+          const ttl = Number(arg2 ?? 28800);
+          if (cur >= lim) return [0, cur, ttl];
+          const next = cur + 1;
+          redisStore.set(key, String(next));
+          return [1, next, ttl];
+        }
+        return 1;
+      }),
       pipeline: vi.fn(() => {
+        const ops: Array<() => unknown> = [];
         const pipe: Record<string, unknown> = {
-          set: vi.fn(() => pipe),
-          del: vi.fn(() => pipe),
-          hincrby: vi.fn(() => pipe),
-          expire: vi.fn(() => pipe),
-          hset: vi.fn(() => pipe),
-          sadd: vi.fn(() => pipe),
-          exec: vi.fn(async () => []),
+          set: vi.fn((k: string, v: string, ...args: unknown[]) => {
+            ops.push(() => {
+              if (args.includes("NX") && redisStore.has(k)) return null;
+              redisStore.set(k, String(v));
+              return "OK";
+            });
+            return pipe;
+          }),
+          del: vi.fn((k: string) => {
+            ops.push(() => {
+              redisStore.delete(k);
+              return 1;
+            });
+            return pipe;
+          }),
+          hincrby: vi.fn(() => {
+            ops.push(() => 1);
+            return pipe;
+          }),
+          expire: vi.fn(() => {
+            ops.push(() => 1);
+            return pipe;
+          }),
+          hset: vi.fn(() => {
+            ops.push(() => 1);
+            return pipe;
+          }),
+          sadd: vi.fn(() => {
+            ops.push(() => 1);
+            return pipe;
+          }),
+          exec: vi.fn(async () => ops.map((fn) => [null, fn()])),
         };
         return pipe;
       }),
@@ -384,24 +449,31 @@ describe("Phase 3: 500M+ Scale Monetization, Seen, Clicks, Polls, Flush Buffers 
     const token = signAdImpressionToken("ad-click-cached", "clicker@paayh.com", servedAt);
     const { POST } = await import("../../app/api/campaigns/click/route");
 
+    const validClickTelemetry = [
+      { x: 100, y: 200, t: 0, p: 0.5, mode: "tap" },
+      { x: 101, y: 201, t: 85, p: 0.52, mode: "tap" },
+    ];
     const r1 = await POST(
       makeJsonReq("http://localhost:3000/api/campaigns/click", "POST", {
         adId: "ad-click-cached",
         clickType: "whatsapp",
         token,
         servedAt,
+        telemetry: validClickTelemetry,
       })
     );
     expect(r1.status).toBe(200);
     expect(fromTables).not.toContain("addsactive");
 
     // Second immediate click hits L1/Redis dedup before touching Postgres
+    fromTables.length = 0;
     const r2 = await POST(
       makeJsonReq("http://localhost:3000/api/campaigns/click", "POST", {
         adId: "ad-click-cached",
         clickType: "whatsapp",
         token,
         servedAt,
+        telemetry: validClickTelemetry,
       })
     );
     const j2 = await r2.json();
@@ -417,10 +489,13 @@ describe("Phase 3: 500M+ Scale Monetization, Seen, Clicks, Polls, Flush Buffers 
     const batchRpcCalls: Array<[string, unknown]> = [];
 
     const hashes = new Map<string, Map<string, string>>([
-      ["buffer:ad_impressions:processing:1000_old", new Map([["ad-orphan", "3"]])],
-      ["buffer:ad_impressions", new Map([["ad-b", "4"], ["ad-a", "2"]])],
-      ["buffer:ad_poll_votes", new Map([["ad-p:1", "5"]])],
-      ["buffer:ad_mutual_adds", new Map([["ad-m", "2"]])],
+      ["buffer:{ad_impressions}:processing:1000_old", new Map([["ad-orphan", "3"]])],
+      ["buffer:{ad_impressions}", new Map([["ad-b", "4"], ["ad-a", "2"]])],
+      ["buffer:{ad_poll_votes}", new Map([["ad-p:1", "5"]])],
+      ["buffer:{ad_mutual_adds}", new Map([["ad-m", "2"]])],
+    ]);
+    const sets = new Map<string, Set<string>>([
+      ["buffer:{ad_impressions}:processing_index", new Set(["buffer:{ad_impressions}:processing:1000_old"])],
     ]);
     const getHash = (k: string) => {
       let h = hashes.get(k);
@@ -451,10 +526,27 @@ describe("Phase 3: 500M+ Scale Monetization, Seen, Clicks, Polls, Flush Buffers 
         return 1;
       }),
       scan: vi.fn(async (_cursor: string, _m: string, pat: string) => {
-        if (pat.startsWith("buffer:ad_impressions:processing:") && hashes.has("buffer:ad_impressions:processing:1000_old")) {
-          return ["0", ["buffer:ad_impressions:processing:1000_old"]];
+        if (pat.startsWith("buffer:{ad_impressions}:processing:") && hashes.has("buffer:{ad_impressions}:processing:1000_old")) {
+          return ["0", ["buffer:{ad_impressions}:processing:1000_old"]];
         }
         return ["0", []];
+      }),
+      sscan: vi.fn(async (key: string) => {
+        const s = sets.get(key);
+        return ["0", s ? Array.from(s) : []];
+      }),
+      smembers: vi.fn(async (key: string) => {
+        const s = sets.get(key);
+        return s ? Array.from(s) : [];
+      }),
+      srem: vi.fn(async (key: string, ...members: string[]) => {
+        const s = sets.get(key);
+        if (!s) return 0;
+        let removed = 0;
+        for (const m of members) {
+          if (s.delete(m)) removed++;
+        }
+        return removed;
       }),
       eval: vi.fn(async (script: string, _n: number, k1: string, k2: string) => {
         evalCalls.push(`${k1}->${k2}`);
@@ -521,11 +613,11 @@ describe("Phase 3: 500M+ Scale Monetization, Seen, Clicks, Polls, Flush Buffers 
       isPlatformPost: false,
       dbImpressionCount: 4,
     });
-    expect(hincrCalls.some(([k, f]) => k === "buffer:ad_impressions" && f === "ad-vercel-1")).toBe(true);
+    expect(hincrCalls.some(([k, f]) => k === "buffer:{ad_impressions}" && f === "ad-vercel-1")).toBe(true);
 
     const flushRes = await flushImpressionBuffersToDB();
     expect(flushRes.flushedImpressions).toBe(9); // 2 + 4 + orphan 3
-    expect(evalCalls.some((c) => c.startsWith("buffer:ad_impressions:processing:1000_old->"))).toBe(true);
+    expect(evalCalls.some((c) => c.startsWith("buffer:{ad_impressions}:processing:1000_old->"))).toBe(true);
     expect(batchRpcCalls.some(([fn]) => fn === "increment_ad_impressions_batch")).toBe(true);
     expect(batchRpcCalls.some(([fn]) => fn === "increment_ad_poll_votes_batch")).toBe(true);
     expect(batchRpcCalls.some(([fn]) => fn === "increment_ad_mutual_adds_batch")).toBe(true);

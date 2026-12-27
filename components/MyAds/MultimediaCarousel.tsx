@@ -4,6 +4,7 @@ import React, { useState, useMemo, useCallback, useEffect, useRef } from "react"
 import { Video, Image as ImageIcon, Megaphone } from "lucide-react";
 import AsymmetricMediaGrid from "@/components/ui/AsymmetricMediaGrid";
 import MultimediaLightbox from "./MultimediaLightbox";
+import { parseMediaUrls } from "@/lib/utils/parsers";
 import styles from "./MultimediaCarousel.module.css";
 
 interface MultimediaCarouselProps {
@@ -19,27 +20,7 @@ export default function MultimediaCarousel({ rawMedia, adMediaType }: Multimedia
     setMounted(true);
   }, []);
 
-  const mediaList = useMemo(() => {
-    if (
-      !rawMedia ||
-      typeof rawMedia !== "string" ||
-      rawMedia.trim() === "" ||
-      rawMedia.toLowerCase() === "text" ||
-      rawMedia.toLowerCase() === "null"
-    ) {
-      return [];
-    }
-    return rawMedia
-      .split(",")
-      .map((s) => s.trim())
-      .filter(
-        (s) =>
-          s.length > 0 &&
-          s.toLowerCase() !== "text" &&
-          s.toLowerCase() !== "null" &&
-          s.toLowerCase() !== "undefined"
-      );
-  }, [rawMedia]);
+  const mediaList = useMemo(() => parseMediaUrls(rawMedia), [rawMedia]);
 
   const [currentIndex, setCurrentIndex] = useState(0);
   const [fullscreenIndex, setFullscreenIndex] = useState<number | null>(null);

@@ -28,14 +28,14 @@ const LOGIN_ERROR_COPY: Record<
     title: "Verify your email to continue",
     message:
       "Please verify your email address from the link we sent to your inbox, then sign in again.",
-    primaryHref: "/user/logout",
+    primaryHref: "/user/logout?scope=device&reason=signout",
     primaryLabel: "Sign out & retry",
   },
   session_expired: {
     title: "Your session has expired",
     message:
       "You were signed out or your session is no longer valid. Please sign in again to continue.",
-    primaryHref: "/user/logout",
+    primaryHref: "/user/logout?scope=device&reason=signout",
     primaryLabel: "Sign in again",
   },
   auth_unavailable: {
@@ -65,14 +65,15 @@ export default async function LoginPage({
     const copy = LOGIN_ERROR_COPY[errorCode] ?? {
       title: "Unable to sign you in",
       message: "There was a problem with your sign-in request. Please try again.",
-      primaryHref: "/user/logout",
+      primaryHref: "/user/logout?scope=device&reason=signout",
       primaryLabel: "Sign in again",
     };
 
+    const logoutReason = errorCode === "session_expired" ? "expired_24h" : "signout";
     const primaryHref =
       errorCode === "auth_unavailable"
         ? returnTo
-        : `/user/logout?returnTo=${encodeURIComponent(returnTo)}`;
+        : `/user/logout?scope=device&reason=${logoutReason}&returnTo=${encodeURIComponent(returnTo)}`;
 
     return (
       <main className={styles.container}>

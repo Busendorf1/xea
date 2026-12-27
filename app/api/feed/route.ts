@@ -21,13 +21,14 @@ import {
 import {
   hydratePublisherProfiles,
   loadSharedActiveAdsForCountry,
+  resolveViewerRelevantCategories,
   sanitizePublicFeedItems,
 } from "../../../lib/feed/poolLoader";
 import { UserImpressionInfo } from "../../../lib/feed/feedRankerAndInterleaver";
 import { resolveSharedAdForFeed } from "../../../lib/feed/sharedAdResolver";
 import { hydrateFeedPollAndStyleMetadata } from "../../../lib/feed/pollVoteCache";
 import { getL1UserAdImpressions } from "@/lib/impressionBuffer";
-import { isBookmarkDbCircuitOpen } from "@/lib/bookmarks/bookmarkCostGuard";
+import { checkBookmarkedAdIdsForUser } from "@/lib/bookmarks/bookmarkSummaryAndToggle";
 import { isEmailInMutualTargets, normalizeMutualTargets } from "@/lib/ads/mutualTargets";
 import {
   createImpressionDbVerifier,
@@ -43,21 +44,14 @@ async function annotateItemsWithBookmarkState<T extends Record<string, any>>(
   emailKey: string
 ): Promise<T[]> {
   if (!Array.isArray(items) || items.length === 0 || !emailKey) return items;
-  if (isBookmarkDbCircuitOpen()) return items;
   const pageAdIds = Array.from(
     new Set(items.map((item) => String(item?.id || "").trim()).filter(Boolean))
   );
   if (pageAdIds.length === 0) return items;
   try {
-    const { data: bmRows, error: bmErr } = await supabaseReadOnly
-      .from("ad_bookmarks")
-      .select("ad_id")
-      .eq("user_email", emailKey)
-      .in("ad_id", pageAdIds);
-    if (bmErr || !Array.isArray(bmRows)) return items;
-    const bookmarkedSet = new Set(
-      bmRows.map((row: any) => String(row?.ad_id || "")).filter(Boolean)
-    );
+    const res = await checkBookmarkedAdIdsForUser(emailKey, pageAdIds);
+    if (res.source === "skipped") return items;
+    const bookmarkedSet = new Set(res.bookmarkedAdIds);
     return items.map((item) => ({
       ...item,
       is_bookmarked: bookmarkedSet.has(String(item?.id || "")),
@@ -105,9 +99,9 @@ export async function GET(req: NextRequest) {
     const refresh = searchParams.get("refresh") === "true";
     const locationSkipped = searchParams.get("locationSkipped") === "true";
 
-    // Pre-auth IP DDoS guard only (high ceiling so 500M carrier CGNAT & localhost never get locked out)
+    // Pre-auth IP DDoS guard only (high ceiling for Nigerian/mobile CGNAT & localhost; strict per-user limits apply below)
     const rateLimit = await checkRateLimit(req, {
-      limit: 600,
+      limit: 3000,
       windowSeconds: 60,
       identifierPrefix: "feed_ip_guard",
     });
@@ -159,21 +153,24 @@ export async function GET(req: NextRequest) {
     const origin = req.nextUrl.origin || "https://paayh.com";
     const signFeedAds = (adsToSign: Ad[], scope: "feed" | "shared" = "feed") =>
       adsToSign.map((ad: Ad) => {
-        const isPlatformPost = Boolean(
-          ad.is_admin_post ||
-            isAdminEmail(ad.user_email || (ad as any).email) ||
-            !ad.cost_per_impression ||
-            Number(ad.cost_per_impression) <= 0 ||
-            !ad.impressions ||
-            Number(ad.impressions) <= 0
-        );
+        const hasCpi =
+          ad.cost_per_impression !== undefined && ad.cost_per_impression !== null;
+        const hasImp = ad.impressions !== undefined && ad.impressions !== null;
+        const isPlatformPost =
+          (ad as any).is_platform_post === true ||
+          Boolean(
+            ad.is_admin_post ||
+              isAdminEmail(ad.user_email || (ad as any).email) ||
+              ((ad as any).is_platform_post !== false &&
+                ((hasCpi && Number(ad.cost_per_impression) <= 0) ||
+                  (hasImp && Number(ad.impressions) <= 0)))
+          );
         const token = signAdImpressionToken(String(ad.id), emailKey, servedAt, scope);
         return {
           ...ad,
           ad_media: transformMediaUrlsToCdn(ad.ad_media, origin),
           is_admin_post: isPlatformPost,
-          cost_per_impression: isPlatformPost ? 0 : Number(ad.cost_per_impression || 0),
-          impressions: isPlatformPost ? 0 : Number(ad.impressions || 0),
+          is_platform_post: isPlatformPost,
           _token: token,
           _served_at: servedAt,
           verification_token: token,
@@ -219,6 +216,7 @@ export async function GET(req: NextRequest) {
         offset,
         pageAds: [],
         profilesMap: {},
+        viewerEmail: emailKey,
       });
       const hydratedSharedAds = await hydrateFeedPollAndStyleMetadata(
         supabaseReadOnly,
@@ -277,6 +275,7 @@ export async function GET(req: NextRequest) {
     let lifetimeFreqMap: Record<string, string> = {};
     let cachedViewerProfileStr: string | null = null;
     let lastViewedMap: Record<string, string> = {};
+    let redisSeenHydrated = false;
 
     if (!refresh) {
       const l1Feed = l1UserFeedCache.get(emailKey);
@@ -332,7 +331,7 @@ export async function GET(req: NextRequest) {
       const { data: dbUser } = await supabaseReadOnly
         .from("users")
         .select(
-          "email, dob, country, state, location, gender, employment, employment_status, interest, lifestyle, behavior, personality, industry, is_career, is_affiliate, monetized, mutuals"
+          "email, dob, country, state, location, gender, employment, employment_status, interest, lifestyle, behavior, personality, industry, is_career, is_affiliate, monetized, monetization_clicks, has_cancelled_monetization, mutuals"
         )
         .eq("email", emailKey)
         .maybeSingle();
@@ -434,8 +433,10 @@ export async function GET(req: NextRequest) {
         } catch {}
       }
       if (scopedIdSet.size === 0 || refresh) {
+        const viewerCategories = resolveViewerRelevantCategories(viewerProfile);
         const countryPool = await loadSharedActiveAdsForCountry(
-          String((viewerProfile as any)?.country || "")
+          String((viewerProfile as any)?.country || ""),
+          viewerCategories
         ).catch(() => []);
         for (const ad of countryPool) {
           if (ad?.id) scopedIdSet.add(String(ad.id));
@@ -461,6 +462,14 @@ export async function GET(req: NextRequest) {
         } else {
           pipe2.smembers(seenAdsSetKey);
           pipe2.smembers(earnedAdsSetKey);
+        }
+        const hydratedCmdIdx = useSmismember
+          ? 6
+          : typeof pipe2.sismember === "function"
+          ? 4 + scopedIds.length * 2
+          : 6;
+        if (typeof pipe2.get === "function") {
+          pipe2.get(`seen:hydrated:${emailKey}`);
         }
         // Rolling 60-day TTL so per-user Redis memory scales with active users, not lifetime history
         if (typeof pipe2.expire === "function") {
@@ -514,6 +523,9 @@ export async function GET(req: NextRequest) {
             seenAdIdsList = (r2[4]?.[1] as string[]) || [];
             earnedAdIdsList = (r2[5]?.[1] as string[]) || [];
           }
+          if (typeof pipe2.get === "function" && r2[hydratedCmdIdx]?.[1] === "1") {
+            redisSeenHydrated = true;
+          }
         }
       } else if (scopedIds.length > 0 && typeof pipe2?.hgetall === "function") {
         // Fallback for mock Redis clients in unit tests that only implement hgetall/smembers
@@ -523,6 +535,9 @@ export async function GET(req: NextRequest) {
         pipe2.hgetall(`user:freq_lifetime:${emailKey}`);
         pipe2.hgetall(lastViewedHashKey);
         pipe2.smembers(earnedAdsSetKey);
+        if (typeof pipe2.get === "function") {
+          pipe2.get(`seen:hydrated:${emailKey}`);
+        }
         const r2 = await raceWithTimeout(
           pipe2.exec().catch(() => []),
           1200,
@@ -535,6 +550,9 @@ export async function GET(req: NextRequest) {
           lifetimeFreqMap = (r2[3]?.[1] as Record<string, string>) || {};
           lastViewedMap = (r2[4]?.[1] as Record<string, string>) || {};
           earnedAdIdsList = (r2[5]?.[1] as string[]) || [];
+          if (typeof pipe2.get === "function" && r2[6]?.[1] === "1") {
+            redisSeenHydrated = true;
+          }
         }
       }
     }
@@ -586,6 +604,7 @@ export async function GET(req: NextRequest) {
         lastViewedHashKey,
         lifetimeFreqMap,
         userImpressionMap,
+        redisSeenHydrated,
       });
 
     await preloadInitialUserImpressionsIfEmpty(!refresh && cachedAdIdsStr === "[]", locationEnabled);

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -25,7 +25,7 @@ describe("CNSA 2.0 walletUnlockToken (zero-PIN-in-RAM)", () => {
   const pinHashV1 = "pin:v2:salt123:abcdef0123456789abcdef0123456789";
   const pinHashV2 = "pin:v2:salt456:9876543210fedcba9876543210fedcba";
 
-  beforeAll(() => {
+  beforeEach(() => {
     if (!process.env.PII_ENCRYPTION_KEY && !process.env.EARN_TOKEN_SECRET && !process.env.AUTH0_SECRET) {
       process.env.PII_ENCRYPTION_KEY = "test-cnsa-master-key-for-wallet-unlock-token-unit-test";
     }

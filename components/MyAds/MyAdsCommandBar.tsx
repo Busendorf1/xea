@@ -4,6 +4,7 @@ import React from "react";
 import { Search } from "lucide-react";
 import { Ad } from "./types";
 import { FilterTab, SortOption } from "./useMyAdsDashboard";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import styles from "./page.module.css";
 
 interface MyAdsCommandBarProps {
@@ -37,6 +38,7 @@ export default function MyAdsCommandBar({
   autoRefreshEnabled = false,
   onToggleAutoRefresh,
 }: MyAdsCommandBarProps) {
+  const { t } = useI18n();
   const pendingReviewCount = reviewAds.filter(
     (a) => !(a.admin_statement && a.admin_statement.startsWith("APPROVED:"))
   ).length;
@@ -53,7 +55,7 @@ export default function MyAdsCommandBar({
           className={`${styles.tabTrigger} ${activeTab === "all" ? styles.tabTriggerActive : ""}`}
           onClick={() => onTabChange("all")}
         >
-          All <span className={styles.tabCount}>{activeAds.length + reviewAds.length}</span>
+          {t("myads.all", "All")} <span className={styles.tabCount}>{activeAds.length + reviewAds.length}</span>
         </button>
         <button
           type="button"
@@ -62,7 +64,7 @@ export default function MyAdsCommandBar({
           className={`${styles.tabTrigger} ${activeTab === "active" ? styles.tabTriggerActive : ""}`}
           onClick={() => onTabChange("active")}
         >
-          Active <span className={styles.tabCount}>{deliveringCount}</span>
+          {t("myads.active", "Active")} <span className={styles.tabCount}>{deliveringCount}</span>
         </button>
         <button
           type="button"
@@ -71,7 +73,7 @@ export default function MyAdsCommandBar({
           className={`${styles.tabTrigger} ${activeTab === "review" ? styles.tabTriggerActive : ""}`}
           onClick={() => onTabChange("review")}
         >
-          Pending <span className={styles.tabCount}>{pendingReviewCount}</span>
+          {t("myads.pending", "Pending")} <span className={styles.tabCount}>{pendingReviewCount}</span>
         </button>
         <button
           type="button"
@@ -80,7 +82,7 @@ export default function MyAdsCommandBar({
           className={`${styles.tabTrigger} ${activeTab === "approved" ? styles.tabTriggerActive : ""}`}
           onClick={() => onTabChange("approved")}
         >
-          Approved <span className={styles.tabCount}>{approvedCount}</span>
+          {t("myads.approved", "Approved")} <span className={styles.tabCount}>{approvedCount}</span>
         </button>
         <button
           type="button"
@@ -89,7 +91,7 @@ export default function MyAdsCommandBar({
           className={`${styles.tabTrigger} ${activeTab === "paused" ? styles.tabTriggerActive : ""}`}
           onClick={() => onTabChange("paused")}
         >
-          Paused <span className={styles.tabCount}>{pausedCount}</span>
+          {t("myads.paused", "Paused")} <span className={styles.tabCount}>{pausedCount}</span>
         </button>
         <button
           type="button"
@@ -98,7 +100,7 @@ export default function MyAdsCommandBar({
           className={`${styles.tabTrigger} ${activeTab === "completed" ? styles.tabTriggerActive : ""}`}
           onClick={() => onTabChange("completed")}
         >
-          Completed <span className={styles.tabCount}>{completedCount}</span>
+          {t("myads.completed", "Completed")} <span className={styles.tabCount}>{completedCount}</span>
         </button>
       </div>
 
@@ -109,7 +111,7 @@ export default function MyAdsCommandBar({
             type="text"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Search copy, location, industry..."
+            placeholder={t("myads.searchPlaceholder", "Search copy, location, industry...")}
             className={styles.searchInput}
           />
         </div>
@@ -121,10 +123,10 @@ export default function MyAdsCommandBar({
             className={styles.sortSelect}
             aria-label="Sort campaigns"
           >
-            <option value="newest">Sort: Newest First</option>
-            <option value="views">Sort: Most Views</option>
-            <option value="clicks">Sort: Most Clicks</option>
-            <option value="bid">Sort: Highest Bid (CPI)</option>
+            <option value="newest">{t("myads.sortNewest", "Sort: Newest First")}</option>
+            <option value="views">{t("myads.sortViews", "Sort: Most Views")}</option>
+            <option value="clicks">{t("myads.sortClicks", "Sort: Most Clicks")}</option>
+            <option value="bid">{t("myads.sortBid", "Sort: Highest Bid (CPI)")}</option>
           </select>
         </div>
 
@@ -137,7 +139,7 @@ export default function MyAdsCommandBar({
             title="Automatically refresh campaign metrics every 30s while this tab is visible"
           >
             <span className={autoRefreshEnabled ? styles.liveDot : styles.offlineDot} />
-            <span>Live Auto-Refresh: {autoRefreshEnabled ? "ON" : "OFF"}</span>
+            <span>{t("myads.autoRefresh", "Live Auto-Refresh:")} {autoRefreshEnabled ? "ON" : "OFF"}</span>
           </button>
         )}
       </div>

@@ -4,7 +4,11 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { MapPin, Monitor, Smartphone, HardDrive, RefreshCw, LogOut, KeyRound, Trash2 } from "lucide-react";
 import { formatCurrency } from "@/lib/utils/currency";
 import { formatDurationCompact } from "@/lib/monetization/monetizationAnalyticsDefs";
-import { performGlobalLogout } from "@/lib/utils/clientLogout";
+import {
+  mapSessionCodeToLogoutReason,
+  performDeviceLogout,
+  performGlobalLogout,
+} from "@/lib/utils/clientLogout";
 import {
   clearNonAuthWebCaches,
   formatStorageBytes,
@@ -125,7 +129,8 @@ export default function SessionHistoryPanel({
             json?.code === "SESSION_EXPIRED" ||
             json?.code === "SESSION_INACTIVE")
         ) {
-          window.location.href = "/user/logout";
+          const endReason = mapSessionCodeToLogoutReason(json?.code);
+          window.location.href = `/user/logout?scope=device&reason=${encodeURIComponent(endReason)}`;
           return;
         }
         if (!res.ok || !json?.success) {
@@ -214,7 +219,7 @@ export default function SessionHistoryPanel({
         return;
       }
       if (json?.revokedCurrent) {
-        await performGlobalLogout("/");
+        await performDeviceLogout("/", "revoked");
         return;
       }
       setNotice(
@@ -302,11 +307,8 @@ export default function SessionHistoryPanel({
 
       <div className={styles.securityNotice} role="alert">
         <div className={styles.securityNoticeTop}>
-          <span className={styles.securityIconWrap}>
-            
-          </span>
           <div>
-            <h2 className={styles.securityTitle}>Security Alert &amp; Recommendations</h2>
+            <h2 className={styles.securityTitle}>Security notice</h2>
             <p className={styles.securityBody}>{SECURITY_NOTICE_COPY}</p>
           </div>
         </div>
@@ -336,7 +338,7 @@ export default function SessionHistoryPanel({
               App Storage &amp; Cache{storage ? ` · ${storage.formattedTotal}` : ""}
             </div>
             <div className={styles.cacheDesc}>
-              Clears cached monetization status, statements, drafts, and feed metadata while keeping your sign-in, theme, and language intact.
+              Clears cached data. Sign-in, theme, and language stay intact.
             </div>
             {storage && (
               <div className={`${styles.cacheBreakdown} notranslate`} translate="no">

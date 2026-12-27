@@ -1,12 +1,14 @@
 // app/api/payments/history/route.ts
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
+import { resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
 import { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import redisConnection from "@/lib/redis";
 import { computeWeakEtag, isIfNoneMatchHit } from "@/lib/notifications/notificationCache";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 import {
   normalizeReceiptTransaction,
+  sanitizeCachedStatementPayload,
   encodeStatementCursor as encodeCursor,
   decodeStatementCursor as decodeCursor,
 } from "@/lib/payment/historyHelpers";
@@ -103,7 +105,7 @@ export async function GET(req: NextRequest) {
       try {
         const cached = await redisConnection.get(cacheKey);
         if (cached) {
-          const parsedCached = JSON.parse(cached);
+          const parsedCached = sanitizeCachedStatementPayload(JSON.parse(cached));
           const bodyOut =
             typeParam !== "all" && !isEnvelopeRequested && Array.isArray(parsedCached?.items)
               ? parsedCached.items
@@ -123,10 +125,13 @@ export async function GET(req: NextRequest) {
     }
 
     // 2. Keyset-Paginated Index-Accelerated Database Read
+    const userId = await resolveUserIdByEmail(emailLower);
     let query = supabaseReadOnly
       .from("payments")
-      .select("id, reference, amount, status, type, description, metadata, created_at")
-      .eq("user_email", emailLower);
+      .select("id, reference, amount, status, type, description, metadata, created_at");
+    query = userId
+      ? query.eq("user_id", userId)
+      : query.eq("user_email", emailLower);
 
     if (typeParam === "withdrawals") {
       query = query.eq("type", "withdrawal");

@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import redisConnection, { isRedisReady } from "../redis";
+import { getAdminVelocityKey } from "../redis/clusterKeys";
 import supabaseAdmin from "../utils/dbAdmin";
 import { getTrustedClientIp } from "../edgeRateLimit";
 
@@ -15,6 +16,10 @@ const FINANCIAL_AUDIT_ACTIONS = [
   "reverse_transfer",
   "reverse_user_transfer",
   "initiate_dual_auth_transfer_reversal",
+  "admin_payout_retry_single",
+  "admin_payout_retry_bulk",
+  "admin_payout_batch",
+  "request_unpause_circuit_breaker",
 ];
 
 // Atomic Lua check-and-increment prevents parallel burst bypasses against velocity caps
@@ -51,6 +56,8 @@ return {1, 'OK', tostring(nextDaily), tostring(nextHourly)}
 export interface AdminVelocityResult {
   allowed: boolean;
   reason?: string;
+  code?: "OK" | "HOURLY_LIMIT" | "DAILY_LIMIT" | "RATE_LIMIT_UNAVAILABLE";
+  statusCode?: 429 | 503;
   currentDailyTotal?: number;
 }
 
@@ -68,11 +75,14 @@ async function checkAdminVelocityFromDatabase(
       .eq("admin_email", cleanEmail)
       .in("action", FINANCIAL_AUDIT_ACTIONS)
       .gte("created_at", oneDayAgo)
+      .order("created_at", { ascending: false })
       .limit(200);
 
     if (error) {
       return {
         allowed: false,
+        code: "RATE_LIMIT_UNAVAILABLE",
+        statusCode: 503,
         reason: "Unable to verify admin velocity limits (security control unavailable). Retry shortly.",
       };
     }
@@ -82,13 +92,19 @@ async function checkAdminVelocityFromDatabase(
     if (hourlyCount >= MAX_ADMIN_HOURLY_ACTIONS) {
       return {
         allowed: false,
+        code: "HOURLY_LIMIT",
+        statusCode: 429,
         reason: `Admin rate limit exceeded: Maximum ${MAX_ADMIN_HOURLY_ACTIONS} financial actions per hour reached. Contact system owner if emergency.`,
       };
     }
 
     const dailySum = rows.reduce((sum: number, r: any) => {
-      const prevBal = Number(r.previous_state?.balance);
-      const nextBal = Number(r.new_state?.balance);
+      const rawPrevBal = r.previous_state?.balance;
+      const rawNextBal = r.new_state?.balance;
+      const hasPrevBal = rawPrevBal !== null && rawPrevBal !== undefined && rawPrevBal !== "";
+      const hasNextBal = rawNextBal !== null && rawNextBal !== undefined && rawNextBal !== "";
+      const prevBal = hasPrevBal ? Number(rawPrevBal) : Number.NaN;
+      const nextBal = hasNextBal ? Number(rawNextBal) : Number.NaN;
       const explicitAmt = Number(r.new_state?.amountNaira ?? r.previous_state?.amount ?? 0);
       if (Number.isFinite(prevBal) && Number.isFinite(nextBal)) {
         return sum + Math.abs(nextBal - prevBal);
@@ -99,16 +115,20 @@ async function checkAdminVelocityFromDatabase(
     if (amountNaira > 0 && dailySum + amountNaira > MAX_ADMIN_DAILY_VELOCITY_NAIRA) {
       return {
         allowed: false,
+        code: "DAILY_LIMIT",
+        statusCode: 429,
         currentDailyTotal: dailySum,
         reason: `Admin daily velocity limit exceeded: Cumulative adjustments cannot exceed ₦${MAX_ADMIN_DAILY_VELOCITY_NAIRA.toLocaleString("en-NG")} per 24 hours. (Current: ₦${dailySum.toLocaleString("en-NG")}, Requested: ₦${amountNaira.toLocaleString("en-NG")}).`,
       };
     }
 
-    return { allowed: true, currentDailyTotal: dailySum + amountNaira };
+    return { allowed: true, code: "OK", currentDailyTotal: dailySum + amountNaira };
   } catch (dbErr: any) {
     console.error("❌ AdminGuard DB fallback error:", dbErr?.message || dbErr);
     return {
       allowed: false,
+      code: "RATE_LIMIT_UNAVAILABLE",
+      statusCode: 503,
       reason: "Unable to verify admin velocity limits (security control unavailable). Retry shortly.",
     };
   }
@@ -123,8 +143,8 @@ export async function checkAdminVelocityLimit(
   amountNaira = 0
 ): Promise<AdminVelocityResult> {
   const result = await checkAdminVelocityLimitInner(adminEmail, amountNaira);
-  // Only flag real cap hits (not "security control unavailable" infrastructure failures)
-  if (!result.allowed && /limit exceeded/i.test(String(result.reason || ""))) {
+  // Only flag real cap hits (not "RATE_LIMIT_UNAVAILABLE" infrastructure failures)
+  if (!result.allowed && (result.code === "HOURLY_LIMIT" || result.code === "DAILY_LIMIT")) {
     const reason = String(result.reason || "");
     import("./securitySignals")
       .then((mod) =>
@@ -149,8 +169,8 @@ async function checkAdminVelocityLimitInner(
     return await checkAdminVelocityFromDatabase(cleanEmail, safeAmount);
   }
 
-  const todayKey = `admin:velocity:daily:${cleanEmail}:${new Date().toISOString().slice(0, 10)}`;
-  const hourKey = `admin:velocity:hourly:${cleanEmail}:${new Date().toISOString().slice(0, 13)}`;
+  const todayKey = getAdminVelocityKey("daily", cleanEmail, new Date().toISOString().slice(0, 10));
+  const hourKey = getAdminVelocityKey("hourly", cleanEmail, new Date().toISOString().slice(0, 13));
 
   try {
     const evalRes = (await redisConnection.eval(
@@ -161,28 +181,62 @@ async function checkAdminVelocityLimitInner(
       String(safeAmount),
       String(MAX_ADMIN_DAILY_VELOCITY_NAIRA),
       String(MAX_ADMIN_HOURLY_ACTIONS)
-    )) as [number, string, string, string];
+    )) as unknown;
 
-    const allowedFlag = Number(evalRes?.[0] || 0);
-    const code = String(evalRes?.[1] || "");
-    const dailyTotal = parseFloat(String(evalRes?.[2] || "0")) || 0;
-
-    if (allowedFlag !== 1) {
-      if (code === "HOURLY_LIMIT") {
-        return {
-          allowed: false,
-          currentDailyTotal: dailyTotal,
-          reason: `Admin rate limit exceeded: Maximum ${MAX_ADMIN_HOURLY_ACTIONS} financial actions per hour reached. Contact system owner if emergency.`,
-        };
-      }
+    // Mid-flight Redis disconnect / null / malformed eval result MUST fail closed
+    // with RATE_LIMIT_UNAVAILABLE (503) — NEVER falsely report DAILY_LIMIT (Current: ₦0).
+    if (!Array.isArray(evalRes) || evalRes.length < 2) {
+      console.error("❌ AdminGuard: Redis velocity eval returned empty/invalid response (failing closed):", {
+        adminEmail: cleanEmail,
+        responseType: evalRes === null ? "null" : typeof evalRes,
+      });
       return {
         allowed: false,
+        code: "RATE_LIMIT_UNAVAILABLE",
+        statusCode: 503,
+        reason: "Unable to verify admin velocity limits (RATE_LIMIT_UNAVAILABLE). Retry shortly.",
+      };
+    }
+
+    const allowedFlag = Number(evalRes[0]);
+    const code = String(evalRes[1] || "");
+    const dailyTotal = parseFloat(String(evalRes[2] ?? "0")) || 0;
+
+    if (allowedFlag === 1 && code === "OK") {
+      return { allowed: true, code: "OK", currentDailyTotal: dailyTotal };
+    }
+
+    if (code === "HOURLY_LIMIT") {
+      return {
+        allowed: false,
+        code: "HOURLY_LIMIT",
+        statusCode: 429,
+        currentDailyTotal: dailyTotal,
+        reason: `Admin rate limit exceeded: Maximum ${MAX_ADMIN_HOURLY_ACTIONS} financial actions per hour reached. Contact system owner if emergency.`,
+      };
+    }
+
+    if (code === "DAILY_LIMIT") {
+      return {
+        allowed: false,
+        code: "DAILY_LIMIT",
+        statusCode: 429,
         currentDailyTotal: dailyTotal,
         reason: `Admin daily velocity limit exceeded: Cumulative adjustments cannot exceed ₦${MAX_ADMIN_DAILY_VELOCITY_NAIRA.toLocaleString("en-NG")} per 24 hours. (Current: ₦${dailyTotal.toLocaleString("en-NG")}, Requested: ₦${safeAmount.toLocaleString("en-NG")}).`,
       };
     }
 
-    return { allowed: true, currentDailyTotal: dailyTotal };
+    console.error("❌ AdminGuard: Redis velocity eval returned unexpected status code (failing closed):", {
+      adminEmail: cleanEmail,
+      allowedFlag,
+      code,
+    });
+    return {
+      allowed: false,
+      code: "RATE_LIMIT_UNAVAILABLE",
+      statusCode: 503,
+      reason: "Unable to verify admin velocity limits (RATE_LIMIT_UNAVAILABLE). Retry shortly.",
+    };
   } catch (err: any) {
     console.warn("⚠️ AdminGuard Redis Lua warning, falling back to DB velocity check:", err?.message || err);
     return await checkAdminVelocityFromDatabase(cleanEmail, safeAmount);
@@ -208,6 +262,10 @@ export async function createPendingAdminRequest(params: {
   reason: string;
 }): Promise<{ id: string }> {
   const { actionType, requestedBy, targetIdentifier, amountNaira = 0, payload = {}, reason } = params;
+
+  if (typeof amountNaira !== "number" || !Number.isFinite(amountNaira) || amountNaira < 0) {
+    throw new Error("Invalid amountNaira: must be a finite number >= 0");
+  }
 
   const { data, error } = await supabaseAdmin
     .from("pending_admin_requests")
@@ -241,7 +299,9 @@ export async function createPendingAdminRequest(params: {
 }
 
 /**
- * Immutable Audit Logging Helper
+ * Immutable Audit Logging Helper.
+ * Never silently drops `{ error }` returned by Supabase insert; logs loudly with
+ * structured context and returns `{ ok, error }` so critical callers can react.
  */
 export async function recordAdminAuditTrail(params: {
   adminEmail: string;
@@ -252,8 +312,9 @@ export async function recordAdminAuditTrail(params: {
   previousState?: any;
   newState?: any;
   req?: NextRequest;
-}): Promise<void> {
+}): Promise<{ ok: boolean; error?: string }> {
   const { adminEmail, action, targetId, targetType, reason, previousState, newState, req } = params;
+  const cleanEmail = String(adminEmail || "").toLowerCase().trim();
 
   let ip = "unknown";
   let userAgent = "unknown";
@@ -264,19 +325,45 @@ export async function recordAdminAuditTrail(params: {
   }
 
   try {
-    await supabaseAdmin.from("admin_audit_logs").insert([{
-      admin_email: adminEmail.toLowerCase().trim(),
+    const safeNewState =
+      newState && typeof newState === "object" && !Array.isArray(newState)
+        ? JSON.parse(JSON.stringify(newState))
+        : {};
+
+    const res = await supabaseAdmin.from("admin_audit_logs").insert([{
+      admin_email: cleanEmail,
       action,
       target_id: targetId || null,
       target_type: targetType || null,
       reason: reason || "Administrative action",
       previous_state: previousState || null,
       new_state: {
-        ...(newState || {}),
+        ...safeNewState,
         _security_context: { ip, user_agent: userAgent, timestamp: new Date().toISOString() },
       },
     }]);
+
+    if (res?.error) {
+      console.error("❌ AdminGuard: Failed to persist admin_audit_logs row:", {
+        adminEmail: cleanEmail,
+        action,
+        targetType: targetType || null,
+        targetId: targetId || null,
+        code: (res.error as any)?.code,
+        message: res.error.message || String(res.error),
+      });
+      return { ok: false, error: res.error.message || "admin_audit_insert_failed" };
+    }
+    return { ok: true };
   } catch (err: any) {
-    console.error("❌ AdminGuard: Failed to insert audit log:", err?.message || err);
+    const msg = err?.message || String(err);
+    console.error("❌ AdminGuard: Exception inserting admin_audit_logs row:", {
+      adminEmail: cleanEmail,
+      action,
+      targetType: targetType || null,
+      targetId: targetId || null,
+      message: msg,
+    });
+    return { ok: false, error: msg };
   }
 }

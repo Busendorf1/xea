@@ -7,11 +7,19 @@ import { motion } from "framer-motion";
 import { Eye, EyeOff, Send, Lock } from "lucide-react";
 import RollingCounter from "@/components/ui/RollingCounter";
 import Button from "@/components/ui/Button";
-import { getUserCurrency, getCurrencyConfig, getMinWithdrawalAmount, NGN_PER_USD } from "@/lib/utils/currency";
+import {
+  getUserCurrency,
+  getCurrencyConfig,
+  getMaxWithdrawableAmountNgn,
+  getMinWithdrawableBalance,
+  NGN_PER_USD,
+} from "@/lib/utils/currency";
 import { toClientFriendlyApiError, toClientFriendlyError } from "@/lib/utils/clientError";
 import { UserProfile } from "./types";
 import { isExemptFromBarriersAndInactivity } from "@/lib/adminHelper";
+import { isStepUpAuthError, sanitizeStepUpReauthUrl } from "@/lib/security/walletPinStepUp";
 import WalletPinModal, { PinBoxMode } from "./WalletPinModal";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import styles from "./DashboardWallet.module.css";
 
 interface DashboardWalletCardProps {
@@ -43,9 +51,12 @@ export default function DashboardWalletCard({
   onOpenSendMoneyModal,
   onSelectTab,
 }: DashboardWalletCardProps) {
+  const { t } = useI18n();
   const isUSD = getUserCurrency(user?.country) === "USD";
   const currencyConfig = getCurrencyConfig(user?.country);
-  const minWithdrawal = getMinWithdrawalAmount(user?.country);
+  const minBalance = getMinWithdrawableBalance(user?.country);
+  const maxWithdrawableNgn = getMaxWithdrawableAmountNgn(user.balance ?? 0);
+  const canWithdrawByBalance = (user.balance ?? 0) >= minBalance.amountNgn;
   const displayBalance = isUSD ? (user.balance ?? 0) / NGN_PER_USD : (user.balance ?? 0);
   const currencySymbol = currencyConfig.symbol;
 
@@ -75,6 +86,7 @@ export default function DashboardWalletCard({
   const [pinLoading, setPinLoading] = useState(false);
   const [pinError, setPinError] = useState("");
   const [pinSuccessMsg, setPinSuccessMsg] = useState("");
+  const [stepUpReauthUrl, setStepUpReauthUrl] = useState<string | null>(null);
   const [isClientMounted, setIsClientMounted] = useState(false);
   const [viewportBounds, setViewportBounds] = useState<{
     top: number;
@@ -86,6 +98,15 @@ export default function DashboardWalletCard({
   const confirmRefs = useRef<Array<HTMLInputElement | null>>([null, null, null, null]);
   const currentPinRefs = useRef<Array<HTMLInputElement | null>>([null, null, null, null]);
   const pinSubmittingRef = useRef(false);
+  const handledOpenPinResetRef = useRef(false);
+  const pinSuccessCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearPinSuccessCloseTimer = () => {
+    if (pinSuccessCloseTimerRef.current) {
+      clearTimeout(pinSuccessCloseTimerRef.current);
+      pinSuccessCloseTimerRef.current = null;
+    }
+  };
 
   useEffect(() => {
     setIsClientMounted(true);
@@ -129,33 +150,66 @@ export default function DashboardWalletCard({
 
   const onPinConfiguredRef = useRef(onPinConfigured);
   const pinStatusCheckedRef = useRef(false);
+  const lastCheckedEmailRef = useRef<string | undefined>(user.email);
+  const pinStatusReqSeqRef = useRef(0);
+  const pendingStatusRetryRef = useRef<
+    | { kind: "prompt"; action: PendingWalletAction; initialError: string }
+    | { kind: "change" }
+  >({ kind: "prompt", action: "none", initialError: "" });
+  const openPinChangeRef = useRef<() => Promise<void>>(async () => {});
 
   useEffect(() => {
     onPinConfiguredRef.current = onPinConfigured;
   }, [onPinConfigured]);
 
   useEffect(() => {
+    return () => {
+      pinStatusReqSeqRef.current += 1;
+      clearPinSuccessCloseTimer();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (lastCheckedEmailRef.current !== user.email) {
+      lastCheckedEmailRef.current = user.email;
+      pinStatusCheckedRef.current = false;
+      pinStatusReqSeqRef.current += 1;
+      setHasPin(Boolean(user.has_wallet_pin));
+    }
     if (user.has_wallet_pin) {
       setHasPin(true);
       pinStatusCheckedRef.current = true;
       return;
     }
     if (pinStatusCheckedRef.current) return;
+    let active = true;
     pinStatusCheckedRef.current = true;
-    fetch("/api/wallet/pin")
-      .then((r) => (r.ok ? r.json() : null))
+    fetch("/api/wallet/pin", { cache: "no-store" })
+      .then((r) => {
+        if (!r.ok) {
+          if (active) pinStatusCheckedRef.current = false;
+          return null;
+        }
+        return r.json().catch(() => null);
+      })
       .then((d) => {
+        if (!active) return;
         if (d && typeof d.hasPin === "boolean") {
           setHasPin(d.hasPin);
           if (d.hasPin && !user.has_wallet_pin) {
             onPinConfiguredRef.current?.();
           }
+        } else {
+          pinStatusCheckedRef.current = false;
         }
       })
       .catch(() => {
-        pinStatusCheckedRef.current = false;
+        if (active) pinStatusCheckedRef.current = false;
       });
-  }, [user.has_wallet_pin]);
+    return () => {
+      active = false;
+    };
+  }, [user.email, user.has_wallet_pin]);
 
   useEffect(() => {
     if (!showBalance) return;
@@ -168,40 +222,96 @@ export default function DashboardWalletCard({
   }, [showBalance, onToggleShowBalance]);
 
   const resetPinInputs = () => {
+    clearPinSuccessCloseTimer();
     setPinDigits(["", "", "", ""]);
     setConfirmDigits(["", "", "", ""]);
     setCurrentPinDigits(["", "", "", ""]);
     setPinError("");
     setPinSuccessMsg("");
+    setStepUpReauthUrl(null);
+  };
+
+  useEffect(() => {
+    if (typeof window === "undefined" || handledOpenPinResetRef.current) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("openPinReset") !== "1") return;
+    handledOpenPinResetRef.current = true;
+    params.delete("openPinReset");
+    const qs = params.toString();
+    const cleanUrl = `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`;
+    try {
+      window.history.replaceState(window.history.state, "", cleanUrl);
+    } catch {}
+    resetPinInputs();
+    setResetEmail("");
+    setPendingAction("none");
+    setPinMode("forgot");
+  }, []);
+
+  const confirmHasPinOrShowError = async (reqSeq: number): Promise<boolean | null> => {
+    if (hasPin) return true;
+    setPinLoading(true);
+    try {
+      const r = await fetch("/api/wallet/pin", { cache: "no-store" });
+      const d = await r.json().catch(() => null);
+      if (reqSeq !== pinStatusReqSeqRef.current) return null;
+      if (!r.ok || !d || typeof d.hasPin !== "boolean") {
+        setPinError(
+          toClientFriendlyApiError(
+            r.status,
+            d,
+            "Unable to check Wallet PIN status right now. Please try again."
+          )
+        );
+        setPinMode("status_error");
+        return null;
+      }
+      if (d.hasPin) {
+        setHasPin(true);
+        onPinConfiguredRef.current?.();
+        return true;
+      }
+      return false;
+    } catch (err) {
+      if (reqSeq !== pinStatusReqSeqRef.current) return null;
+      setPinError(
+        toClientFriendlyError(
+          err,
+          "Unable to check Wallet PIN status right now. Please try again."
+        )
+      );
+      setPinMode("status_error");
+      return null;
+    } finally {
+      if (reqSeq === pinStatusReqSeqRef.current) {
+        setPinLoading(false);
+      }
+    }
   };
 
   const openPinPrompt = async (
     actionAfterUnlock: PendingWalletAction = "none",
     initialError = ""
   ) => {
+    const reqSeq = ++pinStatusReqSeqRef.current;
+    pendingStatusRetryRef.current = {
+      kind: "prompt",
+      action: actionAfterUnlock,
+      initialError,
+    };
     resetPinInputs();
     if (initialError) {
       setPinError(initialError);
     }
     setPendingAction(actionAfterUnlock);
-    let effectiveHasPin = hasPin;
-    if (!effectiveHasPin) {
-      try {
-        const r = await fetch("/api/wallet/pin");
-        if (r.ok) {
-          const d = await r.json();
-          if (d?.hasPin) {
-            effectiveHasPin = true;
-            setHasPin(true);
-            onPinConfigured?.();
-          }
-        }
-      } catch {}
-    }
+    const effectiveHasPin = await confirmHasPinOrShowError(reqSeq);
+    if (effectiveHasPin === null || reqSeq !== pinStatusReqSeqRef.current) return;
     const nextMode: PinBoxMode = effectiveHasPin ? "verify" : "setup";
     setPinMode(nextMode);
     setTimeout(() => {
-      pinRefs.current[0]?.focus();
+      if (reqSeq === pinStatusReqSeqRef.current) {
+        pinRefs.current[0]?.focus();
+      }
     }, 60);
   };
 
@@ -214,22 +324,37 @@ export default function DashboardWalletCard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pinReauthRequest]);
 
+  const handleOpenPinChange = async () => {
+    const reqSeq = ++pinStatusReqSeqRef.current;
+    pendingStatusRetryRef.current = { kind: "change" };
+    resetPinInputs();
+    setPendingAction("none");
+    const effectiveHasPin = await confirmHasPinOrShowError(reqSeq);
+    if (effectiveHasPin === null || reqSeq !== pinStatusReqSeqRef.current) return;
+    setPinMode(effectiveHasPin ? "change" : "setup");
+    setTimeout(() => {
+      if (reqSeq === pinStatusReqSeqRef.current) {
+        (effectiveHasPin ? currentPinRefs : pinRefs).current[0]?.focus();
+      }
+    }, 80);
+  };
+
   useEffect(() => {
-    const handleOpenPinChange = () => {
-      resetPinInputs();
-      setPendingAction("none");
-      setPinMode(hasPin ? "change" : "setup");
-      setTimeout(() => {
-        (hasPin ? currentPinRefs : pinRefs).current[0]?.focus();
-      }, 80);
+    openPinChangeRef.current = handleOpenPinChange;
+  });
+
+  useEffect(() => {
+    const listener = () => {
+      void openPinChangeRef.current();
     };
-    window.addEventListener("paayh:open_wallet_pin_change", handleOpenPinChange);
-    return () => window.removeEventListener("paayh:open_wallet_pin_change", handleOpenPinChange);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasPin]);
+    window.addEventListener("paayh:open_wallet_pin_change", listener);
+    return () => window.removeEventListener("paayh:open_wallet_pin_change", listener);
+  }, []);
 
   const handleEyeClick = () => {
     if (showBalance) {
+      pinStatusReqSeqRef.current += 1;
+      setPinLoading(false);
       onToggleShowBalance(false);
       onPinUnlocked?.("");
       setPinMode("closed");
@@ -243,11 +368,13 @@ export default function DashboardWalletCard({
       return;
     }
     if (pinMode !== "closed") {
+      pinStatusReqSeqRef.current += 1;
+      setPinLoading(false);
       setPinMode("closed");
       resetPinInputs();
       return;
     }
-    openPinPrompt("none");
+    void openPinPrompt("none");
   };
 
   const handleWithdrawClick = () => {
@@ -384,7 +511,7 @@ export default function DashboardWalletCard({
 
   const handleForgotPinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (pinLoading) return;
+    if (pinLoading || pinSuccessMsg) return;
     const newPin = pinDigits.join("");
     const confirmPin = confirmDigits.join("");
 
@@ -403,6 +530,7 @@ export default function DashboardWalletCard({
 
     setPinLoading(true);
     setPinError("");
+    setStepUpReauthUrl(null);
     try {
       const res = await fetch("/api/wallet/pin", {
         method: "POST",
@@ -416,9 +544,38 @@ export default function DashboardWalletCard({
       });
       const data = await res.json().catch(() => null);
       if (res.ok && data?.success) {
+        clearPinSuccessCloseTimer();
+        setHasPin(true);
+        onPinConfigured?.();
+        onPinUnlocked?.("");
+        onToggleShowBalance(false);
+        setPendingAction("none");
         setResetEmail("");
         setResetPhone("");
-        completeUnlock(true, String(data.walletUnlockToken || ""));
+        setPinDigits(["", "", "", ""]);
+        setConfirmDigits(["", "", "", ""]);
+        setCurrentPinDigits(["", "", "", ""]);
+        setPinError("");
+        setStepUpReauthUrl(null);
+        setPinSuccessMsg(
+          typeof data?.message === "string" && data.message.trim()
+            ? data.message.trim()
+            : "Wallet PIN reset successfully. A 24-hour security hold applies to transfers, payments, and withdrawals."
+        );
+        pinSuccessCloseTimerRef.current = setTimeout(() => {
+          pinSuccessCloseTimerRef.current = null;
+          setPinMode("closed");
+          resetPinInputs();
+        }, 3500);
+      } else if (isStepUpAuthError(res.status, data)) {
+        setStepUpReauthUrl(sanitizeStepUpReauthUrl(data?.reauthUrl));
+        setPinError(
+          toClientFriendlyApiError(
+            res.status,
+            data,
+            "Recent re-authentication required. Please sign in again to reset your Wallet PIN."
+          )
+        );
       } else {
         setPinError(
           toClientFriendlyApiError(res.status, data, "Verification failed. Check your registered account email.")
@@ -433,7 +590,7 @@ export default function DashboardWalletCard({
 
   const handleChangePinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (pinLoading) return;
+    if (pinLoading || pinSuccessMsg) return;
     const currentPin = currentPinDigits.join("");
     const newPin = pinDigits.join("");
     const confirmPin = confirmDigits.join("");
@@ -466,12 +623,24 @@ export default function DashboardWalletCard({
       });
       const data = await res.json().catch(() => null);
       if (res.ok && data?.success) {
-        onPinUnlocked?.(String(data.walletUnlockToken || ""));
-        setPinSuccessMsg("PIN updated!");
-        setTimeout(() => {
+        clearPinSuccessCloseTimer();
+        onPinUnlocked?.("");
+        onToggleShowBalance(false);
+        setPendingAction("none");
+        setPinDigits(["", "", "", ""]);
+        setConfirmDigits(["", "", "", ""]);
+        setCurrentPinDigits(["", "", "", ""]);
+        setPinError("");
+        setPinSuccessMsg(
+          typeof data?.message === "string" && data.message.trim()
+            ? data.message.trim()
+            : "Wallet PIN updated successfully. A 24-hour security hold applies to transfers, payments, and withdrawals."
+        );
+        pinSuccessCloseTimerRef.current = setTimeout(() => {
+          pinSuccessCloseTimerRef.current = null;
           setPinMode("closed");
           resetPinInputs();
-        }, 900);
+        }, 3500);
       } else {
         setPinError(toClientFriendlyApiError(res.status, data, "Could not update PIN. Try again later"));
       }
@@ -489,6 +658,7 @@ export default function DashboardWalletCard({
       pinLoading={pinLoading}
       pinError={pinError}
       pinSuccessMsg={pinSuccessMsg}
+      stepUpReauthUrl={stepUpReauthUrl}
       viewportBounds={viewportBounds}
       pinDigits={pinDigits}
       setPinDigits={setPinDigits}
@@ -505,17 +675,36 @@ export default function DashboardWalletCard({
       setResetPhone={setResetPhone}
       userEmail={user.email}
       onClose={() => {
+        pinStatusReqSeqRef.current += 1;
+        setPinLoading(false);
         setPinMode("closed");
         setPendingAction("none");
         resetPinInputs();
       }}
-      onSwitchMode={setPinMode}
+      onSwitchMode={(nextMode) => {
+        clearPinSuccessCloseTimer();
+        setPinMode(nextMode);
+      }}
       onSubmitVerify={submitVerifyPin}
       onSubmitSetup={handleSetupPinSubmit}
       onSubmitForgot={handleForgotPinSubmit}
       onSubmitChange={handleChangePinSubmit}
       onResetInputs={resetPinInputs}
       onSetPinError={setPinError}
+      onStepUpReauth={() => {
+        const safeUrl = sanitizeStepUpReauthUrl(stepUpReauthUrl);
+        if (typeof window !== "undefined") {
+          window.location.assign(safeUrl);
+        }
+      }}
+      onRetryStatus={() => {
+        const retry = pendingStatusRetryRef.current;
+        if (retry.kind === "change") {
+          void openPinChangeRef.current();
+        } else {
+          void openPinPrompt(retry.action, retry.initialError);
+        }
+      }}
     />
   );
 
@@ -524,12 +713,12 @@ export default function DashboardWalletCard({
       <div className={styles.walletTopRow}>
         <div className={styles.walletHeaderWrap}>
           <h4 className={`${styles.walletHeader} ${styles.walletHeaderMarginZero}`}>
-            Wallet Balance
+            {t("wallet.balance", "Wallet Balance")}
           </h4>
           {!showBalance && (
             <span className={styles.walletLockedPill}>
               <Lock size={10} strokeWidth={2.4} />
-              <span>PIN Locked</span>
+              <span>{t("wallet.pinLocked", "PIN Locked")}</span>
             </span>
           )}
         </div>
@@ -546,7 +735,7 @@ export default function DashboardWalletCard({
               className={styles.walletChangePinLink}
               title="Change 4-digit Wallet PIN"
             >
-              Change PIN
+              {t("wallet.changePin", "Change PIN")}
             </button>
           )}
           <button
@@ -575,9 +764,15 @@ export default function DashboardWalletCard({
         )}
       </div>
 
+      {showBalance && (
+        <p className={styles.pendingWithdrawal}>
+          {t("wallet.withdrawable", "Withdrawable:")} {formatCurrency(maxWithdrawableNgn)} ({minBalance.reserveFormatted} reserve)
+        </p>
+      )}
+
       {user.withdrawal > 0 && (
         <p className={styles.pendingWithdrawal}>
-          Pending Withdrawal: {showBalance ? formatCurrency(user.withdrawal) : `${currencySymbol}••••`}
+          {t("wallet.pendingWithdrawal", "Pending Withdrawal:")} {showBalance ? formatCurrency(user.withdrawal) : `${currencySymbol}••••`}
         </p>
       )}
 
@@ -588,13 +783,13 @@ export default function DashboardWalletCard({
           size="md"
           onClick={handleWithdrawClick}
           className={styles.withdrawBtn}
-          disabled={!isMonetized || (user.balance ?? 0) < minWithdrawal.amountNgn}
+          disabled={!isMonetized || !canWithdrawByBalance}
         >
           {!isMonetized
-            ? "Complete 500 clicks to withdraw earnings"
-            : (user.balance ?? 0) < minWithdrawal.amountNgn
-            ? `Min. ${minWithdrawal.formatted} required to withdraw`
-            : "Request Withdrawal"}
+            ? t("wallet.completeClicks", "Complete 500 clicks to withdraw earnings")
+            : !canWithdrawByBalance
+            ? `Min. ${minBalance.formatted} balance required`
+            : t("wallet.requestWithdrawal", "Request Withdrawal")}
         </Button>
 
         <Button
@@ -606,14 +801,21 @@ export default function DashboardWalletCard({
           title="Send Money to User Email"
           icon={<Send size={15} />}
         >
-          Send Money
+          {t("wallet.sendMoney", "Send Money")}
         </Button>
       </div>
 
       <Link href="/logged-in" onClick={() => onSelectTab("statement")} className={styles.statementLink}>
-        View Account Statement
+        {t("wallet.viewStatement", "View Account Statement")}
       </Link>
-      {isClientMounted && typeof document !== "undefined" ? createPortal(pinPromptModal, document.body) : null}
+      {isClientMounted && typeof document !== "undefined"
+        ? createPortal(
+            <div className="notranslate" translate="no" lang="en" dir="ltr">
+              {pinPromptModal}
+            </div>,
+            document.body
+          )
+        : null}
     </div>
   );
 }

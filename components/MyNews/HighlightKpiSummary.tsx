@@ -2,6 +2,7 @@
 
 import React from "react";
 import { motion } from "framer-motion";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import styles from "../MyAds/page.module.css";
 
 interface HighlightKpiSummaryProps {
@@ -21,6 +22,7 @@ export default function HighlightKpiSummary({
   totalScheduleDays,
   totalImpressions = 0,
 }: HighlightKpiSummaryProps) {
+  const { t } = useI18n();
   return (
     <motion.div
       initial="hidden"
@@ -42,7 +44,7 @@ export default function HighlightKpiSummary({
         className={styles.kpiCard}
       >
         <div className={styles.kpiHeaderRow}>
-          <span className={styles.kpiLabel}>Active Highlights</span>
+          <span className={styles.kpiLabel}>{t("myads.activeHighlights", "Active Highlights")}</span>
         </div>
         <span className={styles.kpiValue}>{activeLiveCount}</span>
         <span className={styles.kpiSub}>
@@ -58,7 +60,7 @@ export default function HighlightKpiSummary({
         className={styles.kpiCard}
       >
         <div className={styles.kpiHeaderRow}>
-          <span className={styles.kpiLabel}>Pending Review</span>
+          <span className={styles.kpiLabel}>{t("myads.pendingReview", "Pending Review")}</span>
         </div>
         <span className={`${styles.kpiValue} ${pendingCount === 0 ? styles.kpiValueMuted : ""}`}>
           {pendingCount}
@@ -76,7 +78,7 @@ export default function HighlightKpiSummary({
         className={styles.kpiCard}
       >
         <div className={styles.kpiHeaderRow}>
-          <span className={styles.kpiLabel}>Approved Total</span>
+          <span className={styles.kpiLabel}>{t("myads.approvedTotal", "Approved Total")}</span>
         </div>
         <span className={styles.kpiValue}>{approvedTotalCount}</span>
         <span className={styles.kpiSub}>Approved &amp; published</span>
@@ -90,7 +92,7 @@ export default function HighlightKpiSummary({
         className={styles.kpiCard}
       >
         <div className={styles.kpiHeaderRow}>
-          <span className={styles.kpiLabel}>Spotlight Bidded</span>
+          <span className={styles.kpiLabel}>{t("myads.spotlightBidded", "Spotlight Bidded")}</span>
         </div>
         <div className={styles.kpiValueGroup}>
           <span className={styles.kpiValue}>{biddedCount}</span>

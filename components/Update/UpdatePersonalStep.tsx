@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import { Info } from "lucide-react";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import styles from "./updateStyles";
 import LocationSelector from "../LocationSelector";
 import {
@@ -27,6 +28,7 @@ export function UpdatePersonalStep({
   setFormData,
   isFormDisabled,
 }: UpdatePersonalStepProps) {
+  const { t } = useI18n();
   const [isEditingPhone, setIsEditingPhone] = useState(false);
   const resolvedCountry =
     formData.country !== undefined ? formData.country : dbProfile.country || "";
@@ -59,7 +61,7 @@ export function UpdatePersonalStep({
     <div className={styles.formSection}>
       <div className={styles.formGrid}>
         <div className={`${styles.formGroup} ${styles.colSpanFull}`}>
-          <label>Username / Handle</label>
+          <label>{t("profile.usernameHandle", "Username / Handle")}</label>
           <input
             name="username"
             placeholder={dbProfile.username || "e.g. alex_dev"}
@@ -76,7 +78,7 @@ export function UpdatePersonalStep({
         </div>
 
         <div className={styles.formGroup}>
-          <label>First Name</label>
+          <label>{t("profile.firstName", "First Name")}</label>
           <input
             name="firstName"
             placeholder={dbProfile.firstName || "First Name"}
@@ -87,7 +89,7 @@ export function UpdatePersonalStep({
         </div>
 
         <div className={styles.formGroup}>
-          <label>Last Name</label>
+          <label>{t("profile.lastName", "Last Name")}</label>
           <input
             name="lastName"
             placeholder={dbProfile.lastName || "Last Name"}
@@ -98,7 +100,7 @@ export function UpdatePersonalStep({
         </div>
 
         <div className={styles.formGroup}>
-          <label>Date of Birth</label>
+          <label>{t("profile.dateOfBirth", "Date of Birth")}</label>
           <input
             type="date"
             name="dob"
@@ -109,11 +111,11 @@ export function UpdatePersonalStep({
         </div>
 
         <div className={styles.formGroup}>
-          <label htmlFor="update-phone-input">Phone Number</label>
+          <label htmlFor="update-phone-input">{t("profile.phoneNumber", "Phone Number")}</label>
           {!isEditingPhone && !formData.phone ? (
             <div className={styles.maskedPhoneRow}>
               <span className={styles.maskedPhoneValue} data-testid="masked-saved-phone">
-                {maskedSavedPhone || "Not set"}
+                {maskedSavedPhone || t("profile.notSet", "Not set")}
               </span>
               <button
                 type="button"
@@ -121,7 +123,7 @@ export function UpdatePersonalStep({
                 disabled={isFormDisabled}
                 onClick={() => setIsEditingPhone(true)}
               >
-                {maskedSavedPhone ? "Change" : "Add"}
+                {maskedSavedPhone ? t("profile.change", "Change") : t("profile.add", "Add")}
               </button>
             </div>
           ) : (
@@ -151,7 +153,7 @@ export function UpdatePersonalStep({
                   disabled={isFormDisabled}
                   onClick={handleCancelPhoneChange}
                 >
-                  Cancel
+                  {t("common.cancel", "Cancel")}
                 </button>
               </div>
             </div>
@@ -159,7 +161,7 @@ export function UpdatePersonalStep({
         </div>
 
         <div className={styles.formGroup}>
-          <label>Email Address</label>
+          <label>{t("profile.emailAddress", "Email Address")}</label>
           <input
             name="email"
             type="email"
@@ -172,7 +174,7 @@ export function UpdatePersonalStep({
         </div>
 
         <div className={styles.formGroup}>
-          <label>Business Name (Optional)</label>
+          <label>{t("profile.businessName", "Business Name (Optional)")}</label>
           <input
             name="business_name"
             placeholder={dbProfile.business_name || "Business Name"}

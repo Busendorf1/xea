@@ -2,6 +2,13 @@ import { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { Ad, AdvertiserProfile } from "@/types/ads";
 import { isAdRowActiveAndAvailable } from "../ads/publicAdResolver";
+import {
+  cachePublisherBlockedState,
+  checkDeactivatedUserStatus,
+  checkPublisherBlockedByEmail,
+  isAdvertiserAccountBlocked,
+  isMissingColumnError,
+} from "../ads/publisherBlockStatus";
 import { decodeSharedAdParam } from "../utils/adShare";
 import {
   AD_DETAIL_TTL_SECONDS,
@@ -12,17 +19,24 @@ import {
 } from "./feedCaches";
 import { formatPublisherProfile } from "./poolLoader";
 
+const SHARED_AD_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function resolveSharedAdForFeed(params: {
   sharedAdId: string | null;
   offset: number;
   pageAds: Ad[];
   profilesMap: Record<string, AdvertiserProfile>;
+  viewerEmail?: string | null;
+  blockedAdIdsSet?: Set<string>;
+  blockedAdvertisersSet?: Set<string>;
 }): Promise<{
   pageAds: Ad[];
   profilesMap: Record<string, AdvertiserProfile>;
   sharedAdUnavailable: boolean;
 }> {
   const { sharedAdId, offset } = params;
+  const viewerEmailLower = String(params.viewerEmail || "").toLowerCase().trim();
   let pageAds = params.pageAds;
   let profilesMap = params.profilesMap;
   let sharedAdUnavailable = false;
@@ -38,22 +52,56 @@ export async function resolveSharedAdForFeed(params: {
 
   try {
     const cleanSharedId = decodeSharedAdParam(sharedAdId) || String(sharedAdId).trim();
-    const isValidSharedId = /^[a-zA-Z0-9_-]{1,128}$/.test(cleanSharedId);
-    if (!isValidSharedId) {
+    if (!SHARED_AD_UUID_RE.test(cleanSharedId)) {
       return { pageAds: [], profilesMap: {}, sharedAdUnavailable: true };
     }
+
+    const blockedAdIds = new Set<string>(params.blockedAdIdsSet || []);
+    const blockedAdvertisers = new Set<string>(
+      Array.from(params.blockedAdvertisersSet || []).map((em) => String(em || "").toLowerCase().trim())
+    );
+    const shouldFetchViewerBlocks =
+      Boolean(viewerEmailLower) &&
+      !params.blockedAdIdsSet &&
+      !params.blockedAdvertisersSet &&
+      isRedisReady() &&
+      typeof (redisConnection as any).smembers === "function";
 
     const l1Shared = l1AdDetailsCache.get(cleanSharedId);
     let sharedAd: Ad | null = l1Shared && Date.now() < l1Shared.expiresAt ? l1Shared.ad : null;
     let isNegCached = false;
 
-    if (!sharedAd && isRedisReady()) {
-      const [cachedRaw, negRaw] = await Promise.all([
-        redisConnection.get(`ad:detail:${cleanSharedId}`).catch(() => null),
-        redisConnection.get(`ad:unavailable:${cleanSharedId}`).catch(() => null),
+    if (isRedisReady()) {
+      const [cachedRaw, negRaw, blockedAdsRaw, blockedAdvsRaw] = await Promise.all([
+        !sharedAd
+          ? redisConnection.get(`ad:detail:${cleanSharedId}`).catch(() => null)
+          : Promise.resolve(null),
+        !sharedAd
+          ? redisConnection.get(`ad:unavailable:${cleanSharedId}`).catch(() => null)
+          : Promise.resolve(null),
+        shouldFetchViewerBlocks
+          ? (redisConnection as any).smembers(`blocked:ads:${viewerEmailLower}`).catch(() => [])
+          : Promise.resolve([]),
+        shouldFetchViewerBlocks
+          ? (redisConnection as any).smembers(`blocked:advertisers:${viewerEmailLower}`).catch(() => [])
+          : Promise.resolve([]),
       ]);
       if (cachedRaw) sharedAd = JSON.parse(cachedRaw);
       else if (negRaw === "1") isNegCached = true;
+      if (Array.isArray(blockedAdsRaw)) {
+        for (const id of blockedAdsRaw) {
+          if (id) blockedAdIds.add(String(id).trim());
+        }
+      }
+      if (Array.isArray(blockedAdvsRaw)) {
+        for (const em of blockedAdvsRaw) {
+          if (em) blockedAdvertisers.add(String(em).toLowerCase().trim());
+        }
+      }
+    }
+
+    if (blockedAdIds.has(cleanSharedId)) {
+      return { pageAds: [], profilesMap: {}, sharedAdUnavailable: true };
     }
 
     const isSharedAdValid = (cand: Ad | null) =>
@@ -97,44 +145,110 @@ export async function resolveSharedAdForFeed(params: {
     }
 
     if (sharedAd) {
+      const sharedOwnerLower = String(sharedAd.user_email || "").toLowerCase().trim();
+      if (
+        blockedAdIds.has(String(sharedAd.id || "").trim()) ||
+        (sharedOwnerLower && blockedAdvertisers.has(sharedOwnerLower))
+      ) {
+        return { pageAds: [], profilesMap: {}, sharedAdUnavailable: true };
+      }
+
       // Strictly return ONLY the shared ad (never prepend onto general feed ads)
       pageAds = [sharedAd];
 
       const sharedPubEmail = sharedAd.user_email;
       const nextProfilesMap: Record<string, AdvertiserProfile> = {};
+      let publisherBlocked = false;
+      let publisherLookupErrored = false;
       if (sharedPubEmail) {
         const sharedPubLower = sharedPubEmail.toLowerCase().trim();
-        if (profilesMap[sharedPubLower]) {
-          nextProfilesMap[sharedPubLower] = profilesMap[sharedPubLower];
+        const cachedSharedPub = l1PublisherProfilesCache.get(sharedPubLower);
+        if (profilesMap[sharedPubLower] || (cachedSharedPub && Date.now() < cachedSharedPub.expiresAt)) {
+          publisherBlocked = await checkPublisherBlockedByEmail(sharedPubEmail);
+          if (!publisherBlocked) {
+            nextProfilesMap[sharedPubLower] =
+              profilesMap[sharedPubLower] || cachedSharedPub!.profile;
+          }
         } else {
-          const cachedSharedPub = l1PublisherProfilesCache.get(sharedPubLower);
-          if (cachedSharedPub && Date.now() < cachedSharedPub.expiresAt) {
-            nextProfilesMap[sharedPubLower] = cachedSharedPub.profile;
-          } else {
-            const usersQuery: any = supabaseReadOnly
+          const deactivatedRes = await checkDeactivatedUserStatus(sharedPubLower);
+          publisherBlocked = deactivatedRes.blocked;
+          let hadLookupError = deactivatedRes.errored;
+          if (!publisherBlocked) {
+            const baseCols =
+              'email, username, business_name, "firstName", "lastName", "profileImage", gender, bio, location, country, created_at, monetized, is_career, is_affiliate, affiliate_role';
+            let usersQuery: any = supabaseReadOnly
               .from("users")
-              .select(
-                'email, username, business_name, "firstName", "lastName", "profileImage", gender, bio, location, country, created_at, monetized, is_career, is_affiliate, affiliate_role'
-              )
+              .select(`${baseCols}, ad_account_status, ad_ban_until`)
               .in("email", [sharedPubEmail, sharedPubLower]);
-            const pubRes =
+            let pubRes =
               typeof usersQuery?.limit === "function"
                 ? await usersQuery.limit(1).maybeSingle()
                 : await usersQuery;
-            const sharedPubRow = Array.isArray(pubRes?.data) ? pubRes.data[0] : pubRes?.data;
-
-            if (!pubRes?.error && sharedPubRow?.email) {
-              const formatted = formatPublisherProfile(sharedPubRow);
-              nextProfilesMap[sharedPubLower] = formatted;
-              l1PublisherProfilesCache.set(sharedPubLower, {
-                profile: formatted,
-                expiresAt: Date.now() + 5 * 60 * 1000,
-              });
+            if (pubRes?.error && isMissingColumnError(pubRes.error)) {
+              usersQuery = supabaseReadOnly
+                .from("users")
+                .select(`${baseCols}, ad_account_status`)
+                .in("email", [sharedPubEmail, sharedPubLower]);
+              pubRes =
+                typeof usersQuery?.limit === "function"
+                  ? await usersQuery.limit(1).maybeSingle()
+                  : await usersQuery;
             }
+            if (pubRes?.error && isMissingColumnError(pubRes.error)) {
+              usersQuery = supabaseReadOnly
+                .from("users")
+                .select(baseCols)
+                .in("email", [sharedPubEmail, sharedPubLower]);
+              pubRes =
+                typeof usersQuery?.limit === "function"
+                  ? await usersQuery.limit(1).maybeSingle()
+                  : await usersQuery;
+            }
+            if (pubRes?.error) {
+              if (!isMissingColumnError(pubRes.error)) {
+                hadLookupError = true;
+              }
+            } else {
+              const sharedPubRow = Array.isArray(pubRes?.data) ? pubRes.data[0] : pubRes?.data;
+              if (sharedPubRow) {
+                if (isAdvertiserAccountBlocked(sharedPubRow)) {
+                  publisherBlocked = true;
+                } else if (sharedPubRow.email) {
+                  const formatted = formatPublisherProfile(sharedPubRow);
+                  nextProfilesMap[sharedPubLower] = formatted;
+                  l1PublisherProfilesCache.set(sharedPubLower, {
+                    profile: formatted,
+                    expiresAt: Date.now() + 5 * 60 * 1000,
+                  });
+                }
+              }
+            }
+          }
+          publisherLookupErrored = hadLookupError;
+          // Always cache confirmed blocked state; avoid caching blocked=false across transient DB errors
+          if (publisherBlocked || !hadLookupError) {
+            cachePublisherBlockedState(sharedPubLower, publisherBlocked);
           }
         }
       }
-      profilesMap = nextProfilesMap;
+
+      if (publisherBlocked) {
+        l1AdDetailsCache.delete(sharedAd.id);
+        l1AdDetailsCache.delete(cleanSharedId);
+        if (isRedisReady()) {
+          redisConnection.set(`ad:unavailable:${cleanSharedId}`, "1", "EX", 60).catch(() => {});
+        }
+        pageAds = [];
+        profilesMap = {};
+        sharedAdUnavailable = true;
+      } else if (publisherLookupErrored) {
+        // Fail safely without globally poisoning ad:unavailable:* or evicting healthy L1 cache.
+        pageAds = [];
+        profilesMap = {};
+        sharedAdUnavailable = true;
+      } else {
+        profilesMap = nextProfilesMap;
+      }
     } else {
       pageAds = [];
       profilesMap = {};

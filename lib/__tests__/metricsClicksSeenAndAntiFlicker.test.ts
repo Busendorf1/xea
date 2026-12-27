@@ -125,6 +125,14 @@ const {
           });
           return pipe;
         },
+        set(key: string, val: string, ...args: unknown[]) {
+          ops.push(() => {
+            if (args.includes("NX") && redisStore.has(key)) return null;
+            redisStore.set(key, String(val));
+            return "OK";
+          });
+          return pipe;
+        },
         expire() {
           ops.push(() => 1);
           return pipe;
@@ -145,8 +153,50 @@ const {
       };
       return pipe;
     }),
-    eval: vi.fn(async (script: string, _numKeys: number, key1: string, key2?: string) => {
-      if (script.includes("RENAME") && key2) {
+    eval: vi.fn(
+      async (
+        script: string,
+        _numKeys: number,
+        key1: string,
+        key2OrArg1?: string,
+        arg1?: string,
+        arg2?: string,
+        arg3?: string
+      ) => {
+        if (script.includes("lifetime_cap") && script.includes("daily_cap") && key2OrArg1) {
+          const field = String(arg1 ?? "");
+          const dailyCap = Number(arg2 ?? Infinity);
+          const lifetimeCap = Number(arg3 ?? Infinity);
+          const dailyHash = getHash(key1);
+          const lifetimeHash = getHash(key2OrArg1);
+          const daily = Number(dailyHash.get(field) || 0);
+          const lifetime = Number(lifetimeHash.get(field) || 0);
+          if (daily >= dailyCap) return [0, "daily_cap", daily, lifetime];
+          if (lifetime >= lifetimeCap) return [0, "lifetime_cap", daily, lifetime];
+          const nextDaily = daily + 1;
+          const nextLifetime = lifetime + 1;
+          dailyHash.set(field, String(nextDaily));
+          lifetimeHash.set(field, String(nextLifetime));
+          return [1, "ok", nextDaily, nextLifetime];
+        }
+        if (script.includes('redis.call("GET", KEYS[1]) == ARGV[1]')) {
+          if (redisStore.get(key1) === String(key2OrArg1 ?? "")) {
+            redisStore.delete(key1);
+            return 1;
+          }
+          return 0;
+        }
+        if (script.includes("local lim = tonumber(ARGV[1])")) {
+          const cur = Number(redisStore.get(key1) || 0);
+          const lim = Number(key2OrArg1 ?? 0);
+          const ttl = Number(arg1 ?? 28800);
+          if (cur >= lim) return [0, cur, ttl];
+          const next = cur + 1;
+          redisStore.set(key1, String(next));
+          return [1, next, ttl];
+        }
+        const key2 = key2OrArg1;
+        if (script.includes("RENAME") && key2) {
         const src = redisHashes.get(key1);
         if (!src || src.size === 0) return [];
         const copy = new Map(src.entries());
@@ -246,6 +296,7 @@ vi.mock("@/lib/utils/cache", () => ({
   incrementCachedMonetizationClicks: mockIncrementCachedMonetizationClicks,
   invalidateCachedProfile: mockInvalidateCachedProfile,
   registerL1HighlightsEvictionHandler: vi.fn(),
+  registerL1FeedEvictionHandler: vi.fn(),
   evictAdFromL1FeedCaches: vi.fn(),
 }));
 
@@ -457,7 +508,7 @@ describe("Metrics, Seen, Clicks, Live Redis Overlays & Anti-Flicker Regression S
       await bufferAdClick(adId, "read_more");
 
       // Add pending fraud count directly in Redis fraud hash
-      redisHashes.set("fraud:intercepted:buffer:v1", new Map([[adId, "4"]]));
+      redisHashes.set("fraud:{intercepted}:buffer:v1", new Map([[adId, "4"]]));
 
       const todayUtc = new Date().toISOString().slice(0, 10);
       const [overlaid] = await overlayPendingCampaignMetrics<Record<string, unknown>>(
@@ -507,7 +558,7 @@ describe("Metrics, Seen, Clicks, Live Redis Overlays & Anti-Flicker Regression S
       );
 
       const adId = "22222222-2222-4222-8222-222222222222";
-      redisHashes.set("fraud:intercepted:buffer:v1", new Map([[adId, "7"]]));
+      redisHashes.set("fraud:{intercepted}:buffer:v1", new Map([[adId, "7"]]));
 
       let releaseFraudRpc!: () => void;
       const fraudRpcGate = new Promise<void>((resolve) => {
@@ -527,7 +578,7 @@ describe("Metrics, Seen, Clicks, Live Redis Overlays & Anti-Flicker Regression S
       await new Promise((r) => setTimeout(r, 10));
 
       // Main Redis hash was renamed to processing key, yet pending readers MUST still observe +7 via L1 in-flight!
-      expect(redisHashes.has("fraud:intercepted:buffer:v1")).toBe(false);
+      expect(redisHashes.has("fraud:{intercepted}:buffer:v1")).toBe(false);
       const midFlushDeltas = await getPendingFraudInterceptedDeltas([adId]);
       const midFlushGlobal = await getGlobalPendingFraudInterceptedTotal();
       expect(midFlushDeltas[adId]).toBe(7);
@@ -539,7 +590,7 @@ describe("Metrics, Seen, Clicks, Live Redis Overlays & Anti-Flicker Regression S
       expect((await getPendingFraudInterceptedDeltas([adId]))[adId] ?? 0).toBe(0);
 
       // Now test ATW mid-flush L1 preservation
-      redisHashes.set("buffer:atw_score_deltas", new Map([["earner@paayh.com", "0.25"]]));
+      redisHashes.set("buffer:{atw_score_deltas}", new Map([["earner@paayh.com", "0.25"]]));
       let releaseAtwRpc!: () => void;
       const atwRpcGate = new Promise<void>((resolve) => {
         releaseAtwRpc = resolve;
@@ -555,7 +606,7 @@ describe("Metrics, Seen, Clicks, Live Redis Overlays & Anti-Flicker Regression S
       const flushAtwPromise = flushAtwScoreBufferToDB();
       await new Promise((r) => setTimeout(r, 10));
 
-      expect(redisHashes.has("buffer:atw_score_deltas")).toBe(false);
+      expect(redisHashes.has("buffer:{atw_score_deltas}")).toBe(false);
       expect(await getPendingAtwScoreDelta("earner@paayh.com")).toBe(0.25);
       expect((await getPendingAtwScoreDeltas(["earner@paayh.com"]))["earner@paayh.com"]).toBe(0.25);
 
@@ -639,7 +690,8 @@ describe("Metrics, Seen, Clicks, Live Redis Overlays & Anti-Flicker Regression S
 
       const todayBucket = analyticsSeries.find((p) => p.date === todayUtc);
       expect(todayBucket?.views).toBeGreaterThanOrEqual(20);
-      expect(todayBucket?.clicks).toBe(5);
+      // Rec #9: unrecorded lifetime clicks are never fabricated/smeared onto todayUtc without ad_daily_stats rows or pending deltas
+      expect(todayBucket?.clicks).toBe(0);
     });
   });
 
@@ -656,7 +708,7 @@ describe("Metrics, Seen, Clicks, Live Redis Overlays & Anti-Flicker Regression S
       await bufferAdImpression(adId, 8);
       await bufferAdClick(adId, "whatsapp");
       await bufferHighlightImpression(hlId, 3);
-      redisHashes.set("fraud:intercepted:buffer:v1", new Map([[adId, "2"]]));
+      redisHashes.set("fraud:{intercepted}:buffer:v1", new Map([[adId, "2"]]));
 
       mockGetCachedUserCampaigns.mockResolvedValue({
         __rawCampaignCacheV2: true,
@@ -716,7 +768,7 @@ describe("Metrics, Seen, Clicks, Live Redis Overlays & Anti-Flicker Regression S
       const adId = "66666666-6666-4666-8666-666666666666";
       await bufferAdImpression(adId, 4);
       await bufferAdClick(adId, "email");
-      redisHashes.set("fraud:intercepted:buffer:v1", new Map([[adId, "3"]]));
+      redisHashes.set("fraud:{intercepted}:buffer:v1", new Map([[adId, "3"]]));
 
       mockSupabaseAdmin.from.mockImplementation((table: string) => {
         if (table === "adds") return makeQueryBuilder({ data: null });
@@ -780,7 +832,7 @@ describe("Metrics, Seen, Clicks, Live Redis Overlays & Anti-Flicker Regression S
       );
       redisStore.set("user:live_clicks:v2:earner@paayh.com", "485");
       // Pending +0.05 ATW score delta => +25 rating bonus clicks => 485 + 25 = 510 effectiveClicks => monetized!
-      redisHashes.set("buffer:atw_score_deltas", new Map([["earner@paayh.com", "0.05"]]));
+      redisHashes.set("buffer:{atw_score_deltas}", new Map([["earner@paayh.com", "0.05"]]));
 
       const res1 = await GET(new NextRequest("http://localhost:3000/api/monetize"));
       expect(res1.status).toBe(200);
@@ -816,10 +868,17 @@ describe("Metrics, Seen, Clicks, Live Redis Overlays & Anti-Flicker Regression S
       mockGetAuthenticatedEmail.mockResolvedValue("viewer-hl@paayh.com");
       mockSupabaseReadOnly.from.mockImplementation(() => makeQueryBuilder({ data: { impression_count: 10 } }));
 
+      const prevSecret = process.env.EARN_TOKEN_SECRET;
+      process.env.EARN_TOKEN_SECRET = prevSecret || "test-hl-imp-secret-32-chars-minimum!";
+      const { signHighlightImpressionToken } = await import(
+        "@/lib/highlights/highlightImpressionToken"
+      );
+      const hlImpToken = signHighlightImpressionToken(hlId, "viewer-hl@paayh.com");
+
       const reqA = new NextRequest("http://localhost:3000/api/highlights/impression", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ highlightId: hlId }),
+        body: JSON.stringify({ highlightId: hlId, impressionToken: hlImpToken }),
       });
       const resA = await postHlImp(reqA);
       expect(resA.status).toBe(200);
@@ -834,9 +893,11 @@ describe("Metrics, Seen, Clicks, Live Redis Overlays & Anti-Flicker Regression S
       const reqB = new NextRequest("http://localhost:3000/api/highlights/impression", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ highlightId: hlId }),
+        body: JSON.stringify({ highlightId: hlId, impressionToken: hlImpToken }),
       });
       const resB = await postHlImp(reqB);
+      if (prevSecret === undefined) delete process.env.EARN_TOKEN_SECRET;
+      else process.env.EARN_TOKEN_SECRET = prevSecret;
       const bodyB = await resB.json();
       expect(bodyB.duplicate).toBe(true);
       expect(bodyB.impressionCount).toBe(11);
@@ -883,7 +944,7 @@ describe("Metrics, Seen, Clicks, Live Redis Overlays & Anti-Flicker Regression S
       const body = await res.json();
       expect(body.code).toBe("FRAUD_INTERCEPTED");
       expect(body.intercepted).toBe(true);
-      expect(redisHashes.get("fraud:intercepted:buffer:v1")?.get(adId)).toBe("1");
+      expect(redisHashes.get("fraud:{intercepted}:buffer:v1")?.get(adId)).toBe("1");
     });
 
     it("POST /api/campaigns/click maps all CTA channels including 'card', accepts 24h recently-completed ads without double progress, and blocks disallowed CTAs", async () => {
@@ -937,6 +998,10 @@ describe("Metrics, Seen, Clicks, Live Redis Overlays & Anti-Flicker Regression S
         return { data: { success: true }, error: null };
       });
 
+      const validClickTelemetry = [
+        { x: 120, y: 340, t: 0, p: 0.5, mode: "tap" },
+        { x: 122, y: 341, t: 85, p: 0.52, mode: "tap" },
+      ];
       const resCard = await POST(
         new NextRequest("http://localhost:3000/api/campaigns/click", {
           method: "POST",
@@ -946,6 +1011,7 @@ describe("Metrics, Seen, Clicks, Live Redis Overlays & Anti-Flicker Regression S
             clickType: "card",
             token: activeToken,
             servedAt,
+            telemetry: validClickTelemetry,
           }),
         })
       );
@@ -986,6 +1052,7 @@ describe("Metrics, Seen, Clicks, Live Redis Overlays & Anti-Flicker Regression S
             clickType: "whatsapp",
             token: completedToken,
             servedAt,
+            telemetry: validClickTelemetry,
           }),
         })
       );
@@ -1029,13 +1096,14 @@ describe("Metrics, Seen, Clicks, Live Redis Overlays & Anti-Flicker Regression S
             clickType: "website",
             token: indivToken,
             servedAt,
+            telemetry: validClickTelemetry,
           }),
         })
       );
       expect(resBlocked.status).toBe(403);
       const blockedJson = await resBlocked.json();
       expect(blockedJson.code).toBe("FRAUD_INTERCEPTED");
-      expect(redisHashes.get("fraud:intercepted:buffer:v1")?.get(indivAdId)).toBe("1");
+      expect(redisHashes.get("fraud:{intercepted}:buffer:v1")?.get(indivAdId)).toBe("1");
     });
 
     it("Admin APIs (/api/admin/stats, /campaigns, /ad-details, /users) overlay live Redis metrics & return Cache-Control: no-store", async () => {
@@ -1053,8 +1121,8 @@ describe("Metrics, Seen, Clicks, Live Redis Overlays & Anti-Flicker Regression S
       await bufferAdClick(adId, "phone");
       await bufferAdClick(adId, "whatsapp");
       await bufferHighlightImpression(hlId, 5);
-      redisHashes.set("fraud:intercepted:buffer:v1", new Map([[adId, "3"]]));
-      redisHashes.set("buffer:atw_score_deltas", new Map([["creator@paayh.com", "0.2"]]));
+      redisHashes.set("fraud:{intercepted}:buffer:v1", new Map([[adId, "3"]]));
+      redisHashes.set("buffer:{atw_score_deltas}", new Map([["creator@paayh.com", "0.2"]]));
 
       // 1) /api/admin/stats cache HIT overlays live global pending impressions, clicks, fraud, and true CTR
       redisStore.set(
@@ -1352,7 +1420,7 @@ describe("Metrics, Seen, Clicks, Live Redis Overlays & Anti-Flicker Regression S
       expect(hlCard).toContain("keepalive: true");
       expect(hlCard).toContain("navigator.sendBeacon");
       expect(hlCard).toContain("inFlightHighlightImpressions");
-      expect(hlCard).toMatch(/if\s*\(res\.ok\)\s*\{[\s\S]*?sessionStorage\.setItem\(recordedKey/);
+      expect(hlCard).toMatch(/if\s*\(res\.ok\s*\|\|\s*res\.status\s*===\s*429\)\s*\{[\s\S]*?sessionStorage\.setItem\(recordedKey/);
     });
 
     it("Monetize, MyAds, MyNews, AttentionMarketTicker & AdminDashboardClient enforce silent refresh, sequence/AbortController guards, and monotonic protection", () => {

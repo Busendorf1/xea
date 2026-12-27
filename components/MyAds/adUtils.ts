@@ -1,6 +1,10 @@
 import { Ad, AnalyticsSeriesPoint, AnalyticsSummary, BookmarkRestrictionInfo } from "./types";
 import { NGN_AD_RATES } from "@/lib/utils/currency";
 import { buildAdActionHref } from "@/lib/utils/adShare";
+import {
+  getModerationFreezeMessage,
+  isBoostFrozenByReports,
+} from "@/lib/ads/moderationConstants";
 
 export function getActionHref(type: string, value: string): string {
   return buildAdActionHref(type, value);
@@ -89,7 +93,11 @@ export function getAdminCustomNote(stmt: string | null | undefined): string | nu
   return trimmed;
 }
 
-export function getBoostUnavailableReason(ad: Ad, reportsCount: number): string | null {
+export function getBoostUnavailableReason(
+  ad: Ad,
+  reportsCount: number,
+  hasEscalatedReport = false
+): string | null {
   if (
     ad.payment_status === "unpaid" ||
     ad.status === "pending_review" ||
@@ -97,8 +105,8 @@ export function getBoostUnavailableReason(ad: Ad, reportsCount: number): string 
   ) {
     return "Boosting is only available after your campaign has been approved, paid for, and published live to the feed.";
   }
-  if (reportsCount > 0) {
-    return "This campaign has been reported by viewers and is currently under content safety review. Please wait for the moderation review to complete.";
+  if (isBoostFrozenByReports(reportsCount, hasEscalatedReport)) {
+    return getModerationFreezeMessage(reportsCount, hasEscalatedReport);
   }
   const isPausedByAdmin = Boolean(
     ad.admin_statement &&
@@ -199,6 +207,7 @@ export function getTotalAdClicks(ad: Ad): number {
     (ad.clicks_phone ?? 0) +
     (ad.clicks_whatsapp ?? 0) +
     (ad.clicks_website ?? 0) +
+    (ad.clicks_share ?? 0) +
     (ad.clicks_email ?? 0) +
     (ad.clicks_product_cta ?? 0) +
     (ad.clicks_ios ?? 0) +

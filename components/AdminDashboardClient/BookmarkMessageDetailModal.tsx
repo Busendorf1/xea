@@ -236,7 +236,7 @@ export const BookmarkMessageDetailModal = React.memo(function BookmarkMessageDet
               </button>
 
               <a
-                href={`/ad/${detailData?.ad_id || selectedRow.ad_id}`}
+                href={`/ad/${encodeURIComponent(String(detailData?.ad_id || selectedRow.ad_id || ""))}`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className={styles.btnAction}

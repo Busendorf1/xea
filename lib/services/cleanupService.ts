@@ -6,12 +6,64 @@ import { archiveRowsToRecoveryTrash } from "@/lib/services/recoveryService";
 
 const CLEANUP_THROTTLE_KEY = "cron:last_approved_cleanup";
 const CLEANUP_INTERVAL_SECONDS = 300; // Run at most once every 5 minutes during traffic
+const UNPAID_FILTER = "payment_status.is.null,payment_status.neq.paid";
+const APPROVED_FILTER = "status.eq.approved_pending_publish,admin_statement.like.APPROVED:*";
+const SEVENTY_TWO_HOURS_MS = 72 * 60 * 60 * 1000;
 
 export interface CleanupResult {
   adsPurged: number;
   newsPurged: number;
   skipped: boolean;
   error?: string;
+}
+
+function isExpiredApprovedUnpaidRow(row: Record<string, any>, cutoffMs: number): boolean {
+  const payStatus = String(row?.payment_status ?? "unpaid").trim().toLowerCase();
+  if (payStatus === "paid") {
+    return false;
+  }
+
+  const isStatusApproved =
+    String(row?.status ?? "").trim().toLowerCase() === "approved_pending_publish";
+  const hasApprovedStatement =
+    typeof row?.admin_statement === "string" && row.admin_statement.startsWith("APPROVED:");
+  if (!isStatusApproved && !hasApprovedStatement) {
+    return false;
+  }
+
+  let approvedMs = NaN;
+  if (row?.approved_at) {
+    approvedMs = new Date(row.approved_at).getTime();
+  }
+  if (isNaN(approvedMs) && hasApprovedStatement) {
+    const approvedTimestamp = row.admin_statement.replace("APPROVED:", "").trim();
+    approvedMs = new Date(approvedTimestamp).getTime();
+  }
+  if (isNaN(approvedMs) && isStatusApproved && row?.created_at) {
+    approvedMs = new Date(row.created_at).getTime();
+  }
+
+  return !isNaN(approvedMs) && approvedMs < cutoffMs;
+}
+
+function collectMediaUrlsForDeletedRows(
+  rows: Record<string, any>[],
+  deletedIdSet: Set<string>,
+  fields: string[],
+  orphanOwnerKey: string
+): Map<string, string[]> {
+  const mediaByOwner = new Map<string, string[]>();
+  for (const row of rows) {
+    const id = String(row?.id ?? "").trim();
+    if (!id || !deletedIdSet.has(id)) continue;
+    const ownerKey = String(row.user_email || row.email || orphanOwnerKey).toLowerCase().trim();
+    const bucketList = mediaByOwner.get(ownerKey) || [];
+    for (const field of fields) {
+      if (row[field]) bucketList.push(row[field]);
+    }
+    if (bucketList.length > 0) mediaByOwner.set(ownerKey, bucketList);
+  }
+  return mediaByOwner;
 }
 
 /**
@@ -32,50 +84,31 @@ export async function cleanupExpiredApprovedCampaigns(force: boolean = false): P
     }
   }
 
-  const seventyTwoHoursAgo = new Date(Date.now() - 72 * 60 * 60 * 1000).toISOString();
+  const cutoffMs = Date.now() - SEVENTY_TWO_HOURS_MS;
+  const cutoffIso = new Date(cutoffMs).toISOString();
   const batchId = crypto.randomUUID();
   let adsPurged = 0;
   let newsPurged = 0;
 
   try {
-    // 2. Find expired approved ads (filter directly in SQL to avoid full-table scans)
+    // 2. Find expired approved unpaid ads (pre-filter approved/unpaid/cutoff + order oldest first to prevent starvation)
     const { data: pendingAds, error: adsFetchErr } = await supabaseAdmin
       .from("adds")
       .select("*")
-      .like("admin_statement", "APPROVED:%")
+      .or(APPROVED_FILTER)
+      .or(UNPAID_FILTER)
+      .or(`approved_at.lt.${cutoffIso},approved_at.is.null`)
+      .order("approved_at", { ascending: true, nullsFirst: false })
       .limit(500);
 
-    if (!adsFetchErr && pendingAds && pendingAds.length > 0) {
-      const expiredAdIds: string[] = [];
-      const expiredAdRows: any[] = [];
-      const mediaByOwner = new Map<string, string[]>();
-
-      for (const ad of pendingAds) {
-        let isExpired = false;
-
-        // Check structured statement fallback: APPROVED:2026-10-17T...
-        if (ad.admin_statement && ad.admin_statement.startsWith("APPROVED:")) {
-          const approvedTimestamp = ad.admin_statement.replace("APPROVED:", "").trim();
-          const approvedDate = new Date(approvedTimestamp);
-          if (!isNaN(approvedDate.getTime()) && approvedDate.getTime() < Date.now() - 72 * 60 * 60 * 1000) {
-            isExpired = true;
-          }
-        }
-
-        if (isExpired) {
-          expiredAdIds.push(ad.id);
-          expiredAdRows.push(ad);
-          const ownerKey = String(ad.user_email || ad.email || "__orphan_expired_ad__").toLowerCase().trim();
-          const bucketList = mediaByOwner.get(ownerKey) || [];
-          if (ad.ad_media) bucketList.push(ad.ad_media);
-          if (ad.ad_media_url) bucketList.push(ad.ad_media_url);
-          if (ad.custom_sponsor_logo) bucketList.push(ad.custom_sponsor_logo);
-          if (bucketList.length > 0) mediaByOwner.set(ownerKey, bucketList);
-        }
-      }
+    if (adsFetchErr) {
+      console.warn("⚠️ Auto-cleanup: Error querying expired approved ads:", adsFetchErr.message);
+    } else if (pendingAds && pendingAds.length > 0) {
+      const expiredAdRows = pendingAds.filter((ad: any) => isExpiredApprovedUnpaidRow(ad, cutoffMs));
+      const expiredAdIds = expiredAdRows.map((ad: any) => String(ad.id)).filter(Boolean);
 
       if (expiredAdIds.length > 0) {
-        await archiveRowsToRecoveryTrash({
+        const archivedBatchId = await archiveRowsToRecoveryTrash({
           actionType: "cron_expired_approved_ad",
           sourceTable: "adds",
           rows: expiredAdRows,
@@ -84,56 +117,63 @@ export async function cleanupExpiredApprovedCampaigns(force: boolean = false): P
           reason: "Approved campaign not published within 72h",
         });
 
-        // Delete expired draft rows FIRST so ownership-scoped storage cleanup accurately verifies no other user references the object
-        const { error: delErr } = await supabaseAdmin.from("adds").delete().in("id", expiredAdIds);
-        if (!delErr) {
-          adsPurged = expiredAdIds.length;
-          console.log(`🧹 Auto-cleanup: Successfully purged ${adsPurged} expired approved ad(s) older than 3 days.`);
-          for (const [ownerKey, urls] of mediaByOwner.entries()) {
-            await purgeStorageMedia(urls, "ad-media", ownerKey).catch((err) =>
-              console.warn("Storage media purge notice:", err)
+        if (!archivedBatchId) {
+          console.warn(
+            "⚠️ Auto-cleanup: Skipping expired approved ad delete because recovery_trash archive failed."
+          );
+        } else {
+          // Delete expired unpaid draft rows atomically FIRST (re-checking payment_status to prevent TOCTOU race)
+          const { data: deletedAds, error: delErr } = await supabaseAdmin
+            .from("adds")
+            .delete()
+            .in("id", expiredAdIds)
+            .or(UNPAID_FILTER)
+            .select("id");
+
+          if (delErr) {
+            console.warn("⚠️ Auto-cleanup: Error deleting expired approved ads:", delErr.message);
+          } else {
+            const deletedIdSet = new Set(
+              Array.isArray(deletedAds) ? deletedAds.map((r: any) => String(r?.id ?? "").trim()).filter(Boolean) : []
             );
+            adsPurged = deletedIdSet.size;
+            if (adsPurged > 0) {
+              console.log(`🧹 Auto-cleanup: Successfully purged ${adsPurged} expired approved ad(s) older than 3 days.`);
+              const mediaByOwner = collectMediaUrlsForDeletedRows(
+                expiredAdRows,
+                deletedIdSet,
+                ["ad_media", "ad_media_url", "custom_sponsor_logo"],
+                "__orphan_expired_ad__"
+              );
+              for (const [ownerKey, urls] of mediaByOwner.entries()) {
+                await purgeStorageMedia(urls, "ad-media", ownerKey).catch((err) =>
+                  console.warn("Storage media purge notice:", err)
+                );
+              }
+            }
           }
         }
       }
     }
 
-    // 3. Find expired approved highlights (news) — filter directly in SQL
+    // 3. Find expired approved unpaid highlights (news) — pre-filter approved/unpaid/cutoff + order oldest first
     const { data: pendingNews, error: newsFetchErr } = await supabaseAdmin
       .from("news")
       .select("*")
-      .like("admin_statement", "APPROVED:%")
+      .or(APPROVED_FILTER)
+      .or(UNPAID_FILTER)
+      .or(`approved_at.lt.${cutoffIso},approved_at.is.null`)
+      .order("approved_at", { ascending: true, nullsFirst: false })
       .limit(500);
 
-    if (!newsFetchErr && pendingNews && pendingNews.length > 0) {
-      const expiredNewsIds: string[] = [];
-      const expiredNewsRows: any[] = [];
-      const newsMediaByOwner = new Map<string, string[]>();
-
-      for (const item of pendingNews) {
-        let isExpired = false;
-        if (item.admin_statement && item.admin_statement.startsWith("APPROVED:")) {
-          const approvedTimestamp = item.admin_statement.replace("APPROVED:", "").trim();
-          const approvedDate = new Date(approvedTimestamp);
-          if (!isNaN(approvedDate.getTime()) && approvedDate.getTime() < Date.now() - 72 * 60 * 60 * 1000) {
-            isExpired = true;
-          }
-        }
-
-        if (isExpired) {
-          expiredNewsIds.push(item.id);
-          expiredNewsRows.push(item);
-          if (item.image_url) {
-            const ownerKey = String(item.user_email || item.email || "__orphan_expired_news__").toLowerCase().trim();
-            const bucketList = newsMediaByOwner.get(ownerKey) || [];
-            bucketList.push(item.image_url);
-            newsMediaByOwner.set(ownerKey, bucketList);
-          }
-        }
-      }
+    if (newsFetchErr) {
+      console.warn("⚠️ Auto-cleanup: Error querying expired approved highlights:", newsFetchErr.message);
+    } else if (pendingNews && pendingNews.length > 0) {
+      const expiredNewsRows = pendingNews.filter((item: any) => isExpiredApprovedUnpaidRow(item, cutoffMs));
+      const expiredNewsIds = expiredNewsRows.map((item: any) => String(item.id)).filter(Boolean);
 
       if (expiredNewsIds.length > 0) {
-        await archiveRowsToRecoveryTrash({
+        const archivedBatchId = await archiveRowsToRecoveryTrash({
           actionType: "cron_expired_approved_highlight",
           sourceTable: "news",
           rows: expiredNewsRows,
@@ -142,14 +182,41 @@ export async function cleanupExpiredApprovedCampaigns(force: boolean = false): P
           reason: "Approved highlight not published within 72h",
         });
 
-        const { error: delNewsErr } = await supabaseAdmin.from("news").delete().in("id", expiredNewsIds);
-        if (!delNewsErr) {
-          newsPurged = expiredNewsIds.length;
-          console.log(`🧹 Auto-cleanup: Successfully purged ${newsPurged} expired approved highlight(s) older than 3 days.`);
-          for (const [ownerKey, urls] of newsMediaByOwner.entries()) {
-            await purgeStorageMedia(urls, "news", ownerKey).catch((err) =>
-              console.warn("News media purge notice:", err)
+        if (!archivedBatchId) {
+          console.warn(
+            "⚠️ Auto-cleanup: Skipping expired approved highlight delete because recovery_trash archive failed."
+          );
+        } else {
+          const { data: deletedNews, error: delNewsErr } = await supabaseAdmin
+            .from("news")
+            .delete()
+            .in("id", expiredNewsIds)
+            .or(UNPAID_FILTER)
+            .select("id");
+
+          if (delNewsErr) {
+            console.warn("⚠️ Auto-cleanup: Error deleting expired approved highlights:", delNewsErr.message);
+          } else {
+            const deletedNewsIdSet = new Set(
+              Array.isArray(deletedNews)
+                ? deletedNews.map((r: any) => String(r?.id ?? "").trim()).filter(Boolean)
+                : []
             );
+            newsPurged = deletedNewsIdSet.size;
+            if (newsPurged > 0) {
+              console.log(`🧹 Auto-cleanup: Successfully purged ${newsPurged} expired approved highlight(s) older than 3 days.`);
+              const newsMediaByOwner = collectMediaUrlsForDeletedRows(
+                expiredNewsRows,
+                deletedNewsIdSet,
+                ["image_url"],
+                "__orphan_expired_news__"
+              );
+              for (const [ownerKey, urls] of newsMediaByOwner.entries()) {
+                await purgeStorageMedia(urls, "news", ownerKey).catch((err) =>
+                  console.warn("News media purge notice:", err)
+                );
+              }
+            }
           }
         }
       }

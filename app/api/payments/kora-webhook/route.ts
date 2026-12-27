@@ -238,19 +238,42 @@ async function executeKoraWebhook(
         );
       }
       const actualFee = extractKoraFee(verifiedPayout?.fee ?? data?.fee);
-      await settleWithdrawalByReference(canonicalRef, "success", "Kora transfer.success (verified)", {
+      const settleRes = await settleWithdrawalByReference(canonicalRef, "success", "Kora transfer.success (verified)", {
         ...(actualFee !== undefined ? { kora_fee: actualFee, gateway_fee: actualFee } : {}),
         kora_data: data,
       });
-      console.log(`✅ Kora Webhook: Withdrawal finalized successfully [${canonicalRef}]`);
+      if (settleRes?.outOfOrderSuccessAfterRefund) {
+        console.error(
+          JSON.stringify({
+            level: "critical",
+            event: "kora_webhook_out_of_order_success_after_refund",
+            reference: canonicalRef,
+            priorStatus: settleRes.status,
+            needsReconciliation: true,
+            timestamp: new Date().toISOString(),
+          })
+        );
+      } else {
+        console.log(`✅ Kora Webhook: Withdrawal finalized successfully [${canonicalRef}]`);
+      }
     } else if (isFailed && (verifiedStatus === "failed" || verifiedStatus === "reversed")) {
       const outcome = verifiedStatus === "reversed" || event === "transfer.reversed" ? "reversed" : "failed";
-      await settleWithdrawalByReference(
+      const nowIso = new Date().toISOString();
+      const settleRes = await settleWithdrawalByReference(
         canonicalRef,
         outcome,
         data.message || "Payout rejected or reversed by bank",
-        { kora_data: data }
+        {
+          kora_data: data,
+          refunded_at: nowIso,
+          ...(payment?.metadata?.retry_deduct_reference ? { retry_refunded_at: nowIso } : {}),
+        }
       );
+      if (settleRes && !settleRes.success) {
+        throw new Error(
+          `Kora Webhook: Failed to settle ${outcome} withdrawal [${canonicalRef}]: ${settleRes.error || "unknown error"}`
+        );
+      }
       console.log(`⚠️ Kora Webhook: Withdrawal ${outcome} and refunded [${canonicalRef}]`);
     } else {
       throw new Error(`Kora Webhook payout verification mismatch: webhook=${data?.status}, api=${verifiedStatus}`);
@@ -266,9 +289,9 @@ async function executeKoraWebhook(
     if (verifiedChargeStatus !== "success" && verifiedChargeStatus !== "successful") {
       throw new Error(`Kora Webhook charge verification mismatch: webhook=${data?.status}, api=${verifiedChargeStatus}`);
     }
-    const verifiedCurrency = String(verifiedCharge.currency || data?.currency || "NGN").toUpperCase().trim();
+    const verifiedCurrency = String(verifiedCharge.currency || data?.currency || "").toUpperCase().trim();
     if (verifiedCurrency !== "NGN") {
-      throw new Error(`Kora Webhook currency mismatch: expected NGN, received ${verifiedCurrency}`);
+      throw new Error(`Kora Webhook currency mismatch: expected NGN, received ${verifiedCurrency || "missing"}`);
     }
     const verifiedAmount = Number(verifiedCharge.amount || 0);
 

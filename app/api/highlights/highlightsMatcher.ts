@@ -10,6 +10,37 @@ export interface MatchHighlightsParams {
   limit: number | null;
 }
 
+const HIGHLIGHT_COUNTRY_ALIAS_MAP = new Map<string, string>([
+  ["united states", "us"],
+  ["us", "us"],
+  ["usa", "us"],
+  ["united states of america", "us"],
+  ["nigeria", "ng"],
+  ["ng", "ng"],
+  ["nga", "ng"],
+  ["united kingdom", "uk"],
+  ["uk", "uk"],
+  ["gb", "uk"],
+  ["great britain", "uk"],
+  ["england", "uk"],
+  ["united arab emirates", "uae"],
+  ["uae", "uae"],
+  ["ae", "uae"],
+  ["south africa", "za"],
+  ["za", "za"],
+  ["canada", "ca"],
+  ["ca", "ca"],
+  ["ghana", "gh"],
+  ["gh", "gh"],
+  ["kenya", "ke"],
+  ["ke", "ke"],
+]);
+
+function normalizeHighlightCountryAlias(raw: string): string {
+  const lower = raw.toLowerCase().trim();
+  return HIGHLIGHT_COUNTRY_ALIAS_MAP.get(lower) || lower;
+}
+
 /**
  * Matches active highlights against viewer targeting (with progressive nearest-match fallback),
  * ranks bidded highlights first, and formats the shared cacheable highlight payload.
@@ -91,7 +122,9 @@ export function matchAndFormatSharedHighlights(params: MatchHighlightsParams): a
     let countryMatched = true;
     const hlCountry = h.country ? String(h.country).toLowerCase().trim() : "";
     if (hlCountry && hlCountry !== "all" && hlCountry !== "global" && normCountry) {
-      if (hlCountry !== normCountry) countryMatched = false;
+      if (normalizeHighlightCountryAlias(hlCountry) !== normalizeHighlightCountryAlias(normCountry)) {
+        countryMatched = false;
+      }
     }
 
     let stateMatched = true;
@@ -122,6 +155,7 @@ export function matchAndFormatSharedHighlights(params: MatchHighlightsParams): a
     // Gradual target broadening: >=50% duration relaxes state/interest within country;
     // >=80% duration distributes broadly across unsaturated users so feed highlights fulfill their 24h window.
     if (
+      Boolean(h.is_admin_post) ||
       (interestMatched && countryMatched && stateMatched) ||
       (isBroadened50Pct && countryMatched) ||
       isBroadened80Pct
@@ -139,16 +173,27 @@ export function matchAndFormatSharedHighlights(params: MatchHighlightsParams): a
   }
 
   // Rank Bidded highlights at the top sorted by bid_price DESC, then standard highlights by created_at DESC
-  const sortedHighlights = [...strictHighlights.sort(sortHighlightsByBidAndRecency)];
-  const minHighlightPoolSize = limit ?? 15;
-  if (sortedHighlights.length < minHighlightPoolSize && fallbackHighlights.length > 0) {
-    fallbackHighlights.sort(
-      (a, b) => b.affinityScore - a.affinityScore || sortHighlightsByBidAndRecency(a.hl, b.hl)
-    );
-    sortedHighlights.push(
-      ...fallbackHighlights.slice(0, minHighlightPoolSize - sortedHighlights.length).map((f) => f.hl)
+  // Apply `minHighlightPoolSize` independently per surface (`feed` vs `status`) so high-volume
+  // `status` highlights never starve `feed` fallback highlights (and vice versa).
+  const minHighlightPoolSize = Math.max(20, limit ?? 0);
+  const isFeedType = (hl: any) => String(hl?.highlight_type || "").trim().toLowerCase() === "feed";
+  const strictFeedCount = strictHighlights.filter(isFeedType).length;
+  const strictStatusCount = strictHighlights.length - strictFeedCount;
+  const sortedFallbacks = [...fallbackHighlights].sort(
+    (a, b) => b.affinityScore - a.affinityScore || sortHighlightsByBidAndRecency(a.hl, b.hl)
+  );
+  const selectedFallbacks: any[] = [];
+  if (strictFeedCount < minHighlightPoolSize) {
+    selectedFallbacks.push(
+      ...sortedFallbacks.filter((f) => isFeedType(f.hl)).slice(0, minHighlightPoolSize - strictFeedCount).map((f) => f.hl)
     );
   }
+  if (strictStatusCount < minHighlightPoolSize) {
+    selectedFallbacks.push(
+      ...sortedFallbacks.filter((f) => !isFeedType(f.hl)).slice(0, minHighlightPoolSize - strictStatusCount).map((f) => f.hl)
+    );
+  }
+  const sortedHighlights = [...strictHighlights.sort(sortHighlightsByBidAndRecency), ...selectedFallbacks];
 
   // Build shared cacheable highlights (without user-specific render counts)
   return sortedHighlights.map((h: any) => {

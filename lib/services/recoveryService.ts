@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
-import redisConnection, { isRedisReady, scanDeletePattern } from "@/lib/redis";
+import redisConnection, { isRedisReady } from "@/lib/redis";
 import {
   evictAdFromL1FeedCaches,
   invalidateAllHighlights,
@@ -32,6 +32,7 @@ export interface RecoveryRollbackOutcome {
   error?: string;
   restoredCount?: number;
   failedCount?: number;
+  hasMore?: boolean;
   storageResults?: StorageRestoreResult[];
   batchId?: string;
   sourceTable?: string;
@@ -153,6 +154,43 @@ const PERMANENT_DELETION_ACTION_TYPES = new Set([
   "report_ban_advertiser",
 ]);
 
+const ALLOWED_RECOVERY_TABLES = new Set([
+  "adds",
+  "addsactive",
+  "completed_ads",
+  "addscompleted",
+  "news",
+  "newsactive",
+  "users",
+  "help_tickets",
+  "notifications",
+  "global_announcements",
+  "read_announcements",
+  "bidded_ads",
+  "bidded_highlights",
+  "ad_reports",
+  "ad_bookmarks",
+  "ad_bookmark_messages",
+  "ad_bookmark_latest",
+  "successful_ads",
+  "unsuccessful_ads",
+  "archived_ads",
+  "referrals",
+  "blocked_ads",
+  "blocked_advertisers",
+  "completed_ads_ratings",
+  "forfeited_balances",
+  "newsletter_subscribers",
+  "affiliate_yield_shards",
+  "ad_impressions",
+]);
+
+function isMissingRpcError(err: any): boolean {
+  if (!err) return false;
+  const code = String(err.code || "").toUpperCase();
+  return code === "42883" || code === "PGRST202";
+}
+
 /**
  * Captures pre-delete/pre-reset row snapshots and Storage object coordinates into
  * `public.recovery_trash` with a 30-day retention window (`expires_at = +30 days`).
@@ -234,46 +272,55 @@ async function bustCachesAfterRecovery(params: {
 
   evictAdFromL1FeedCaches();
 
-  const tasks: Promise<unknown>[] = [
-    scanDeletePattern("admin:*"),
-  ];
+  const tasks: Promise<unknown>[] = [];
 
   if (tables.has("news") || tables.has("newsactive")) {
     tasks.push(invalidateAllHighlights());
   }
 
+  const delSingleKey = (key: string): Promise<unknown> =>
+    Promise.resolve().then(() => redisConnection.del(key));
+
   for (const email of emails) {
     tasks.push(invalidateCachedUserCampaigns(email));
     tasks.push(invalidateCachedProfile(email));
-    if (isRedisReady()) {
-      tasks.push(
-        redisConnection.del(
-          `deactivated:${email}`,
-          `perm_banned:${email}`,
-          `cache:user_exists:${email}`,
-          `user:${email}`,
-          `profile:${email}`
-        )
-      );
+    if (isRedisReady() && typeof (redisConnection as any).del === "function") {
+      for (const k of [
+        `deactivated:${email}`,
+        `perm_banned:${email}`,
+        `cache:user_exists:${email}`,
+        `user:${email}`,
+        `profile:${email}`,
+      ]) {
+        tasks.push(delSingleKey(k));
+      }
     }
   }
 
   if (isRedisReady()) {
-    const adKeys: string[] = [];
-    for (const id of adIds) {
-      adKeys.push(`ad:detail:${id}`, `ad:public:status:${id}`);
-    }
-    if (adKeys.length > 0) {
-      tasks.push(redisConnection.del(...adKeys));
-    }
-    tasks.push(
-      redisConnection.del(
+    if (typeof (redisConnection as any).del === "function") {
+      for (const id of adIds) {
+        tasks.push(delSingleKey(`ad:detail:${id}`), delSingleKey(`ad:public:status:${id}`));
+      }
+      for (const k of [
         "campaigns:shared_pool:v1",
         "attention:market_rates",
         "admin:overview:stats",
-        "admin:overview:stats:v2"
-      )
-    );
+        "admin:overview:stats:v2",
+        "admin:dual_auth:summary",
+        "admin:reconciliation:metrics_cache",
+        "admin:reconciliation:treasury_and_summary",
+      ]) {
+        tasks.push(delSingleKey(k));
+      }
+    }
+    if (typeof (redisConnection as any).incr === "function") {
+      tasks.push(
+        Promise.resolve().then(() => redisConnection.incr("admin:campaigns:version")),
+        Promise.resolve().then(() => redisConnection.incr("admin:lists:version")),
+        Promise.resolve().then(() => redisConnection.incr("admin:dual_auth:ver"))
+      );
+    }
   }
 
   await Promise.allSettled(tasks);
@@ -292,15 +339,24 @@ export async function rollbackRecoveryTrashItem(
   }
 
   // Policy enforcement: permanently deleted/deactivated user accounts are never restorable
-  const { data: preCheck } = await supabaseAdmin
+  const { data: preCheck, error: preCheckErr } = await supabaseAdmin
     .from("recovery_trash")
-    .select("source_table, action_type")
+    .select("source_table, action_type, restore_mode")
     .eq("id", cleanId)
     .maybeSingle();
 
+  if (preCheckErr) {
+    console.error("❌ recovery_trash item preCheck failed (failing closed):", preCheckErr);
+    return {
+      success: false,
+      error: "Unable to verify recovery item policy status. Please try again.",
+    };
+  }
+
   if (
     preCheck &&
-    ((preCheck as any).source_table === "users" ||
+    (((preCheck as any).source_table === "users" &&
+      String((preCheck as any).restore_mode || "insert") !== "update_fields") ||
       PERMANENT_DELETION_ACTION_TYPES.has(String((preCheck as any).action_type || "").toLowerCase()))
   ) {
     return {
@@ -309,8 +365,10 @@ export async function rollbackRecoveryTrashItem(
     };
   }
 
-  try {
-    if (typeof (supabaseAdmin as any).rpc === "function") {
+  let rpcMissing = typeof (supabaseAdmin as any).rpc !== "function";
+  if (!rpcMissing) {
+    let rpcResultData: any = null;
+    try {
       const { data, error } = await (supabaseAdmin as any).rpc("restore_recovery_trash_item", {
         p_trash_id: cleanId,
         p_admin_email: adminEmail.toLowerCase().trim(),
@@ -320,35 +378,54 @@ export async function rollbackRecoveryTrashItem(
         if (!data.success) {
           return { success: false, error: String(data.error || "Rollback failed") };
         }
-        const storageRefs = Array.isArray(data.storageObjects)
-          ? (data.storageObjects as PurgedStorageObjectRef[])
-          : [];
-        const storageResults = await restoreStorageObjectsBatch(storageRefs);
-        await bustCachesAfterRecovery({
-          sourceTables: data.sourceTable ? [String(data.sourceTable)] : [],
-          userEmails: data.userEmail ? [String(data.userEmail)] : [],
-          adIds:
-            AD_TABLES.has(String(data.sourceTable || "")) && data.sourceId
-              ? [String(data.sourceId)]
-              : [],
-        });
-
+        rpcResultData = data;
+      } else if (error && isMissingRpcError(error)) {
+        rpcMissing = true;
+      } else {
         return {
-          success: true,
-          restoredCount: 1,
-          failedCount: 0,
-          batchId: data.batchId ? String(data.batchId) : undefined,
-          sourceTable: data.sourceTable ? String(data.sourceTable) : undefined,
-          sourceId: data.sourceId ? String(data.sourceId) : undefined,
-          storageResults,
+          success: false,
+          error: error?.message || "Rollback RPC failed",
+        };
+      }
+    } catch (err: any) {
+      if (isMissingRpcError(err)) {
+        rpcMissing = true;
+      } else {
+        console.error("❌ restore_recovery_trash_item RPC exception:", err?.message || err);
+        return {
+          success: false,
+          error: err?.message || "Rollback RPC failed",
         };
       }
     }
-  } catch (err: any) {
-    console.warn("⚠️ restore_recovery_trash_item RPC error, trying JS fallback:", err?.message || err);
+
+    if (rpcResultData) {
+      const storageRefs = Array.isArray(rpcResultData.storageObjects)
+        ? (rpcResultData.storageObjects as PurgedStorageObjectRef[])
+        : [];
+      const storageResults = await restoreStorageObjectsBatch(storageRefs);
+      await bustCachesAfterRecovery({
+        sourceTables: rpcResultData.sourceTable ? [String(rpcResultData.sourceTable)] : [],
+        userEmails: rpcResultData.userEmail ? [String(rpcResultData.userEmail)] : [],
+        adIds:
+          AD_TABLES.has(String(rpcResultData.sourceTable || "")) && rpcResultData.sourceId
+            ? [String(rpcResultData.sourceId)]
+            : [],
+      });
+
+      return {
+        success: true,
+        restoredCount: 1,
+        failedCount: 0,
+        batchId: rpcResultData.batchId ? String(rpcResultData.batchId) : undefined,
+        sourceTable: rpcResultData.sourceTable ? String(rpcResultData.sourceTable) : undefined,
+        sourceId: rpcResultData.sourceId ? String(rpcResultData.sourceId) : undefined,
+        storageResults,
+      };
+    }
   }
 
-  // Fallback JS rollback if SQL RPC has not been pushed yet
+  // Fallback JS rollback strictly when SQL RPC is not yet deployed (42883 / PGRST202)
   const { data: item, error: fetchErr } = await supabaseAdmin
     .from("recovery_trash")
     .select("*")
@@ -364,10 +441,20 @@ export async function rollbackRecoveryTrashItem(
 
   const sourceTable = String((item as any).source_table || "");
   const actionType = String((item as any).action_type || "").toLowerCase();
-  if (sourceTable === "users" || PERMANENT_DELETION_ACTION_TYPES.has(actionType)) {
+  const restoreMode = String((item as any).restore_mode || "insert");
+  if (
+    PERMANENT_DELETION_ACTION_TYPES.has(actionType) ||
+    (sourceTable === "users" && restoreMode !== "update_fields")
+  ) {
     return {
       success: false,
       error: "Permanent account deletions cannot be restored or un-pseudonymised.",
+    };
+  }
+  if (!ALLOWED_RECOVERY_TABLES.has(sourceTable)) {
+    return {
+      success: false,
+      error: `Unsupported source_table for recovery: ${sourceTable}`,
     };
   }
 
@@ -375,15 +462,156 @@ export async function rollbackRecoveryTrashItem(
   delete rowData._recovery_ledger_pseudonym;
 
   const sourceId = String((item as any).source_id || "");
-  const userEmail = (item as any).user_email ? String((item as any).user_email).toLowerCase() : null;
+  const userEmail = String(
+    (item as any).user_email || rowData.email || rowData.user_email || ""
+  )
+    .toLowerCase()
+    .trim() || null;
 
-  const { error: insErr } = await supabaseAdmin.from(sourceTable).upsert([rowData]);
-  if (insErr) return { success: false, error: insErr.message };
+  // Enforce active deactivated_users & RESOLVED forfeiture checks (fail closed on DB errors).
+  // Rows with rejoined_at IS NOT NULL (non-permanent-ban) are kept solely for AML linkage.
+  if (userEmail) {
+    const { isMissingTombstoneColumnError, isTombstoneRowActive } = await import(
+      "@/lib/security/deactivatedTombstone"
+    );
+    let deactRes: any = await supabaseAdmin
+      .from("deactivated_users")
+      .select("email, reason, rejoined_at")
+      .eq("email", userEmail)
+      .maybeSingle();
+    if (deactRes?.error && isMissingTombstoneColumnError(deactRes.error, "rejoined_at")) {
+      deactRes = await supabaseAdmin
+        .from("deactivated_users")
+        .select("email, reason")
+        .eq("email", userEmail)
+        .maybeSingle();
+    }
+    if (deactRes?.error) {
+      return {
+        success: false,
+        error: `Unable to verify deactivation status: ${deactRes.error.message}`,
+      };
+    }
+    if (deactRes?.data && isTombstoneRowActive(deactRes.data)) {
+      return {
+        success: false,
+        error: "Cannot restore records for a permanently deleted account.",
+      };
+    }
 
-  if (Array.isArray((item as any).related_rows)) {
-    for (const rel of (item as any).related_rows as RecoveryRelatedTableRows[]) {
-      if (rel?.table && Array.isArray(rel.rows) && rel.rows.length > 0) {
-        await supabaseAdmin.from(rel.table).upsert(rel.rows).then(() => {}, () => {});
+    const { data: resolvedForfeitures, error: forfeitErr } = await supabaseAdmin
+      .from("forfeited_balances")
+      .select("id")
+      .eq("user_email", userEmail)
+      .eq("status", "RESOLVED")
+      .limit(1);
+    if (forfeitErr) {
+      return {
+        success: false,
+        error: `Unable to verify forfeiture status: ${forfeitErr.message}`,
+      };
+    }
+    if (Array.isArray(resolvedForfeitures) && resolvedForfeitures.length > 0 && sourceTable === "users") {
+      delete rowData.balance;
+    }
+  }
+
+  // Validate related_rows table allowlist BEFORE mutating anything
+  const relatedList: RecoveryRelatedTableRows[] = Array.isArray((item as any).related_rows)
+    ? ((item as any).related_rows as RecoveryRelatedTableRows[])
+    : [];
+  for (const rel of relatedList) {
+    if (!rel?.table || !ALLOWED_RECOVERY_TABLES.has(rel.table) || rel.table === "users") {
+      return {
+        success: false,
+        error: `Unsupported or disallowed related_rows table: ${String(rel?.table || "")}`,
+      };
+    }
+  }
+
+  const cleanAdminEmail = adminEmail.toLowerCase().trim();
+  const { data: claimedTrashRow, error: claimErr } = await supabaseAdmin
+    .from("recovery_trash")
+    .update({ restored_at: new Date().toISOString(), restored_by: cleanAdminEmail })
+    .eq("id", cleanId)
+    .is("restored_at", null)
+    .select("id")
+    .maybeSingle();
+
+  if (claimErr) {
+    return { success: false, error: claimErr.message };
+  }
+  if (!claimedTrashRow) {
+    return { success: false, error: "This item was already restored" };
+  }
+
+  let primaryRestored = false;
+  const releaseClaim = async () => {
+    if (primaryRestored) {
+      console.error(
+        `❌ recovery_trash claim NOT released for ${cleanId} because primary table ${sourceTable} was already restored (prevents double-restore).`
+      );
+      return;
+    }
+    await supabaseAdmin
+      .from("recovery_trash")
+      .update({ restored_at: null, restored_by: null })
+      .eq("id", cleanId)
+      .eq("restored_by", cleanAdminEmail)
+      .then(() => {}, () => {});
+  };
+
+  if (sourceTable === "users" && restoreMode === "update_fields") {
+    const safeUpdate: Record<string, any> = {};
+    for (const k of [
+      "monetized",
+      "monetized_at",
+      "monetization_clicks",
+      "atw_tier",
+      "attention_worth_score",
+      "balance",
+      "ad_account_status",
+      "ad_ban_until",
+      "ad_ban_reason",
+    ]) {
+      if (Object.prototype.hasOwnProperty.call(rowData, k)) {
+        safeUpdate[k] = rowData[k];
+      }
+    }
+    if (Object.keys(safeUpdate).length === 0) {
+      await releaseClaim();
+      return { success: false, error: "No restorable fields present in recovery snapshot" };
+    }
+    const { error: updErr } = await supabaseAdmin
+      .from("users")
+      .update(safeUpdate)
+      .eq("id", sourceId);
+    if (updErr) {
+      await releaseClaim();
+      return { success: false, error: updErr.message };
+    }
+    primaryRestored = true;
+  } else {
+    const { error: insErr } = await supabaseAdmin.from(sourceTable).upsert([rowData]);
+    if (insErr) {
+      await releaseClaim();
+      return { success: false, error: insErr.message };
+    }
+    primaryRestored = true;
+  }
+
+  for (const rel of relatedList) {
+    if (Array.isArray(rel.rows) && rel.rows.length > 0) {
+      const { error: relErr } = await supabaseAdmin.from(rel.table).upsert(rel.rows);
+      if (relErr) {
+        console.error(
+          `❌ Primary row ${sourceTable}:${sourceId} restored, but related table ${rel.table} upsert failed (keeping trash claim closed):`,
+          relErr
+        );
+        return {
+          success: false,
+          error: `Primary record restored, but failed to restore related rows in ${rel.table}: ${relErr.message}`,
+        };
       }
     }
   }
@@ -392,11 +620,6 @@ export async function rollbackRecoveryTrashItem(
     ? ((item as any).storage_objects as PurgedStorageObjectRef[])
     : [];
   const storageResults = await restoreStorageObjectsBatch(storageRefs);
-
-  await supabaseAdmin
-    .from("recovery_trash")
-    .update({ restored_at: new Date().toISOString(), restored_by: adminEmail.toLowerCase().trim() })
-    .eq("id", cleanId);
 
   await bustCachesAfterRecovery({
     sourceTables: [sourceTable],
@@ -428,18 +651,26 @@ export async function rollbackRecoveryTrashBatch(
   }
 
   // Policy enforcement: permanently deleted/deactivated user accounts are never restorable
-  const { data: batchPreCheck } = await supabaseAdmin
+  const { data: batchPreCheck, error: batchPreCheckErr } = await supabaseAdmin
     .from("recovery_trash")
-    .select("source_table, action_type")
+    .select("source_table, action_type, restore_mode")
     .eq("batch_id", cleanBatchId)
     .is("restored_at", null)
     .limit(500);
+
+  if (batchPreCheckErr) {
+    console.error("❌ recovery_trash batchPreCheck failed (failing closed):", batchPreCheckErr);
+    return {
+      success: false,
+      error: "Unable to verify batch recovery policy status. Please try again.",
+    };
+  }
 
   if (
     Array.isArray(batchPreCheck) &&
     batchPreCheck.some(
       (row: any) =>
-        row?.source_table === "users" ||
+        (row?.source_table === "users" && String(row?.restore_mode || "insert") !== "update_fields") ||
         PERMANENT_DELETION_ACTION_TYPES.has(String(row?.action_type || "").toLowerCase())
     )
   ) {
@@ -449,8 +680,10 @@ export async function rollbackRecoveryTrashBatch(
     };
   }
 
-  try {
-    if (typeof (supabaseAdmin as any).rpc === "function") {
+  let rpcMissing = typeof (supabaseAdmin as any).rpc !== "function";
+  if (!rpcMissing) {
+    let rpcBatchData: any = null;
+    try {
       const { data, error } = await (supabaseAdmin as any).rpc("restore_recovery_trash_batch", {
         p_batch_id: cleanBatchId,
         p_admin_email: adminEmail.toLowerCase().trim(),
@@ -463,40 +696,62 @@ export async function rollbackRecoveryTrashBatch(
             error: "No pending recoverable items remain in this batch.",
           };
         }
-        const storageRefs = Array.isArray(data.storageObjects)
-          ? (data.storageObjects as PurgedStorageObjectRef[])
-          : [];
-        const storageResults = await restoreStorageObjectsBatch(storageRefs);
-        await bustCachesAfterRecovery({
-          sourceTables: Array.isArray(data.sourceTables) ? data.sourceTables : [],
-          userEmails: Array.isArray(data.userEmails) ? data.userEmails : [],
-          adIds: Array.isArray(data.adIds) ? data.adIds : [],
-        });
-
+        rpcBatchData = data;
+      } else if (error && isMissingRpcError(error)) {
+        rpcMissing = true;
+      } else {
         return {
-          success: true,
-          batchId: cleanBatchId,
-          restoredCount: Number(data.restoredCount || 0),
-          failedCount: Number(data.failedCount || 0),
-          storageResults,
+          success: false,
+          error: error?.message || "Batch rollback RPC failed",
+        };
+      }
+    } catch (err: any) {
+      if (isMissingRpcError(err)) {
+        rpcMissing = true;
+      } else {
+        console.error("❌ restore_recovery_trash_batch RPC exception:", err?.message || err);
+        return {
+          success: false,
+          error: err?.message || "Batch rollback RPC failed",
         };
       }
     }
-  } catch (err: any) {
-    console.warn("⚠️ restore_recovery_trash_batch RPC error, falling back:", err?.message || err);
+
+    if (rpcBatchData) {
+      const storageRefs = Array.isArray(rpcBatchData.storageObjects)
+        ? (rpcBatchData.storageObjects as PurgedStorageObjectRef[])
+        : [];
+      const storageResults = await restoreStorageObjectsBatch(storageRefs);
+      await bustCachesAfterRecovery({
+        sourceTables: Array.isArray(rpcBatchData.sourceTables) ? rpcBatchData.sourceTables : [],
+        userEmails: Array.isArray(rpcBatchData.userEmails) ? rpcBatchData.userEmails : [],
+        adIds: Array.isArray(rpcBatchData.adIds) ? rpcBatchData.adIds : [],
+      });
+
+      return {
+        success: true,
+        batchId: cleanBatchId,
+        restoredCount: Number(rpcBatchData.restoredCount || 0),
+        failedCount: Number(rpcBatchData.failedCount || 0),
+        storageResults,
+      };
+    }
   }
 
-  const { data: items, error: listErr } = await supabaseAdmin
+  const { data: rawItems, error: listErr } = await supabaseAdmin
     .from("recovery_trash")
     .select("id, source_table")
     .eq("batch_id", cleanBatchId)
     .is("restored_at", null)
     .order("deleted_at", { ascending: true })
-    .limit(500);
+    .limit(501);
 
-  if (listErr || !Array.isArray(items) || items.length === 0) {
+  if (listErr || !Array.isArray(rawItems) || rawItems.length === 0) {
     return { success: false, error: "No pending recoverable items remain in this batch." };
   }
+
+  const hasMore = rawItems.length > 500;
+  const items = hasMore ? rawItems.slice(0, 500) : rawItems;
 
   let restoredCount = 0;
   let failedCount = 0;
@@ -518,6 +773,7 @@ export async function rollbackRecoveryTrashBatch(
     batchId: cleanBatchId,
     restoredCount,
     failedCount,
+    hasMore,
     storageResults,
     error: restoredCount === 0 ? "Failed to restore batch items." : undefined,
   };
@@ -541,8 +797,9 @@ export async function purgeExpiredRecoveryTrash(
   const safeLimit = Math.max(100, Math.min(5000, Math.floor(limit)));
   const safeMaxBatches = Math.max(1, Math.min(25, Math.floor(maxBatches)));
 
-  try {
-    if (typeof (supabaseAdmin as any).rpc === "function") {
+  let rpcMissing = typeof (supabaseAdmin as any).rpc !== "function";
+  if (!rpcMissing) {
+    try {
       const { data, error } = await (supabaseAdmin as any).rpc("purge_expired_recovery_trash", {
         p_limit: safeLimit,
         p_max_batches: safeMaxBatches,
@@ -561,38 +818,74 @@ export async function purgeExpiredRecoveryTrash(
           hasMore: data >= safeLimit,
         };
       }
+      if (error && isMissingRpcError(error)) {
+        rpcMissing = true;
+      } else {
+        console.error("❌ purge_expired_recovery_trash RPC failed:", error?.message || error);
+        return { purgedCount: 0, partitionsDropped: 0, hasMore: true };
+      }
+    } catch (err: any) {
+      if (isMissingRpcError(err)) {
+        rpcMissing = true;
+      } else {
+        console.error("❌ purge_expired_recovery_trash RPC exception:", err?.message || err);
+        return { purgedCount: 0, partitionsDropped: 0, hasMore: true };
+      }
     }
-  } catch {}
+  }
 
   let totalDeleted = 0;
   let hasMore = false;
+  let purgeErrored = false;
   try {
     const nowIso = new Date().toISOString();
     for (let batch = 0; batch < safeMaxBatches; batch++) {
-      const { data: doomed } = await supabaseAdmin
+      const { data: doomed, error: selErr } = await supabaseAdmin
         .from("recovery_trash")
         .select("id")
         .lt("expires_at", nowIso)
         .order("expires_at", { ascending: true })
         .limit(safeLimit);
 
+      if (selErr) {
+        purgeErrored = true;
+        console.error("❌ purgeExpiredRecoveryTrash fallback select failed:", selErr);
+        break;
+      }
+
       const ids = (Array.isArray(doomed) ? doomed : []).map((r: any) => r?.id).filter(Boolean);
       if (ids.length === 0) break;
 
       const { error } = await supabaseAdmin.from("recovery_trash").delete().in("id", ids);
-      if (error) break;
+      if (error) {
+        purgeErrored = true;
+        console.error("❌ purgeExpiredRecoveryTrash fallback delete failed:", error);
+        break;
+      }
 
       totalDeleted += ids.length;
       if (ids.length < safeLimit) break;
     }
 
-    const { data: remaining } = await supabaseAdmin
-      .from("recovery_trash")
-      .select("id")
-      .lt("expires_at", nowIso)
-      .limit(1);
-    hasMore = Array.isArray(remaining) && remaining.length > 0;
-  } catch {}
+    if (purgeErrored) {
+      hasMore = true;
+    } else {
+      const { data: remaining, error: remErr } = await supabaseAdmin
+        .from("recovery_trash")
+        .select("id")
+        .lt("expires_at", nowIso)
+        .limit(1);
+      if (remErr) {
+        console.error("❌ purgeExpiredRecoveryTrash fallback remaining check failed:", remErr);
+        hasMore = true;
+      } else {
+        hasMore = Array.isArray(remaining) && remaining.length > 0;
+      }
+    }
+  } catch (err: any) {
+    console.error("❌ purgeExpiredRecoveryTrash fallback exception:", err?.message || err);
+    hasMore = true;
+  }
 
   return {
     purgedCount: totalDeleted,

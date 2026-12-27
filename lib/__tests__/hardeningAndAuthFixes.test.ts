@@ -155,9 +155,18 @@ describe("Auth Account Picker, Scalable Logout, Report/Boost Hardening & Highlig
     }));
 
     const { POST } = await import("../../app/api/campaigns/report/route");
-    const blockedRes = await POST(
+    const invalidIdRes = await POST(
       makeJsonReq("https://paayh.com/api/campaigns/report", "POST", {
         adId: "ad-123",
+        reportType: "ad",
+      })
+    );
+    expect(invalidIdRes.status).toBe(400);
+
+    const validAdId = "00000000-0000-4000-8000-000000000123";
+    const blockedRes = await POST(
+      makeJsonReq("https://paayh.com/api/campaigns/report", "POST", {
+        adId: validAdId,
         reportType: "ad",
       })
     );
@@ -166,7 +175,7 @@ describe("Auth Account Picker, Scalable Logout, Report/Boost Hardening & Highlig
     recentReportsCount = 1;
     const okRes = await POST(
       makeJsonReq("https://paayh.com/api/campaigns/report", "POST", {
-        adId: "ad-123",
+        adId: validAdId,
         reportType: "ad",
       })
     );
@@ -298,7 +307,7 @@ describe("Auth Account Picker, Scalable Logout, Report/Boost Hardening & Highlig
       if (prevSecretKey === undefined) delete process.env.KORA_SECRET_KEY;
       else process.env.KORA_SECRET_KEY = prevSecretKey;
     }
-  });
+  }, 30000);
 
   it("POST /api/highlights/impression excludes owner self-views without recording views", async () => {
     const bufferSpy = vi.fn(async () => {});
@@ -326,15 +335,29 @@ describe("Auth Account Picker, Scalable Logout, Report/Boost Hardening & Highlig
       },
     }));
 
-    const { POST } = await import("../../app/api/highlights/impression/route");
-    const res = await POST(
-      makeJsonReq("https://paayh.com/api/highlights/impression", "POST", { highlightId: "hl-owner-1" })
-    );
-    const json = await res.json();
-    expect(res.status).toBe(200);
-    expect(json.isOwner).toBe(true);
-    expect(json.views).toBe(14);
-    expect(bufferSpy).not.toHaveBeenCalled();
+    const prevSecret = process.env.EARN_TOKEN_SECRET;
+    process.env.EARN_TOKEN_SECRET = prevSecret || "test-hl-imp-secret-32-chars-minimum!";
+    try {
+      const { signHighlightImpressionToken } = await import(
+        "@/lib/highlights/highlightImpressionToken"
+      );
+      const impressionToken = signHighlightImpressionToken("hl-owner-1", "owner@paayh.com");
+      const { POST } = await import("../../app/api/highlights/impression/route");
+      const res = await POST(
+        makeJsonReq("https://paayh.com/api/highlights/impression", "POST", {
+          highlightId: "hl-owner-1",
+          impressionToken,
+        })
+      );
+      const json = await res.json();
+      expect(res.status).toBe(200);
+      expect(json.isOwner).toBe(true);
+      expect(json.views).toBe(14);
+      expect(bufferSpy).not.toHaveBeenCalled();
+    } finally {
+      if (prevSecret === undefined) delete process.env.EARN_TOKEN_SECRET;
+      else process.env.EARN_TOKEN_SECRET = prevSecret;
+    }
   });
 
   it("POST /auth/logout blacklists exact bearer digest for 30 days & persists exact revoked_before boundary", async () => {

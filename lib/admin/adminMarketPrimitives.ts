@@ -10,6 +10,7 @@ const CLICK_COLUMNS = [
   "clicks_phone",
   "clicks_whatsapp",
   "clicks_website",
+  "clicks_share",
   "clicks_email",
   "clicks_product_cta",
   "clicks_ios",

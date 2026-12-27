@@ -1,13 +1,41 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { performGlobalLogout } from "@/lib/utils/clientLogout";
+import { performDeviceLogout } from "@/lib/utils/clientLogout";
 
 const FLUSH_INTERVAL_MS = 120_000; // 2 min client flush; server further buffers in Redis for 5 min
 const IDLE_CHECK_INTERVAL_MS = 15_000;
 const ACTIVITY_WRITE_THROTTLE_MS = 15_000;
 export const WEB_INACTIVITY_TIMEOUT_MS = 60 * 60 * 1000; // 1 hour
 export const LAST_WEB_ACTIVITY_STORAGE_KEY = "paayh_last_web_activity_at";
+export const LAST_WEB_ACTIVITY_SESSION_KEY = "paayh_last_web_activity_session";
+export const FRESH_LOGIN_COOKIE_NAME = "paayh_fresh_login";
+
+function readAndConsumeFreshLoginCookie(): boolean {
+  try {
+    const cookieStr = document.cookie || "";
+    const match = cookieStr.match(/(?:^|;\s*)paayh_fresh_login=([^;]+)/);
+    if (!match?.[1]) return false;
+    document.cookie = `${FRESH_LOGIN_COOKIE_NAME}=; path=/; max-age=0; SameSite=Lax`;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readStoredSessionMarker(): string | null {
+  try {
+    return window.localStorage.getItem(LAST_WEB_ACTIVITY_SESSION_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredSessionMarker(marker: string): void {
+  try {
+    window.localStorage.setItem(LAST_WEB_ACTIVITY_SESSION_KEY, marker);
+  } catch {}
+}
 
 function readLastActivityMs(fallback: number): number {
   try {
@@ -28,7 +56,7 @@ function writeLastActivityMs(nowMs: number): void {
  * Tracks active visible session seconds and click deltas for Session History,
  * and enforces the 1-hour web inactivity sign-out policy synced across tabs.
  */
-export function useSessionHeartbeat(enabled: boolean): void {
+export function useSessionHeartbeat(enabled: boolean, sessionLoginAtMs?: number | null): void {
   const activeSecondsRef = useRef(0);
   const pendingClicksRef = useRef(0);
   const lastTickRef = useRef<number>(Date.now());
@@ -41,19 +69,56 @@ export function useSessionHeartbeat(enabled: boolean): void {
     lastTickRef.current = initNow;
     loggingOutRef.current = false;
 
+    const validLoginAtMs =
+      typeof sessionLoginAtMs === "number" &&
+      Number.isFinite(sessionLoginAtMs) &&
+      sessionLoginAtMs > 0
+        ? Math.floor(sessionLoginAtMs)
+        : null;
+    const freshLoginCookie = readAndConsumeFreshLoginCookie();
+    const storedMarker = readStoredSessionMarker();
+    const loginMarker = validLoginAtMs ? String(validLoginAtMs) : null;
     const existingLast = readLastActivityMs(initNow);
-    if (initNow - existingLast >= WEB_INACTIVITY_TIMEOUT_MS) {
+    const isNewSession =
+      freshLoginCookie ||
+      Boolean(loginMarker && storedMarker && storedMarker !== loginMarker) ||
+      Boolean(validLoginAtMs && existingLast < validLoginAtMs);
+
+    if (isNewSession) {
+      // Fresh login starts a clean activity clock — never log the user back out
+      // using a stale timestamp left behind by a previously expired session.
+      writeLastActivityMs(initNow);
+      if (loginMarker) writeStoredSessionMarker(loginMarker);
+      else writeStoredSessionMarker(String(initNow));
+      lastActivityWriteRef.current = initNow;
+
+      // Register the fresh session row immediately in user_sessions (non-blocking).
+      fetch("/api/profile/sessions?limit=1", {
+        method: "GET",
+        headers: { "x-session-start": "1" },
+        credentials: "same-origin",
+        cache: "no-store",
+      }).catch(() => {});
+    } else if (initNow - existingLast >= WEB_INACTIVITY_TIMEOUT_MS) {
       loggingOutRef.current = true;
-      void performGlobalLogout("/?reason=inactive");
+      void performDeviceLogout("/?reason=inactive", "inactive_1h");
       return;
+    } else {
+      writeLastActivityMs(initNow);
+      if (loginMarker && !storedMarker) writeStoredSessionMarker(loginMarker);
+      lastActivityWriteRef.current = initNow;
     }
-    writeLastActivityMs(initNow);
-    lastActivityWriteRef.current = initNow;
 
     const forceSignOutForIdle = (reason: "inactive" | "expired" | "revoked") => {
       if (loggingOutRef.current) return;
       loggingOutRef.current = true;
-      void performGlobalLogout(`/?reason=${reason}`);
+      const endReason =
+        reason === "inactive"
+          ? "inactive_1h"
+          : reason === "expired"
+          ? "expired_24h"
+          : "revoked";
+      void performDeviceLogout(`/?reason=${reason}`, endReason);
     };
 
     const markActivity = () => {
@@ -182,5 +247,5 @@ export function useSessionHeartbeat(enabled: boolean): void {
       window.removeEventListener("pagehide", onBeforeUnload);
       flush(true);
     };
-  }, [enabled]);
+  }, [enabled, sessionLoginAtMs]);
 }

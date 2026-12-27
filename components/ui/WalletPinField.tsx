@@ -2,13 +2,17 @@
 
 import React, { useEffect, useState } from "react";
 import { Lock } from "lucide-react";
+import { isStepUpAuthError, sanitizeStepUpReauthUrl } from "@/lib/security/walletPinStepUp";
 import styles from "./WalletPinField.module.css";
 
 const PIN_ERROR_CODES = new Set([
   "PIN_REQUIRED",
   "PIN_INVALID",
+  "INVALID_PIN",
   "PIN_LOCKED",
   "PIN_NOT_SET",
+  "PIN_RESET_REQUIRED",
+  "PIN_UNLOCK_EXPIRED",
   "NO_PIN",
 ]);
 
@@ -55,6 +59,10 @@ interface WalletPinFieldProps {
   id?: string;
   label?: string;
   hint?: string;
+  setupSubtitle?: string;
+  setupSuccessText?: string;
+  hasPinOverride?: boolean | null;
+  onSetupSuccess?: () => void;
 }
 
 export default function WalletPinField({
@@ -65,19 +73,34 @@ export default function WalletPinField({
   id = "wallet-pin-input",
   label = "4-Digit Wallet PIN",
   hint = "Enter the 4-digit Wallet PIN from your Dashboard Wallet card to authorize this payment.",
+  setupSubtitle = "Set a 4-digit Wallet PIN once to authorize wallet payments.",
+  setupSuccessText = "Wallet PIN created! You can confirm your payment now.",
+  hasPinOverride = null,
+  onSetupSuccess,
 }: WalletPinFieldProps) {
-  const [hasPin, setHasPin] = useState<boolean>(true);
+  const [hasPin, setHasPin] = useState<boolean>(
+    typeof hasPinOverride === "boolean" ? hasPinOverride : true
+  );
   const [setupPin, setSetupPin] = useState("");
   const [confirmSetupPin, setConfirmSetupPin] = useState("");
   const [setupBusy, setSetupBusy] = useState(false);
   const [setupMsg, setSetupMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [setupCompletedNotice, setSetupCompletedNotice] = useState<string | null>(null);
   const [showReset, setShowReset] = useState(false);
   const [resetEmail, setResetEmail] = useState("");
   const [resetNewPin, setResetNewPin] = useState("");
   const [resetBusy, setResetBusy] = useState(false);
   const [resetMsg, setResetMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [stepUpReauthUrl, setStepUpReauthUrl] = useState<string | null>(null);
 
   useEffect(() => {
+    if (typeof hasPinOverride === "boolean") {
+      setHasPin(hasPinOverride);
+    }
+  }, [hasPinOverride]);
+
+  useEffect(() => {
+    if (typeof hasPinOverride === "boolean") return;
     let active = true;
     fetch("/api/wallet/pin", { method: "GET", credentials: "same-origin" })
       .then((res) => (res.ok ? res.json().catch(() => null) : null))
@@ -90,7 +113,7 @@ export default function WalletPinField({
     return () => {
       active = false;
     };
-  }, []);
+  }, [hasPinOverride]);
 
   const handleSetupSubmit = async () => {
     if (setupBusy) return;
@@ -126,7 +149,9 @@ export default function WalletPinField({
       onChange(p1);
       setSetupPin("");
       setConfirmSetupPin("");
-      setSetupMsg({ type: "ok", text: "Wallet PIN created! You can confirm your payment now." });
+      setSetupMsg(null);
+      setSetupCompletedNotice(setupSuccessText);
+      onSetupSuccess?.();
     } catch {
       setSetupMsg({ type: "err", text: "Something went wrong, please try again." });
     } finally {
@@ -142,6 +167,7 @@ export default function WalletPinField({
     }
     setResetBusy(true);
     setResetMsg(null);
+    setStepUpReauthUrl(null);
     try {
       const res = await fetch("/api/wallet/pin", {
         method: "POST",
@@ -156,11 +182,28 @@ export default function WalletPinField({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setResetMsg({ type: "err", text: data?.error || "Failed to reset Wallet PIN." });
+        if (isStepUpAuthError(res.status, data)) {
+          setStepUpReauthUrl(sanitizeStepUpReauthUrl(data?.reauthUrl));
+        }
+        setResetMsg({
+          type: "err",
+          text:
+            data?.error ||
+            (isStepUpAuthError(res.status, data)
+              ? "Recent re-authentication required. Please sign in again to reset your Wallet PIN."
+              : "Failed to reset Wallet PIN."),
+        });
         return;
       }
-      onChange(resetNewPin);
-      setResetMsg({ type: "ok", text: "Wallet PIN reset! You can confirm below now." });
+      onChange("");
+      setStepUpReauthUrl(null);
+      setResetMsg({
+        type: "ok",
+        text:
+          typeof data?.message === "string" && data.message.trim()
+            ? data.message.trim()
+            : "Wallet PIN reset. A 24-hour security hold applies to transfers, wallet payments, and withdrawals.",
+      });
       setShowReset(false);
       setResetNewPin("");
     } catch {
@@ -172,13 +215,13 @@ export default function WalletPinField({
 
   if (!hasPin) {
     return (
-      <div className={styles.setupCard}>
+      <div className={`${styles.setupCard} notranslate`} translate="no" lang="en" dir="ltr">
         <div className={styles.setupHeader}>
           <Lock size={14} strokeWidth={2.2} />
           <span>Create 4-Digit Wallet PIN</span>
         </div>
         <span className={styles.setupSubtitle}>
-          Set a 4-digit Wallet PIN once to authorize wallet payments.
+          {setupSubtitle}
         </span>
         <div className={styles.setupInputsRow}>
           <input
@@ -207,6 +250,11 @@ export default function WalletPinField({
             {setupMsg.text}
           </span>
         )}
+        {error && !setupMsg && (
+          <div role="alert" className={styles.errorAlert}>
+            {error}
+          </div>
+        )}
         <button
           type="button"
           onClick={handleSetupSubmit}
@@ -220,7 +268,7 @@ export default function WalletPinField({
   }
 
   return (
-    <div className={`${styles.fieldCard} ${error ? styles.fieldCardError : ""}`.trim()}>
+    <div className={`${styles.fieldCard} notranslate ${error ? styles.fieldCardError : ""}`.trim()} translate="no" lang="en" dir="ltr">
       <div className={styles.headerRow}>
         <label htmlFor={id} className={styles.label}>
           <Lock size={14} strokeWidth={2.2} />
@@ -232,6 +280,8 @@ export default function WalletPinField({
           onClick={() => {
             setShowReset((prev) => !prev);
             setResetMsg(null);
+            setSetupCompletedNotice(null);
+            setStepUpReauthUrl(null);
           }}
           className={styles.resetToggleBtn}
         >
@@ -263,7 +313,7 @@ export default function WalletPinField({
             placeholder="Registered account email"
             value={resetEmail}
             onChange={(e) => setResetEmail(e.target.value)}
-            disabled={resetBusy}
+            disabled={disabled || resetBusy}
             className={styles.resetEmailInput}
           />
           <input
@@ -273,13 +323,13 @@ export default function WalletPinField({
             placeholder="New 4-digit PIN"
             value={resetNewPin}
             onChange={(e) => setResetNewPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
-            disabled={resetBusy}
+            disabled={disabled || resetBusy}
             className={styles.resetPinInput}
           />
           <button
             type="button"
             onClick={handleResetSubmit}
-            disabled={resetBusy}
+            disabled={disabled || resetBusy}
             className={styles.resetSubmitBtn}
           >
             {resetBusy ? "Resetting PIN..." : "Set New PIN"}
@@ -287,9 +337,26 @@ export default function WalletPinField({
         </div>
       )}
 
+      {setupCompletedNotice && !error && !resetMsg && (
+        <div role="status" className={styles.statusBannerOk}>
+          {setupCompletedNotice}
+        </div>
+      )}
+
       {resetMsg && (
         <div className={resetMsg.type === "ok" ? styles.statusBannerOk : styles.statusBannerErr}>
           {resetMsg.text}
+          {stepUpReauthUrl && resetMsg.type === "err" && (
+            <div style={{ marginTop: 8 }}>
+              <a
+                href={stepUpReauthUrl}
+                className={styles.primaryBtn}
+                style={{ display: "inline-block", textDecoration: "none", textAlign: "center" }}
+              >
+                Sign in again to reset PIN
+              </a>
+            </div>
+          )}
         </div>
       )}
 

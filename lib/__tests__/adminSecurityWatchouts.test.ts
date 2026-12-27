@@ -247,21 +247,37 @@ describe("Admin security watchout containment & remediation", () => {
               }),
             }),
           }),
-          update: (vals: any) => ({
-            eq: () => ({
-              eq: () => ({
-                select: () => ({
-                  maybeSingle: async () => {
-                    if (executed || vals.status !== "EXECUTED") {
-                      return { data: null, error: null };
-                    }
-                    executed = true;
-                    return { data: { id: pendingRow.id }, error: null };
-                  },
-                }),
+          update: (vals: any) => {
+            const filters: Record<string, any> = {};
+            const neqFilters: Record<string, any> = {};
+            const chain: any = {
+              eq: (col: string, val: any) => {
+                filters[col] = val;
+                return chain;
+              },
+              neq: (col: string, val: any) => {
+                neqFilters[col] = val;
+                return chain;
+              },
+              select: () => ({
+                maybeSingle: async () => {
+                  if (
+                    executed ||
+                    vals.status !== "EXECUTED" ||
+                    filters.id !== pendingRow.id ||
+                    filters.status !== "PENDING" ||
+                    filters.action_type !== "unpause_circuit_breaker" ||
+                    neqFilters.requested_by === pendingRow.requested_by
+                  ) {
+                    return { data: null, error: null };
+                  }
+                  executed = true;
+                  return { data: { id: pendingRow.id }, error: null };
+                },
               }),
-            }),
-          }),
+            };
+            return chain;
+          },
         };
       }
       if (table === "system_controls") {

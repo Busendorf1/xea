@@ -1,15 +1,60 @@
 import crypto from "crypto";
 
+let warnedFallbackSecret = false;
+
+function isStrictProd(): boolean {
+  return process.env.NODE_ENV === "production" && !process.env.VITEST;
+}
+
+function isLegacyV1Allowed(): boolean {
+  const flag = String(process.env.ALLOW_LEGACY_BOOKMARK_SEND_TOKEN_V1 || "")
+    .trim()
+    .toLowerCase();
+  if (isStrictProd()) {
+    return flag === "true";
+  }
+  return flag !== "false";
+}
+
 function getBookmarkSendTokenSecret(): string {
-  const raw =
-    process.env.EARN_TOKEN_SECRET ||
+  const dedicated = String(process.env.BOOKMARK_SEND_TOKEN_SECRET || "").trim();
+  if (dedicated.length >= 16) return dedicated;
+  if (isStrictProd()) {
+    // Production strictly requires dedicated BOOKMARK_SEND_TOKEN_SECRET with zero fallback.
+    if (!warnedFallbackSecret) {
+      warnedFallbackSecret = true;
+      console.error(
+        "[bookmarkSendToken] BOOKMARK_SEND_TOKEN_SECRET (>=16 chars) is required in production."
+      );
+    }
+    return "";
+  }
+  const earnSecret = String(process.env.EARN_TOKEN_SECRET || "").trim();
+  const fallback =
+    dedicated ||
+    earnSecret ||
     process.env.AUTH0_SECRET ||
     process.env.NEXTAUTH_SECRET ||
     "";
-  return raw.trim() ? raw : "";
+  if (fallback.trim() && !warnedFallbackSecret) {
+    warnedFallbackSecret = true;
+    console.warn(
+      "[bookmarkSendToken] BOOKMARK_SEND_TOKEN_SECRET is unset; using non-production fallback secret."
+    );
+  }
+  return fallback.trim() ? fallback : "";
 }
 
-function buildBookmarkSendPayload(
+function buildBookmarkSendPayloadV2(
+  adId: string,
+  advertiserEmail: string,
+  safeCount: number,
+  expSec: number
+): string {
+  return `bm_send:v2:${adId.trim()}:${advertiserEmail.toLowerCase().trim()}:${safeCount}:${expSec}`;
+}
+
+function buildBookmarkSendPayloadV1(
   adId: string,
   advertiserEmail: string,
   safeCount: number,
@@ -19,7 +64,7 @@ function buildBookmarkSendPayload(
 }
 
 /**
- * Signs a short-lived HMAC-SHA256 bookmark send token certifying ad ownership and non-zero recipient count.
+ * Signs a short-lived CNSA 2.0 HMAC-SHA-384 bookmark send token certifying ad ownership and non-zero recipient count.
  */
 export function signBookmarkSendToken(
   adId: string,
@@ -37,13 +82,14 @@ export function signBookmarkSendToken(
 
   const safeTtlSec = Math.max(1, Math.floor(Number(ttlSec) || 900));
   const expSec = Math.floor(Date.now() / 1000) + safeTtlSec;
-  const payload = buildBookmarkSendPayload(cleanAdId, cleanEmail, safeCount, expSec);
-  const hmacHex = crypto.createHmac("sha256", secret).update(payload).digest("hex");
-  return `v1.${expSec}.${safeCount}.${hmacHex}`;
+  const payload = buildBookmarkSendPayloadV2(cleanAdId, cleanEmail, safeCount, expSec);
+  const hmacHex = crypto.createHmac("sha384", secret).update(payload).digest("hex");
+  return `v2.${expSec}.${safeCount}.${hmacHex}`;
 }
 
 /**
- * Verifies a bookmark send token using constant-time comparison and checks expiry and recipient count.
+ * Verifies a bookmark send token (v2 HMAC-SHA-384 primary, temporary v1 HMAC-SHA-256 fallback)
+ * using constant-time comparison and checks expiry and recipient count.
  */
 export function verifyBookmarkSendToken(
   token: unknown,
@@ -67,12 +113,9 @@ export function verifyBookmarkSendToken(
   }
 
   const [version, expStr, countStr, hmacHex] = parts;
-  if (
-    version !== "v1" ||
-    !/^\d+$/.test(expStr) ||
-    !/^\d+$/.test(countStr) ||
-    !/^[0-9a-f]{64}$/i.test(hmacHex)
-  ) {
+  const isV2 = version === "v2" && /^[0-9a-f]{96}$/i.test(hmacHex);
+  const isV1 = isLegacyV1Allowed() && version === "v1" && /^[0-9a-f]{64}$/i.test(hmacHex);
+  if ((!isV2 && !isV1) || !/^\d+$/.test(expStr) || !/^\d+$/.test(countStr)) {
     return { valid: false, recipientCount: 0 };
   }
 
@@ -88,8 +131,13 @@ export function verifyBookmarkSendToken(
     return { valid: false, recipientCount: 0 };
   }
 
-  const payload = buildBookmarkSendPayload(cleanAdId, cleanEmail, recipientCount, expSec);
-  const expectedBuf = crypto.createHmac("sha256", secret).update(payload).digest();
+  const payload = isV2
+    ? buildBookmarkSendPayloadV2(cleanAdId, cleanEmail, recipientCount, expSec)
+    : buildBookmarkSendPayloadV1(cleanAdId, cleanEmail, recipientCount, expSec);
+  const expectedBuf = crypto
+    .createHmac(isV2 ? "sha384" : "sha256", secret)
+    .update(payload)
+    .digest();
   const providedBuf = Buffer.from(hmacHex.toLowerCase(), "hex");
 
   if (

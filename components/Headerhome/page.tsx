@@ -8,8 +8,11 @@ import { Sun, Moon, Bell, Trash2 } from "lucide-react";
 import baseStyles from "../Headerhome/page.module.css";
 import notifStyles from "../Headerhome/notifications.module.css";
 import { useTheme } from "../ThemeProvider";
+import { useI18n } from "@/lib/i18n/I18nProvider";
+import { NotificationTranslateControl } from "@/components/ui/NotificationTranslateControl";
 import { decodeSharedAdParam } from "@/lib/utils/adShare";
 import { clearClientAuthCaches } from "@/lib/utils/clientLogout";
+import { writePendingSharedAdId } from "@/lib/utils/scopedClientStorage";
 import SignInModal from "@/components/ui/SignInModal";
 
 const styles = { ...baseStyles, ...notifStyles };
@@ -38,6 +41,7 @@ interface NotificationItem {
 }
 
 export default function Header() {
+  const { t } = useI18n();
   const pathname = usePathname();
   const [menuActive, setMenuActive] = useState(false);
   const [isSmallScreen, setIsSmallScreen] = useState(false);
@@ -122,7 +126,7 @@ export default function Header() {
         urlParams.get("adId");
       const decodedId = decodeSharedAdParam(rawParam);
       if (decodedId) {
-        localStorage.setItem("sharedAdId", decodedId);
+        writePendingSharedAdId(decodedId);
       }
     } catch {
       // Ignore invalid query parameters or storage restrictions
@@ -332,14 +336,14 @@ export default function Header() {
       </button>
 
       {showNotifications && (
-        <div className={styles.notificationDropdown} role="region" aria-label="Notifications">
+        <div className={styles.notificationDropdown} role="region" aria-label={t("notif.title", "Notifications")}>
           <div className={`${styles.notificationHeader} ${styles.notificationHeaderColumn}`}>
             <div className={styles.notifTitleRow}>
-              <h4>Notifications</h4>
+              <h4>{t("notif.title", "Notifications")}</h4>
               <div className={styles.notifActionsRow}>
                 {unreadCount > 0 && !isSelectionMode && (
                   <button type="button" onClick={handleMarkAllAsRead} className={styles.markAllBtn}>
-                    Mark all as read
+                    {t("notif.markAllRead", "Mark all as read")}
                   </button>
                 )}
                 {notifications.length > 0 && (
@@ -352,12 +356,12 @@ export default function Header() {
                         return !prev;
                       });
                     }}
-                    title={isSelectionMode ? "Cancel selection" : "Delete notifications"}
-                    aria-label={isSelectionMode ? "Cancel selection" : "Select notifications to delete"}
+                    title={isSelectionMode ? t("common.cancel", "Cancel") : t("notif.delete", "Delete")}
+                    aria-label={isSelectionMode ? t("common.cancel", "Cancel") : t("notif.delete", "Delete")}
                     className={`${styles.notifDeleteToggleBtn} ${isSelectionMode ? styles.notifDeleteToggleBtnActive : ""}`}
                   >
                     <Trash2 size={15} />
-                    {isSelectionMode && <span>Cancel</span>}
+                    {isSelectionMode && <span>{t("common.cancel", "Cancel")}</span>}
                   </button>
                 )}
               </div>
@@ -373,7 +377,7 @@ export default function Header() {
                   }}
                   className={`${styles.notifSelectAllBtn} ${selectedNotifs.length === notifications.length ? styles.notifSelectAllBtnActive : ""}`}
                 >
-                  {selectedNotifs.length === notifications.length ? "Deselect All" : "Select All"}
+                  {selectedNotifs.length === notifications.length ? t("notif.deselectAll", "Deselect All") : t("notif.selectAll", "Select All")}
                 </button>
 
                 <button
@@ -385,7 +389,7 @@ export default function Header() {
                   disabled={selectedNotifs.length === 0 || isDeletingNotifs}
                   className={`${styles.notifDeleteSelectedBtn} ${selectedNotifs.length > 0 ? styles.notifDeleteSelectedBtnActive : ""}`}
                 >
-                  <Trash2 size={12} /> Delete ({selectedNotifs.length})
+                  <Trash2 size={12} /> {t("notif.delete", "Delete")} ({selectedNotifs.length})
                 </button>
 
                 <button
@@ -397,7 +401,7 @@ export default function Header() {
                   disabled={isDeletingNotifs}
                   className={styles.notifDeleteAllBtn}
                 >
-                  Delete All
+                  {t("notif.deleteAll", "Delete All")}
                 </button>
               </div>
             )}
@@ -405,7 +409,7 @@ export default function Header() {
 
           <div className={styles.notificationList}>
             {notifications.length === 0 ? (
-              <div className={styles.emptyNotifications}>No notifications yet</div>
+              <div className={styles.emptyNotifications}>{t("notif.empty", "No notifications yet")}</div>
             ) : (
               notifications.map((n) => (
                 <div
@@ -432,12 +436,17 @@ export default function Header() {
                     />
                   )}
                   <div className={styles.notificationContent}>
-                    <div className={styles.notificationTitle}>
-                      {(n.title || "").replace(/approved by admin(istrators?)?/gi, "approved")}
-                    </div>
-                    <div className={styles.notificationMsg}>
-                      {(n.message || "").replace(/approved by admin(istrators?)?/gi, "approved")}
-                    </div>
+                    <NotificationTranslateControl
+                      title={(n.title || "").replace(/approved by admin(istrators?)?/gi, "approved")}
+                      message={(n.message || "").replace(/approved by admin(istrators?)?/gi, "approved")}
+                      onRender={({ displayTitle, displayMessage, dir, controls }) => (
+                        <>
+                          <div className={styles.notificationTitle} dir={dir}>{displayTitle}</div>
+                          <div className={styles.notificationMsg} dir={dir}>{displayMessage}</div>
+                          {controls}
+                        </>
+                      )}
+                    />
                     <span className={styles.notificationTime}>
                       {new Date(n.created_at).toLocaleDateString()} at{" "}
                       {new Date(n.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
@@ -518,14 +527,14 @@ export default function Header() {
                     <div className={styles.authPlaceholderMobile} />
                   ) : user ? (
                     <a
-                      href="/auth/logout"
+                      href="/auth/logout?scope=device&reason=signout"
                       className={styles.dropdownItem}
                       onClick={() => {
                         setMenuActive(false);
                         clearClientAuthCaches();
                       }}
                     >
-                      Sign Out
+                      {t("common.signOut", "Sign Out")}
                     </a>
                   ) : (
                     <button
@@ -536,14 +545,14 @@ export default function Header() {
                         setIsSignInOpen(true);
                       }}
                     >
-                      Sign In
+                      {t("common.signIn", "Sign In")}
                     </button>
                   )}
                   <Link href="/help" className={styles.dropdownItem} onClick={() => setMenuActive(false)}>
-                    Help Center
+                    {t("header.helpCenter", "Help Center")}
                   </Link>
                   <Link href="/about" className={styles.dropdownItem} onClick={() => setMenuActive(false)}>
-                    About
+                    {t("header.about", "About")}
                   </Link>
                 </div>
               )}
@@ -552,10 +561,10 @@ export default function Header() {
         ) : (
           <nav className={styles.desktopNav} aria-label="Primary navigation">
             <Link href="/about" className={styles.navLink}>
-              About
+              {t("header.about", "About")}
             </Link>
             <Link href="/help" className={styles.navLink}>
-              Help Center
+              {t("header.helpCenter", "Help Center")}
             </Link>
             {user && renderNotificationBell()}
             {renderThemeSwitcher()}
@@ -563,17 +572,17 @@ export default function Header() {
               <div className={styles.authPlaceholderDesktop} />
             ) : user ? (
               <a
-                href="/auth/logout"
+                href="/auth/logout?scope=device&reason=signout"
                 className={styles.signOutBtn}
                 onClick={() => {
                   clearClientAuthCaches();
                 }}
               >
-                Sign Out
+                {t("common.signOut", "Sign Out")}
               </a>
             ) : (
               <button type="button" className={styles.ctaBtn} onClick={() => setIsSignInOpen(true)}>
-                Sign In
+                {t("common.signIn", "Sign In")}
               </button>
             )}
           </nav>

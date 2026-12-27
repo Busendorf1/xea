@@ -1,5 +1,6 @@
+import crypto from "crypto";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
-import redisConnection, { isRedisReady } from "@/lib/redis";
+import redisConnection, { isRedisReady, scanDeletePattern } from "@/lib/redis";
 import { KoraService } from "@/lib/payment/kora";
 import { settleWithdrawalByReference } from "@/lib/services/payoutSettlementService";
 import { isWithdrawalExpiredForAutoRestore } from "@/lib/security/withdrawalSecurityGate";
@@ -31,6 +32,41 @@ export interface AutoRestoreSweepResult {
   errorCount: number;
   restoredReferences: string[];
   details: SingleAutoRestoreResult[];
+  lockUnavailable?: boolean;
+}
+
+/** Minimal column projection matching all fields read by auto-restore helpers. */
+export const AUTO_RESTORE_PAYMENT_COLUMNS =
+  "id, reference, user_email, amount, status, created_at, metadata";
+
+const ELIGIBLE_ACTIVE_STATUSES = ["queued", "pending", "processing"] as const;
+const ELIGIBLE_RESTORE_MUTATION_STATUSES = [
+  "queued",
+  "pending",
+  "processing",
+  "failed",
+  "reversed",
+] as const;
+const FAILED_ROW_MUTATION_STATUSES = ["failed", "reversed"] as const;
+
+function applyUnsettledMetadataFilters(query: any, includeSettledAtGuard: boolean): any {
+  let q = query;
+  if (typeof q?.is === "function") {
+    q = q
+      .is("metadata->>refunded_at", null)
+      .is("metadata->>retry_refunded_at", null)
+      .is("metadata->>auto_restored_at", null);
+  }
+  if (typeof q?.or === "function") {
+    q = q
+      .or("metadata->>auto_restored_24h.is.null,metadata->>auto_restored_24h.neq.true")
+      .or("metadata->>gateway_status.is.null,metadata->>gateway_status.not.ilike.success")
+      .or("metadata->>security_status.is.null,metadata->>security_status.not.ilike.expired_restored");
+    if (includeSettledAtGuard) {
+      q = q.or("metadata->>settled_at.is.null,metadata->>retry_deduct_reference.not.is.null");
+    }
+  }
+  return q;
 }
 
 function isKoraNotFoundError(err: unknown): boolean {
@@ -51,6 +87,9 @@ async function invalidatePayoutAndUserCaches(userEmail?: string): Promise<void> 
   ];
   if (isRedisReady()) {
     tasks.push(redisConnection.del("admin:payouts:count_summaries").catch(() => {}));
+    if (typeof scanDeletePattern === "function") {
+      tasks.push(scanDeletePattern("admin:payouts:list:v1:*").catch(() => {}));
+    }
   }
   const cleanEmail = String(userEmail || "").toLowerCase().trim();
   if (cleanEmail) {
@@ -309,7 +348,7 @@ export async function restoreSingleExpiredWithdrawal(
     if (mayHaveDispatched) {
       const koraCheck = await verifyRemoteStatus(verifyRef);
       if (koraCheck.state === "success") {
-        await supabaseAdmin
+        const { data: updatedSuccess, error: updateSuccessErr } = await supabaseAdmin
           .from("payments")
           .update({
             status: "success",
@@ -323,7 +362,26 @@ export async function restoreSingleExpiredWithdrawal(
               settled_at: nowIso,
             },
           })
-          .eq("id", payment.id);
+          .eq("id", payment.id)
+          .in("status", [...ELIGIBLE_RESTORE_MUTATION_STATUSES])
+          .select("id")
+          .maybeSingle();
+
+        if (updateSuccessErr) {
+          return {
+            reference,
+            outcome: "error",
+            reason: updateSuccessErr.message || "Failed to update withdrawal status to success.",
+          };
+        }
+        if (!updatedSuccess) {
+          return {
+            reference,
+            outcome: "skipped_already_settled",
+            reason: "Withdrawal status changed concurrently before marking success.",
+          };
+        }
+
         await invalidatePayoutAndUserCaches(userEmail);
         return {
           reference,
@@ -332,7 +390,7 @@ export async function restoreSingleExpiredWithdrawal(
         };
       }
       if (koraCheck.state === "in_flight") {
-        await supabaseAdmin
+        const { data: updatedInFlight, error: updateInFlightErr } = await supabaseAdmin
           .from("payments")
           .update({
             status: "processing",
@@ -344,12 +402,78 @@ export async function restoreSingleExpiredWithdrawal(
               auto_restore_checked_by: actorEmail,
             },
           })
-          .eq("id", payment.id);
+          .eq("id", payment.id)
+          .in("status", [...FAILED_ROW_MUTATION_STATUSES])
+          .select("id")
+          .maybeSingle();
+
+        if (updateInFlightErr) {
+          return {
+            reference,
+            outcome: "error",
+            reason: updateInFlightErr.message || "Failed to update in-flight withdrawal status.",
+          };
+        }
+        if (!updatedInFlight) {
+          return {
+            reference,
+            outcome: "skipped_already_settled",
+            reason: "Withdrawal status changed concurrently while marking processing.",
+          };
+        }
+
+        await invalidatePayoutAndUserCaches(userEmail);
         return {
           reference,
           outcome: "kept_processing",
           reason: koraCheck.reason,
         };
+      }
+    }
+
+    // Re-check DB status/metadata right before crediting the wallet so a concurrent
+    // webhook marking success (or retry moving back to processing) cannot cause a double-payout.
+    let latestMeta = meta;
+    const paymentsTable: any = supabaseAdmin.from("payments");
+    if (paymentsTable && typeof paymentsTable.select === "function") {
+      const selectChain = paymentsTable.select("status, metadata");
+      if (
+        selectChain &&
+        typeof selectChain.eq === "function" &&
+        typeof selectChain.maybeSingle === "function"
+      ) {
+        const { data: freshRow, error: freshErr } = await selectChain
+          .eq("id", payment.id)
+          .maybeSingle();
+        if (freshErr) {
+          return {
+            reference,
+            outcome: "error",
+            reason: freshErr.message || "Failed to re-verify withdrawal status before refund.",
+          };
+        }
+        if (!freshRow) {
+          return {
+            reference,
+            outcome: "skipped_already_settled",
+            reason: "Withdrawal record no longer exists before refund.",
+          };
+        }
+        const freshStatus = String(freshRow.status || "").toLowerCase().trim();
+        const freshMeta =
+          freshRow.metadata && typeof freshRow.metadata === "object" ? freshRow.metadata : {};
+        if (
+          !(FAILED_ROW_MUTATION_STATUSES as readonly string[]).includes(freshStatus) ||
+          hasAlreadyBeenRefundedOrSettled(freshRow) ||
+          (Boolean(freshMeta.settled_at) && !freshMeta.retry_deduct_reference)
+        ) {
+          return {
+            reference,
+            outcome: "skipped_already_settled",
+            reason: "Withdrawal status or metadata changed concurrently before refund.",
+          };
+        }
+        latestMeta = freshMeta;
       }
     }
 
@@ -369,24 +493,49 @@ export async function restoreSingleExpiredWithdrawal(
     }
 
     const alreadyRefundedInRpc = Boolean(refundRes.already_processed);
-    await supabaseAdmin
+    const { data: updatedRefunded, error: updateRefundedErr } = await supabaseAdmin
       .from("payments")
       .update({
         status: "failed",
         metadata: {
-          ...meta,
+          ...latestMeta,
           auto_restored_24h: true,
           auto_restored_at: nowIso,
-          refunded_at: meta.refunded_at || nowIso,
-          ...(meta.retry_deduct_reference ? { retry_refunded_at: nowIso } : {}),
+          refunded_at: latestMeta.refunded_at || nowIso,
+          ...(latestMeta.retry_deduct_reference ? { retry_refunded_at: nowIso } : {}),
           security_status: "expired_restored",
           auto_restore_source: source,
           auto_restore_actor: actorEmail,
           needs_reconciliation: false,
-          settled_at: meta.settled_at || nowIso,
+          settled_at: latestMeta.settled_at || nowIso,
         },
       })
-      .eq("id", payment.id);
+      .eq("id", payment.id)
+      .in("status", [...FAILED_ROW_MUTATION_STATUSES])
+      .select("id")
+      .maybeSingle();
+
+    if (updateRefundedErr) {
+      return {
+        reference,
+        outcome: "error",
+        reason: updateRefundedErr.message || "Refund committed but failed to update payment metadata.",
+      };
+    }
+    if (!updatedRefunded) {
+      console.error(
+        `❌ Auto-restore conflict: ref=${reference} amount=₦${grossAmount} status changed concurrently after refund RPC.`
+      );
+      recordSecuritySignal("withdrawal_auto_restored", {
+        email: userEmail,
+        detail: `[CONFLICT] ref=${reference} amount=₦${grossAmount} source=${source} actor=${actorEmail} (payment status changed concurrently after refund RPC)`,
+      }).catch(() => {});
+      return {
+        reference,
+        outcome: "error",
+        reason: "Payment status changed concurrently after refund RPC; manual reconciliation required.",
+      };
+    }
 
     if (!alreadyRefundedInRpc) {
       await insertAutoRestoreNotification(userEmail, grossAmount);
@@ -440,7 +589,7 @@ export async function restoreSingleExpiredWithdrawal(
   }
 
   if (koraCheck.state === "in_flight") {
-    await supabaseAdmin
+    const { error: inFlightErr } = await supabaseAdmin
       .from("payments")
       .update({
         status: "processing",
@@ -454,6 +603,14 @@ export async function restoreSingleExpiredWithdrawal(
       })
       .eq("id", payment.id)
       .in("status", ["processing", "queued", "pending"]);
+    if (inFlightErr) {
+      return {
+        reference,
+        outcome: "error",
+        reason: inFlightErr.message || "Failed to update in-flight withdrawal status.",
+      };
+    }
+    await invalidatePayoutAndUserCaches(userEmail);
     return {
       reference,
       outcome: "kept_processing",
@@ -466,6 +623,7 @@ export async function restoreSingleExpiredWithdrawal(
     auto_restored_24h: true,
     auto_restored_at: nowIso,
     refunded_at: nowIso,
+    ...(meta.retry_deduct_reference ? { retry_refunded_at: nowIso } : {}),
     security_status: "expired_restored",
     auto_restore_source: source,
     auto_restore_actor: actorEmail,
@@ -538,54 +696,134 @@ export async function sweepExpiredWithdrawalsForAutoRestore(options?: {
     details: [],
   };
 
-  try {
-    const query: any = supabaseAdmin
-      .from("payments")
-      ?.select("*")
-      ?.eq("type", "withdrawal")
-      ?.in("status", ["queued", "pending", "processing", "failed"])
-      ?.order("created_at", { ascending: true })
-      ?.limit(limit);
+  // Fail closed when distributed Redis lock is unavailable so concurrent sweeps,
+  // admin retries, and webhooks can never double-refund or double-settle a row.
+  if (!isRedisReady() || typeof (redisConnection as any)?.set !== "function") {
+    console.error(
+      "❌ sweepExpiredWithdrawalsForAutoRestore aborted: Redis distributed lock unavailable (fail-closed)."
+    );
+    return { ...result, lockUnavailable: true };
+  }
 
-    if (!query || typeof query.then !== "function") {
-      return result;
+  try {
+    const candidates: any[] = [];
+    const seenRefs = new Set<string>();
+
+    // 1. Prioritize active non-terminal withdrawals so historical failed rows can never starve them.
+    let activeQuery: any = supabaseAdmin
+      .from("payments")
+      ?.select(AUTO_RESTORE_PAYMENT_COLUMNS)
+      ?.eq("type", "withdrawal")
+      ?.in("status", [...ELIGIBLE_ACTIVE_STATUSES]);
+
+    if (activeQuery) {
+      activeQuery = applyUnsettledMetadataFilters(activeQuery, false);
+      activeQuery = activeQuery?.order?.("created_at", { ascending: true });
+      if (typeof activeQuery?.order === "function") {
+        activeQuery = activeQuery.order("id", { ascending: true });
+      }
+      activeQuery = activeQuery?.limit?.(limit);
     }
 
-    const { data: candidates, error } = await query;
-    if (error || !Array.isArray(candidates) || candidates.length === 0) {
+    if (activeQuery && typeof activeQuery.then === "function") {
+      const { data: activeRows, error: activeErr } = await activeQuery;
+      if (activeErr) {
+        console.error("❌ sweepExpiredWithdrawalsForAutoRestore active query error:", activeErr);
+        result.errorCount++;
+      } else if (Array.isArray(activeRows)) {
+        for (const row of activeRows) {
+          const ref = String(row?.reference || "").trim();
+          if (!ref || seenRefs.has(ref)) continue;
+          seenRefs.add(ref);
+          if (hasAlreadyBeenRefundedOrSettled(row)) {
+            result.skippedCount++;
+            continue;
+          }
+          if (!getAutoRestoreExpiryDetails(row, 24).expired) {
+            result.skippedCount++;
+            continue;
+          }
+          candidates.push(row);
+        }
+      }
+    }
+
+    // 2. Fill remaining processing budget with potentially un-refunded failed rows,
+    // excluding already-refunded/settled rows in SQL. Budgeting against eligible (expired)
+    // active rows ensures non-expired (<24h) active withdrawals never starve un-refunded failed rows.
+    const remainingLimit = Math.max(0, limit - candidates.length);
+    if (remainingLimit > 0) {
+      let failedQuery: any = supabaseAdmin
+        .from("payments")
+        ?.select(AUTO_RESTORE_PAYMENT_COLUMNS)
+        ?.eq("type", "withdrawal")
+        ?.eq("status", "failed");
+
+      if (failedQuery) {
+        failedQuery = applyUnsettledMetadataFilters(failedQuery, true);
+        failedQuery = failedQuery?.order?.("created_at", { ascending: true });
+        if (typeof failedQuery?.order === "function") {
+          failedQuery = failedQuery.order("id", { ascending: true });
+        }
+        failedQuery = failedQuery?.limit?.(remainingLimit);
+      }
+
+      if (failedQuery && typeof failedQuery.then === "function") {
+        const { data: failedRows, error: failedErr } = await failedQuery;
+        if (failedErr) {
+          console.error("❌ sweepExpiredWithdrawalsForAutoRestore failed query error:", failedErr);
+          result.errorCount++;
+        } else if (Array.isArray(failedRows)) {
+          for (const row of failedRows) {
+            const ref = String(row?.reference || "").trim();
+            if (!ref || seenRefs.has(ref)) continue;
+            seenRefs.add(ref);
+            if (hasAlreadyBeenRefundedOrSettled(row)) {
+              result.skippedCount++;
+              continue;
+            }
+            if (!getAutoRestoreExpiryDetails(row, 24).expired) {
+              result.skippedCount++;
+              continue;
+            }
+            candidates.push(row);
+          }
+        }
+      }
+    }
+
+    if (candidates.length === 0) {
       return result;
     }
 
     for (const payment of candidates) {
-      if (!payment?.reference) continue;
-      if (hasAlreadyBeenRefundedOrSettled(payment)) {
-        result.skippedCount++;
-        continue;
+      const ref = String(payment?.reference || "").trim();
+      if (!ref) continue;
+
+      // Fail closed if Redis drops mid-sweep instead of continuing without a distributed lock.
+      if (!isRedisReady() || typeof (redisConnection as any)?.set !== "function") {
+        console.error(
+          "❌ sweepExpiredWithdrawalsForAutoRestore stopped mid-sweep: Redis distributed lock unavailable (fail-closed)."
+        );
+        result.lockUnavailable = true;
+        break;
       }
 
-      const expiry = getAutoRestoreExpiryDetails(payment, 24);
-      if (!expiry.expired) {
-        result.skippedCount++;
-        continue;
-      }
-
-      // Guard with per-reference lock when Redis is ready to avoid racing with admin retry/webhook
-      const refLockKey = `lock:admin_payout:${payment.reference}`;
-      const lockOwner = `auto_restore_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      // Guard with per-reference lock to avoid racing with admin retry/webhook.
+      const refLockKey = `lock:admin_payout:${ref}`;
+      const lockOwner = `auto_restore_${crypto.randomUUID()}`;
       let acquired = false;
-      if (isRedisReady() && typeof (redisConnection as any)?.set === "function") {
-        try {
-          const ok = await redisConnection.set(refLockKey, lockOwner, "EX", 60, "NX");
-          if (ok !== "OK") {
-            result.skippedCount++;
-            continue;
-          }
-          acquired = true;
-        } catch {
-          // If lock service hiccups during sweep, skip this row instead of risking a race
+      try {
+        const ok = await redisConnection.set(refLockKey, lockOwner, "EX", 60, "NX");
+        if (ok !== "OK") {
           result.skippedCount++;
           continue;
         }
+        acquired = true;
+      } catch {
+        // If lock service hiccups during sweep, skip this row instead of risking a race.
+        result.skippedCount++;
+        continue;
       }
 
       try {

@@ -72,9 +72,17 @@ export async function publishLiveBalanceUpdate(
 // TWO-TIER (L1 IN-MEMORY LRU + L2 REDIS) USER PROFILE CACHING
 // ----------------------------------------------------
 
-const l1ProfileCache = new Map<string, { data: any; expiresAt: number }>();
+// Share a single L1 map across Next.js route bundles in the same Node process
+// so post-mutation evictions/writes in /api/earn immediately apply to /api/sync and /api/profile.
+const globalForProfileCache = globalThis as typeof globalThis & {
+  __xeaL1ProfileCache?: Map<string, { data: any; expiresAt: number }>;
+};
+const l1ProfileCache =
+  globalForProfileCache.__xeaL1ProfileCache ??
+  (globalForProfileCache.__xeaL1ProfileCache = new Map<string, { data: any; expiresAt: number }>());
 const MAX_L1_PROFILES = 5000;
-const L1_PROFILE_TTL_MS = 60 * 1000;
+// Keep L1 TTL short (5s) so separate container/serverless workers cannot serve stale balances for a minute.
+const L1_PROFILE_TTL_MS = 5 * 1000;
 
 function setL1Profile(emailLower: string, profile: any) {
   if (l1ProfileCache.size >= MAX_L1_PROFILES && !l1ProfileCache.has(emailLower)) {
@@ -94,7 +102,8 @@ export function getL1Profile<T = any>(emailLower: string): T | null {
     l1ProfileCache.delete(emailLower);
     return null;
   }
-  return entry.data as T;
+  const val = entry.data;
+  return (val && typeof val === "object" && !Array.isArray(val) ? { ...val } : val) as T;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -102,7 +111,7 @@ export async function getCachedProfile<T = any>(email: string): Promise<T | null
   if (!email) return null;
   const emailLower = email.toLowerCase().trim();
 
-  // 1. Sub-millisecond L1 In-Memory hit (works even if Redis is offline or over quota)
+  // 1. Sub-millisecond L1 In-Memory hit (shallow-cloned so callers cannot mutate shared L1 state)
   const l1Hit = getL1Profile<T>(emailLower);
   if (l1Hit) return l1Hit;
 
@@ -112,7 +121,9 @@ export async function getCachedProfile<T = any>(email: string): Promise<T | null
     if (data) {
       const parsed = JSON.parse(data) as T;
       setL1Profile(emailLower, parsed);
-      return parsed;
+      return (parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? { ...(parsed as Record<string, unknown>) }
+        : parsed) as T;
     }
     return null;
   } catch (err: any) {
@@ -149,8 +160,11 @@ export async function incrementCachedProfileBalance(email: string, delta: number
 
   const l1 = getL1Profile<any>(emailLower);
   if (l1) {
-    l1.balance = Math.max(0, Math.round(((l1.balance || 0) + delta) * 100) / 100);
-    setL1Profile(emailLower, l1);
+    const nextL1 = {
+      ...l1,
+      balance: Math.max(0, Math.round(((l1.balance || 0) + delta) * 100) / 100),
+    };
+    setL1Profile(emailLower, nextL1);
   }
 
   if (!isRedisReady()) return;
@@ -160,12 +174,20 @@ export async function incrementCachedProfileBalance(email: string, delta: number
       const profile = JSON.parse(raw);
       profile.balance = Math.max(0, Math.round(((profile.balance || 0) + delta) * 100) / 100);
       setL1Profile(emailLower, profile);
-      await redisConnection.set(
-        `user:profile:${emailLower}`,
-        JSON.stringify(profile),
-        "EX",
-        60
-      );
+      const serialized = JSON.stringify(profile);
+      if (typeof (redisConnection as any).pipeline === "function") {
+        const pipe = (redisConnection as any).pipeline();
+        pipe.set(`user:profile:${emailLower}`, serialized, "EX", 60);
+        pipe.set(`profile:${emailLower}`, serialized, "EX", 60);
+        await pipe.exec();
+      } else {
+        await Promise.all([
+          redisConnection.set(`user:profile:${emailLower}`, serialized, "EX", 60),
+          redisConnection.set(`profile:${emailLower}`, serialized, "EX", 60),
+        ]);
+      }
+    } else {
+      await redisConnection.del(`profile:${emailLower}`).catch(() => {});
     }
   } catch (err: any) {
     if (err?.message !== "Connection is closed.") {
@@ -180,8 +202,11 @@ export async function incrementCachedMutualCount(email: string): Promise<void> {
 
   const l1 = getL1Profile<any>(emailLower);
   if (l1) {
-    l1.mutual_count = Math.min(50, (l1.mutual_count || 0) + 1);
-    setL1Profile(emailLower, l1);
+    const nextL1 = {
+      ...l1,
+      mutual_count: Math.min(50, (l1.mutual_count || 0) + 1),
+    };
+    setL1Profile(emailLower, nextL1);
   }
 
   if (!isRedisReady()) return;
@@ -191,12 +216,20 @@ export async function incrementCachedMutualCount(email: string): Promise<void> {
       const profile = JSON.parse(raw);
       profile.mutual_count = Math.min(50, (profile.mutual_count || 0) + 1);
       setL1Profile(emailLower, profile);
-      await redisConnection.set(
-        `user:profile:${emailLower}`,
-        JSON.stringify(profile),
-        "EX",
-        60
-      );
+      const serialized = JSON.stringify(profile);
+      if (typeof (redisConnection as any).pipeline === "function") {
+        const pipe = (redisConnection as any).pipeline();
+        pipe.set(`user:profile:${emailLower}`, serialized, "EX", 60);
+        pipe.set(`profile:${emailLower}`, serialized, "EX", 60);
+        await pipe.exec();
+      } else {
+        await Promise.all([
+          redisConnection.set(`user:profile:${emailLower}`, serialized, "EX", 60),
+          redisConnection.set(`profile:${emailLower}`, serialized, "EX", 60),
+        ]);
+      }
+    } else {
+      await redisConnection.del(`profile:${emailLower}`).catch(() => {});
     }
   } catch (err: any) {
     if (err?.message !== "Connection is closed.") {

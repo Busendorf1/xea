@@ -28,7 +28,8 @@ describe("1. Storage Bucket Fixes, Object Versioning & Restore Helpers", () => {
     );
 
     expect(normalizeStorageBucketName("adds")).toBe("ad-media");
-    expect(normalizeStorageBucketName("avatars")).toBe("dp");
+    expect(normalizeStorageBucketName("avatars")).toBe("avatars");
+    expect(normalizeStorageBucketName("dp")).toBe("dp");
     expect(normalizeStorageBucketName("news")).toBe("news");
 
     expect(
@@ -144,7 +145,6 @@ describe("2. 30-Day Recovery Trash Service, SQL Migration & Admin Rollback API",
     const expectedFiles = [
       "lib/services/cleanupService.ts",
       "app/api/cron/database-cleanup/route.ts",
-      "app/api/highlights/highlightsPool.ts",
       "app/api/campaigns/cancel/route.ts",
       "app/api/highlights/delete/route.ts",
       "lib/admin/adminCampaignAdActions.ts",
@@ -157,6 +157,7 @@ describe("2. 30-Day Recovery Trash Service, SQL Migration & Admin Rollback API",
     for (const f of expectedFiles) {
       expect(readRepoFile(f)).toContain("archiveRowsToRecoveryTrash");
     }
+    expect(readRepoFile("lib/cron/databaseCleanupTasks.ts")).toContain("ctx.archiveRows(");
 
     // Account deletions are intentionally permanent with NO recovery_trash snapshot and keyed HMAC-SHA-256 pseudonymisation
     for (const permDeleteFile of [

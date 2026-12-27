@@ -13,7 +13,17 @@ export type LanguageCode =
   | "sw"
   | "de"
   | "zh-CN"
-  | "hi";
+  | "zh-TW"
+  | "hi"
+  | "ja"
+  | "ko"
+  | "it"
+  | "nl"
+  | "pl"
+  | "tr"
+  | "ru"
+  | "uk"
+  | "id";
 
 export type LanguageStatus = "available" | "beta" | "coming_soon";
 
@@ -127,8 +137,8 @@ export const PAAYH_LANGUAGES: ReadonlyArray<PaayhLanguage> = [
     nativeName: "Deutsch",
     regionLabel: "Europe",
     dir: "ltr",
-    status: "coming_soon",
-    translationMethod: "Static JSON dictionary",
+    status: "beta",
+    translationMethod: "Offline UI dictionary + DeepL content translation (beta)",
   },
   {
     code: "zh-CN",
@@ -136,8 +146,17 @@ export const PAAYH_LANGUAGES: ReadonlyArray<PaayhLanguage> = [
     nativeName: "简体中文",
     regionLabel: "Asia / Global",
     dir: "ltr",
-    status: "coming_soon",
-    translationMethod: "Static JSON dictionary",
+    status: "beta",
+    translationMethod: "Offline UI dictionary + DeepL content translation (beta)",
+  },
+  {
+    code: "zh-TW",
+    name: "Chinese (Traditional)",
+    nativeName: "繁體中文",
+    regionLabel: "Taiwan / Hong Kong / Global",
+    dir: "ltr",
+    status: "beta",
+    translationMethod: "Offline UI dictionary + DeepL content translation (beta)",
   },
   {
     code: "hi",
@@ -145,8 +164,89 @@ export const PAAYH_LANGUAGES: ReadonlyArray<PaayhLanguage> = [
     nativeName: "हिन्दी",
     regionLabel: "South Asia",
     dir: "ltr",
-    status: "coming_soon",
-    translationMethod: "Static JSON dictionary",
+    status: "beta",
+    translationMethod: "Offline UI dictionary + DeepL content translation (beta)",
+  },
+  {
+    code: "ja",
+    name: "Japanese",
+    nativeName: "日本語",
+    regionLabel: "Japan / Asia",
+    dir: "ltr",
+    status: "beta",
+    translationMethod: "Offline UI dictionary + DeepL content translation (beta)",
+  },
+  {
+    code: "ko",
+    name: "Korean",
+    nativeName: "한국어",
+    regionLabel: "Korea / Asia",
+    dir: "ltr",
+    status: "beta",
+    translationMethod: "Offline UI dictionary + DeepL content translation (beta)",
+  },
+  {
+    code: "it",
+    name: "Italian",
+    nativeName: "Italiano",
+    regionLabel: "Europe",
+    dir: "ltr",
+    status: "beta",
+    translationMethod: "Offline UI dictionary + DeepL content translation (beta)",
+  },
+  {
+    code: "nl",
+    name: "Dutch",
+    nativeName: "Nederlands",
+    regionLabel: "Europe",
+    dir: "ltr",
+    status: "beta",
+    translationMethod: "Offline UI dictionary + DeepL content translation (beta)",
+  },
+  {
+    code: "pl",
+    name: "Polish",
+    nativeName: "Polski",
+    regionLabel: "Europe",
+    dir: "ltr",
+    status: "beta",
+    translationMethod: "Offline UI dictionary + DeepL content translation (beta)",
+  },
+  {
+    code: "tr",
+    name: "Turkish",
+    nativeName: "Türkçe",
+    regionLabel: "Turkey / MENA / Europe",
+    dir: "ltr",
+    status: "beta",
+    translationMethod: "Offline UI dictionary + DeepL content translation (beta)",
+  },
+  {
+    code: "ru",
+    name: "Russian",
+    nativeName: "Русский",
+    regionLabel: "Eastern Europe / Central Asia",
+    dir: "ltr",
+    status: "beta",
+    translationMethod: "Offline UI dictionary + DeepL content translation (beta)",
+  },
+  {
+    code: "uk",
+    name: "Ukrainian",
+    nativeName: "Українська",
+    regionLabel: "Europe",
+    dir: "ltr",
+    status: "beta",
+    translationMethod: "Offline UI dictionary + DeepL content translation (beta)",
+  },
+  {
+    code: "id",
+    name: "Indonesian",
+    nativeName: "Bahasa Indonesia",
+    regionLabel: "Southeast Asia",
+    dir: "ltr",
+    status: "beta",
+    translationMethod: "Offline UI dictionary + DeepL content translation (beta)",
   },
 ];
 

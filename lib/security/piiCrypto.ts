@@ -1,5 +1,4 @@
 import crypto from "crypto";
-import { promisify } from "util";
 import { env } from "../env";
 import { maskPhoneNumberUnified } from "../utils/phoneFormat";
 import {
@@ -19,13 +18,179 @@ import {
   WALLET_PIN_PREFIX_V2,
 } from "./cnsa2Crypto";
 
-const pbkdf2Async = promisify(crypto.pbkdf2);
+function pbkdf2Async(
+  password: string,
+  salt: Buffer,
+  iterations: number,
+  keylen: number,
+  digest: string
+): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    crypto.pbkdf2(password, salt, iterations, keylen, digest, (err, derivedKey) => {
+      if (err) reject(err);
+      else resolve(derivedKey);
+    });
+  });
+}
 
 const PBKDF2_V1_ITERATIONS = 100_000;
 const PBKDF2_V1_KEYLEN = 32;
 const PBKDF2_V2_ITERATIONS = 210_000;
 const PBKDF2_V2_KEYLEN = 48; // 384-bit CNSA 2.0 derived key
+const PIN_V2_KID_PREFIX = "k_";
+const PIN_V2_KID_REGEX = /^k_[0-9a-f]{8}$/;
+const MAX_LEGACY_PIN_CANDIDATE_SECRETS = 6;
 const PII_V2_AAD = Buffer.from(ENCRYPTION_PREFIX_V2, "utf8");
+
+/**
+ * Derives a short, non-secret deterministic key-ID tag (`k_<8hex>`) from a master secret
+ * using domain-separated SHA-384 so `pin:v2:` verification targets only matching secret(s)
+ * instead of burning PBKDF2-HMAC-SHA-512 across every configured candidate secret.
+ */
+export function deriveWalletPinKeyId(secret: string): string {
+  const digest = crypto
+    .createHash("sha384")
+    .update(`xea-pin-kid-v2:${secret}`)
+    .digest("hex");
+  return `${PIN_V2_KID_PREFIX}${digest.slice(0, 8)}`;
+}
+
+function isTaggedWalletPinV2Hash(storedHash: string): boolean {
+  if (!storedHash.startsWith(WALLET_PIN_PREFIX_V2)) return false;
+  const parts = storedHash.slice(WALLET_PIN_PREFIX_V2.length).split(":");
+  return parts.length === 3 && PIN_V2_KID_REGEX.test(parts[0]);
+}
+
+type WalletPinDiagnosticReason =
+  | "unknown_kid"
+  | "malformed_hash"
+  | "legacy_hash_v1_disabled"
+  | "config_error";
+
+type WalletPinHashFormat =
+  | "pin:v2:tagged"
+  | "pin:v2:untagged"
+  | "pin:v1"
+  | "hash:v1"
+  | "unknown";
+
+const PIN_DIAGNOSTIC_LOG_WINDOW_MS = 60_000;
+const PIN_DIAGNOSTIC_MAX_STATIC_KEYS = 32;
+const PIN_DIAGNOSTIC_MAX_UNKNOWN_KID_KEYS = 64;
+const pinDiagnosticLastLogged = new Map<string, number>();
+const pinUnknownKidLastLogged = new Map<string, number>();
+
+function classifyWalletPinHashFormat(rawStored: string): WalletPinHashFormat {
+  if (rawStored.startsWith(WALLET_PIN_PREFIX_V2)) {
+    const parts = rawStored.slice(WALLET_PIN_PREFIX_V2.length).split(":");
+    if (parts.length === 3 && PIN_V2_KID_REGEX.test(parts[0])) return "pin:v2:tagged";
+    if (parts.length === 2) return "pin:v2:untagged";
+    return "unknown";
+  }
+  if (rawStored.startsWith(WALLET_PIN_PREFIX_V1)) return "pin:v1";
+  if (rawStored.startsWith(ONE_WAY_HASH_PREFIX_V1)) return "hash:v1";
+  return "unknown";
+}
+
+function shouldEmitPinDiagnostic(throttleKey: string, isUnknownKidBucket: boolean): boolean {
+  const now = Date.now();
+  const bucket = isUnknownKidBucket ? pinUnknownKidLastLogged : pinDiagnosticLastLogged;
+  const maxKeys = isUnknownKidBucket
+    ? PIN_DIAGNOSTIC_MAX_UNKNOWN_KID_KEYS
+    : PIN_DIAGNOSTIC_MAX_STATIC_KEYS;
+
+  const prev = bucket.get(throttleKey);
+  if (prev !== undefined && now >= prev && now - prev < PIN_DIAGNOSTIC_LOG_WINDOW_MS) {
+    return false;
+  }
+  if (prev === undefined && bucket.size >= maxKeys) {
+    for (const [k, ts] of bucket.entries()) {
+      if (now < ts || now - ts >= PIN_DIAGNOSTIC_LOG_WINDOW_MS) {
+        bucket.delete(k);
+      }
+    }
+    if (bucket.size >= maxKeys) {
+      return false;
+    }
+  }
+  bucket.set(throttleKey, now);
+  return true;
+}
+
+/**
+ * Emits a strictly non-sensitive, per-reason/per-kid throttled structured diagnostic warning
+ * for non-match Wallet PIN verification failures (key mismatch, malformed hash, disabled
+ * legacy format, or secret config errors). Never logs PINs, emails, salts, digests, or secrets.
+ */
+function logWalletPinVerifyDiagnostic(params: {
+  reason: WalletPinDiagnosticReason;
+  hashFormat: WalletPinHashFormat;
+  candidateSecrets: string[];
+  matchedKid?: boolean;
+  storedKid?: string;
+}): void {
+  try {
+    const safeStoredKid =
+      params.reason === "unknown_kid" &&
+      params.storedKid &&
+      PIN_V2_KID_REGEX.test(params.storedKid)
+        ? params.storedKid
+        : undefined;
+    const candidateCount = params.candidateSecrets.length;
+    const activePrimaryKid =
+      candidateCount > 0 ? deriveWalletPinKeyId(params.candidateSecrets[0]) : undefined;
+    const isUnknownKid = params.reason === "unknown_kid";
+    const throttleKey = isUnknownKid
+      ? `${params.reason}:${safeStoredKid ?? "invalid"}:${activePrimaryKid ?? "none"}`
+      : `${params.reason}:${params.hashFormat}`;
+
+    if (!shouldEmitPinDiagnostic(throttleKey, isUnknownKid)) {
+      return;
+    }
+
+    const primaryKidMatches =
+      safeStoredKid && activePrimaryKid ? safeStoredKid === activePrimaryKid : undefined;
+
+    const payload: Record<string, string | number | boolean> = {
+      event: "wallet_pin_verify_diagnostic",
+      runtime: "web",
+      reason: params.reason,
+      hashFormat: params.hashFormat,
+      candidateCount,
+    };
+    if (params.matchedKid !== undefined) payload.matchedKid = params.matchedKid;
+    if (safeStoredKid) payload.storedKid = safeStoredKid;
+    if (activePrimaryKid) payload.activePrimaryKid = activePrimaryKid;
+    if (primaryKidMatches !== undefined) payload.primaryKidMatches = primaryKidMatches;
+
+    console.warn("[piiCrypto] wallet_pin_verify_diagnostic", JSON.stringify(payload));
+  } catch {
+    // Diagnostics must never break PIN verification flow
+  }
+}
+
+/**
+ * Public throttled diagnostic emitter for pre-verification short-circuit paths
+ * (e.g., `DISABLE_LEGACY_PIN_HASH_V1` rejection before calling `verifyWalletPinDetailedAsync`).
+ * Never logs PINs, emails, salts, digests, or master secrets.
+ */
+export function emitWalletPinDiagnostic(
+  reason: WalletPinDiagnosticReason,
+  storedHash: string | null | undefined
+): void {
+  let candidateSecrets: string[] = [];
+  try {
+    candidateSecrets = getCandidateMasterSecrets();
+  } catch {
+    candidateSecrets = [];
+  }
+  const rawStored = typeof storedHash === "string" ? storedHash.trim() : "";
+  logWalletPinVerifyDiagnostic({
+    reason,
+    hashFormat: rawStored ? classifyWalletPinHashFormat(rawStored) : "unknown",
+    candidateSecrets,
+  });
+}
 const PIN_PROOF_L1_MAX = 10_000;
 const PIN_PROOF_TTL_MS = 5 * 60 * 1000;
 const PIN_PROOF_TTL_SECONDS = 300;
@@ -141,7 +306,7 @@ export function getCandidateMasterSecrets(): string[] {
 
   const unique: string[] = [];
   for (const s of rawCandidates) {
-    if (isProduction && s === "xea-default-auth0-secret-key-32ch") continue;
+    if (isProduction && (s === "xea-default-auth0-secret-key-32ch" || s.length < 16)) continue;
     if (!unique.includes(s)) unique.push(s);
   }
 
@@ -300,9 +465,10 @@ export function hashPassphraseOneWay(value: string | null | undefined): string |
 
 /**
  * Hashes a 4-digit Wallet PIN using non-blocking CNSA 2.0 PBKDF2-HMAC-SHA-512
- * (210,000 iterations, 384-bit derived key) combined with a 16-byte CSPRNG salt
- * and HKDF-SHA-384 / HMAC-SHA-384 master-key + normalized email pepper.
- * Returns `pin:v2:<salt_hex>:<derived_key_hex>`.
+ * (210,000 iterations, 384-bit derived key) combined with a 16-byte CSPRNG salt,
+ * a non-secret master-secret key-ID tag (`k_<8hex>`), and HKDF-SHA-384 / HMAC-SHA-384
+ * master-key + normalized email pepper.
+ * Returns `pin:v2:k_<8hex>:<salt_hex>:<derived_key_hex>`.
  */
 export function hashWalletPin(pin: string, email: string): Promise<string> {
   return hashWalletPinAsync(pin, email);
@@ -319,6 +485,7 @@ export async function hashWalletPinAsync(pin: string, email: string): Promise<st
   }
   const cleanEmail = String(email).trim().toLowerCase();
   const rawSecret = getRawMasterSecret();
+  const kid = deriveWalletPinKeyId(rawSecret);
   const randomSalt = crypto.randomBytes(16);
   const pinSaltKey = hkdfSha384(rawSecret, randomSalt, CNSA2_HKDF_INFO_PIN_SALT_V2, 48);
   const compositeSalt = crypto
@@ -335,12 +502,12 @@ export async function hashWalletPinAsync(pin: string, email: string): Promise<st
     "sha512"
   );
 
-  return `${WALLET_PIN_PREFIX_V2}${randomSalt.toString("hex")}:${derived.toString("hex")}`;
+  return `${WALLET_PIN_PREFIX_V2}${kid}:${randomSalt.toString("hex")}:${derived.toString("hex")}`;
 }
 
 /**
  * Verifies a 4-digit Wallet PIN asynchronously using `pbkdf2Async` in constant time.
- * Supports CNSA 2.0 `pin:v2:` as well as legacy `pin:v1:` and `hash:v1:`.
+ * Supports tagged CNSA 2.0 `pin:v2:k_<kid>:`, legacy untagged `pin:v2:`, `pin:v1:`, and `hash:v1:`.
  */
 export function verifyWalletPin(
   pin: string | null | undefined,
@@ -356,6 +523,11 @@ export interface WalletPinVerifyDetails {
   matchedPrimarySecret: boolean;
   configError?: boolean;
   legacyFormat?: "pin:v1" | "hash:v1";
+  matchedKid?: boolean;
+}
+
+export function isLegacyPinHashV1Disabled(): boolean {
+  return String(process.env.DISABLE_LEGACY_PIN_HASH_V1 || "").trim().toLowerCase() === "true";
 }
 
 /**
@@ -386,20 +558,142 @@ export async function verifyWalletPinDetailedAsync(
     return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
   }
 
-  let candidateSecrets: string[];
+  // Enforce DISABLE_LEGACY_PIN_HASH_V1 before secret resolution or L1/Redis proof caches so
+  // toggling the flag immediately rejects deprecated unsalted hash:v1: PINs (matching Edge).
+  if (rawStored.startsWith(ONE_WAY_HASH_PREFIX_V1) && isLegacyPinHashV1Disabled()) {
+    let diagCandidates: string[] = [];
+    try {
+      diagCandidates = getCandidateMasterSecrets();
+    } catch {
+      diagCandidates = [];
+    }
+    logWalletPinVerifyDiagnostic({
+      reason: "legacy_hash_v1_disabled",
+      hashFormat: "hash:v1",
+      candidateSecrets: diagCandidates,
+    });
+    return { valid: false, needsUpgrade: true, matchedPrimarySecret: false, legacyFormat: "hash:v1" };
+  }
+
+  let candidateSecrets: string[] = [];
   try {
     candidateSecrets = getCandidateMasterSecrets();
   } catch {
+    logWalletPinVerifyDiagnostic({
+      reason: "config_error",
+      hashFormat: classifyWalletPinHashFormat(rawStored),
+      candidateSecrets: [],
+    });
     return { valid: false, needsUpgrade: false, matchedPrimarySecret: false, configError: true };
   }
 
   try {
+    // Pre-validate hash format and match key-ID for tagged `pin:v2:k_<8hex>:...` hashes
+    // before proof-key derivation or L1/Redis lookups so unknown/malformed inputs fail
+    // closed immediately with 0 Redis calls and 0 PBKDF2 calls.
+    let preMatchedV2Candidates: Array<{ secret: string; index: number }> | null = null;
+    let parsedV2Parts: string[] | null = null;
+    let parsedV1Parts: string[] | null = null;
+    if (rawStored.startsWith(WALLET_PIN_PREFIX_V2)) {
+      const parts = rawStored.slice(WALLET_PIN_PREFIX_V2.length).split(":");
+      if (parts.length === 3) {
+        const [kid, saltHex, expectedHex] = parts;
+        if (
+          !PIN_V2_KID_REGEX.test(kid) ||
+          !isEvenHex(saltHex) ||
+          !isEvenHex(expectedHex) ||
+          saltHex.length !== 32 ||
+          expectedHex.length !== PBKDF2_V2_KEYLEN * 2
+        ) {
+          logWalletPinVerifyDiagnostic({
+            reason: "malformed_hash",
+            hashFormat: classifyWalletPinHashFormat(rawStored),
+            candidateSecrets,
+          });
+          return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
+        }
+        preMatchedV2Candidates = [];
+        for (let i = 0; i < candidateSecrets.length; i++) {
+          if (deriveWalletPinKeyId(candidateSecrets[i]) === kid) {
+            preMatchedV2Candidates.push({ secret: candidateSecrets[i], index: i });
+          }
+        }
+        if (preMatchedV2Candidates.length === 0) {
+          logWalletPinVerifyDiagnostic({
+            reason: "unknown_kid",
+            hashFormat: "pin:v2:tagged",
+            candidateSecrets,
+            matchedKid: false,
+            storedKid: kid,
+          });
+          return {
+            valid: false,
+            needsUpgrade: false,
+            matchedPrimarySecret: false,
+            matchedKid: false,
+            configError: true,
+          };
+        }
+        parsedV2Parts = parts;
+      } else if (parts.length === 2) {
+        const [saltHex, expectedHex] = parts;
+        if (
+          !isEvenHex(saltHex) ||
+          !isEvenHex(expectedHex) ||
+          saltHex.length !== 32 ||
+          expectedHex.length !== PBKDF2_V2_KEYLEN * 2
+        ) {
+          logWalletPinVerifyDiagnostic({
+            reason: "malformed_hash",
+            hashFormat: "pin:v2:untagged",
+            candidateSecrets,
+          });
+          return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
+        }
+        parsedV2Parts = parts;
+      } else {
+        logWalletPinVerifyDiagnostic({
+          reason: "malformed_hash",
+          hashFormat: "unknown",
+          candidateSecrets,
+        });
+        return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
+      }
+    } else if (rawStored.startsWith(WALLET_PIN_PREFIX_V1)) {
+      const parts = rawStored.slice(WALLET_PIN_PREFIX_V1.length).split(":");
+      if (parts.length !== 2) {
+        logWalletPinVerifyDiagnostic({
+          reason: "malformed_hash",
+          hashFormat: "pin:v1",
+          candidateSecrets,
+        });
+        return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
+      }
+      const [saltHex, expectedHex] = parts;
+      if (
+        !isEvenHex(saltHex) ||
+        !isEvenHex(expectedHex) ||
+        saltHex.length !== 32 ||
+        expectedHex.length !== PBKDF2_V1_KEYLEN * 2
+      ) {
+        logWalletPinVerifyDiagnostic({
+          reason: "malformed_hash",
+          hashFormat: "pin:v1",
+          candidateSecrets,
+        });
+        return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
+      }
+      parsedV1Parts = parts;
+    }
+
     const proofKey = computeWalletPinProofKey(cleanEmail, cleanPin, rawStored);
+    const isTaggedV2 = isTaggedWalletPinV2Hash(rawStored);
     if (getL1PinProof(proofKey)) {
       return {
         valid: true,
-        needsUpgrade: !rawStored.startsWith(WALLET_PIN_PREFIX_V2),
+        needsUpgrade: !isTaggedV2,
         matchedPrimarySecret: true,
+        ...(isTaggedV2 ? { matchedKid: true } : {}),
       };
     }
 
@@ -419,8 +713,9 @@ export async function verifyWalletPinDetailedAsync(
           setL1PinProof(proofKey);
           return {
             valid: true,
-            needsUpgrade: !rawStored.startsWith(WALLET_PIN_PREFIX_V2),
+            needsUpgrade: !isTaggedV2,
             matchedPrimarySecret: true,
+            ...(isTaggedV2 ? { matchedKid: true } : {}),
           };
         }
       } catch {}
@@ -429,61 +724,87 @@ export async function verifyWalletPinDetailedAsync(
     let isMatch = false;
     let matchedPrimarySecret = false;
     let needsUpgrade = false;
+    let matchedKid: boolean | undefined = undefined;
 
-    if (rawStored.startsWith(WALLET_PIN_PREFIX_V2)) {
-      const parts = rawStored.slice(WALLET_PIN_PREFIX_V2.length).split(":");
-      if (parts.length !== 2) {
-        return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
-      }
-      const [saltHex, expectedHex] = parts;
-      const randomSalt = Buffer.from(saltHex, "hex");
-      const expectedBuf = Buffer.from(expectedHex, "hex");
-      if (randomSalt.length !== 16 || expectedBuf.length !== PBKDF2_V2_KEYLEN) {
-        return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
-      }
+    if (parsedV2Parts) {
+      if (parsedV2Parts.length === 3 && preMatchedV2Candidates) {
+        const [, saltHex, expectedHex] = parsedV2Parts;
+        const randomSalt = Buffer.from(saltHex, "hex");
+        const expectedBuf = Buffer.from(expectedHex, "hex");
+        matchedKid = true;
 
-      for (let i = 0; i < candidateSecrets.length; i++) {
-        const pinSaltKey = hkdfSha384(
-          candidateSecrets[i],
-          randomSalt,
-          CNSA2_HKDF_INFO_PIN_SALT_V2,
-          48
-        );
-        const compositeSalt = crypto
-          .createHmac("sha384", pinSaltKey)
-          .update(`wallet-pin-salt-v2:${cleanEmail}:`)
-          .update(randomSalt)
-          .digest();
+        for (const entry of preMatchedV2Candidates) {
+          const pinSaltKey = hkdfSha384(
+            entry.secret,
+            randomSalt,
+            CNSA2_HKDF_INFO_PIN_SALT_V2,
+            48
+          );
+          const compositeSalt = crypto
+            .createHmac("sha384", pinSaltKey)
+            .update(`wallet-pin-salt-v2:${cleanEmail}:`)
+            .update(randomSalt)
+            .digest();
 
-        const candidateBuf = await pbkdf2Async(
-          `pin:v2:${cleanEmail}:${cleanPin}`,
-          compositeSalt,
-          PBKDF2_V2_ITERATIONS,
-          PBKDF2_V2_KEYLEN,
-          "sha512"
-        );
+          const candidateBuf = await pbkdf2Async(
+            `pin:v2:${cleanEmail}:${cleanPin}`,
+            compositeSalt,
+            PBKDF2_V2_ITERATIONS,
+            PBKDF2_V2_KEYLEN,
+            "sha512"
+          );
 
-        if (crypto.timingSafeEqual(candidateBuf, expectedBuf)) {
-          isMatch = true;
-          matchedPrimarySecret = i === 0;
-          needsUpgrade = i !== 0;
-          break;
+          if (crypto.timingSafeEqual(candidateBuf, expectedBuf)) {
+            isMatch = true;
+            matchedPrimarySecret = entry.index === 0;
+            needsUpgrade = entry.index !== 0;
+            break;
+          }
+        }
+      } else if (parsedV2Parts.length === 2) {
+        const [saltHex, expectedHex] = parsedV2Parts;
+        const randomSalt = Buffer.from(saltHex, "hex");
+        const expectedBuf = Buffer.from(expectedHex, "hex");
+
+        const legacyCandidates = candidateSecrets.slice(0, MAX_LEGACY_PIN_CANDIDATE_SECRETS);
+        for (let i = 0; i < legacyCandidates.length; i++) {
+          const pinSaltKey = hkdfSha384(
+            legacyCandidates[i],
+            randomSalt,
+            CNSA2_HKDF_INFO_PIN_SALT_V2,
+            48
+          );
+          const compositeSalt = crypto
+            .createHmac("sha384", pinSaltKey)
+            .update(`wallet-pin-salt-v2:${cleanEmail}:`)
+            .update(randomSalt)
+            .digest();
+
+          const candidateBuf = await pbkdf2Async(
+            `pin:v2:${cleanEmail}:${cleanPin}`,
+            compositeSalt,
+            PBKDF2_V2_ITERATIONS,
+            PBKDF2_V2_KEYLEN,
+            "sha512"
+          );
+
+          if (crypto.timingSafeEqual(candidateBuf, expectedBuf)) {
+            isMatch = true;
+            matchedPrimarySecret = i === 0;
+            // Always upgrade untagged legacy pin:v2: hashes to kid-tagged pin:v2:k_<8hex>:...
+            needsUpgrade = true;
+            break;
+          }
         }
       }
-    } else if (rawStored.startsWith(WALLET_PIN_PREFIX_V1)) {
-      const parts = rawStored.slice(WALLET_PIN_PREFIX_V1.length).split(":");
-      if (parts.length !== 2) {
-        return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
-      }
-      const [saltHex, expectedHex] = parts;
+    } else if (parsedV1Parts) {
+      const [saltHex, expectedHex] = parsedV1Parts;
       const randomSalt = Buffer.from(saltHex, "hex");
       const expectedBuf = Buffer.from(expectedHex, "hex");
-      if (randomSalt.length !== 16 || expectedBuf.length !== PBKDF2_V1_KEYLEN) {
-        return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
-      }
 
-      for (let i = 0; i < candidateSecrets.length; i++) {
-        const masterKey = getLegacyMasterEncryptionKeyV1(candidateSecrets[i]);
+      const legacyCandidates = candidateSecrets.slice(0, MAX_LEGACY_PIN_CANDIDATE_SECRETS);
+      for (let i = 0; i < legacyCandidates.length; i++) {
+        const masterKey = getLegacyMasterEncryptionKeyV1(legacyCandidates[i]);
         const compositeSalt = crypto
           .createHmac("sha256", masterKey)
           .update(`wallet-pin-salt:${cleanEmail}:`)
@@ -506,13 +827,17 @@ export async function verifyWalletPinDetailedAsync(
         }
       }
     } else if (rawStored.startsWith(ONE_WAY_HASH_PREFIX_V1)) {
-      // Deprecated unsalted SHA-256 format: disabled when DISABLE_LEGACY_PIN_HASH_V1=true,
-      // otherwise flags mandatory upgrade to CNSA 2.0 PBKDF2-SHA-512 `pin:v2:`.
-      if (String(process.env.DISABLE_LEGACY_PIN_HASH_V1 || "").toLowerCase() === "true") {
-        console.warn("[piiCrypto] Rejected deprecated hash:v1: PIN (DISABLE_LEGACY_PIN_HASH_V1=true); reset required.");
-        return { valid: false, needsUpgrade: true, matchedPrimarySecret: false, legacyFormat: "hash:v1" };
-      }
+      // Deprecated unsalted SHA-256 format (DISABLE_LEGACY_PIN_HASH_V1=true already rejected above).
+      // Flags mandatory upgrade to CNSA 2.0 PBKDF2-SHA-512 `pin:v2:`.
       const expectedHex = rawStored.slice(ONE_WAY_HASH_PREFIX_V1.length);
+      if (!isEvenHex(expectedHex) || expectedHex.length !== 64) {
+        logWalletPinVerifyDiagnostic({
+          reason: "malformed_hash",
+          hashFormat: "hash:v1",
+          candidateSecrets,
+        });
+        return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
+      }
       const candidateHex = crypto
         .createHash("sha256")
         .update(`xea-wallet-pin-v1:${cleanEmail}:${cleanPin}`)
@@ -520,6 +845,11 @@ export async function verifyWalletPinDetailedAsync(
       const a = Buffer.from(candidateHex, "hex");
       const b = Buffer.from(expectedHex, "hex");
       if (a.length !== b.length) {
+        logWalletPinVerifyDiagnostic({
+          reason: "malformed_hash",
+          hashFormat: "hash:v1",
+          candidateSecrets,
+        });
         return { valid: false, needsUpgrade: false, matchedPrimarySecret: false };
       }
       isMatch = crypto.timingSafeEqual(a, b);
@@ -529,6 +859,12 @@ export async function verifyWalletPinDetailedAsync(
         console.warn("[piiCrypto] Matched deprecated unsalted hash:v1: Wallet PIN; forcing upgrade to pin:v2:.");
         return { valid: true, needsUpgrade: true, matchedPrimarySecret: true, legacyFormat: "hash:v1" };
       }
+    } else {
+      logWalletPinVerifyDiagnostic({
+        reason: "malformed_hash",
+        hashFormat: "unknown",
+        candidateSecrets,
+      });
     }
 
     if (isMatch && matchedPrimarySecret) {
@@ -540,8 +876,18 @@ export async function verifyWalletPinDetailedAsync(
       }
     }
 
-    return { valid: isMatch, needsUpgrade, matchedPrimarySecret };
+    return {
+      valid: isMatch,
+      needsUpgrade,
+      matchedPrimarySecret,
+      ...(matchedKid !== undefined ? { matchedKid } : {}),
+    };
   } catch {
+    logWalletPinVerifyDiagnostic({
+      reason: "config_error",
+      hashFormat: classifyWalletPinHashFormat(rawStored),
+      candidateSecrets,
+    });
     return { valid: false, needsUpgrade: false, matchedPrimarySecret: false, configError: true };
   }
 }
@@ -563,24 +909,38 @@ export async function verifyWalletPinAsync(
  * Generates an HMAC-SHA256 blind index for O(1) equality lookups without exposing plaintext PII.
  * Preserved for 100% compatibility with existing indexed `phone_hash` columns.
  */
-export function blindHashPII(value: string | null | undefined): string {
+function blindHashPIIWithSecret(
+  value: string | null | undefined,
+  secretOverride?: string
+): string {
   if (!value) return "";
   const normalized = String(value).trim().toLowerCase();
   if (!normalized || normalized.startsWith("placeholder")) return "";
-  const key = getLegacyMasterEncryptionKeyV1();
+  const key = getLegacyMasterEncryptionKeyV1(secretOverride);
   return crypto.createHmac("sha256", key).update(normalized).digest("hex");
+}
+
+export function blindHashPII(value: string | null | undefined): string {
+  return blindHashPIIWithSecret(value);
 }
 
 /**
  * Generates a CNSA 2.0 HKDF-SHA-384 / HMAC-SHA-384 blind index for O(1) equality lookups.
  */
-export function blindHashPIICnsa2(value: string | null | undefined): string {
+function blindHashPIICnsa2WithSecret(
+  value: string | null | undefined,
+  secretOverride?: string
+): string {
   if (!value) return "";
   const normalized = String(value).trim().toLowerCase();
   if (!normalized || normalized.startsWith("placeholder")) return "";
-  const rawSecret = getRawMasterSecret();
+  const rawSecret = secretOverride || getRawMasterSecret();
   const key = hkdfSha384(rawSecret, "xea-blind-index-salt-v2", CNSA2_HKDF_INFO_BLIND_INDEX_V2, 48);
   return crypto.createHmac("sha384", key).update(normalized).digest("hex");
+}
+
+export function blindHashPIICnsa2(value: string | null | undefined): string {
+  return blindHashPIICnsa2WithSecret(value);
 }
 
 /**
@@ -589,28 +949,67 @@ export function blindHashPIICnsa2(value: string | null | undefined): string {
 export function hashPhoneSqlCompatible(phone: string | null | undefined): string {
   if (!phone) return "";
   const raw = String(phone).trim();
-  if (!raw || raw.startsWith("PLACEHOLDER")) return "";
+  if (!raw || raw.toUpperCase().startsWith("PLACEHOLDER")) return "";
   const digits = raw.replace(/\D/g, "");
   if (!digits) return "";
   return crypto.createHash("sha256").update(`xea-phone-v1:${digits}`).digest("hex");
 }
 
+function expandPhoneBlindHashVariants(rawPhone: string): string[] {
+  const trimmed = rawPhone.trim();
+  const digits = trimmed.replace(/\D/g, "");
+  const variants = new Set<string>();
+  if (digits) variants.add(digits);
+  if (trimmed) variants.add(trimmed);
+  if (digits) {
+    variants.add(`+${digits}`);
+    if (digits.startsWith("234") && digits.length === 13) {
+      variants.add(`0${digits.slice(3)}`);
+      variants.add(digits.slice(3));
+    } else if (digits.startsWith("0") && digits.length === 11) {
+      variants.add(`234${digits.slice(1)}`);
+      variants.add(`+234${digits.slice(1)}`);
+      variants.add(digits.slice(1));
+    } else if (digits.length === 10) {
+      variants.add(`0${digits}`);
+      variants.add(`234${digits}`);
+      variants.add(`+234${digits}`);
+    }
+  }
+  return Array.from(variants);
+}
+
 /**
- * Returns CNSA 2.0 (HMAC-SHA-384), legacy HMAC-SHA-256 (`blindHashPII`), and SQL trigger
- * (`xea-phone-v1:`) hash candidates so application and SQL-level `phone_hash` lookups stay 100% compatible.
+ * Returns canonical HMAC-SHA-256 (`blindHashPII`), CNSA 2.0 HMAC-SHA-384 (`blindHashPIICnsa2`)
+ * across primary + rotated previous master secrets, and legacy SQL trigger (`xea-phone-v1:`)
+ * hash candidates across normalized phone variants so uniqueness checks, security holds,
+ * and cross-platform Web↔Edge lookups stay 100% compatible.
  */
 export function getPhoneBlindHashCandidates(phone: string | null | undefined): string[] {
   if (!phone) return [];
   const raw = String(phone).trim();
-  if (!raw || raw.startsWith("PLACEHOLDER")) return [];
-  const digits = raw.replace(/\D/g, "");
-  const candidates = [
-    digits ? blindHashPIICnsa2(digits) : "",
-    blindHashPIICnsa2(raw),
-    digits ? blindHashPII(digits) : "",
-    blindHashPII(raw),
-    hashPhoneSqlCompatible(raw),
-  ].filter(Boolean);
+  if (!raw || raw.toUpperCase().startsWith("PLACEHOLDER")) return [];
+  if (!raw.replace(/\D/g, "")) return [];
+  const variants = expandPhoneBlindHashVariants(raw);
+  const secrets = getCandidateMasterSecrets();
+  const candidates: string[] = [];
+
+  for (const secret of secrets) {
+    for (const v of variants) {
+      const hmac256 = blindHashPIIWithSecret(v, secret);
+      if (hmac256) candidates.push(hmac256);
+    }
+    for (const v of variants) {
+      const hmac384 = blindHashPIICnsa2WithSecret(v, secret);
+      if (hmac384) candidates.push(hmac384);
+    }
+  }
+
+  for (const v of variants) {
+    const legacy = hashPhoneSqlCompatible(v);
+    if (legacy) candidates.push(legacy);
+  }
+
   return Array.from(new Set(candidates));
 }
 

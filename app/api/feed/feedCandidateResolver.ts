@@ -1,4 +1,5 @@
 import { supabaseReadOnly } from "@/lib/utils/dbAdmin";
+import { resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { Ad, AdvertiserProfile } from "@/types/ads";
 import {
@@ -19,6 +20,7 @@ import {
   hydratePublisherProfiles,
   isPublisherAccountBlocked,
   loadSharedActiveAdsForCountry,
+  resolveViewerRelevantCategories,
 } from "../../../lib/feed/poolLoader";
 import {
   buildOrderedCandidateFeed,
@@ -29,8 +31,8 @@ import {
   evaluateFreshCohortEnrollment,
   loadReservedSlotsByAdIds,
 } from "@/lib/ads/retargetCohort";
-
-let rpcGetFeedBrokenUntil = 0;
+import { cachePublisherBlockedState, l1BlockedPublisherCache } from "@/lib/ads/publisherBlockStatus";
+import { fetchActiveDeactivatedEmailSet } from "@/lib/security/deactivatedTombstone";
 
 export function raceWithTimeout<T>(
   promise: PromiseLike<T>,
@@ -54,9 +56,20 @@ export function createImpressionDbVerifier(params: {
   lastViewedHashKey: string;
   lifetimeFreqMap: Record<string, string>;
   userImpressionMap: Map<string, UserImpressionInfo>;
+  redisSeenHydrated?: boolean;
 }) {
-  const { emailKey, todayDate, lastViewedHashKey, lifetimeFreqMap, userImpressionMap } = params;
-  let allDbImpressionsLoadedInRequest = false;
+  const {
+    emailKey,
+    todayDate,
+    lastViewedHashKey,
+    lifetimeFreqMap,
+    userImpressionMap,
+    redisSeenHydrated = false,
+  } = params;
+  const ROLLING_TTL_60D = 86400 * 60;
+  const seenHydratedKey = `seen:hydrated:${emailKey}`;
+  // Skip redundant per-request Postgres ad_impressions reads when Redis holds a hydrated snapshot
+  let allDbImpressionsLoadedInRequest = Boolean(redisSeenHydrated && userImpressionMap.size > 0);
 
   const mergeDbImpressionRow = (imp: any, backfillPipe: any | null) => {
     if (!imp?.ad_id) return;
@@ -95,11 +108,15 @@ export function createImpressionDbVerifier(params: {
   ) => {
     if (userImpressionMap.size > 0 || isInstantEmptyL1Hit || !locationEnabled) return;
     try {
+      const userId = await resolveUserIdByEmail(emailKey);
+      let dbImpQuery = supabaseReadOnly
+        .from("ad_impressions")
+        .select("ad_id, view_count, today_view_count, last_viewed_at");
+      dbImpQuery = userId
+        ? dbImpQuery.eq("user_id", userId)
+        : dbImpQuery.eq("user_email", emailKey);
       const { data: dbImpressions, error: dbImpErr } = await raceWithTimeout(
-        supabaseReadOnly
-          .from("ad_impressions")
-          .select("ad_id, view_count, today_view_count, last_viewed_at")
-          .eq("user_email", emailKey)
+        dbImpQuery
           .order("last_viewed_at", { ascending: false })
           .limit(1000),
         2000,
@@ -108,15 +125,21 @@ export function createImpressionDbVerifier(params: {
 
       if (!dbImpErr && Array.isArray(dbImpressions)) {
         allDbImpressionsLoadedInRequest = dbImpressions.length < 1000;
+        const backfillPipe = isRedisReady() ? redisConnection.pipeline() : null;
         if (dbImpressions.length > 0) {
-          const backfillPipe = isRedisReady() ? redisConnection.pipeline() : null;
           dbImpressions.forEach((imp: any) => mergeDbImpressionRow(imp, backfillPipe));
           if (backfillPipe) {
-            backfillPipe.expire(`user:freq_lifetime:${emailKey}`, 86400 * 30);
-            backfillPipe.expire(lastViewedHashKey, 86400 * 30);
+            backfillPipe.expire(`user:freq_lifetime:${emailKey}`, ROLLING_TTL_60D);
+            backfillPipe.expire(lastViewedHashKey, ROLLING_TTL_60D);
             backfillPipe.expire(`user:freq:${emailKey}:${todayDate}`, 86400 * 2);
-            backfillPipe.exec().catch(() => {});
           }
+        }
+        if (backfillPipe && allDbImpressionsLoadedInRequest) {
+          // Warm sentinel lets subsequent feed requests skip Postgres ad_impressions verification
+          backfillPipe.set(seenHydratedKey, "1", "EX", ROLLING_TTL_60D);
+        }
+        if (backfillPipe) {
+          backfillPipe.exec().catch(() => {});
         }
       }
     } catch {}
@@ -134,13 +157,16 @@ export function createImpressionDbVerifier(params: {
     }
 
     try {
+      const userId = await resolveUserIdByEmail(emailKey);
       const chunkRows = await raceWithTimeout(
         Promise.all(
           chunks.map(async (chunk) => {
-            const q: any = supabaseReadOnly
+            let q: any = supabaseReadOnly
               .from("ad_impressions")
-              .select("ad_id, view_count, today_view_count, last_viewed_at")
-              .eq("user_email", emailKey);
+              .select("ad_id, view_count, today_view_count, last_viewed_at");
+            q = userId
+              ? q.eq("user_id", userId)
+              : q.eq("user_email", emailKey);
             if (typeof q?.in !== "function") return [] as any[];
             const inRes: any = q.in("ad_id", chunk);
             const { data } =
@@ -157,8 +183,8 @@ export function createImpressionDbVerifier(params: {
         const backfillPipe = isRedisReady() ? redisConnection.pipeline() : null;
         flat.forEach((imp: any) => mergeDbImpressionRow(imp, backfillPipe));
         if (backfillPipe) {
-          backfillPipe.expire(`user:freq_lifetime:${emailKey}`, 86400 * 30);
-          backfillPipe.expire(lastViewedHashKey, 86400 * 30);
+          backfillPipe.expire(`user:freq_lifetime:${emailKey}`, ROLLING_TTL_60D);
+          backfillPipe.expire(lastViewedHashKey, ROLLING_TTL_60D);
           backfillPipe.expire(`user:freq:${emailKey}:${todayDate}`, 86400 * 2);
           backfillPipe.exec().catch(() => {});
         }
@@ -329,7 +355,32 @@ export async function resolveCachedFeedSlice(params: {
         .filter((a) => !a?.is_admin_post && Number(a?.user_frequency_cap || 1) > 1)
         .map((a) => String(a.id));
 
-      const [pendingImpDeltas, behaviorMatchedCachedAds, reservedSlotsByAdId] = await Promise.all([
+      const cachedOwnerEmails = Array.from(
+        new Set(
+          Object.values(fetchedDetailsMap)
+            .map((a) => String(a?.user_email || (a as any)?.email || "").toLowerCase().trim())
+            .filter(Boolean)
+        )
+      );
+      const uncachedOwnerEmails = cachedOwnerEmails.filter((em) => {
+        const entry = l1BlockedPublisherCache.get(em);
+        return !entry || Date.now() >= entry.expiresAt;
+      });
+      const hasRedisMget = isRedisReady() && typeof (redisConnection as any).mget === "function";
+      const ownerFlagKeys = hasRedisMget
+        ? [
+            ...cachedOwnerEmails.map((em) => `deactivated:${em}`),
+            ...cachedOwnerEmails.map((em) => `perm_banned:${em}`),
+          ]
+        : [];
+
+      const [
+        pendingImpDeltas,
+        behaviorMatchedCachedAds,
+        reservedSlotsByAdId,
+        ownerFlagValues,
+        ownerTombstoneRes,
+      ] = await Promise.all([
         getPendingImpressionDeltas(slicedIds, { includeL1: true }).catch(() => ({} as Record<string, number>)),
         filterBehavioralAds(Object.values(fetchedDetailsMap)),
         multiViewCandidateIds.length > 0
@@ -339,16 +390,64 @@ export async function resolveCachedFeedSlice(params: {
               () => ({} as Record<string, number>)
             )
           : Promise.resolve({} as Record<string, number>),
+        hasRedisMget
+          ? raceWithTimeout(
+              Promise.resolve((redisConnection as any).mget(...ownerFlagKeys)).catch(() => []),
+              600,
+              () => []
+            )
+          : Promise.resolve([]),
+        uncachedOwnerEmails.length > 0
+          ? raceWithTimeout(
+              fetchActiveDeactivatedEmailSet(supabaseReadOnly, uncachedOwnerEmails),
+              800,
+              () => ({ set: new Set<string>(), errored: true })
+            )
+          : Promise.resolve({ set: new Set<string>(), errored: false }),
         verifyCandidateImpressionsFromDb(slicedIds),
       ]);
+      const blockedOwnersSet = new Set<string>();
+      for (const em of cachedOwnerEmails) {
+        if (isPublisherAccountBlocked(em)) blockedOwnersSet.add(em);
+        const cached = l1BlockedPublisherCache.get(em);
+        if (cached && Date.now() < cached.expiresAt && cached.blocked) {
+          blockedOwnersSet.add(em);
+        }
+      }
+      if (Array.isArray(ownerFlagValues) && ownerFlagValues.length === ownerFlagKeys.length) {
+        const half = cachedOwnerEmails.length;
+        cachedOwnerEmails.forEach((em, idx) => {
+          if (ownerFlagValues[idx] || ownerFlagValues[idx + half]) {
+            blockedOwnersSet.add(em);
+            cachePublisherBlockedState(em, true);
+          }
+        });
+      }
+      for (const em of ownerTombstoneRes.set) {
+        blockedOwnersSet.add(em);
+        cachePublisherBlockedState(em, true);
+      }
+      if (ownerTombstoneRes.errored) {
+        // Fail safely: hide uncached owners when deactivated_users lookup fails/times out without caching blocked=false.
+        for (const em of uncachedOwnerEmails) {
+          blockedOwnersSet.add(em);
+        }
+      } else {
+        for (const em of uncachedOwnerEmails) {
+          if (!blockedOwnersSet.has(em)) {
+            cachePublisherBlockedState(em, false);
+          }
+        }
+      }
       const behaviorAllowedIds = new Set(behaviorMatchedCachedAds.map((a) => String(a.id)));
 
       const strictCacheAds: Ad[] = [];
-      const relaxedGeoDemoCacheAds: Ad[] = [];
 
       for (const id of slicedIds) {
         const ad = fetchedDetailsMap[id];
         if (!ad) continue;
+        const adOwnerLower = String(ad.user_email || (ad as any).email || "").toLowerCase().trim();
+        if (adOwnerLower && blockedOwnersSet.has(adOwnerLower)) continue;
         if (!behaviorAllowedIds.has(String(id))) continue;
         if ((ad as any).is_paused === true || ad.completed_at) continue;
         const impressionsTarget = Number(ad.impressions || 0);
@@ -368,7 +467,9 @@ export async function resolveCachedFeedSlice(params: {
         const dailyCap = Number((ad as any).daily_impression_cap || 0);
         if (!isMutualTargetViewer && dailyCap > 0 && (ad as any).last_reset_date === todayDate) {
           const effectiveDailyCap = dailyCap + Math.max(0, Number((ad as any).rollover_balance || 0));
-          if (Number((ad as any).daily_impression_count || 0) >= effectiveDailyCap) continue;
+          const effectiveDailyCount =
+            Number((ad as any).daily_impression_count || 0) + Number(pendingImpDeltas[ad.id] || 0);
+          if (effectiveDailyCount >= effectiveDailyCap) continue;
         }
 
         const imp = userImpressionMap.get(ad.id);
@@ -426,26 +527,12 @@ export async function resolveCachedFeedSlice(params: {
         );
         if (check.matches) {
           strictCacheAds.push(ad);
-        } else if (plan.broadeningStage === 0) {
-          const relaxedCheck = evaluateAdTargeting(
-            ad as any,
-            { ...viewerProfile, email: emailKey },
-            {
-              allowRolloverPsychographics: true,
-              broadeningStage: 0,
-            }
-          );
-          if (relaxedCheck.matches) {
-            relaxedGeoDemoCacheAds.push(ad);
-          }
         }
+        // Stage 0 ads must NEVER relax paid psychographic targeting — relaxation is only permitted
+        // once a campaign reaches broadeningStage >= 1 (handled directly in `check` above).
       }
 
-      const combinedCacheAds =
-        strictCacheAds.length < 15 && relaxedGeoDemoCacheAds.length > 0
-          ? [...strictCacheAds, ...relaxedGeoDemoCacheAds]
-          : strictCacheAds;
-      pageAds = combinedCacheAds.slice(0, limit);
+      pageAds = strictCacheAds.slice(0, limit);
     }
 
     cacheHit = !(offset === 0 && uniqueCachedIds.length > 0 && pageAds.length === 0);
@@ -479,7 +566,7 @@ export async function resolveColdFeedPool(params: {
   verifyCandidateImpressionsFromDb: (ids: string[]) => Promise<void>;
 }): Promise<Ad[]> {
   const {
-    email,
+    email: _email,
     emailKey,
     offset,
     limit,
@@ -501,28 +588,14 @@ export async function resolveColdFeedPool(params: {
     verifyCandidateImpressionsFromDb,
   } = params;
 
-  let rawAds: any[] = [];
-  if (Date.now() >= rpcGetFeedBrokenUntil) {
-    const rpcRes = await raceWithTimeout(
-      supabaseReadOnly.rpc("get_user_feed", {
-        p_user_email: email,
-        p_limit: 100,
-        p_offset: 0,
-      }),
-      2500,
-      () => ({ data: null, error: new Error("get_user_feed timeout") }) as any
-    );
-    if (rpcRes.error) {
-      rpcGetFeedBrokenUntil = Date.now() + 30 * 60 * 1000;
-      console.warn("⚠️ RPC get_user_feed schema mismatch (circuit-breaker active for 30m); using indexed addsactive pool.");
-    } else if (rpcRes.data && rpcRes.data.length > 0) {
-      rawAds = rpcRes.data;
-    }
-  }
-
-  if (rawAds.length === 0) {
-    rawAds = await loadSharedActiveAdsForCountry(viewerProfile?.country || "");
-  }
+  // Load strictly category-sharded active ads for this viewer's relevant categories
+  // (plus platform/general/targeting_all). Legacy SQL RPC `get_user_feed` is globally
+  // capped across categories until Rec #26 migrates it to category-sharded pools.
+  const viewerCategories = resolveViewerRelevantCategories(viewerProfile);
+  let rawAds: any[] = await loadSharedActiveAdsForCountry(
+    viewerProfile?.country || "",
+    viewerCategories
+  );
 
   // Also include cross-country active ads that explicitly target this viewer via mutual_targets
   if (emailKey) {
@@ -634,7 +707,7 @@ export async function resolveColdFeedPool(params: {
 
       if (completedOrCappedAdIds.length > 0) {
         pipeline.sadd(seenAdsSetKey, ...completedOrCappedAdIds);
-        pipeline.expire(seenAdsSetKey, 86400 * 30);
+        pipeline.expire(seenAdsSetKey, 86400 * 60);
       }
 
       activeOrderedAds.forEach((ad: Ad) => {

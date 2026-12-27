@@ -160,8 +160,10 @@
 .mobileNav {
   position: absolute;
   top: calc(100% + 8px);
-  right: 0;
+  inset-inline-end: 0;
   min-width: 180px;
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
   background-color: var(--card-bg);
   border: 1px solid var(--card-border);
   border-radius: 12px;

@@ -15,6 +15,14 @@ const HARD_LOCKED_SECURITY_STATUSES = new Set([
   "expired_restored",
 ]);
 
+const VALID_NON_HARDLOCKED_SECURITY_STATUSES = new Set([
+  "cleared",
+  "allow",
+  "hold_review",
+  "pending_recon",
+  "unverified",
+]);
+
 function isAdminPausedRow(payment: any): boolean {
   return payment?.metadata?.admin_paused === true;
 }
@@ -172,6 +180,14 @@ export async function handleResumeSinglePayout(params: {
       );
     }
 
+    const currentStatus = String(payment.status || "").toLowerCase();
+    if (!["queued", "pending", "processing"].includes(currentStatus)) {
+      return NextResponse.json(
+        { error: `Withdrawal "${cleanRef}" with status "${payment.status}" cannot be resumed.` },
+        { status: 409 }
+      );
+    }
+
     const prevMeta = payment.metadata || {};
     if (!isAdminPausedRow(payment)) {
       return NextResponse.json({
@@ -184,17 +200,21 @@ export async function handleResumeSinglePayout(params: {
     }
 
     const nowIso = new Date().toISOString();
-    const curSecStatus = String(prevMeta.security_status || "");
-    const prevSecStatus = String(prevMeta.previous_security_status || "unverified");
+    const curSecStatus = String(prevMeta.security_status || "").toLowerCase().trim();
+    const prevSecStatus = String(prevMeta.previous_security_status || "").toLowerCase().trim();
     const restoredSecStatus = HARD_LOCKED_SECURITY_STATUSES.has(curSecStatus)
       ? curSecStatus
       : HARD_LOCKED_SECURITY_STATUSES.has(prevSecStatus)
       ? prevSecStatus
-      : prevSecStatus === "cleared"
-      ? "cleared"
+      : curSecStatus === "cleared" || curSecStatus === "allow"
+      ? curSecStatus
+      : prevSecStatus && VALID_NON_HARDLOCKED_SECURITY_STATUSES.has(prevSecStatus)
+      ? prevSecStatus
+      : curSecStatus && VALID_NON_HARDLOCKED_SECURITY_STATUSES.has(curSecStatus)
+      ? curSecStatus
       : "unverified";
 
-    const { error: updErr } = await supabaseAdmin
+    const updateChain: any = supabaseAdmin
       .from("payments")
       .update({
         metadata: {
@@ -205,12 +225,24 @@ export async function handleResumeSinglePayout(params: {
           security_status: restoredSecStatus,
         },
       })
-      .eq("id", payment.id);
+      .eq("id", payment.id)
+      .eq("status", currentStatus);
+
+    const { data: updatedRow, error: updErr } =
+      typeof updateChain?.select === "function"
+        ? await updateChain.select("id").maybeSingle()
+        : { data: { id: payment.id }, ...(await updateChain) };
 
     if (updErr) {
       return NextResponse.json(
         { error: "Failed to resume withdrawal in database." },
         { status: 500 }
+      );
+    }
+    if (!updatedRow) {
+      return NextResponse.json(
+        { error: `Withdrawal "${cleanRef}" status changed concurrently and could not be resumed.` },
+        { status: 409 }
       );
     }
 
@@ -332,7 +364,6 @@ export async function handleDeleteSinglePayout(params: {
         "failed",
         deleteReason,
         {
-          ...prevMeta,
           admin_paused: false,
           admin_deleted: true,
           admin_deleted_at: nowIso,
@@ -340,6 +371,8 @@ export async function handleDeleteSinglePayout(params: {
           admin_delete_reason: deleteReason,
           failure_reason: deleteReason,
           security_status: "admin_cancelled",
+          refunded_at: nowIso,
+          ...(prevMeta.retry_deduct_reference ? { retry_refunded_at: nowIso } : {}),
         }
       );
 
@@ -350,29 +383,33 @@ export async function handleDeleteSinglePayout(params: {
         );
       }
 
+      const wasRefundedNow = !settleRes.alreadySettled;
       await invalidatePayoutCaches();
       await recordAdminAuditTrail({
         adminEmail,
-        action: "admin_payout_deleted_refunded",
+        action: wasRefundedNow ? "admin_payout_deleted_refunded" : "admin_payout_deleted_archived",
         targetId: cleanRef,
         targetType: "withdrawal",
         reason: deleteReason,
         previousState: { status: currentStatus, amount: payment.amount },
-        newState: { status: "failed", admin_deleted: true, refunded: true },
+        newState: { status: settleRes.status || "failed", admin_deleted: true, refunded: wasRefundedNow },
         req,
       });
 
       return NextResponse.json({
         success: true,
         reference: cleanRef,
-        refunded: true,
-        message: `Cancelled & removed "${cleanRef}" from queue. ₦${Number(payment.amount || 0).toLocaleString("en-NG", { minimumFractionDigits: 2 })} has been refunded to the user's wallet.`,
+        refunded: wasRefundedNow,
+        alreadySettled: Boolean(settleRes.alreadySettled),
+        message: wasRefundedNow
+          ? `Cancelled & removed "${cleanRef}" from queue. ₦${Number(payment.amount || 0).toLocaleString("en-NG", { minimumFractionDigits: 2 })} has been refunded to the user's wallet.`
+          : `Cancelled & removed "${cleanRef}" from queue. Withdrawal was already settled or refunded concurrently.`,
       });
     }
 
     // For already failed/reversed rows (balance already refunded), soft-hide from the queue
     // while preserving the immutable ledger row for accounting and audit trails.
-    const { error: updErr } = await supabaseAdmin
+    const archiveChain: any = supabaseAdmin
       .from("payments")
       .update({
         metadata: {
@@ -384,12 +421,24 @@ export async function handleDeleteSinglePayout(params: {
           admin_delete_reason: deleteReason,
         },
       })
-      .eq("id", payment.id);
+      .eq("id", payment.id)
+      .eq("status", currentStatus);
+
+    const { data: archivedRow, error: updErr } =
+      typeof archiveChain?.select === "function"
+        ? await archiveChain.select("id").maybeSingle()
+        : { data: { id: payment.id }, ...(await archiveChain) };
 
     if (updErr) {
       return NextResponse.json(
         { error: `Failed to remove "${cleanRef}" from queue.` },
         { status: 500 }
+      );
+    }
+    if (!archivedRow) {
+      return NextResponse.json(
+        { error: `Withdrawal "${cleanRef}" status changed concurrently and could not be archived.` },
+        { status: 409 }
       );
     }
 
@@ -472,6 +521,35 @@ export async function handleReconcileSinglePayout(params: {
     await invalidatePayoutCaches();
 
     if (verifyRes.outcome === "already_settled") {
+      if (verifyRes.outOfOrderSuccessAfterRefund) {
+        await recordAdminAuditTrail({
+          adminEmail,
+          action: "admin_payout_out_of_order_success_flagged",
+          targetId: cleanRef,
+          targetType: "withdrawal",
+          reason: `Kora reported success after withdrawal was already refunded (prior_status=${verifyRes.priorStatus || verifyRes.status})`,
+          previousState: { status: currentStatus },
+          newState: {
+            status: verifyRes.priorStatus || verifyRes.status,
+            out_of_order_success_after_refund: true,
+            needs_reconciliation: true,
+          },
+          req,
+        });
+        return NextResponse.json(
+          {
+            success: false,
+            reconciled: false,
+            needsReconciliation: true,
+            outOfOrderSuccessAfterRefund: true,
+            status: verifyRes.priorStatus || verifyRes.status,
+            reference: cleanRef,
+            message: `Alert: Kora reported "${cleanRef}" as successful after it was already refunded. Flagged for reconciliation.`,
+          },
+          { status: 409 }
+        );
+      }
+
       await recordAdminAuditTrail({
         adminEmail,
         action: "admin_payout_synced_with_kora",

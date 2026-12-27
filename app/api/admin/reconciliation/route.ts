@@ -13,9 +13,11 @@ export const dynamic = "force-dynamic";
 
 import { requireAdminAccess } from "@/lib/security/adminRbac";
 
+const ALLOWED_FORFEIT_STATUSES = new Set(["ALL", "PENDING", "RESOLVED", "REVERSED"]);
+
 export async function GET(req: NextRequest) {
   try {
-    const gate = await requireAdminAccess(req, "admin:read");
+    const gate = await requireAdminAccess(req, "reconciliation:manage");
     if (gate.response) return gate.response;
 
     const dbRead = supabaseReadOnly || supabaseAdmin;
@@ -45,6 +47,11 @@ export async function GET(req: NextRequest) {
       const { data: rpcMetrics, error: rpcErr } = await dbRead.rpc("get_admin_reconciliation_metrics");
       if (!rpcErr && rpcMetrics) {
         metrics = rpcMetrics;
+        if (!rpcMetrics.metricsDegraded) {
+          try {
+            await redisConnection.set(cacheKey, JSON.stringify(metrics), "EX", 60);
+          } catch {}
+        }
       } else {
         console.warn("⚠️ get_admin_reconciliation_metrics RPC unavailable:", rpcErr?.message);
         metrics = {
@@ -55,16 +62,14 @@ export async function GET(req: NextRequest) {
           metricsDegraded: true,
         };
       }
-
-      try {
-        await redisConnection.set(cacheKey, JSON.stringify(metrics), "EX", 60);
-      } catch {}
     }
 
     const forfeitPage = Math.max(1, parseSafeInt(req.nextUrl.searchParams.get("forfeitPage"), 1));
     const forfeitLimit = Math.min(Math.max(1, parseSafeInt(req.nextUrl.searchParams.get("forfeitLimit"), 20)), 100);
-    const forfeitStatus = (req.nextUrl.searchParams.get("forfeitStatus") || "ALL").toUpperCase();
-    const forfeitSearch = req.nextUrl.searchParams.get("forfeitSearch")?.trim().toLowerCase() || "";
+    const rawForfeitStatus = (req.nextUrl.searchParams.get("forfeitStatus") || "ALL").trim().toUpperCase();
+    const forfeitStatus = ALLOWED_FORFEIT_STATUSES.has(rawForfeitStatus) ? rawForfeitStatus : "ALL";
+    const rawForfeitSearch = req.nextUrl.searchParams.get("forfeitSearch")?.trim() || "";
+    const forfeitSearch = rawForfeitSearch.toLowerCase();
 
     const summaryCacheKey = "admin:reconciliation:treasury_and_summary";
     let treasurySummary: {
@@ -88,7 +93,7 @@ export async function GET(req: NextRequest) {
       let pendingForfeituresTotal = 0;
 
       try {
-        const [{ data: tData }, { data: rpcSummary, error: rpcSumErr }] = await Promise.all([
+        const [{ data: tData, error: tErr }, { data: rpcSummary, error: rpcSumErr }] = await Promise.all([
           dbRead
             .from("platform_treasury")
             .select("balance, total_forfeited_absorbed")
@@ -97,7 +102,9 @@ export async function GET(req: NextRequest) {
           dbRead.rpc("get_forfeited_balances_summary"),
         ]);
 
-        if (tData) {
+        if (tErr) {
+          console.warn("⚠️ platform_treasury query failed:", tErr.message);
+        } else if (tData) {
           platformTreasury = {
             balance: Number(tData.balance) || 0,
             total_forfeited_absorbed: Number(tData.total_forfeited_absorbed) || 0,
@@ -124,9 +131,12 @@ export async function GET(req: NextRequest) {
           pendingForfeituresTotal,
         };
 
-        try {
-          await redisConnection.set(summaryCacheKey, JSON.stringify(treasurySummary), "EX", 60);
-        } catch {}
+        // Never cache degraded/partial treasury or forfeiture summaries.
+        if (!tErr && !rpcSumErr && rpcSummary) {
+          try {
+            await redisConnection.set(summaryCacheKey, JSON.stringify(treasurySummary), "EX", 60);
+          } catch {}
+        }
       } catch (fErr) {
         console.warn("⚠️ Forfeited balances summary warning:", fErr);
         treasurySummary = {
@@ -177,7 +187,8 @@ export async function GET(req: NextRequest) {
         }
 
         if (forfeitSearch) {
-          const cleanForfeitSearch = forfeitSearch.replace(/[,()*%\\]/g, " ").replace(/\s+/g, " ").trim();
+          const cleanRawSearch = rawForfeitSearch.replace(/[,()*%\\]/g, " ").replace(/\s+/g, " ").trim();
+          const cleanForfeitSearch = cleanRawSearch.toLowerCase();
           if (cleanForfeitSearch) {
             const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanForfeitSearch);
             if (isUuid) {
@@ -187,7 +198,11 @@ export async function GET(req: NextRequest) {
               !cleanForfeitSearch.includes(" ") &&
               !cleanForfeitSearch.startsWith("@")
             ) {
-              query = query.eq("user_email", cleanForfeitSearch);
+              const emailVariants = Array.from(new Set([cleanRawSearch, cleanForfeitSearch]));
+              query =
+                emailVariants.length === 1
+                  ? query.eq("user_email", emailVariants[0])
+                  : query.in("user_email", emailVariants);
             } else if (
               cleanForfeitSearch === "pending" ||
               cleanForfeitSearch === "resolved" ||
@@ -196,7 +211,7 @@ export async function GET(req: NextRequest) {
               query = query.eq("status", cleanForfeitSearch.toUpperCase());
             } else {
               const handle = cleanForfeitSearch.replace(/^@+/, "");
-              const variants = Array.from(new Set([cleanForfeitSearch, handle, `@${handle}`].filter(Boolean)));
+              const variants = Array.from(new Set([cleanRawSearch, cleanForfeitSearch, handle, `@${handle}`].filter(Boolean)));
               query =
                 variants.length === 1
                   ? query.eq("username", variants[0])
@@ -263,7 +278,16 @@ export async function POST(req: NextRequest) {
     const authGate = await requireAdminAccess(req, "reconciliation:manage");
     if (authGate.response) return authGate.response;
     const userEmail = authGate.admin.email;
-    const body = await req.json();
+    let body: Record<string, any> | null = null;
+    try {
+      const parsed = await req.json();
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+      }
+      body = parsed as Record<string, any>;
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+    }
     const { action, logId, notes, forfeitureId } = body;
     if (action === "toggle_pause") {
       const pauseGate = await requireAdminAccess(req, "system:emergency_pause");

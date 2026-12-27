@@ -92,15 +92,13 @@ export function useFeedActions({
       processingRef.current.add(ad.id);
       setProcessingAds((prev) => (prev.includes(ad.id) ? prev : [...prev, ad.id]));
 
-      // 1. INSTANT OPTIMISTIC UI: Only monetized users receive balance increment
-      const { bonusSecs, expectedRate, vpAny, monStatus, isMonetized, effectiveRate } =
+      // Keep wallet balance strictly server-authoritative: never optimistically inflate
+      // balance with a client-side max-bonus/floor guess (public feed strips CPI and server
+      // clamps bonusSeconds to verified dwell), which caused overshoot + rollback UX.
+      const { bonusSecs, expectedRate, vpAny, monStatus, isMonetized } =
         computeOptimisticEarnContext(ad, userEmail, viewerProfile, interactionData);
       const hadAlreadySeen = seenIdsRef.current.has(ad.id);
 
-      if (effectiveRate > 0) {
-        updateBalance(effectiveRate);
-        onEarnSuccess?.(effectiveRate);
-      }
       if (!hadAlreadySeen) {
         incrementClicks?.(1);
       }
@@ -108,10 +106,6 @@ export function useFeedActions({
       setSeenAds((prev) => (prev.includes(ad.id) ? prev : [...prev, ad.id]));
 
       const rollbackOptimisticEarn = (keepSeen = false) => {
-        if (effectiveRate > 0) {
-          updateBalance(-effectiveRate);
-          onEarnSuccess?.(-effectiveRate);
-        }
         if (!hadAlreadySeen) {
           incrementClicks?.(-1);
         }
@@ -219,14 +213,6 @@ export function useFeedActions({
           dispatchAdMetricsUpdated(ad.id, resData.impressionCount);
         }
 
-        if (rate !== expectedRate) {
-          const diff = isMonetized ? rate - expectedRate : 0;
-          if (diff !== 0) {
-            updateBalance(diff);
-            onEarnSuccess?.(diff);
-          }
-        }
-
         if (typeof resData.balance === "number" && !isNaN(resData.balance)) {
           syncEarnSuccessResponse({
             resData,
@@ -238,6 +224,9 @@ export function useFeedActions({
             persistMonotonicMonetizeCache,
             onEarnSuccess,
           });
+        } else if (isMonetized && Number.isFinite(rate) && rate > 0) {
+          updateBalance(rate);
+          onEarnSuccess?.(rate);
         }
 
         setEarnedAds((prev) => (prev.includes(ad.id) ? prev : [...prev, ad.id]));
@@ -333,13 +322,21 @@ export function useFeedActions({
             token: ad.verification_token || (ad as any)._token,
             servedAt: ad.served_at || (ad as any)._served_at,
             type: "mutual",
-            turnstileToken: "no-turnstile-script",
           }),
         });
 
         if (!response.ok) {
-          rollbackOptimisticMutual();
           const errData = await response.json().catch(() => ({}));
+          if (errData?.code === "ALREADY_MUTUAL" || errData?.alreadyMutual === true) {
+            // Keep the advertiser in viewerProfile.mutuals; only roll back optimistic click/seen inflation.
+            if (!hadAlreadySeen) {
+              incrementClicks?.(-1);
+              seenIdsRef.current.delete(ad.id);
+              setSeenAds((prev) => prev.filter((id) => id !== ad.id));
+            }
+            return false;
+          }
+          rollbackOptimisticMutual();
           if (response.status === 401) {
             console.warn("⚠️ Session expired or unauthorized in handleAdMutual");
             return false;

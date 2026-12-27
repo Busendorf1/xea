@@ -77,6 +77,8 @@ export interface TimeseriesResponse {
   avg: number;
   allTimeTotal?: number;
   lastActivityAt?: string | null;
+  degraded?: boolean;
+  truncated?: boolean;
   points: StockSeriesPoint[];
   generatedAt: string;
 }

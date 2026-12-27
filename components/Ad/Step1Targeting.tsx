@@ -2,6 +2,7 @@
 
 import React from "react";
 import { AlertCircle, CheckCircle2, Info } from "lucide-react";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import type { AdCapacityAssessment } from "@/lib/hooks/useAdCapacityCheck";
 import { Category, AdFormSelections, normalizePrivacySafeCapacity } from "./types";
 import baseStyles from "./page.module.css";
@@ -32,6 +33,7 @@ export default function Step1Targeting({
   checkingCapacity,
   hasSetAttentions = true,
 }: Step1TargetingProps) {
+  const { t } = useI18n();
   const safeCapacity = hasSetAttentions ? normalizePrivacySafeCapacity(capacity) : null;
 
   return (
@@ -62,7 +64,7 @@ export default function Step1Targeting({
               <span>{safeCapacity.badgeLabel}</span>
             </span>
             {checkingCapacity && (
-              <span className={styles.capacityUpdatingText}>Updating...</span>
+              <span className={styles.capacityUpdatingText}>{t("common.updating", "Updating...")}</span>
             )}
           </div>
           <span>{safeCapacity.message}</span>
@@ -81,10 +83,10 @@ export default function Step1Targeting({
           <div className={styles.capacityStatusHeaderRow}>
             <span className={`${styles.capacityBadgePill} ${styles.capacityBadgeAvailable}`}>
               <CheckCircle2 size={12} />
-              <span>Available</span>
+              <span>{t("common.available", "Available")}</span>
             </span>
             {checkingCapacity && (
-              <span className={styles.capacityUpdatingText}>Updating...</span>
+              <span className={styles.capacityUpdatingText}>{t("common.updating", "Updating...")}</span>
             )}
           </div>
           <span>{safeCapacity.message}</span>
@@ -111,7 +113,7 @@ export default function Step1Targeting({
                   onClick={(e) => handleTargetAll(cat, e)}
                   className={`${styles.targetAllBtn} ${isAllSelected ? styles.targetAllBtnActive : ""}`}
                 >
-                  {isAllSelected ? "Deselect All" : "Target All"}
+                  {isAllSelected ? t("ad.deselectAll", "Deselect All") : t("ad.targetAll", "Target All")}
                 </button>
               </summary>
               <div className={`${styles.modernSectionBody} ${styles.categoryGridBody}`}>
@@ -132,7 +134,7 @@ export default function Step1Targeting({
       })}
       {activeCategories.length === 0 && (
         <p className={styles.targetingNote}>
-          Broad audience targeting without granular filters.
+          {t("ad.broadAudience", "Broad audience targeting without granular filters.")}
         </p>
       )}
     </>

@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import styles from "./updateStyles";
 import { ProfileSkeleton } from "@/components/ui/PageSkeletons";
 import Button from "@/components/ui/Button";
@@ -39,6 +40,7 @@ const CooldownBanner = React.memo(function CooldownBanner({
   nextAvailableMs: number;
   onExpire: () => void;
 }) {
+  const { t } = useI18n();
   const [countdownText, setCountdownText] = useState("");
 
   useEffect(() => {
@@ -66,13 +68,23 @@ const CooldownBanner = React.memo(function CooldownBanner({
   return (
     <div className={styles.cooldownBanner}>
       <Clock size={16} className={styles.flexShrink0} />
-      <span>Next update available in: </span>
+      <span>{t("profile.nextUpdateIn", "Next update available in:")} </span>
       <span className={styles.cooldownCountdown}>{countdownText}</span>
     </div>
   );
 });
 
 export default function Update({ email }: Props) {
+  const { t } = useI18n();
+  const translatedSteps = useMemo(
+    () => [
+      t("profile.stepPersonal", UPDATE_STEPS[0]),
+      t("profile.stepDemographics", UPDATE_STEPS[1]),
+      t("profile.stepTargeting", UPDATE_STEPS[2]),
+      t("profile.stepReview", UPDATE_STEPS[3]),
+    ],
+    [t]
+  );
   const {
     isAdmin,
     currentStep,
@@ -118,7 +130,7 @@ export default function Update({ email }: Props) {
           <span>{status || "Profile not found."}</span>
         </div>
         <Button type="button" variant="primary" size="md" className={styles.nextBtn} onClick={fetchProfile}>
-          Retry
+          {t("common.retry", "Retry")}
         </Button>
       </div>
     );
@@ -130,7 +142,7 @@ export default function Update({ email }: Props) {
     <div className={styles.profileContainer}>
       <FairAttentionModal onAccept={() => setGoodwillAgreed(true)} />
       <FormStepProgress
-        steps={UPDATE_STEPS}
+        steps={translatedSteps}
         currentStep={currentStep}
         onStepClick={(idx) => {
           if (isSaving) return;
@@ -142,7 +154,7 @@ export default function Update({ email }: Props) {
         }}
       />
 
-      <h1 className={styles.update}>Update Profile</h1>
+      <h1 className={styles.update}>{t("profile.updateTitle", "Update Profile")}</h1>
 
       {isAdmin && (
         <div className={styles.adminPrivilegeBanner}>

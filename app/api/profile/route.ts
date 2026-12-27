@@ -11,9 +11,12 @@ import {
   isExplicitlyDisabledMonetized,
 } from "@/lib/utils/monetizationStatus";
 
+import { acquireAgentShardFlushSlot } from "@/lib/agent/agentNetwork";
+
 export const dynamic = "force-dynamic";
 
 let useBaselineProfileColumnsUntil = 0;
+let useAdminRoleColumnsDisabledUntil = 0;
 
 function sanitizeProfileResponse(rawUser: Record<string, any> | null, emailLower?: string) {
   if (!rawUser) return null;
@@ -98,8 +101,12 @@ async function evaluateInactivitySafely(user: Record<string, any>, emailLower: s
   try {
     const activityRes = await activityTracker.touchUserActivity?.(emailLower, user);
     if (activityRes?.isDeMonetized) {
-      user.monetized = "false";
+      if (!isExplicitlyDisabledMonetized(user.monetized)) {
+        user.monetized = "false";
+      }
       user.monetization_clicks = 0;
+      user.atw_tier = "ATW1";
+      user.attention_worth_score = 0.1;
     }
   } catch {}
 }
@@ -174,19 +181,41 @@ export async function GET(req: NextRequest) {
       return NextResponse.json(sanitizeProfileResponse(user, emailLower));
     }
 
-    const BASELINE_COLUMNS = `id, "profileImage", username, "firstName", "lastName", "lastUpdated", has_updated_profile, bio, interest, email, industry, behavior, lifestyle, personality, gender, monetized, monetized_at, created_at, monetized_until, monetization_type, country, state, location, phone, business_name, mutuals, mutual_count, balance, withdrawal, monetization_clicks, last_active_at, wallet_pin_hash, ad_account_status, has_cancelled_monetization`;
-    const PROFILE_COLUMNS = `id, "profileImage", username, "firstName", "lastName", "lastUpdated", has_updated_profile, bio, interest, email, industry, behavior, lifestyle, personality, gender, monetized, monetized_at, created_at, monetized_until, monetization_type, country, state, location, phone, business_name, mutuals, mutual_count, balance, withdrawal, monetization_clicks, last_active_at, referral_code, atw_tier, attention_worth_score, is_career, is_affiliate, is_agent, agent_invites_count, agent_total_earned, wallet_pin_hash, suspended_until, ad_account_status, has_cancelled_monetization`;
+    const BASELINE_COLUMNS = `id, "profileImage", username, "firstName", "lastName", "lastUpdated", has_updated_profile, bio, interest, email, industry, behavior, lifestyle, personality, gender, monetized, monetized_at, created_at, monetized_until, monetization_type, country, state, location, phone, business_name, mutuals, mutual_count, balance, withdrawal, monetization_clicks, last_active_at, wallet_pin_hash, passphrase, ad_account_status, has_cancelled_monetization, security_hold_until, suspended_until, atw_tier, attention_worth_score`;
+    const PROFILE_COLUMNS = `id, "profileImage", username, "firstName", "lastName", "lastUpdated", has_updated_profile, bio, interest, email, industry, behavior, lifestyle, personality, gender, monetized, monetized_at, created_at, monetized_until, monetization_type, country, state, location, phone, business_name, mutuals, mutual_count, balance, withdrawal, monetization_clicks, last_active_at, referral_code, atw_tier, attention_worth_score, is_career, is_affiliate, is_agent, agent_invites_count, agent_total_earned, wallet_pin_hash, passphrase, suspended_until, security_hold_until, ad_account_status, has_cancelled_monetization`;
+    const FULL_PROFILE_COLUMNS = `${PROFILE_COLUMNS}, is_admin, role`;
+    const LEGACY_BASELINE_COLUMNS = `id, "profileImage", username, "firstName", "lastName", "lastUpdated", has_updated_profile, bio, interest, email, industry, behavior, lifestyle, personality, gender, monetized, monetized_at, created_at, monetized_until, monetization_type, country, state, location, phone, business_name, mutuals, mutual_count, balance, withdrawal, monetization_clicks, last_active_at, wallet_pin_hash, passphrase, ad_account_status, has_cancelled_monetization`;
+
+    const isMissingColumnErr = (e: any) =>
+      Boolean(e && (e.code === "42703" || String(e.message || "").includes("does not exist")));
 
     let error: any = null;
     const attempts = 3;
     for (let i = 0; i < attempts; i++) {
       try {
         const useBaseline = Date.now() < useBaselineProfileColumnsUntil;
+        const tryAdminCols = !useBaseline && Date.now() >= useAdminRoleColumnsDisabledUntil;
         let data: any = null;
         let dbErr: any = null;
 
         const readDb = supabaseReadOnly || supabaseAdmin;
-        if (!useBaseline) {
+        if (tryAdminCols) {
+          const fullRes = await readDb
+            .from("users")
+            .select(FULL_PROFILE_COLUMNS)
+            .eq("email", emailLower)
+            .order("has_updated_profile", { ascending: false, nullsFirst: false })
+            .limit(2);
+          data = fullRes.data;
+          dbErr = fullRes.error;
+          if (isMissingColumnErr(dbErr)) {
+            useAdminRoleColumnsDisabledUntil = Date.now() + 30 * 60 * 1000;
+            dbErr = null;
+            data = null;
+          }
+        }
+
+        if (!useBaseline && !data && !dbErr) {
           const primaryRes = await readDb
             .from("users")
             .select(PROFILE_COLUMNS)
@@ -197,8 +226,8 @@ export async function GET(req: NextRequest) {
           dbErr = primaryRes.error;
         }
 
-        if (useBaseline || dbErr) {
-          if (dbErr && (dbErr.code === "42703" || String(dbErr.message || "").includes("does not exist"))) {
+        if (useBaseline || isMissingColumnErr(dbErr)) {
+          if (isMissingColumnErr(dbErr)) {
             useBaselineProfileColumnsUntil = Date.now() + 30 * 60 * 1000;
           }
           const fallback = await readDb
@@ -209,6 +238,15 @@ export async function GET(req: NextRequest) {
 
           data = fallback.data as any;
           dbErr = fallback.error;
+          if (isMissingColumnErr(dbErr)) {
+            const legacyFallback = await readDb
+              .from("users")
+              .select(LEGACY_BASELINE_COLUMNS)
+              .eq("email", emailLower)
+              .limit(2);
+            data = legacyFallback.data as any;
+            dbErr = legacyFallback.error;
+          }
         }
 
         if (dbErr) {
@@ -291,13 +329,16 @@ export async function GET(req: NextRequest) {
         typeof (supabaseAdmin as any).rpc === "function"
       ) {
         try {
-          const flushRes = await (supabaseAdmin as any).rpc("flush_agent_commission_shards_atomic", {
-            p_target_email: emailLower,
-          });
-          const flushedAmt = Number(flushRes?.data?.credited || 0);
-          if (flushedAmt > 0) {
-            user.balance = Math.round((Number(user.balance || 0) + flushedAmt) * 100) / 100;
-            user.agent_total_earned = Math.round((Number(user.agent_total_earned || 0) + flushedAmt) * 100) / 100;
+          const canFlush = await acquireAgentShardFlushSlot(emailLower);
+          if (canFlush) {
+            const flushRes = await (supabaseAdmin as any).rpc("flush_agent_commission_shards_atomic", {
+              p_target_email: emailLower,
+            });
+            const flushedAmt = Number(flushRes?.data?.credited || 0);
+            if (flushedAmt > 0) {
+              user.balance = Math.round((Number(user.balance || 0) + flushedAmt) * 100) / 100;
+              user.agent_total_earned = Math.round((Number(user.agent_total_earned || 0) + flushedAmt) * 100) / 100;
+            }
           }
         } catch {}
       }

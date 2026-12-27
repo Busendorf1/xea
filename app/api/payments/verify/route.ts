@@ -79,10 +79,30 @@ export async function GET(req: NextRequest) {
 
         if (payoutStatus === "success") {
           const actualFee = extractKoraFee(payoutData?.fee);
-          await settleWithdrawalByReference(canonicalRef, "success", "Verified via Kora verifyPayout", {
+          const settleRes = await settleWithdrawalByReference(canonicalRef, "success", "Verified via Kora verifyPayout", {
             gateway_status: "success",
             ...(actualFee !== undefined ? { kora_fee: actualFee, gateway_fee: actualFee } : {}),
           });
+
+          if (settleRes?.outOfOrderSuccessAfterRefund) {
+            console.error(
+              JSON.stringify({
+                level: "critical",
+                event: "verify_route_out_of_order_success_after_refund",
+                reference: canonicalRef,
+                priorStatus: settleRes.status,
+                needsReconciliation: true,
+                timestamp: new Date().toISOString(),
+              })
+            );
+            return NextResponse.json({
+              success: false,
+              status: settleRes.status || "failed",
+              needsReconciliation: true,
+              outOfOrderSuccessAfterRefund: true,
+              message: "Withdrawal status requires reconciliation. Support has been alerted.",
+            });
+          }
 
           return NextResponse.json({
             success: true,
@@ -92,9 +112,27 @@ export async function GET(req: NextRequest) {
           });
         } else if (payoutStatus === "failed" || payoutStatus === "reversed") {
           const outcome = payoutStatus === "reversed" ? "reversed" : "failed";
-          await settleWithdrawalByReference(canonicalRef, outcome, `Verified ${payoutStatus} via Kora verifyPayout`, {
-            gateway_status: payoutStatus,
-          });
+          const nowIso = new Date().toISOString();
+          const settleRes = await settleWithdrawalByReference(
+            canonicalRef,
+            outcome,
+            `Verified ${payoutStatus} via Kora verifyPayout`,
+            {
+              gateway_status: payoutStatus,
+              refunded_at: nowIso,
+              ...(payment?.metadata?.retry_deduct_reference ? { retry_refunded_at: nowIso } : {}),
+            }
+          );
+          if (settleRes && !settleRes.success) {
+            return NextResponse.json(
+              {
+                success: false,
+                status: "error",
+                message: settleRes.error || "Failed to safely settle failed withdrawal.",
+              },
+              { status: 500 }
+            );
+          }
 
           return NextResponse.json({
             success: false,
@@ -201,7 +239,8 @@ export async function GET(req: NextRequest) {
         await supabaseAdmin
           .from("payments")
           .update({ status: "failed" })
-          .eq("reference", canonicalRef);
+          .eq("reference", canonicalRef)
+          .eq("status", "pending");
       }
       const isPendingOrNotFound =
         gatewayStatusLower === "pending" ||
@@ -217,10 +256,10 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // 3. Verify gateway currency (NGN) and amount paid match server-expected payment order
+    // 3. Verify gateway currency (NGN) and amount paid match server-expected payment order (fail closed if missing)
     const verifiedCurrency = String(verifyResult.currency || "").toUpperCase().trim();
-    if (verifiedCurrency && verifiedCurrency !== "NGN") {
-      console.error(`❌ Gateway currency mismatch for ${canonicalRef}: currency=${verifiedCurrency}, expected=NGN`);
+    if (verifiedCurrency !== "NGN") {
+      console.error(`❌ Gateway currency mismatch for ${canonicalRef}: currency=${verifiedCurrency || "missing"}, expected=NGN`);
       await supabaseAdmin
         .from("payments")
         .update({ status: "failed" })
@@ -255,10 +294,10 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    // 4. Process the successful payment atomically (activates ad/highlight/brand subscription)
+    // 4. Process the successful payment atomically (DB-recorded metadata strictly wins over gateway metadata)
     const metadata = {
-      ...(payment.metadata || {}),
       ...(verifyResult.metadata || {}),
+      ...(payment.metadata || {}),
     };
     const processResult = await processSuccessfulPayment(canonicalRef, metadata, paidAmount);
 

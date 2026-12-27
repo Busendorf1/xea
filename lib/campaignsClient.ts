@@ -13,6 +13,7 @@ const MONOTONIC_AD_FIELDS = [
   "clicks_phone",
   "clicks_whatsapp",
   "clicks_website",
+  "clicks_share",
   "clicks_email",
   "clicks_product_cta",
   "clicks_ios",
@@ -84,6 +85,7 @@ export function mergeMonotonicAdMetrics<T extends Record<string, any>>(
       toSafeNum(merged.clicks_phone) +
       toSafeNum(merged.clicks_whatsapp) +
       toSafeNum(merged.clicks_website) +
+      toSafeNum(merged.clicks_share) +
       toSafeNum(merged.clicks_email) +
       toSafeNum(merged.clicks_product_cta) +
       toSafeNum(merged.clicks_ios) +
@@ -208,13 +210,18 @@ export function readUserCampaignsSyncCache(email?: string | null): any | null {
   return null;
 }
 
-export async function fetchUserCampaignsShared(email: string, bypassCache: boolean = false): Promise<any> {
+export async function fetchUserCampaignsShared(
+  email: string,
+  bypassCache: boolean = false,
+  options?: { revalidate?: boolean }
+): Promise<any> {
   const emailLower = email.toLowerCase().trim();
   const cacheKey = `my_campaigns_data_${emailLower}`;
   const THIRTY_SECONDS = 30 * 1000;
+  const shouldRevalidate = Boolean(options?.revalidate);
 
-  // 1. Check in-memory and sessionStorage cache unless explicitly bypassing
-  if (!bypassCache) {
+  // 1. Check in-memory and sessionStorage cache unless explicitly bypassing or revalidating via ETag
+  if (!bypassCache && !shouldRevalidate) {
     const mem = memoryCache.get(emailLower);
     if (mem && Date.now() - mem.timestamp < THIRTY_SECONDS) {
       return mem.data;

@@ -1,43 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
+import {
+  R2_PUBLIC_ALLOWED_BUCKETS,
+  isSafeStorageObjectPath,
+  resolveR2PublicBaseUrl,
+} from "@/lib/utils/cdnUrl";
 
 export const dynamic = "force-dynamic";
 
-const ALLOWED_BUCKETS = new Set(["ad-media", "news", "avatars", "dp", "banners"]);
+const ALLOWED_BUCKETS = R2_PUBLIC_ALLOWED_BUCKETS;
 const VIDEO_FILE_RE = /\.(mp4|webm|mov|m4v|m3u8|ts|3gp|avi|mkv)(?:$|\?)/i;
 
-function isSafeMediaFilePath(rawFilePath: string): boolean {
-  if (!rawFilePath) return false;
-  let current = rawFilePath;
-  for (let i = 0; i < 3; i++) {
-    if (
-      current.includes("..") ||
-      current.includes("\\") ||
-      current.includes("\0") ||
-      current.includes("//") ||
-      current.startsWith("/")
-    ) {
-      return false;
-    }
-    try {
-      const decoded = decodeURIComponent(current);
-      if (decoded === current) break;
-      current = decoded;
-    } catch {
-      return false;
-    }
-  }
-  return !current.includes("..") && !current.includes("\\") && !current.includes("\0");
-}
-
 function resolveMediaOriginUrl(bucket: string, encodedPath: string): string | null {
-  // Optional Cloudflare R2 hook (ready for future cutover when R2_PUBLIC_URL is configured)
-  const r2Base = (
-    process.env.R2_PUBLIC_URL ||
-    process.env.NEXT_PUBLIC_R2_PUBLIC_URL ||
-    ""
-  )
-    .trim()
-    .replace(/\/+$/, "");
+  // Optional Cloudflare R2 hook (validated via new URL; zero breaking change when unset)
+  const r2Base = resolveR2PublicBaseUrl();
   if (r2Base) {
     return `${r2Base}/${bucket}/${encodedPath}`;
   }
@@ -75,7 +50,7 @@ export async function GET(
 
     const rawFilePath = pathSegments.slice(1).join("/");
     // Guard against plain and double/triple-encoded path traversal
-    if (!isSafeMediaFilePath(rawFilePath)) {
+    if (!isSafeStorageObjectPath(rawFilePath)) {
       return new NextResponse("Invalid file path.", { status: 400 });
     }
 
@@ -200,7 +175,7 @@ export async function HEAD(
     }
 
     const rawFilePath = pathSegments.slice(1).join("/");
-    if (!isSafeMediaFilePath(rawFilePath)) {
+    if (!isSafeStorageObjectPath(rawFilePath)) {
       return new NextResponse(null, { status: 400 });
     }
 

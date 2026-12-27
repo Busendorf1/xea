@@ -6,9 +6,18 @@ import styles from "./page.module.css";
 import { CheckCircle2, AlertCircle, X, AlertTriangle } from "lucide-react";
 import Button from "@/components/ui/Button";
 import { motion, AnimatePresence } from "framer-motion";
+import { clearClientAuthCaches } from "@/lib/utils/clientLogout";
 
 const MIN_WALLET_RESERVE_NGN = 100;
 const MIN_BALANCE_TO_WITHDRAW_NGN = MIN_WITHDRAWAL_NGN + MIN_WALLET_RESERVE_NGN;
+
+function sanitizeRelativeAppUrl(raw: unknown, fallback: string): string {
+  const s = typeof raw === "string" ? raw.trim() : "";
+  if (s.startsWith("/") && !s.startsWith("//") && !s.includes("\\")) {
+    return s;
+  }
+  return fallback;
+}
 
 function makeIdempotencyKey(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -35,6 +44,12 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
   const [loading, setLoading] = useState(false);
   const [walletPin, setWalletPin] = useState("");
   const [hasWalletPin, setHasWalletPin] = useState(false);
+  const [pinStatusFailed, setPinStatusFailed] = useState(false);
+  const [walletBalance, setWalletBalance] = useState<number>(0);
+  const [forfeitRequiredAmount, setForfeitRequiredAmount] = useState<number | null>(null);
+  const [forfeitConfirmed, setForfeitConfirmed] = useState(false);
+  const [stepUpReauthUrl, setStepUpReauthUrl] = useState<string | null>(null);
+  const [pinNotSetError, setPinNotSetError] = useState(false);
   const [showModal, setShowModal] = useState(false);
   const [holdProgress, setHoldProgress] = useState(0);
   const holdIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -51,13 +66,38 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
     setHoldProgress(0);
   }, []);
 
+  const loadPinStatus = useCallback(async () => {
+    try {
+      const r = await fetch("/api/wallet/pin", { method: "GET", cache: "no-store" });
+      if (!r.ok) {
+        setPinStatusFailed(true);
+        return;
+      }
+      const d = await r.json().catch(() => null);
+      if (typeof d?.hasPin === "boolean") {
+        setHasWalletPin(d.hasPin);
+        setPinStatusFailed(false);
+      } else {
+        setPinStatusFailed(true);
+      }
+    } catch {
+      setPinStatusFailed(true);
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
-    fetch("/api/wallet/pin", { method: "GET" })
+    loadPinStatus();
+    fetch("/api/profile", { method: "GET", cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (active && typeof d?.hasPin === "boolean") {
-          setHasWalletPin(d.hasPin);
+        if (!active || !d) return;
+        const bal = Number(d.balance ?? 0);
+        if (Number.isFinite(bal) && bal > 0) {
+          setWalletBalance(bal);
+          if (bal < 10000) {
+            setForfeitRequiredAmount(bal);
+          }
         }
       })
       .catch(() => {});
@@ -69,24 +109,37 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
         redirectTimeoutRef.current = null;
       }
     };
-  }, [cancelHold]);
+  }, [cancelHold, loadPinStatus]);
+
+  const closeModal = useCallback(() => {
+    if (loading || inFlightRef.current) return;
+    cancelHold();
+    setShowModal(false);
+    setWalletPin("");
+    setForfeitConfirmed(false);
+    setError("");
+  }, [loading, cancelHold]);
 
   useEffect(() => {
     if (!showModal) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !loading && !inFlightRef.current) {
-        cancelHold();
-        setShowModal(false);
+      if (event.key === "Escape") {
+        closeModal();
       }
     };
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [showModal, loading, cancelHold]);
+  }, [showModal, closeModal]);
 
   const startHold = () => {
     if (loading || inFlightRef.current) return;
     if (hasWalletPin && !/^\d{4}$/.test(walletPin.trim())) {
       setError("Please enter your 4-digit Wallet PIN before holding to delete.");
+      return;
+    }
+    const needsForfeit = (forfeitRequiredAmount !== null && forfeitRequiredAmount > 0) || walletBalance > 0;
+    if (needsForfeit && !forfeitConfirmed) {
+      setError("Please tick the box confirming forfeiture of your remaining wallet balance.");
       return;
     }
     cancelHold();
@@ -122,6 +175,8 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
     inFlightRef.current = true;
     setLoading(true);
     setError("");
+    setStepUpReauthUrl(null);
+    setPinNotSetError(false);
 
     const idemKey = idempotencyKeyRef.current || makeIdempotencyKey();
     idempotencyKeyRef.current = idemKey;
@@ -135,22 +190,65 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
         },
         body: JSON.stringify({
           confirmEmail: (email || "").trim().toLowerCase(),
-          forfeitConfirmed: true,
+          forfeitConfirmed: forfeitConfirmed === true,
           ...(walletPin.trim() ? { pin: walletPin.trim() } : {}),
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
       if (!res.ok || !data.success) {
+        if (data?.code === "STEP_UP_AUTH_REQUIRED") {
+          setStepUpReauthUrl(
+            sanitizeRelativeAppUrl(
+              data.reauthUrl,
+              "/auth/login?prompt=login&max_age=0&returnTo=%2Flogged-in"
+            )
+          );
+          setError(
+            data.error ||
+              "Recent re-authentication required. Please sign in again to deactivate your account."
+          );
+          setShowModal(false);
+          inFlightRef.current = false;
+          return;
+        }
+        if (data?.code === "PIN_REQUIRED") {
+          setHasWalletPin(true);
+          setPinStatusFailed(false);
+          setError(data.error || "Please enter your 4-digit Wallet PIN to authorize deletion.");
+          inFlightRef.current = false;
+          return;
+        }
+        if (data?.code === "PIN_NOT_SET") {
+          setPinNotSetError(true);
+          setError(
+            data.error ||
+              "Please set up your 4-digit Wallet PIN before deactivating an account with a remaining balance."
+          );
+          setShowModal(false);
+          inFlightRef.current = false;
+          return;
+        }
+        if (data?.error === "FORFEIT_REQUIRED" || data?.code === "FORFEIT_REQUIRED") {
+          const amt = Number(data?.balance ?? walletBalance);
+          if (Number.isFinite(amt) && amt > 0) {
+            setForfeitRequiredAmount(amt);
+            setWalletBalance(amt);
+          }
+          setForfeitConfirmed(false);
+          setError(
+            data.message ||
+              "Please confirm that you agree to forfeit your remaining wallet balance before deactivating."
+          );
+          inFlightRef.current = false;
+          return;
+        }
         throw new Error(data.message || data.error || "Failed to deactivate account.");
       }
 
       if (typeof window !== "undefined") {
-        try {
-          sessionStorage.clear();
-          localStorage.clear();
-        } catch {}
+        clearClientAuthCaches();
       }
 
       setShowModal(false);
@@ -209,10 +307,56 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
               </div>
             </div>
 
+            {pinStatusFailed && !hasWalletPin && (
+              <div className={styles.errorBox}>
+                <AlertCircle size={16} color="var(--danger)" />
+                <span>
+                  Unable to verify your Wallet PIN status.{" "}
+                  <button
+                    type="button"
+                    onClick={() => void loadPinStatus()}
+                    style={{ textDecoration: "underline", background: "none", border: "none", color: "inherit", cursor: "pointer", padding: 0 }}
+                  >
+                    Retry
+                  </button>
+                </span>
+              </div>
+            )}
+
             {error && (
               <div className={styles.errorBox}>
                 <AlertCircle size={16} color="var(--danger)" />
                 <span>{error}</span>
+              </div>
+            )}
+
+            {stepUpReauthUrl && (
+              <div style={{ marginTop: "8px", marginBottom: "12px" }}>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="md"
+                  onClick={() => {
+                    window.location.href = stepUpReauthUrl;
+                  }}
+                >
+                  Re-authenticate to Continue
+                </Button>
+              </div>
+            )}
+
+            {pinNotSetError && (
+              <div style={{ marginTop: "8px", marginBottom: "12px" }}>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="md"
+                  onClick={() => {
+                    window.location.href = "/logged-in?view=profile";
+                  }}
+                >
+                  Set Up Wallet PIN
+                </Button>
               </div>
             )}
 
@@ -267,7 +411,7 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
             <div
               role="presentation"
               className={styles.modalOverlay}
-              onClick={() => !loading && setShowModal(false)}
+              onClick={closeModal}
             >
               <motion.div
                 role="dialog"
@@ -288,12 +432,7 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
                     type="button"
                     aria-label="Close confirmation dialog"
                     className={styles.modalCloseBtn}
-                    onClick={() => {
-                      if (!loading) {
-                        cancelHold();
-                        setShowModal(false);
-                      }
-                    }}
+                    onClick={closeModal}
                     disabled={loading}
                   >
                     <X size={18} />
@@ -308,6 +447,20 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
                   <p className={styles.modalWarningNote}>
                     This action cannot be undone. Are you absolutely certain?
                   </p>
+                  {walletBalance >= 10000 && (
+                    <div className={styles.errorBox} style={{ marginTop: "12px" }}>
+                      <AlertCircle size={16} color="var(--danger)" />
+                      <span>
+                        Accounts holding ₦10,000 or more must withdraw funds before deactivating.
+                      </span>
+                    </div>
+                  )}
+                  {error && (
+                    <div className={styles.errorBox} role="alert" style={{ marginTop: "12px" }}>
+                      <AlertCircle size={16} color="var(--danger)" />
+                      <span>{error}</span>
+                    </div>
+                  )}
                   {hasWalletPin && (
                     <div className={styles.inputGroup} style={{ marginTop: "12px" }}>
                       <label className={styles.inputLabel} htmlFor="deactivate-wallet-pin">
@@ -339,6 +492,42 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
                         }}
                       />
                     </div>
+                  )}
+                  {((forfeitRequiredAmount !== null && forfeitRequiredAmount > 0) || walletBalance > 0) && (
+                    <label
+                      htmlFor="deactivate-forfeit-confirm"
+                      style={{
+                        display: "flex",
+                        alignItems: "flex-start",
+                        gap: "8px",
+                        marginTop: "12px",
+                        padding: "10px 12px",
+                        borderRadius: "10px",
+                        border: "1px solid var(--danger, #ef4444)",
+                        fontSize: "13px",
+                        lineHeight: "1.4",
+                        cursor: "pointer",
+                      }}
+                    >
+                      <input
+                        id="deactivate-forfeit-confirm"
+                        type="checkbox"
+                        checked={forfeitConfirmed}
+                        onChange={(e) => {
+                          setForfeitConfirmed(e.target.checked);
+                          if (error) setError("");
+                        }}
+                        disabled={loading}
+                        style={{ marginTop: "2px" }}
+                      />
+                      <span>
+                        I confirm that I agree to permanently forfeit my remaining wallet balance of{" "}
+                        <strong>
+                          ₦{(forfeitRequiredAmount ?? walletBalance).toLocaleString()}
+                        </strong>{" "}
+                        to the Paayh Platform Payment Rail &amp; Maintenance Fee.
+                      </span>
+                    </label>
                   )}
                 </div>
 
@@ -388,10 +577,7 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
                     type="button"
                     variant="secondary"
                     size="md"
-                    onClick={() => {
-                      cancelHold();
-                      setShowModal(false);
-                    }}
+                    onClick={closeModal}
                     disabled={loading}
                     className={styles.cancelModalBtn}
                   >

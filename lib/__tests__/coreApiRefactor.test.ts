@@ -530,9 +530,16 @@ describe("Core API Security & Architecture Hardening", () => {
       },
     }));
 
+    const { signAdImpressionToken } = await import("../targetingEngine");
+    const seenServedAt = Date.now() - 2000;
+    const seenToken = signAdImpressionToken("ad-capped", "viewer@paayh.com", seenServedAt);
     const { POST } = await import("../../app/api/seen/route");
     const res = await POST(
-      makeJsonReq("http://localhost:3000/api/seen", "POST", { adId: "ad-capped" })
+      makeJsonReq("http://localhost:3000/api/seen", "POST", {
+        adId: "ad-capped",
+        token: seenToken,
+        servedAt: seenServedAt,
+      })
     );
     const json = await res.json();
 

@@ -1,6 +1,5 @@
 // app/api/admin/payouts/route.ts
 import { NextRequest, NextResponse } from "next/server";
-import { verifyAdminUser } from "@/lib/authHelper";
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import { PayoutProvider } from "@/lib/payment/payoutProvider";
 import { KoraService } from "@/lib/payment/kora";
@@ -36,12 +35,32 @@ import {
 } from "@/lib/admin/adminPayoutHelpers";
 import {
   hasAdminPermission,
-  isAdminIpAllowed,
   monitorCompromisedAdminAction,
-  resolveAdminRole,
+  requireAdminAccess,
 } from "@/lib/security/adminRbac";
+import { checkRateLimit } from "@/lib/edgeRateLimit";
 
 export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+};
+
+const ALLOWED_PAYOUT_STATUSES = new Set([
+  "all",
+  "queued",
+  "pending",
+  "processing",
+  "failed",
+  "success",
+  "completed",
+  "paid",
+  "reversed",
+  "cancelled",
+  "auto_restored",
+]);
+
+const UUID_LOOKUP_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function maskPayoutRowForAdmin(payment: any, autoRestoreHours: number) {
   const secMeta = derivePayoutSecurityMeta(payment, autoRestoreHours);
@@ -73,28 +92,15 @@ function maskPayoutRowForAdmin(payment: any, autoRestoreHours: number) {
 
 export async function GET(req: NextRequest) {
   try {
-    const admin = await verifyAdminUser(req);
-    if (!admin) {
-      return NextResponse.json({ error: "Unauthorized access: Admin privilege required." }, { status: 403 });
-    }
-    const readAccess = await resolveAdminRole(admin.email);
-    if (!readAccess.isActive || !hasAdminPermission(readAccess.role, "payouts:read")) {
-      return NextResponse.json(
-        { error: "Forbidden: Insufficient RBAC role to view payouts." },
-        { status: 403 }
-      );
-    }
-    if (!isAdminIpAllowed(readAccess, req)) {
-      return NextResponse.json(
-        { error: "Forbidden: Request IP is not in this admin role's allowlist." },
-        { status: 403 }
-      );
-    }
+    const gate = await requireAdminAccess(req, "payouts:read");
+    if (gate.response) return gate.response;
+    const readAccess = gate.access;
 
     const { searchParams } = new URL(req.url);
     const page = Math.max(1, parseSafeInt(searchParams.get("page"), 1));
     const limit = Math.min(Math.max(1, parseSafeInt(searchParams.get("limit"), 20)), 100);
-    const status = (searchParams.get("status") || "all").toLowerCase();
+    const rawStatus = (searchParams.get("status") || "all").trim().toLowerCase();
+    const status = ALLOWED_PAYOUT_STATUSES.has(rawStatus) ? rawStatus : "all";
     const search = searchParams.get("search")?.trim() || "";
     const cursorCreatedAt = searchParams.get("cursorCreatedAt")?.trim() || "";
     const includeDeleted = searchParams.get("includeDeleted") === "true";
@@ -103,15 +109,42 @@ export async function GET(req: NextRequest) {
     const to = from + limit - 1;
     const refresh = searchParams.get("refresh") === "true" || searchParams.get("fresh") === "true";
 
+    if (refresh) {
+      const rl = await checkRateLimit(req, {
+        limit: 6,
+        windowSeconds: 60,
+        identifierPrefix: "admin_payouts_refresh",
+        identifier: gate.admin.email.toLowerCase().trim(),
+      });
+      if (!rl.allowed) {
+        return (
+          rl.response ||
+          NextResponse.json(
+            { error: "Too many refresh requests. Please wait a moment before refreshing again." },
+            { status: 429, headers: NO_STORE_HEADERS }
+          )
+        );
+      }
+    }
+
     const ADMIN_PAYOUT_COLS =
       "id, user_email, reference, amount, type, status, description, metadata, created_at";
+    const isDirectLookup =
+      includeDeleted ||
+      (Boolean(search) &&
+        (UUID_LOOKUP_RE.test(search) ||
+          search.startsWith("trsf_") ||
+          search.startsWith("wd_")));
     const isCacheableList = !refresh && !search && !cursorCreatedAt && page <= 3;
     const listCacheKey = `admin:payouts:list:v1:${status}:${page}:${limit}:${includeDeleted ? 1 : 0}`;
     if (isCacheableList && isRedisReady()) {
       try {
         const cachedRaw = await redisConnection.get(listCacheKey);
         if (cachedRaw) {
-          return NextResponse.json({ ...JSON.parse(cachedRaw), cached: true });
+          return NextResponse.json(
+            { ...JSON.parse(cachedRaw), cached: true },
+            { headers: NO_STORE_HEADERS }
+          );
         }
       } catch {}
     }
@@ -124,6 +157,10 @@ export async function GET(req: NextRequest) {
 
     if (status !== "all") {
       query = query.eq("status", status);
+    }
+
+    if (!isDirectLookup && typeof (query as any).or === "function") {
+      query = (query as any).or("metadata->>admin_deleted.is.null,metadata->>admin_deleted.neq.true");
     }
 
     if (search) {
@@ -153,7 +190,7 @@ export async function GET(req: NextRequest) {
 
     if (fetchErr) {
       console.error("❌ Error fetching admin payouts:", fetchErr);
-      return NextResponse.json({ error: "Failed to fetch payouts" }, { status: 500 });
+      return NextResponse.json({ error: "Failed to fetch payouts" }, { status: 500, headers: NO_STORE_HEADERS });
     }
 
     let capConfig = {
@@ -178,8 +215,17 @@ export async function GET(req: NextRequest) {
     let floatBalance = 0;
     try {
       floatBalance = await KoraService.getNairaBalance(refresh);
-    } catch (balErr) {
-      console.warn("⚠️ Failed to check gateway float for admin:", balErr);
+    } catch (balErr: any) {
+      const status = Number(balErr?.status || 0);
+      if (status === 401 || status === 403) {
+        if (!balErr?.isAuthBackoff) {
+          console.warn(
+            `⚠️ Kora float check unauthorized (HTTP ${status}); pausing retries for 5m. Verify KORA_SECRET_KEY permissions and IP allowlist.`
+          );
+        }
+      } else {
+        console.warn("⚠️ Failed to check gateway float for admin:", balErr?.message || balErr);
+      }
     }
 
     const countsCacheKey = "admin:payouts:count_summaries";
@@ -213,7 +259,9 @@ export async function GET(req: NextRequest) {
         const failedCount = failedRes.count || 0;
         const pendingCount = pendingRes.count || 0;
         const processingCount = processingRes.count || 0;
-        const totalQueuedAmount = (queuedRes.data || []).reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
+        const queuedRows = queuedRes.data || [];
+        const totalQueuedAmount = queuedRows.reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
+        const totalQueuedAmountTruncated = queuedCount > queuedRows.length;
 
         countMetrics = {
           queuedCount,
@@ -221,6 +269,7 @@ export async function GET(req: NextRequest) {
           pendingCount,
           processingCount,
           totalQueuedAmount,
+          totalQueuedAmountTruncated,
         };
       }
 
@@ -232,12 +281,7 @@ export async function GET(req: NextRequest) {
     }
 
     const { queuedCount, failedCount, pendingCount, processingCount, totalQueuedAmount } = countMetrics;
-    const isDirectLookup =
-      includeDeleted ||
-      (Boolean(search) &&
-        (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search) ||
-          search.startsWith("trsf_") ||
-          search.startsWith("wd_")));
+    const totalQueuedAmountTruncated = Boolean(countMetrics.totalQueuedAmountTruncated);
     const visiblePayouts = isDirectLookup
       ? payouts || []
       : (payouts || []).filter((p: any) => p?.metadata?.admin_deleted !== true);
@@ -269,6 +313,7 @@ export async function GET(req: NextRequest) {
           pendingCount,
           processingCount,
           totalQueuedAmount,
+          totalQueuedAmountTruncated,
           circuitBreakerCap: capConfig,
         },
       };
@@ -278,35 +323,20 @@ export async function GET(req: NextRequest) {
         .catch(() => {});
     }
     return NextResponse.json(responsePayload, {
-      headers: {
-        "Cache-Control": "no-store, no-cache, must-revalidate",
-      },
+      headers: NO_STORE_HEADERS,
     });
   } catch (err) {
     console.error("❌ Error in GET /api/admin/payouts:", err);
-    return NextResponse.json({ error: "Failed to load payouts" }, { status: 500 });
+    return NextResponse.json({ error: "Failed to load payouts" }, { status: 500, headers: NO_STORE_HEADERS });
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const admin = await verifyAdminUser(req);
-    if (!admin) {
-      return NextResponse.json({ error: "Unauthorized access: Admin privilege required." }, { status: 403 });
-    }
-    const postAccess = await resolveAdminRole(admin.email);
-    if (!postAccess.isActive) {
-      return NextResponse.json(
-        { error: "Forbidden: Admin role is inactive or denied." },
-        { status: 403 }
-      );
-    }
-    if (!isAdminIpAllowed(postAccess, req)) {
-      return NextResponse.json(
-        { error: "Forbidden: Request IP is not in this admin role's allowlist." },
-        { status: 403 }
-      );
-    }
+    const gate = await requireAdminAccess(req, "payouts:read");
+    if (gate.response) return gate.response;
+    const admin = gate.admin;
+    const postAccess = gate.access;
 
     const body = await req.json();
     const { action, reference, references, allowTestMode, simulate, reason } = body;
@@ -393,6 +423,17 @@ export async function POST(req: NextRequest) {
         actorEmail: admin.email,
         source: "admin_manual_restore_expired",
       });
+      if (sweep.lockUnavailable) {
+        return NextResponse.json(
+          {
+            success: false,
+            lockUnavailable: true,
+            error:
+              "Auto-restore sweep is temporarily unavailable because the distributed lock service (Redis) is offline. Please retry once Redis is healthy.",
+          },
+          { status: 503, headers: NO_STORE_HEADERS }
+        );
+      }
       await invalidatePayoutCaches();
       await recordAdminAuditTrail({
         adminEmail: admin.email,

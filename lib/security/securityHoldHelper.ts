@@ -36,13 +36,18 @@ export function detectGenuinePhoneChange(params: {
 
   const existingHash =
     typeof existingUser.phone_hash === "string" ? existingUser.phone_hash.trim() : "";
-  if (existingHash && newPhoneHashes.includes(existingHash)) {
+  const existingHashLower = existingHash.toLowerCase();
+  const matchesNewHash = Boolean(
+    existingHashLower &&
+      newPhoneHashes.some((h) => String(h).trim().toLowerCase() === existingHashLower)
+  );
+  if (matchesNewHash) {
     return false;
   }
 
   const rawStoredPhone =
     typeof existingUser.phone === "string" ? existingUser.phone.trim() : "";
-  if (!rawStoredPhone || rawStoredPhone.startsWith("PLACEHOLDER")) {
+  if (!rawStoredPhone || rawStoredPhone.toUpperCase().startsWith("PLACEHOLDER")) {
     return false;
   }
 
@@ -51,18 +56,18 @@ export function detectGenuinePhoneChange(params: {
     const plain = decryptPhoneFn(rawStoredPhone);
     if (!plain || /^enc:v[12]:/.test(plain)) {
       // Never treat an undecryptable ciphertext blob's random digits as a prior phone number
-      return Boolean(existingHash && !newPhoneHashes.includes(existingHash));
+      return Boolean(existingHashLower && !matchesNewHash);
     }
     decryptedStored = plain;
   }
 
-  if (decryptedStored.startsWith("PLACEHOLDER")) {
+  if (decryptedStored.toUpperCase().startsWith("PLACEHOLDER")) {
     return false;
   }
 
   const existingDigits = decryptedStored.replace(/\D/g, "");
   if (!existingDigits) {
-    return Boolean(existingHash && !newPhoneHashes.includes(existingHash));
+    return Boolean(existingHashLower && !matchesNewHash);
   }
 
   return !isPhoneNumberEquivalent(newPhoneDigits, existingDigits);

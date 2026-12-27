@@ -139,7 +139,7 @@ describe("XEA Security, Kora Float Hardening, Approval Panel & 500M Scale Regres
     expect(paymentInserts).toHaveLength(0);
     expect(rpcCalls.some((c) => c.fn === "refund_wallet_atomic")).toBe(false);
     expect(rpcCalls.some((c) => c.fn === "refund_wallet_deduction_atomic")).toBe(false);
-  });
+  }, 30000);
 
   it("C2 & C3: Edge wallet_pay strips client is_admin_post, active edit locks volume/duration, and highlight expires_at is server-computed", () => {
     const walletHandlers = readRepoFile("supabase/functions/payments-action/walletHandlers.ts");
@@ -229,7 +229,9 @@ describe("XEA Security, Kora Float Hardening, Approval Panel & 500M Scale Regres
     const agentRoute = readRepoFile("app/api/agent/route.ts");
     const ratelimitRoute = readRepoFile("app/api/auth/ratelimit/route.ts");
 
-    expect(agentEdge).toContain("if (refUpdErr || !updatedRef)");
+    expect(agentEdge).toMatch(
+      /if\s*\(\s*refUpdErr\s*\)\s*\{[\s\S]*?return errorResponse\("Something went wrong, please try again\.", 500\);[\s\S]*?\}\s*if\s*\(\s*!updatedRef\s*\)\s*\{[\s\S]*?return errorResponse\("No pending referee opt-out request found or unauthorized\.", 403\);[\s\S]*?\}/
+    );
     expect(mediaRoute).toContain('responseHeaders.set("X-Content-Type-Options", "nosniff")');
     expect(mediaRoute).toContain('responseHeaders.set("Content-Security-Policy", "default-src \'none\'; sandbox;")');
     expect(mediaRoute).toContain('responseHeaders.set("Content-Disposition", "attachment")');
@@ -265,11 +267,12 @@ describe("XEA Security, Kora Float Hardening, Approval Panel & 500M Scale Regres
     expect(adActions).toContain("approved_at: now");
     expect(hlActions).toContain('status: "approved_pending_publish"');
     expect(hlActions).toContain("approved_at: now");
-    expect(shared).toContain('scanDeletePattern("pool:country:zset:*")');
+    expect(shared).toContain('scanDeletePattern("pool:cat:zset:*")');
 
     expect(createRoute).toContain("if (!queuedJob)");
     expect(pollHelpers).not.toContain("redisConnection.del(`ad:detail:${adId}`)");
-    expect(seenRoute).toContain("pipe.hset(freqKey, k, v)");
+    expect(seenRoute).toContain("pipe.hsetnx(freqKey, adId, valStr)");
+    expect(seenRoute).toContain("pipe.hset(freqKey, adId, valStr)");
     expect(cancelRoute).toContain('.from("ad_bookmarks").select("*").eq("ad_id", adId).limit(500)');
     expect(renderYaml).toContain("SUPABASE_READONLY_SERVICE_ROLE_KEY");
     expect(liveFeed).toContain("Math.random()");

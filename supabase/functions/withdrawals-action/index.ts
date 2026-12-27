@@ -4,7 +4,6 @@ import { getUserCurrencyEdge } from "../_shared/adPricing.ts";
 import { checkAccountBlockedEdge, getVerifiedUserEmail } from "../_shared/auth.ts";
 import {
   AFFILIATE_EMAILS,
-  computePhoneHash,
   errorResponse,
   handleCorsOptions,
   jsonResponse,
@@ -13,6 +12,8 @@ import {
 import {
   decryptSensitiveFieldEdge,
   encryptSensitiveFieldEdge,
+  getPhoneBlindHashCandidatesEdge,
+  matchesCandidatePhoneHashEdge,
 } from "../_shared/crypto.ts";
 import { deductWalletAtomic, refundWalletAtomic } from "../_shared/paymentActivation.ts";
 import {
@@ -24,9 +25,13 @@ import {
 } from "../_shared/payoutProvider.ts";
 import { normalizeNigerianAccountNumberEdge } from "../_shared/koraDisbursement.ts";
 import { checkEdgeRateLimit, isUpstashQuotaCircuitOpen, upstashPipeline } from "../_shared/rateLimit.ts";
-import { checkEdgeFinancialSecurityGuards } from "../_shared/securityControls.ts";
+import {
+  checkEdgeFinancialSecurityGuards,
+  checkEdgeRedisSecurityHold,
+} from "../_shared/securityControls.ts";
 import { verifyTransactionPinEdge } from "../_shared/walletPin.ts";
 import { recordWithdrawalLedgerSealEdge } from "../_shared/ledgerSeal.ts";
+import { primeUserIdCacheEdge, resolveUserIdByEmailEdge } from "../_shared/userIdResolver.ts";
 
 const MAX_PHONE_FAILURES = 5;
 const PHONE_LOCKOUT_SECONDS = 45 * 60;
@@ -40,17 +45,60 @@ function normalizeLast10Digits(phone: string): string {
   return digits.length >= 10 ? digits.slice(-10) : digits;
 }
 
+function sanitizeWithdrawalClientIp(raw: string): string {
+  const clean = raw.trim().toLowerCase();
+  if (!clean) return "unknown";
+  if (/^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(clean)) {
+    if (clean === "0.0.0.0") return "unknown";
+    return clean.split(".").every((o) => Number(o) <= 255) ? clean : "unknown";
+  }
+  if (!clean.includes(":") || clean.length > 45 || !/^[0-9a-f:.]+$/.test(clean)) {
+    return "unknown";
+  }
+  try {
+    const parsed = new URL(`http://[${clean}]/`).hostname;
+    if (!parsed.startsWith("[") || !parsed.endsWith("]")) return "unknown";
+    const ipv6 = parsed.slice(1, -1);
+    if (ipv6 === "::") return "unknown";
+    const mapped = ipv6.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (mapped) {
+      const hi = parseInt(mapped[1], 16);
+      const lo = parseInt(mapped[2], 16);
+      const v4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      return v4 === "0.0.0.0" ? "unknown" : v4;
+    }
+    return ipv6;
+  } catch {
+    return "unknown";
+  }
+}
+
+const ALLOWED_WITHDRAWAL_ACTIONS = new Set([
+  "banks",
+  "beneficiaries",
+  "resolve",
+  "initiate",
+]);
+
+function normalizeWithdrawalAction(body: Record<string, unknown> | null | undefined): string {
+  const raw =
+    body?.action !== undefined && body?.action !== null && body?.action !== ""
+      ? body.action
+      : "banks";
+  return typeof raw === "string" ? raw.toLowerCase().trim() : "";
+}
+
 function getTrustedClientIp(req: Request): string {
   const cfIp = (req.headers.get("cf-connecting-ip") || "").trim();
-  if (cfIp) return cfIp;
+  if (cfIp) return sanitizeWithdrawalClientIp(cfIp);
   const realIp = (req.headers.get("x-real-ip") || "").trim();
-  if (realIp) return realIp;
+  if (realIp) return sanitizeWithdrawalClientIp(realIp);
   const xff = (req.headers.get("x-forwarded-for") || "").trim();
   if (xff) {
     const parts = xff.split(",").map((p) => p.trim()).filter(Boolean);
-    if (parts.length > 0) return parts[parts.length - 1];
+    if (parts.length > 0) return sanitizeWithdrawalClientIp(parts[parts.length - 1]);
   }
-  return "";
+  return "unknown";
 }
 
 function isProductionEdge(): boolean {
@@ -77,30 +125,6 @@ async function sha256Hex(value: string): Promise<string> {
   return Array.from(new Uint8Array(digest))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
-}
-
-async function computePhoneHashCandidatesEdge(rawPhone: string): Promise<string[]> {
-  const trimmed = rawPhone.trim();
-  const digits = trimmed.replace(/\D/g, "");
-  const variants = new Set<string>([trimmed]);
-  if (digits) {
-    variants.add(digits);
-    variants.add(`+${digits}`);
-    if (digits.startsWith("234") && digits.length === 13) {
-      variants.add(`0${digits.slice(3)}`);
-      variants.add(digits.slice(3));
-    } else if (digits.startsWith("0") && digits.length === 11) {
-      variants.add(`234${digits.slice(1)}`);
-      variants.add(`+234${digits.slice(1)}`);
-      variants.add(digits.slice(1));
-    } else if (digits.length === 10) {
-      variants.add(`0${digits}`);
-      variants.add(`234${digits}`);
-      variants.add(`+234${digits}`);
-    }
-  }
-  const hashes = await Promise.all(Array.from(variants).map((v) => computePhoneHash(v)));
-  return Array.from(new Set(hashes.filter(Boolean)));
 }
 
 async function checkPhoneAttemptLockoutEdge(
@@ -190,7 +214,7 @@ serve(async (req: Request) => {
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
     const body = await req.json().catch(() => ({}));
-    const action = String(body?.action || "banks").toLowerCase().trim();
+    const action = normalizeWithdrawalAction(body);
 
     // IP-based rate limiting across all withdrawal actions (prevents scraping/brute storms)
     const ipRateLimits: Record<string, { limit: number; windowSec: number }> = {
@@ -199,25 +223,34 @@ serve(async (req: Request) => {
       resolve: { limit: 30, windowSec: 60 },
       initiate: { limit: 15, windowSec: 60 },
     };
-    const rlActionKey = Object.prototype.hasOwnProperty.call(ipRateLimits, action)
+    const rlActionKey = ALLOWED_WITHDRAWAL_ACTIONS.has(action)
       ? action
       : "other";
     const clientIp = getTrustedClientIp(req);
     const ipRlCfg = ipRateLimits[rlActionKey] || { limit: 40, windowSec: 60 };
-    if (clientIp) {
-      const ipRl = await checkEdgeRateLimit(
-        `withdrawals:ip:${rlActionKey}:${clientIp}`,
-        ipRlCfg.limit,
-        ipRlCfg.windowSec,
+    const ipRl = await checkEdgeRateLimit(
+      `withdrawals:ip:${rlActionKey}:${clientIp}`,
+      ipRlCfg.limit,
+      ipRlCfg.windowSec,
+      { clientIp },
+    );
+    if (ipRl.blockedIp) {
+      return withCors(
+        errorResponse(
+          "Access denied. This IP address is temporarily blocked for security reasons.",
+          403,
+          { code: "IP_BLOCKED" },
+        ),
+        req,
       );
-      if (!ipRl.allowed) {
-        return withCors(
-          errorResponse("Too many requests. Please wait a moment and try again.", 429, {
-            retryAfter: ipRl.retryAfter,
-          }),
-          req,
-        );
-      }
+    }
+    if (!ipRl.allowed) {
+      return withCors(
+        errorResponse("Too many requests. Please wait a moment and try again.", 429, {
+          retryAfter: ipRl.retryAfter,
+        }),
+        req,
+      );
     }
 
     // Require JWT authentication BEFORE banks, resolve, and initiate actions
@@ -227,7 +260,7 @@ serve(async (req: Request) => {
     }
 
     const requestedEmail = (
-      req.headers.get("x-user-email") || String(body?.email || "")
+      req.headers.get("x-user-email") || (typeof body?.email === "string" ? body.email : "")
     )
       .toLowerCase()
       .trim();
@@ -246,6 +279,10 @@ serve(async (req: Request) => {
       return withCors(errorResponse("Authentication required.", 401), req);
     }
 
+    if (!ALLOWED_WITHDRAWAL_ACTIONS.has(action)) {
+      return withCors(errorResponse("Unsupported withdrawal action.", 400), req);
+    }
+
     // Per-user rate limiting + account block check in parallel (saves 1 RTT)
     const rateLimits: Record<string, { limit: number; windowSec: number }> = {
       banks: { limit: 30, windowSec: 60 },
@@ -262,8 +299,19 @@ serve(async (req: Request) => {
         `withdrawals:${rlActionKey}:${cleanEmail}`,
         rlCfg.limit,
         rlCfg.windowSec,
+        { clientIp },
       ),
     ]);
+    if (rl.blockedIp) {
+      return withCors(
+        errorResponse(
+          "Access denied. This IP address is temporarily blocked for security reasons.",
+          403,
+          { code: "IP_BLOCKED" },
+        ),
+        req,
+      );
+    }
     if (blockStatus.blocked) {
       return withCors(
         errorResponse(
@@ -298,10 +346,13 @@ serve(async (req: Request) => {
     }
 
     if (action === "beneficiaries") {
-      const { data: rows, error: rowsErr } = await supabase
+      const benUserId = await resolveUserIdByEmailEdge(supabase, cleanEmail);
+      const benBaseQuery = supabase
         .from("payments")
-        .select("id, reference, amount, status, type, description, metadata, created_at")
-        .eq("user_email", cleanEmail)
+        .select("id, reference, amount, status, type, description, metadata, created_at");
+      const { data: rows, error: rowsErr } = await (
+        benUserId ? benBaseQuery.eq("user_id", benUserId) : benBaseQuery.eq("user_email", cleanEmail)
+      )
         .eq("type", "withdrawal")
         .order("created_at", { ascending: false })
         .limit(150);
@@ -503,17 +554,21 @@ serve(async (req: Request) => {
       }
 
       // Validate optional idempotency key early (reject invalid < 8 chars when provided)
-      const headerIdemKey = req.headers.get("x-idempotency-key");
-      const bodyIdemKey = body?.idempotencyKey;
-      const hasProvidedIdemKey =
-        (headerIdemKey !== null && headerIdemKey.trim() !== "") ||
-        (bodyIdemKey !== undefined &&
-          bodyIdemKey !== null &&
-          String(bodyIdemKey).trim() !== "");
-      const rawIdemKey = String(headerIdemKey || bodyIdemKey || "").trim();
-      if (hasProvidedIdemKey && (rawIdemKey.length < 8 || rawIdemKey.length > 128)) {
+      const headerIdemKey = (req.headers.get("x-idempotency-key") || "").trim();
+      const bodyIdemKey =
+        body?.idempotencyKey !== undefined && body?.idempotencyKey !== null
+          ? String(body.idempotencyKey).trim()
+          : body?.idempotency_key !== undefined && body?.idempotency_key !== null
+            ? String(body.idempotency_key).trim()
+            : "";
+      const rawIdemKey = headerIdemKey || bodyIdemKey;
+      const hasProvidedIdemKey = rawIdemKey.length > 0;
+      if (
+        hasProvidedIdemKey &&
+        (rawIdemKey.length < 8 || rawIdemKey.length > 128 || !/^[a-zA-Z0-9._:-]+$/.test(rawIdemKey))
+      ) {
         return withCors(
-          errorResponse("Invalid idempotency key. Must be between 8 and 128 characters.", 400),
+          errorResponse("Invalid idempotency key. Must be 8-128 characters using letters, numbers, '.', '_', ':', or '-'.", 400),
           req,
         );
       }
@@ -524,45 +579,108 @@ serve(async (req: Request) => {
         const primary = await supabase
           .from("users")
           .select(
-            "email, country, balance, withdrawal, phone, phone_hash, ad_account_status, suspended_until, security_hold_until, firstName, lastName, username, is_agent, agent_invites_count, is_affiliate, is_career, wallet_pin_hash, passphrase, wallet_pin_failed_attempts, wallet_pin_locked_until",
+            "id, email, country, balance, withdrawal, phone, phone_hash, ad_account_status, suspended_until, security_hold_until, firstName, lastName, username, is_agent, agent_invites_count, is_affiliate, is_career, wallet_pin_hash, passphrase, wallet_pin_failed_attempts, wallet_pin_locked_until",
           )
           .eq("email", cleanEmail)
           .maybeSingle();
         if (
           !primary.error ||
           (!String(primary.error.message || "").includes("wallet_pin_") &&
+            !String(primary.error.message || "").includes("security_hold_until") &&
             primary.error.code !== "42703")
         ) {
           return { data: primary.data, error: primary.error, hasLockCols: !primary.error };
         }
+        const errMsg = String(primary.error.message || "").toLowerCase();
+        const missingPinHash = errMsg.includes("wallet_pin_hash");
+        const missingHold = errMsg.includes("security_hold_until");
+        const fbCols = [
+          "id",
+          "email",
+          "country",
+          "balance",
+          "withdrawal",
+          "phone",
+          "phone_hash",
+          "ad_account_status",
+          "suspended_until",
+          ...(missingHold ? [] : ["security_hold_until"]),
+          "firstName",
+          "lastName",
+          "username",
+          "is_agent",
+          "agent_invites_count",
+          "is_affiliate",
+          "is_career",
+          ...(missingPinHash ? [] : ["wallet_pin_hash"]),
+          "passphrase",
+        ].join(", ");
         const fb = await supabase
           .from("users")
-          .select(
-            "email, country, balance, withdrawal, phone, phone_hash, ad_account_status, suspended_until, security_hold_until, firstName, lastName, username, is_agent, agent_invites_count, is_affiliate, is_career, passphrase",
-          )
+          .select(fbCols)
           .eq("email", cleanEmail)
           .maybeSingle();
+        if (fb.error && fb.error.code === "42703") {
+          const fbMin = await supabase
+            .from("users")
+            .select(
+              "id, email, country, balance, withdrawal, phone, phone_hash, ad_account_status, suspended_until, firstName, lastName, username, is_affiliate, is_career, passphrase",
+            )
+            .eq("email", cleanEmail)
+            .maybeSingle();
+          return { data: fbMin.data, error: fbMin.error, hasLockCols: false };
+        }
         return { data: fb.data, error: fb.error, hasLockCols: false };
       };
 
+      const fetchWithdrawalTomb = async () => {
+        const res = await supabase
+          .from("deactivated_users")
+          .select("email, reason, rejoined_at")
+          .eq("email", cleanEmail)
+          .maybeSingle();
+        if (
+          res?.error &&
+          (String(res.error.code || "") === "42703" ||
+            String(res.error.code || "") === "PGRST204" ||
+            String(res.error.message || "").toLowerCase().includes("rejoined_at"))
+        ) {
+          return await supabase
+            .from("deactivated_users")
+            .select("email, reason")
+            .eq("email", cleanEmail)
+            .maybeSingle();
+        }
+        return res;
+      };
       const [guard, tombRes, unifiedUserRes] = await Promise.all([
         checkEdgeFinancialSecurityGuards(supabase, cleanEmail, "withdrawal"),
-        supabase
-          .from("deactivated_users")
-          .select("email")
-          .eq("email", cleanEmail)
-          .maybeSingle(),
+        fetchWithdrawalTomb(),
         fetchUnifiedUser(),
       ]);
 
       if (!guard.allowed) {
         return withCors(
-          errorResponse(guard.error || "Withdrawals are temporarily restricted.", guard.statusCode),
+          errorResponse(
+            guard.error || "Withdrawals are temporarily restricted.",
+            guard.statusCode,
+            guard.code ? { code: guard.code } : {},
+          ),
           req,
         );
       }
 
-      if (tombRes.data) {
+      const wTomb = tombRes.data as { reason?: unknown; rejoined_at?: unknown } | null;
+      const wTombReason = String(wTomb?.reason || "").toLowerCase().trim();
+      const isWTombActive =
+        Boolean(wTomb) &&
+        (wTombReason === "admin_perm_banned" ||
+          wTombReason === "perm_banned" ||
+          wTombReason === "banned" ||
+          wTomb.rejoined_at === null ||
+          wTomb.rejoined_at === undefined ||
+          wTomb.rejoined_at === "");
+      if (isWTombActive) {
         return withCors(errorResponse("This account has been deactivated.", 403), req);
       }
 
@@ -582,6 +700,7 @@ serve(async (req: Request) => {
       if (!pinCheck.valid) {
         return withCors(
           errorResponse(pinCheck.error || "Invalid Wallet PIN.", pinCheck.statusCode, {
+            ...(pinCheck.code ? { code: pinCheck.code } : {}),
             attemptsLeft: pinCheck.attemptsLeft,
             retryAfter: pinCheck.retryAfter,
           }),
@@ -614,15 +733,17 @@ serve(async (req: Request) => {
         return withCors(errorResponse("Your account is restricted from withdrawals.", 403), req);
       }
 
-      if (
-        user.security_hold_until &&
-        new Date(user.security_hold_until).getTime() > Date.now()
-      ) {
+      const withdrawalHold = await checkEdgeRedisSecurityHold(
+        cleanEmail,
+        user.security_hold_until,
+        "security_hold_until" in user,
+      );
+      if (withdrawalHold.active) {
         return withCors(
           errorResponse(
             "Withdrawals, outgoing and incoming transfers, and wallet payments are temporarily paused for 24 hours following a Wallet PIN reset, PIN change, or phone number change.",
             403,
-            { securityHoldUntil: user.security_hold_until },
+            withdrawalHold.holdUntilIso ? { securityHoldUntil: withdrawalHold.holdUntilIso } : {},
           ),
           req,
         );
@@ -657,12 +778,12 @@ serve(async (req: Request) => {
         : "";
       const isPlaceholderPhone = decryptedStoredPhone.trim().toUpperCase().startsWith("PLACEHOLDER");
       const storedDigits = isPlaceholderPhone ? "" : normalizeLast10Digits(decryptedStoredPhone);
-      const inputHashCandidates = await computePhoneHashCandidatesEdge(providedPhone);
+      const inputHashCandidates = await getPhoneBlindHashCandidatesEdge(providedPhone);
       const phoneMatches =
         (!isPlaceholderPhone && storedDigits.length >= 10 && storedDigits === inputDigits) ||
         (!isPlaceholderPhone &&
           Boolean(user.phone_hash) &&
-          inputHashCandidates.includes(String(user.phone_hash)));
+          matchesCandidatePhoneHashEdge(inputHashCandidates, String(user.phone_hash)));
 
       if (!storedDigits && !user.phone_hash) {
         return withCors(
@@ -782,10 +903,22 @@ serve(async (req: Request) => {
       }
 
       const UNWITHDRAWABLE_RESERVE_NGN = 100;
-      const minBalanceRequired = Math.round((amount + UNWITHDRAWABLE_RESERVE_NGN) * 100) / 100;
-      if (availableBalance < minBalanceRequired) {
+      const minStartingBalanceNgn = minWithdrawalNgn + UNWITHDRAWABLE_RESERVE_NGN;
+      const reserveMsg = isUsdUser
+        ? "Need $1.07 (₦1,600) balance ($1.00 min + $0.07 reserve)."
+        : "Need ₦265.00 balance (₦165.00 min + ₦100.00 reserve).";
+      if (amount > availableBalance) {
         return withCors(
           errorResponse("Insufficient fund", 400),
+          req,
+        );
+      }
+      if (
+        availableBalance < minStartingBalanceNgn ||
+        availableBalance - amount < UNWITHDRAWABLE_RESERVE_NGN
+      ) {
+        return withCors(
+          errorResponse(reserveMsg, 400),
           req,
         );
       }
@@ -795,9 +928,9 @@ serve(async (req: Request) => {
           ? `${cleanEmail}:${rawIdemKey}`
           : `${cleanEmail}|${amount}|${bankCode}|${accountNumber}|${Math.floor(Date.now() / 15_000)}`;
       const hashHex = (await sha256Hex(idemSeed)).slice(0, 24);
-      const reference = rawIdemKey.length >= 8 ? `wd_${hashHex}` : `wd_auto_${hashHex}`;
+      const reference = rawIdemKey.length >= 8 ? `trsf_${hashHex}` : `trsf_auto_${hashHex}`;
       const accountLast4 = accountNumber.slice(-4);
-      const ipHash = clientIp ? await sha256Hex(clientIp) : null;
+      const ipHash = clientIp && clientIp !== "unknown" ? await sha256Hex(clientIp) : null;
       const uaRaw = (req.headers.get("user-agent") || "").trim();
       const uaHash = uaRaw ? await sha256Hex(uaRaw) : null;
 
@@ -837,7 +970,7 @@ serve(async (req: Request) => {
         return withCors(
           errorResponse(
             "Another wallet transaction is currently in progress. Please wait a few seconds and retry.",
-            409,
+            429,
           ),
           req,
         );
@@ -890,7 +1023,7 @@ serve(async (req: Request) => {
         return withCors(
           errorResponse(
             "Another wallet transaction is currently in progress. Please wait a few seconds and retry.",
-            409,
+            429,
           ),
           req,
         );
@@ -898,23 +1031,30 @@ serve(async (req: Request) => {
 
       try {
       // 5b. Detect whether this bank account has previously succeeded for this user via full account_hash (never account_last4)
-      const accountHash = await sha256Hex(`xea-bank-acct-v1:${bankCode}:${accountNumber}`);
+      const unifiedUserId = (unifiedUserRes?.data as Record<string, unknown> | null)?.id;
+      let withdrawalUserId: string | null = unifiedUserId ? String(unifiedUserId) : null;
+      if (withdrawalUserId) {
+        primeUserIdCacheEdge(cleanEmail, withdrawalUserId);
+      } else {
+        withdrawalUserId = await resolveUserIdByEmailEdge(supabase, cleanEmail);
+      }
+      const accountHash = await sha256Hex(`${bankCode.trim()}:${accountNumber.trim()}`);
       let isNewBankAccount = true;
       try {
+        const priorSnakeBase = supabase.from("payments").select("id");
+        const priorCamelBase = supabase.from("payments").select("id");
         const [{ data: priorSnake }, { data: priorCamel }] = await Promise.all([
-          supabase
-            .from("payments")
-            .select("id")
-            .eq("user_email", cleanEmail)
+          (withdrawalUserId
+            ? priorSnakeBase.eq("user_id", withdrawalUserId)
+            : priorSnakeBase.eq("user_email", cleanEmail))
             .eq("type", "withdrawal")
             .eq("status", "success")
             .contains("metadata", { bank_code: bankCode, account_hash: accountHash })
             .limit(1)
             .maybeSingle(),
-          supabase
-            .from("payments")
-            .select("id")
-            .eq("user_email", cleanEmail)
+          (withdrawalUserId
+            ? priorCamelBase.eq("user_id", withdrawalUserId)
+            : priorCamelBase.eq("user_email", cleanEmail))
             .eq("type", "withdrawal")
             .eq("status", "success")
             .contains("metadata", { bankCode, account_hash: accountHash })
@@ -1046,7 +1186,23 @@ serve(async (req: Request) => {
         reference,
       );
       if (!deduction.success) {
-        return withCors(errorResponse(deduction.error || "Insufficient fund", 400), req);
+        const status =
+          deduction.code === "IDEMPOTENCY_CONFLICT"
+            ? 409
+            : deduction.code === "LOCK_TIMEOUT" || deduction.rpcFailed
+              ? 503
+              : 400;
+        return withCors(
+          errorResponse(
+            deduction.error || "Insufficient fund",
+            status,
+            {
+              ...(deduction.code ? { code: deduction.code } : {}),
+              ...(deduction.rpcFailed ? { needs_reconciliation: true, reference } : {}),
+            },
+          ),
+          req,
+        );
       }
       if (deduction.alreadyProcessed) {
         return withCors(
@@ -1061,39 +1217,7 @@ serve(async (req: Request) => {
 
       const nowIso = new Date().toISOString();
       const paayhFeeCurrency = isUsdUser ? "USD" : "NGN";
-      let sealMeta: {
-        hmac_seal: string;
-        hmac_prev_hash: string;
-        hmac_seal_version: string;
-        persisted: boolean;
-        error?: string;
-      } | null = null;
-      let ledgerSealError: string | null = null;
-      try {
-        sealMeta = await recordWithdrawalLedgerSealEdge(supabase, {
-          reference,
-          userEmail: cleanEmail,
-          grossAmountNgn: amount,
-          netAmountNgn: netAmount,
-          totalFeeNgn: quotedFee,
-          bankCode,
-          accountLast4,
-        });
-        if (!sealMeta || sealMeta.persisted === false) {
-          ledgerSealError = sealMeta?.error || "ledger_seal_not_persisted";
-          console.error("CRITICAL: Withdrawal ledger seal failed to persist:", {
-            reference,
-            error: ledgerSealError,
-          });
-        }
-      } catch (sealErr) {
-        ledgerSealError = sealErr instanceof Error ? sealErr.message : String(sealErr);
-        console.error("CRITICAL: Withdrawal ledger seal threw error:", {
-          reference,
-          error: ledgerSealError,
-        });
-      }
-      const basePaymentMetadata: Record<string, unknown> = {
+      let basePaymentMetadata: Record<string, unknown> = {
         provider: primaryProvider,
         fee: quotedFee,
         kora_fee: koraFee,
@@ -1117,15 +1241,6 @@ serve(async (req: Request) => {
         risk_score: gateRiskScore,
         auto_restore_after_hours: gateAutoRestoreHours,
         is_new_bank_account: isNewBankAccount,
-        ...(sealMeta
-          ? {
-              hmac_seal: sealMeta.hmac_seal,
-              hmac_prev_hash: sealMeta.hmac_prev_hash,
-              hmac_seal_version: sealMeta.hmac_seal_version,
-              ledger_seal_status: sealMeta.persisted ? "sealed" : "failed",
-            }
-          : { ledger_seal_status: "failed" }),
-        ...(ledgerSealError ? { ledger_seal_error: ledgerSealError } : {}),
         ...(isHoldReview
           ? {
               queued_at: nowIso,
@@ -1137,10 +1252,11 @@ serve(async (req: Request) => {
             }),
       };
 
-      // 6b. Persist durable payment row (queued for hold_review, processing before Kora dispatch for allow)
+      // 6b. Persist durable payment row FIRST (zero orphan seals if payments.insert fails)
       const { error: preInsertErr } = await supabase.from("payments").insert([
         {
           user_email: cleanEmail,
+          ...(withdrawalUserId ? { user_id: withdrawalUserId } : {}),
           reference,
           amount,
           status: isHoldReview ? "queued" : "processing",
@@ -1163,6 +1279,98 @@ serve(async (req: Request) => {
               ? "Could not record withdrawal order. Your balance has been restored."
               : "Withdrawal order recording failed. Support reconciliation is required.",
             500,
+            refundRes.success ? {} : { needs_reconciliation: true, reference },
+          ),
+          req,
+        );
+      }
+
+      // 6c. Commit chained HMAC-SHA-256 ledger seal AFTER payments.insert, then update payments.metadata.hmac_seal;
+      // fail closed in strict Edge production before Kora dispatch if sealing fails!
+      let sealMeta: {
+        hmac_seal: string;
+        hmac_prev_hash: string;
+        hmac_seal_version: string;
+        persisted: boolean;
+        error?: string;
+      } | null = null;
+      let ledgerSealError: string | null = null;
+      try {
+        sealMeta = await recordWithdrawalLedgerSealEdge(supabase, {
+          reference,
+          userEmail: cleanEmail,
+          grossAmountNgn: amount,
+          netAmountNgn: netAmount,
+          totalFeeNgn: quotedFee,
+          bankCode,
+          accountLast4,
+        });
+        if (!sealMeta || sealMeta.persisted === false || !sealMeta.hmac_seal) {
+          ledgerSealError = sealMeta?.error || "ledger_seal_not_persisted";
+          console.error("CRITICAL: Withdrawal ledger seal failed to persist:", {
+            reference,
+            error: ledgerSealError,
+          });
+        }
+      } catch (sealErr) {
+        ledgerSealError = sealErr instanceof Error ? sealErr.message : String(sealErr);
+        console.error("CRITICAL: Withdrawal ledger seal threw error:", {
+          reference,
+          error: ledgerSealError,
+        });
+      }
+
+      const sealOk = Boolean(sealMeta && sealMeta.persisted && sealMeta.hmac_seal);
+      basePaymentMetadata = {
+        ...basePaymentMetadata,
+        ...(sealMeta && sealMeta.hmac_seal
+          ? {
+              hmac_seal: sealMeta.hmac_seal,
+              hmac_prev_hash: sealMeta.hmac_prev_hash,
+              hmac_seal_version: sealMeta.hmac_seal_version,
+              ledger_seal_status: sealMeta.persisted ? "sealed" : "failed",
+            }
+          : { ledger_seal_status: "failed" }),
+        ...(ledgerSealError ? { ledger_seal_error: ledgerSealError } : {}),
+      };
+
+      const { error: sealUpdateErr } = await supabase
+        .from("payments")
+        .update({ metadata: basePaymentMetadata })
+        .eq("reference", reference);
+
+      if ((!sealOk || sealUpdateErr) && isProductionEdge()) {
+        const failReason = sealUpdateErr
+          ? `seal_metadata_update_failed: ${sealUpdateErr.message || "unknown"}`
+          : ledgerSealError || "ledger_seal_failed";
+        const refundRes = await refundWalletAtomic(
+          supabase,
+          cleanEmail,
+          amount,
+          "withdrawal_seal_failed_rollback",
+          reference,
+        );
+        await supabase
+          .from("payments")
+          .update({
+            status: refundRes.success ? "failed" : "processing",
+            metadata: {
+              ...basePaymentMetadata,
+              ...(refundRes.success
+                ? { failure_reason: failReason, refunded_at: new Date().toISOString() }
+                : { needs_reconciliation: true, reconciliation_reason: `${failReason}; refund_failed` }),
+            },
+          })
+          .eq("reference", reference);
+        return withCors(
+          errorResponse(
+            refundRes.success
+              ? "Withdrawal security sealing failed before dispatch. Your balance has been restored."
+              : "Withdrawal security sealing failed and automatic refund could not be confirmed. Our team has flagged this transaction for reconciliation.",
+            503,
+            refundRes.success
+              ? { code: "LEDGER_SEAL_FAILED" }
+              : { code: "LEDGER_SEAL_FAILED", reference, needs_reconciliation: true },
           ),
           req,
         );
@@ -1317,7 +1525,8 @@ serve(async (req: Request) => {
         })
         .eq("reference", reference);
 
-      if (!needsReconciliation && (finalStatus === "processing" || finalStatus === "success")) {
+      // Only record platform_fee_ledger revenue once disbursement actually settles as "success" (matching Web)
+      if (!needsReconciliation && finalStatus === "success") {
         const { error: feeLedgerErr } = await supabase.from("platform_fee_ledger").insert({
           reference: payout.reference || reference,
           fee_type: "withdrawal",

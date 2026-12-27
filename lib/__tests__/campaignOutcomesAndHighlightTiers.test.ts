@@ -227,9 +227,10 @@ describe("Campaign Outcomes, Two-Tier Highlights, Capacity Gating & Cleanup", ()
       const purgeSpy = vi.fn().mockResolvedValue(undefined);
       vi.doMock("@/lib/utils/storageCleaner", () => ({ purgeStorageMedia: purgeSpy }));
 
+      const VALID_INSIGHT_UUID = "11111111-1111-4111-8111-111111111111";
       const row = {
-        id: "ins-1",
-        source_ad_id: "ad-orig-1",
+        id: VALID_INSIGHT_UUID,
+        source_ad_id: "22222222-2222-4222-8222-222222222222",
         ad_type: "business",
         ad_content: "Winning Ad",
         ad_media_url: "https://cdn.example.com/win.jpg",
@@ -275,16 +276,25 @@ describe("Campaign Outcomes, Two-Tier Highlights, Capacity Gating & Cleanup", ()
       expect(getJson.counts).toEqual({ successful: 4, unsuccessful: 2, archived: 1 });
       expect(getJson.data).toHaveLength(1);
 
-      const archRes = await POST(
+      const invalidIdRes = await POST(
         new NextRequest("https://paayh.com/api/admin/campaign-insights", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ bucket: "successful", id: "ins-1", action: "archive" }),
         })
       );
+      expect(invalidIdRes.status).toBe(400);
+
+      const archRes = await POST(
+        new NextRequest("https://paayh.com/api/admin/campaign-insights", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ bucket: "successful", id: VALID_INSIGHT_UUID, action: "archive" }),
+        })
+      );
       expect(archRes.status).toBe(200);
       expect(upsertSpy).toHaveBeenCalledWith("archived_ads", expect.any(Array));
-      expect(deleteEq).toHaveBeenCalledWith("id", "ins-1");
+      expect(deleteEq).toHaveBeenCalledWith("id", VALID_INSIGHT_UUID);
 
       // Re-archiving an already-archived record must fail cleanly with 400 and NEVER delete it
       deleteEq.mockClear();
@@ -292,7 +302,7 @@ describe("Campaign Outcomes, Two-Tier Highlights, Capacity Gating & Cleanup", ()
         new NextRequest("https://paayh.com/api/admin/campaign-insights", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ bucket: "archived", id: "ins-1", action: "archive" }),
+          body: JSON.stringify({ bucket: "archived", id: VALID_INSIGHT_UUID, action: "archive" }),
         })
       );
       expect(dupArchRes.status).toBe(400);
@@ -302,7 +312,7 @@ describe("Campaign Outcomes, Two-Tier Highlights, Capacity Gating & Cleanup", ()
         new NextRequest("https://paayh.com/api/admin/campaign-insights", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ bucket: "archived", id: "ins-1", action: "delete" }),
+          body: JSON.stringify({ bucket: "archived", id: VALID_INSIGHT_UUID, action: "delete" }),
         })
       );
       expect(delRes.status).toBe(200);

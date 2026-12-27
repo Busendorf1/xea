@@ -5,6 +5,7 @@ import { Globe, CheckCircle2, Phone, MessageSquare, Mail, AlertTriangle, Pencil,
 import { Ad } from "./types";
 import Button from "@/components/ui/Button";
 import { formatAdTimestamp, getActionHref, getBoostUnavailableReason } from "./adUtils";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import styles from "./MyAdCardFooter.module.css";
 
 function getActionIcon(type: string): React.ReactNode {
@@ -31,6 +32,7 @@ interface MyAdCardFooterProps {
   deletionCountdown: string | null;
   actionButtons: string[];
   reportsCount: number;
+  hasEscalatedReport?: boolean;
   isSpecsOpen: boolean;
   actionLoading?: boolean;
   ratedAdIds: Set<string>;
@@ -59,6 +61,7 @@ export default function MyAdCardFooter({
   deletionCountdown,
   actionButtons,
   reportsCount,
+  hasEscalatedReport = false,
   isSpecsOpen,
   actionLoading = false,
   ratedAdIds,
@@ -76,6 +79,7 @@ export default function MyAdCardFooter({
   onOpenBookmarkReminder,
   isUnsuccessful = false,
 }: MyAdCardFooterProps) {
+  const { t } = useI18n();
   const pendingPitchCount = Math.max(0, Number(ad.pending_pitch_count ?? 0));
   return (
     <div className={styles.rowFooter}>
@@ -89,7 +93,7 @@ export default function MyAdCardFooter({
         {status === "active" && (ad.is_paused || isCompleted) &&
           (ratedAdIds.has(ad.id) ? (
             <span className={styles.rateBtnDone}>
-              <CheckCircle2 size={13} color="var(--primary)" /> Audience Rated
+              <CheckCircle2 size={13} color="var(--primary)" /> {t("myads.audienceRated", "Audience Rated")}
             </span>
           ) : (
             <button
@@ -99,7 +103,7 @@ export default function MyAdCardFooter({
               className={`${styles.rateBtn} ${styles.rateBtnGlow}`}
               title="Rate campaign conversion outcomes to boost top-performing listener Attention Scores"
             >
-               Rate Audience
+               {t("myads.rateAudience", "Rate Audience")}
             </button>
           ))}
 
@@ -132,7 +136,7 @@ export default function MyAdCardFooter({
 
         <button type="button" className={styles.toggleSpecsBtn} onClick={onToggleSpecs}>
           <span className={styles.specsBtnInner}>
-            {isSpecsOpen ? "Hide Specs" : "Specs"}
+            {isSpecsOpen ? t("myads.hideSpecs", "Hide Specs") : t("myads.specs", "Specs")}
           </span>
         </button>
 
@@ -153,7 +157,9 @@ export default function MyAdCardFooter({
                     : "Make payment and publish ad live to feed"
                 }
               >
-                {Number(ad.total_cost || 0) <= 0 || ad.is_admin_post ? "Publish" : "Publish & Pay"}
+                {Number(ad.total_cost || 0) <= 0 || ad.is_admin_post
+                  ? t("myads.publish", "Publish")
+                  : t("myads.publishAndPay", "Publish & Pay")}
               </Button>
             )}
 
@@ -167,7 +173,7 @@ export default function MyAdCardFooter({
                 }}
                 title="Edit and resubmit campaign according to admin feedback"
               >
-                Adjust &amp; Resubmit
+                {t("myads.adjustAndResubmit", "Adjust & Resubmit")}
               </a>
             )}
 
@@ -181,7 +187,7 @@ export default function MyAdCardFooter({
                 }}
                 title="Edit ad copy or targeting"
               >
-                Edit
+                {t("myads.edit", "Edit")}
               </a>
             )}
 
@@ -195,7 +201,7 @@ export default function MyAdCardFooter({
               className={`${styles.cancelBtn} ${styles.cancelBtnStyling}`}
               title="Delete campaign draft"
             >
-              Delete
+              {t("myads.delete", "Delete")}
             </Button>
           </>
         )}
@@ -211,10 +217,10 @@ export default function MyAdCardFooter({
               onClick={() => onTogglePause(ad.id, !!ad.is_paused, ad.admin_statement)}
               className={ad.is_paused ? styles.resumeBtn : styles.pauseBtn}
             >
-              {ad.is_paused ? "Resume" : "Pause"}
+              {ad.is_paused ? t("myads.resume", "Resume") : t("myads.pause", "Pause")}
             </Button>
             {(() => {
-              const reason = getBoostUnavailableReason(ad, reportsCount);
+              const reason = getBoostUnavailableReason(ad, reportsCount, hasEscalatedReport);
               if (reason) {
                 return (
                   <div className={styles.boostTooltipWrapper}>
@@ -225,12 +231,12 @@ export default function MyAdCardFooter({
                       className={`${styles.boostBtn} ${styles.boostUnavailableBtn}`}
                     >
                       <AlertTriangle size={13} color="var(--text-muted)" />
-                      Boost Unavailable
+                      {t("myads.boostUnavailable", "Boost Unavailable")}
                     </button>
                     <div className={styles.boostTooltipContent}>
                       <div className={styles.boostTooltipRow}>
                         <AlertTriangle size={13} />
-                        Boosting Unavailable
+                        {t("myads.boostUnavailable", "Boost Unavailable")}
                       </div>
                       {reason}
                     </div>
@@ -246,7 +252,7 @@ export default function MyAdCardFooter({
                   onClick={() => onOpenBooster(ad)}
                   className={styles.boostBtn}
                 >
-                  Boost
+                  {t("myads.boost", "Boost")}
                 </Button>
               );
             })()}
@@ -257,7 +263,7 @@ export default function MyAdCardFooter({
               className={styles.shareAdBtn}
               title="Copy campaign share link"
             >
-              Share
+              {t("myads.share", "Share")}
             </button>
             {onOpenBookmarkReminder && (
               <>
@@ -268,7 +274,7 @@ export default function MyAdCardFooter({
                   className={styles.shareAdBtn}
                   title="Remind users that saved to take action later"
                 >
-                  <Bookmark size={12} /> Remind ({Math.max(0, Number(ad.bookmark_count ?? 0))})
+                  <Bookmark size={12} /> {t("myads.remind", "Remind")} ({Math.max(0, Number(ad.bookmark_count ?? 0))})
                 </button>
                 <a
                   href={`/pitch-requests?adId=${encodeURIComponent(ad.id)}`}
@@ -280,14 +286,14 @@ export default function MyAdCardFooter({
                   }
                 >
                   <span>
-                    Pitch request ({Math.max(0, Number(ad.pitch_request_count ?? 0))}/
+                    {t("myads.pitchRequest", "Pitch request")} ({Math.max(0, Number(ad.pitch_request_count ?? 0))}/
                     {Math.max(0, Number(ad.bookmark_count ?? 0))})
                   </span>
                   {pendingPitchCount > 0 && (
                     <>
                       <span className={styles.pendingPitchDot} aria-hidden="true" />
                       <span className={styles.pendingPitchText}>
-                        {pendingPitchCount} awaiting
+                        {pendingPitchCount} {t("campaigns.awaiting", "awaiting")}
                       </span>
                     </>
                   )}
@@ -302,7 +308,7 @@ export default function MyAdCardFooter({
                 if (!actionLoading) onEdit(ad.id);
               }}
             >
-              <Pencil size={12} /> Edit
+              <Pencil size={12} /> {t("myads.edit", "Edit")}
             </a>
             <button
               type="button"
@@ -322,7 +328,7 @@ export default function MyAdCardFooter({
               className={`${styles.cancelBtn} ${styles.cancelBtnStyling}`}
               title="Stop and cancel campaign"
             >
-              Cancel
+              {t("common.cancel", "Cancel")}
             </Button>
           </>
         )}
@@ -340,7 +346,9 @@ export default function MyAdCardFooter({
                 className={styles.publishPayBtn}
                 title="Campaign already approved — make payment to continue and relaunch"
               >
-                {Number(ad.total_cost || 0) <= 0 || ad.is_admin_post ? "Continue" : "Continue & Pay"}
+                {Number(ad.total_cost || 0) <= 0 || ad.is_admin_post
+                  ? t("myads.continue", "Continue")
+                  : t("myads.continueAndPay", "Continue & Pay")}
               </Button>
             )}
             {isUnsuccessful && (
@@ -353,7 +361,7 @@ export default function MyAdCardFooter({
                 }}
                 title="Review offer, creative, ad category, or targeting and adjust"
               >
-                <Pencil size={12} /> Adjust
+                <Pencil size={12} /> {t("myads.adjust", "Adjust")}
               </a>
             )}
             <button
@@ -371,7 +379,7 @@ export default function MyAdCardFooter({
               className={styles.shareAdBtn}
               title="Copy campaign share link"
             >
-              Share
+              {t("myads.share", "Share")}
             </button>
             {onOpenBookmarkReminder && (
               <>
@@ -382,7 +390,7 @@ export default function MyAdCardFooter({
                   className={styles.shareAdBtn}
                   title="Remind users that saved to take action later"
                 >
-                  <Bookmark size={12} /> Remind ({Math.max(0, Number(ad.bookmark_count ?? 0))})
+                  <Bookmark size={12} /> {t("myads.remind", "Remind")} ({Math.max(0, Number(ad.bookmark_count ?? 0))})
                 </button>
                 <a
                   href={`/pitch-requests?adId=${encodeURIComponent(ad.id)}`}
@@ -394,14 +402,14 @@ export default function MyAdCardFooter({
                   }
                 >
                   <span>
-                    Pitch request ({Math.max(0, Number(ad.pitch_request_count ?? 0))}/
+                    {t("myads.pitchRequest", "Pitch request")} ({Math.max(0, Number(ad.pitch_request_count ?? 0))}/
                     {Math.max(0, Number(ad.bookmark_count ?? 0))})
                   </span>
                   {pendingPitchCount > 0 && (
                     <>
                       <span className={styles.pendingPitchDot} aria-hidden="true" />
                       <span className={styles.pendingPitchText}>
-                        {pendingPitchCount} awaiting
+                        {pendingPitchCount} {t("campaigns.awaiting", "awaiting")}
                       </span>
                     </>
                   )}
@@ -418,7 +426,7 @@ export default function MyAdCardFooter({
               className={`${styles.cancelBtn} ${styles.cancelBtnStyling}`}
               title="Delete completed campaign and clear its bookmarks"
             >
-              Delete
+              {t("myads.delete", "Delete")}
             </Button>
           </>
         )}

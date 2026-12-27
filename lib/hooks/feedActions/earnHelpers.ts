@@ -63,7 +63,6 @@ export function buildEarnRequestPayload(
     viewToken: interactionData?.viewToken,
     type: "earn",
     telemetry: interactionData?.telemetry || [],
-    turnstileToken: interactionData?.turnstileToken || undefined,
     bonusSeconds: bonusSecs,
     focusDurationSeconds: 20 + bonusSecs,
   });

@@ -2,7 +2,9 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { ArrowLeft, Monitor, RefreshCw, Smartphone } from "lucide-react";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import type { UserSessionRecord } from "@/lib/security/deviceSessions";
+import { mapSessionCodeToLogoutReason } from "@/lib/utils/clientLogout";
 import styles from "./ActiveDevicesPage.module.css";
 
 interface ActiveDevicesPageProps {
@@ -23,6 +25,7 @@ function formatLastActive(iso: string): string {
 }
 
 export default function ActiveDevicesPage({ onBackToFeed }: ActiveDevicesPageProps) {
+  const { t } = useI18n();
   const [sessions, setSessions] = useState<UserSessionRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -53,7 +56,8 @@ export default function ActiveDevicesPage({ onBackToFeed }: ActiveDevicesPagePro
           data?.code === "SESSION_EXPIRED" ||
           data?.code === "SESSION_INACTIVE")
       ) {
-        window.location.href = "/user/logout";
+        const endReason = mapSessionCodeToLogoutReason(data?.code);
+        window.location.href = `/user/logout?scope=device&reason=${encodeURIComponent(endReason)}`;
         return;
       }
       if (!res.ok) {
@@ -101,7 +105,7 @@ export default function ActiveDevicesPage({ onBackToFeed }: ActiveDevicesPagePro
         return;
       }
       if (data?.revokedCurrent) {
-        window.location.href = "/user/logout";
+        window.location.href = "/user/logout?scope=device&reason=revoked";
         return;
       }
       setSessions((prev) => prev.filter((item) => item.id !== session.id));
@@ -148,10 +152,13 @@ export default function ActiveDevicesPage({ onBackToFeed }: ActiveDevicesPagePro
       <header className={styles.header}>
         <div>
           <h1 id="active-devices-page-title" className={styles.title}>
-            Active Devices &amp; Sessions
+            {t("profile.activeDevicesTitle", "Active Devices & Sessions")}
           </h1>
           <p className={styles.subtitle}>
-            Review where your account is signed in and revoke access instantly.
+            {t(
+              "profile.activeDevicesSub",
+              "Review where your account is signed in and revoke access instantly."
+            )}
           </p>
         </div>
         <div className={styles.headerActions}>
@@ -162,12 +169,12 @@ export default function ActiveDevicesPage({ onBackToFeed }: ActiveDevicesPagePro
             onClick={() => void loadSessions()}
           >
             <RefreshCw size={13} />
-            <span>Refresh</span>
+            <span>{t("common.refresh", "Refresh")}</span>
           </button>
           {onBackToFeed && (
             <button type="button" className={styles.secondaryBtn} onClick={onBackToFeed}>
               <ArrowLeft size={14} />
-              <span>Back to Feed</span>
+              <span>{t("common.backToFeed", "Back to Feed")}</span>
             </button>
           )}
         </div>
@@ -186,19 +193,21 @@ export default function ActiveDevicesPage({ onBackToFeed }: ActiveDevicesPagePro
           disabled={loading || busyKey !== null || otherCount === 0}
           onClick={() => void handleRevokeAllOthers()}
         >
-          {busyKey === "all" ? "Signing out..." : "Sign out all other devices"}
+          {busyKey === "all"
+            ? t("profile.signingOut", "Signing out...")
+            : t("profile.signOutOthers", "Sign out all other devices")}
         </button>
       </div>
 
       <div className={styles.list}>
         {loading ? (
-          <div className={styles.stateBox}>Loading active devices...</div>
+          <div className={styles.stateBox}>{t("profile.loadingDevices", "Loading active devices...")}</div>
         ) : migrationPending ? (
           <div className={styles.stateBox}>
             Device tracking setup is pending database migration.
           </div>
         ) : sessions.length === 0 ? (
-          <div className={styles.stateBox}>No active device sessions recorded yet.</div>
+          <div className={styles.stateBox}>{t("profile.noActiveSessions", "No active device sessions recorded yet.")}</div>
         ) : (
           sessions.map((session) => {
             const Icon = session.clientType === "web" ? Monitor : Smartphone;
@@ -217,7 +226,7 @@ export default function ActiveDevicesPage({ onBackToFeed }: ActiveDevicesPagePro
                     <div className={styles.deviceNameRow}>
                       <span className={styles.deviceName}>{session.deviceName}</span>
                       {session.isCurrent && (
-                        <span className={styles.currentBadge}>This device</span>
+                        <span className={styles.currentBadge}>{t("profile.thisDevice", "This device")}</span>
                       )}
                     </div>
                     <div className={styles.deviceDetail}>{metaParts.join(" • ")}</div>
@@ -230,7 +239,9 @@ export default function ActiveDevicesPage({ onBackToFeed }: ActiveDevicesPagePro
                     disabled={busyKey !== null}
                     onClick={() => void handleRevokeOne(session)}
                   >
-                    {busyKey === session.id ? "Signing out..." : "Sign out"}
+                    {busyKey === session.id
+                      ? t("profile.signingOut", "Signing out...")
+                      : t("common.signOut", "Sign out")}
                   </button>
                 )}
               </div>
@@ -247,7 +258,7 @@ export default function ActiveDevicesPage({ onBackToFeed }: ActiveDevicesPagePro
             disabled={loadingMore}
             onClick={() => void loadSessions(nextCursor)}
           >
-            {loadingMore ? "Loading..." : "Load more"}
+            {loadingMore ? t("common.loading", "Loading...") : t("common.loadMore", "Load more")}
           </button>
         </div>
       )}

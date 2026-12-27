@@ -9,6 +9,7 @@ import {
   verifyPaymentWithProvider,
 } from "../_shared/payoutProvider.ts";
 import { validateSafeUrl } from "../_shared/urlValidation.ts";
+import { primeUserIdCacheEdge, resolveUserIdByEmailEdge } from "../_shared/userIdResolver.ts";
 
 const ALLOWED_WEB_CALLBACK_HOSTS = new Set([
   "paayh.com",
@@ -157,6 +158,91 @@ function preserveCheckoutMetadata(
   return cleanMeta;
 }
 
+const IDEMPOTENCY_KEY_RE = /^[a-zA-Z0-9._:-]+$/;
+
+async function sha256HexEdge(input: string): Promise<string> {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function resolveInitReplayResponseEdge(
+  existingPay: Record<string, unknown>,
+  reference: string,
+  cleanEmail: string,
+  payType: string,
+  cleanMeta: Record<string, unknown>,
+  finalAmount: number,
+): Response {
+  const existingOwner = String(existingPay.user_email || "").toLowerCase().trim();
+  if (existingOwner && existingOwner !== cleanEmail) {
+    return errorResponse("Idempotency key conflict.", 409, { code: "IDEMPOTENCY_CONFLICT" });
+  }
+  const existingStatus = String(existingPay.status || "").toLowerCase().trim();
+  const existingMeta =
+    existingPay.metadata && typeof existingPay.metadata === "object"
+      ? (existingPay.metadata as Record<string, unknown>)
+      : {};
+  const existingUrl = String(
+    existingMeta.authorization_url || existingMeta.checkout_url || "",
+  ).trim();
+
+  if (existingStatus === "success" || existingStatus === "completed" || existingStatus === "activating") {
+    return errorResponse("This payment has already been completed or is activating.", 409, {
+      reference,
+      status: existingStatus,
+    });
+  }
+  if (existingStatus === "pending") {
+    const typeMismatch = String(existingPay.type || "").toLowerCase().trim() !== payType;
+    const amtMismatch = Math.abs(Number(existingPay.amount || 0) - finalAmount) > 0.01;
+    const exAdId = String(existingMeta.ad_id ?? existingMeta.adId ?? "").trim();
+    const reqAdId = String(cleanMeta.ad_id ?? cleanMeta.adId ?? "").trim();
+    const exHlId = String(
+      existingMeta.highlight_id ?? existingMeta.highlightId ?? existingMeta.editingId ?? "",
+    ).trim();
+    const reqHlId = String(
+      cleanMeta.highlight_id ?? cleanMeta.highlightId ?? cleanMeta.editingId ?? "",
+    ).trim();
+    const exAddImp = existingMeta.additional_impressions;
+    const reqAddImp = cleanMeta.additional_impressions;
+    const exAddDays = existingMeta.additional_days;
+    const reqAddDays = cleanMeta.additional_days;
+    const detailMismatch =
+      exAdId !== reqAdId ||
+      exHlId !== reqHlId ||
+      (exAddImp !== undefined && reqAddImp !== undefined && Number(exAddImp) !== Number(reqAddImp)) ||
+      (exAddDays !== undefined && reqAddDays !== undefined && Number(exAddDays) !== Number(reqAddDays));
+    if (typeMismatch || amtMismatch || detailMismatch) {
+      return errorResponse(
+        "Idempotency key reuse detected with different payment parameters.",
+        409,
+      );
+    }
+    if (existingUrl) {
+      return jsonResponse({
+        success: true,
+        reused: true,
+        provider: String(existingMeta.provider || "kora"),
+        authorization_url: existingUrl,
+        checkout_url: existingUrl,
+        reference,
+        gatewayReference: String(
+          existingPay.gateway_reference || existingMeta.gateway_reference || reference,
+        ),
+        amount: Number(existingPay.amount || finalAmount),
+      });
+    }
+    return errorResponse("Duplicate payment initialization is already in progress.", 409, {
+      reference,
+    });
+  }
+  return errorResponse("Duplicate payment initialization is already in progress.", 409, {
+    reference,
+  });
+}
+
 export async function handleInitialize(
   // deno-lint-ignore no-explicit-any
   supabase: any,
@@ -168,6 +254,23 @@ export async function handleInitialize(
   const requestedAmount = Number(body?.amount || 0);
   const callbackUrl = isSafeCallbackUrl(body?.callbackUrl);
 
+  const rawIdemKey =
+    body?.idempotencyKey !== undefined && body?.idempotencyKey !== null && String(body.idempotencyKey).trim() !== ""
+      ? String(body.idempotencyKey).trim()
+      : body?.idempotency_key !== undefined && body?.idempotency_key !== null
+        ? String(body.idempotency_key).trim()
+        : "";
+  if (
+    rawIdemKey &&
+    (rawIdemKey.length < 8 || rawIdemKey.length > 128 || !IDEMPOTENCY_KEY_RE.test(rawIdemKey))
+  ) {
+    return errorResponse(
+      "Invalid idempotency key. Must be 8-128 characters using letters, numbers, '.', '_', ':', or '-'.",
+      400,
+    );
+  }
+  const safeIdemKey = rawIdemKey;
+
   if (!payType || payType === "wallet_fund") {
     return errorResponse(
       "Direct wallet funding is disabled. Please select a campaign to pay for.",
@@ -175,16 +278,50 @@ export async function handleInitialize(
     );
   }
 
+  let resolvedUserId: string | null = null;
   if (!isAdminEmail(cleanEmail)) {
+    const fetchCheckoutTomb = async () => {
+      const res = await supabase
+        .from("deactivated_users")
+        .select("email, reason, rejoined_at")
+        .eq("email", cleanEmail)
+        .maybeSingle();
+      if (
+        res?.error &&
+        (String(res.error.code || "") === "42703" ||
+          String(res.error.code || "") === "PGRST204" ||
+          String(res.error.message || "").toLowerCase().includes("rejoined_at"))
+      ) {
+        return await supabase
+          .from("deactivated_users")
+          .select("email, reason")
+          .eq("email", cleanEmail)
+          .maybeSingle();
+      }
+      return res;
+    };
     const [{ data: deactRow }, { data: holdRow }] = await Promise.all([
-      supabase.from("deactivated_users").select("email").eq("email", cleanEmail).maybeSingle(),
+      fetchCheckoutTomb(),
       supabase
         .from("users")
-        .select("security_hold_until, ad_account_status, suspended_until")
+        .select("id, security_hold_until, ad_account_status, suspended_until")
         .eq("email", cleanEmail)
         .maybeSingle(),
     ]);
-    if (deactRow) {
+    if (holdRow?.id) {
+      resolvedUserId = String(holdRow.id);
+      primeUserIdCacheEdge(cleanEmail, resolvedUserId);
+    }
+    const deactReason = String(deactRow?.reason || "").toLowerCase().trim();
+    const isDeactActive =
+      Boolean(deactRow) &&
+      (deactReason === "admin_perm_banned" ||
+        deactReason === "perm_banned" ||
+        deactReason === "banned" ||
+        deactRow.rejoined_at === null ||
+        deactRow.rejoined_at === undefined ||
+        deactRow.rejoined_at === "");
+    if (isDeactActive) {
       return errorResponse("This account has been deactivated.", 403);
     }
     const acctStatus = String(holdRow?.ad_account_status || "").toLowerCase().trim();
@@ -241,69 +378,238 @@ export async function handleInitialize(
   }
 
   const finalAmount = validation.serverCost;
-  const reference = `pay_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+  const reference = safeIdemKey
+    ? `pay_${(await sha256HexEdge(`${cleanEmail}:${safeIdemKey}`)).slice(0, 24)}`
+    : `pay_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
   const cleanMeta = preserveCheckoutMetadata(payType, cleanEmail, metadata, validation.validatedMeta);
+
+  let retryingFailedRow = false;
+  if (safeIdemKey) {
+    const { data: existingPay } = await supabase
+      .from("payments")
+      .select("user_email, status, type, amount, gateway_reference, metadata")
+      .eq("reference", reference)
+      .maybeSingle();
+
+    if (existingPay) {
+      const existingStatus = String(existingPay.status || "").toLowerCase().trim();
+      if (existingStatus === "failed") {
+        const existingOwner = String(existingPay.user_email || "").toLowerCase().trim();
+        if (existingOwner && existingOwner !== cleanEmail) {
+          return errorResponse("Idempotency key conflict.", 409, { code: "IDEMPOTENCY_CONFLICT" });
+        }
+        retryingFailedRow = true;
+      } else {
+        return resolveInitReplayResponseEdge(
+          existingPay as Record<string, unknown>,
+          reference,
+          cleanEmail,
+          payType,
+          cleanMeta,
+          finalAmount,
+        );
+      }
+    }
+  }
+
+  // Insert (or reclaim failed) pending payment row BEFORE calling Kora initializePayment
+  // so DB failures never orphan a live Kora checkout session.
+  const persistedRef = reference;
+  if (!resolvedUserId) {
+    resolvedUserId = await resolveUserIdByEmailEdge(supabase, cleanEmail);
+  }
+  let hasGatewayRefCol = true;
+  let insErr: { code?: string; message?: string } | null = null;
+  if (retryingFailedRow) {
+    const upd = await supabase
+      .from("payments")
+      .update({
+        gateway_reference: persistedRef,
+        amount: finalAmount,
+        status: "pending",
+        type: payType,
+        description: `kora checkout (${payType})`,
+        metadata: cleanMeta,
+      })
+      .eq("reference", persistedRef)
+      .eq("user_email", cleanEmail)
+      .eq("status", "failed")
+      .select("reference")
+      .maybeSingle();
+    insErr = upd.error;
+    if (insErr && String(insErr.message || "").includes("gateway_reference")) {
+      hasGatewayRefCol = false;
+      const fbUpd = await supabase
+        .from("payments")
+        .update({
+          amount: finalAmount,
+          status: "pending",
+          type: payType,
+          description: `kora checkout (${payType})`,
+          metadata: cleanMeta,
+        })
+        .eq("reference", persistedRef)
+        .eq("user_email", cleanEmail)
+        .eq("status", "failed")
+        .select("reference")
+        .maybeSingle();
+      insErr = fbUpd.error;
+      if (!insErr && !fbUpd.data) {
+        const { data: raced } = await supabase
+          .from("payments")
+          .select("user_email, status, type, amount, gateway_reference, metadata")
+          .eq("reference", persistedRef)
+          .maybeSingle();
+        if (raced) {
+          return resolveInitReplayResponseEdge(
+            raced as Record<string, unknown>,
+            persistedRef,
+            cleanEmail,
+            payType,
+            cleanMeta,
+            finalAmount,
+          );
+        }
+        return errorResponse("Duplicate payment initialization is already in progress.", 409, {
+          reference: persistedRef,
+        });
+      }
+    } else if (!insErr && !upd.data) {
+      const { data: raced } = await supabase
+        .from("payments")
+        .select("user_email, status, type, amount, gateway_reference, metadata")
+        .eq("reference", persistedRef)
+        .maybeSingle();
+      if (raced) {
+        return resolveInitReplayResponseEdge(
+          raced as Record<string, unknown>,
+          persistedRef,
+          cleanEmail,
+          payType,
+          cleanMeta,
+          finalAmount,
+        );
+      }
+      return errorResponse("Duplicate payment initialization is already in progress.", 409, {
+        reference: persistedRef,
+      });
+    }
+  } else {
+    let insRes = await supabase.from("payments").insert([
+      {
+        user_email: cleanEmail,
+        ...(resolvedUserId ? { user_id: resolvedUserId } : {}),
+        reference: persistedRef,
+        gateway_reference: persistedRef,
+        amount: finalAmount,
+        status: "pending",
+        type: payType,
+        description: `kora checkout (${payType})`,
+        metadata: cleanMeta,
+      },
+    ]);
+
+    if (insRes.error && String(insRes.error.message || "").includes("gateway_reference")) {
+      hasGatewayRefCol = false;
+      insRes = await supabase.from("payments").insert([
+        {
+          user_email: cleanEmail,
+          ...(resolvedUserId ? { user_id: resolvedUserId } : {}),
+          reference: persistedRef,
+          amount: finalAmount,
+          status: "pending",
+          type: payType,
+          description: `kora checkout (${payType})`,
+          metadata: cleanMeta,
+        },
+      ]);
+    }
+    insErr = insRes.error;
+  }
+
+  if (insErr) {
+    if (safeIdemKey && String(insErr.code || "") === "23505") {
+      const { data: raced } = await supabase
+        .from("payments")
+        .select("user_email, status, type, amount, gateway_reference, metadata")
+        .eq("reference", persistedRef)
+        .maybeSingle();
+      if (raced) {
+        return resolveInitReplayResponseEdge(
+          raced as Record<string, unknown>,
+          persistedRef,
+          cleanEmail,
+          payType,
+          cleanMeta,
+          finalAmount,
+        );
+      }
+      return errorResponse("Duplicate payment initialization is already in progress.", 409, {
+        reference: persistedRef,
+      });
+    }
+    return errorResponse("Failed to create payment session record.", 500);
+  }
 
   const initRes = await initializePayment({
     email: cleanEmail,
     amount: finalAmount,
-    reference,
+    reference: persistedRef,
     callbackUrl,
     metadata: cleanMeta,
     customerName: String(metadata.name || cleanEmail.split("@")[0] || "Paayh Customer").slice(0, 60),
   });
 
   if (!initRes.success || !initRes.authorization_url) {
+    await supabase
+      .from("payments")
+      .update({ status: "failed" })
+      .eq("reference", persistedRef)
+      .eq("status", "pending");
     return errorResponse(
       initRes.error || "Could not initialize payment checkout right now.",
       503,
     );
   }
 
+  const boundGatewayRef = initRes.reference || persistedRef;
   const boundMeta = {
     ...cleanMeta,
-    gateway_reference: initRes.reference,
-    kora_reference: initRes.reference,
+    provider: initRes.provider,
+    gateway_reference: boundGatewayRef,
+    kora_reference: boundGatewayRef,
+    authorization_url: initRes.authorization_url,
+    checkout_url: initRes.checkout_url || initRes.authorization_url,
   };
 
-  let { error: insErr } = await supabase.from("payments").insert([
-    {
-      user_email: cleanEmail,
-      reference: initRes.reference,
-      gateway_reference: initRes.reference,
-      amount: finalAmount,
-      status: "pending",
-      type: payType,
-      description: `${initRes.provider} checkout (${payType})`,
-      metadata: boundMeta,
-    },
-  ]);
-
-  if (insErr && String(insErr.message || "").includes("gateway_reference")) {
-    const fb = await supabase.from("payments").insert([
-      {
-        user_email: cleanEmail,
-        reference: initRes.reference,
-        amount: finalAmount,
-        status: "pending",
-        type: payType,
+  const bindPayload = hasGatewayRefCol
+    ? {
+        gateway_reference: boundGatewayRef,
         description: `${initRes.provider} checkout (${payType})`,
         metadata: boundMeta,
-      },
-    ]);
-    insErr = fb.error;
-  }
-
-  if (insErr) {
-    return errorResponse("Failed to create payment session record.", 500);
+      }
+    : {
+        description: `${initRes.provider} checkout (${payType})`,
+        metadata: boundMeta,
+      };
+  const { error: bindErr } = await supabase
+    .from("payments")
+    .update(bindPayload)
+    .eq("reference", persistedRef);
+  if (bindErr) {
+    console.error("handleInitialize failed to bind gateway_reference:", bindErr.message || bindErr, {
+      persistedRef,
+    });
+    return errorResponse("Failed to bind payment session record.", 500);
   }
 
   return jsonResponse({
     success: true,
     provider: initRes.provider,
     authorization_url: initRes.authorization_url,
-    checkout_url: initRes.checkout_url,
-    reference: initRes.reference,
+    checkout_url: initRes.checkout_url || initRes.authorization_url,
+    reference: persistedRef,
+    gatewayReference: boundGatewayRef,
     amount: finalAmount,
   });
 }
@@ -372,12 +678,16 @@ export async function handleVerify(
   }
 
   const currentStatus = String(existingPayment.status || "").toLowerCase().trim();
+  const existingType = String(existingPayment.type || existingPayment.metadata?.type || "").toLowerCase().trim();
+  const existingAmount = Number(existingPayment.amount || 0);
   if (currentStatus === "success" || currentStatus === "completed") {
     return jsonResponse({
       success: true,
       status: "success",
       alreadyProcessed: true,
       reference: canonicalRef,
+      amount: existingAmount,
+      type: existingType,
       message: "Payment has already been verified and applied.",
     });
   }
@@ -387,6 +697,8 @@ export async function handleVerify(
         success: false,
         status: "activating",
         reference: canonicalRef,
+        amount: existingAmount,
+        type: existingType,
         message: "Payment verified. Campaign activation is currently in progress.",
       },
       202,
@@ -449,11 +761,33 @@ export async function handleVerify(
         message: verified.error || "Payment is still confirming on gateway.",
       });
     }
-    return errorResponse(verified.error || "Gateway payment verification failed.", 400);
+    const failStatusLower = String(verified.status || "").toLowerCase().trim();
+    if (
+      failStatusLower === "failed" ||
+      failStatusLower === "expired" ||
+      failStatusLower === "abandoned"
+    ) {
+      await supabase
+        .from("payments")
+        .update({ status: "failed" })
+        .eq("reference", canonicalRef)
+        .eq("status", "pending");
+    }
+    return errorResponse(verified.error || "Gateway payment verification failed.", 400, {
+      status: failStatusLower || "failed",
+      reference: canonicalRef,
+    });
   }
 
   const expectedAmount = Number(existingPayment.amount || 0);
-  if (verified.currency !== "NGN" || !Number.isFinite(verified.amountPaid) || verified.amountPaid < expectedAmount - 0.5) {
+  const currencyNorm = String(verified.currency || "").toUpperCase().trim();
+  if (
+    currencyNorm !== "NGN" ||
+    !Number.isFinite(verified.amountPaid) ||
+    verified.amountPaid <= 0 ||
+    verified.amountPaid < expectedAmount - 0.01
+  ) {
+    const mismatchStatus = currencyNorm !== "NGN" ? "currency_mismatch" : "amount_mismatch";
     await supabase
       .from("payments")
       .update({
@@ -461,15 +795,21 @@ export async function handleVerify(
         metadata: {
           ...(existingPayment.metadata || {}),
           gateway_paid: verified.amountPaid,
-          gateway_currency: verified.currency,
+          gateway_currency: currencyNorm || "missing",
         },
       })
       .eq("reference", canonicalRef)
       .eq("status", "pending");
 
     return errorResponse(
-      `Paid amount (₦${verified.amountPaid}) does not match expected amount (₦${expectedAmount}).`,
+      currencyNorm !== "NGN"
+        ? `Verified payment currency (${currencyNorm || "missing"}) does not match NGN.`
+        : `Paid amount (₦${verified.amountPaid}) does not match expected amount (₦${expectedAmount}).`,
       400,
+      {
+        status: mismatchStatus,
+        reference: canonicalRef,
+      },
     );
   }
 
@@ -491,82 +831,99 @@ export async function handleVerify(
         status: "activating",
         alreadyProcessed: true,
         reference: canonicalRef,
+        amount: expectedAmount,
+        type: existingType,
         message: "Payment verification is already in progress.",
       },
       202,
     );
   }
 
-  const payType = String(claimed.type || claimed.metadata?.type || "").toLowerCase().trim();
-  if (!payType || payType === "wallet_fund") {
-    await supabase
-      .from("payments")
-      .update({ status: "activation_failed" })
-      .eq("reference", canonicalRef)
-      .eq("status", "activating");
-    return errorResponse("Unsupported payment type for activation.", 400);
-  }
+  let settledOrFlagged = false;
+  try {
+    const payType = String(claimed.type || claimed.metadata?.type || "").toLowerCase().trim();
+    if (!payType || payType === "wallet_fund") {
+      await supabase
+        .from("payments")
+        .update({ status: "activation_failed" })
+        .eq("reference", canonicalRef)
+        .eq("status", "activating");
+      settledOrFlagged = true;
+      return errorResponse("Unsupported payment type for activation.", 400);
+    }
 
-  const activation = await activatePaidResource(
-    supabase,
-    payType,
-    recordOwner,
-    expectedAmount,
-    { ...(claimed.metadata || {}), reference: canonicalRef },
-  );
+    const activation = await activatePaidResource(
+      supabase,
+      payType,
+      recordOwner,
+      expectedAmount,
+      { ...(claimed.metadata || {}), reference: canonicalRef },
+    );
 
-  if (!activation.success) {
-    // Closed-loop non-refundable policy: NEVER convert a failed inbound gateway charge into
-    // withdrawable wallet cash (blocks draft-boost -> wallet-withdrawal laundering).
-    await supabase
+    if (!activation.success) {
+      // Closed-loop non-refundable policy: NEVER convert a failed inbound gateway charge into
+      // withdrawable wallet cash (blocks draft-boost -> wallet-withdrawal laundering).
+      await supabase
+        .from("payments")
+        .update({
+          status: "activation_failed",
+          metadata: {
+            ...(claimed.metadata || {}),
+            needs_manual_review: true,
+            activation_error: activation.error || "Activation failed after gateway settlement",
+            activation_failed_at: new Date().toISOString(),
+          },
+        })
+        .eq("reference", canonicalRef);
+      settledOrFlagged = true;
+
+      return errorResponse(
+        `Payment was received, but campaign activation could not complete (${activation.error || "invalid target"}). Your payment reference (${canonicalRef}) has been flagged for support review.`,
+        409,
+        {
+          reference: canonicalRef,
+          needsManualReview: true,
+        },
+      );
+    }
+
+    const { error: settleErr } = await supabase
       .from("payments")
       .update({
-        status: "activation_failed",
+        status: "success",
         metadata: {
           ...(claimed.metadata || {}),
-          needs_manual_review: true,
-          activation_error: activation.error || "Activation failed after gateway settlement",
-          activation_failed_at: new Date().toISOString(),
+          activated_id: activation.activatedId || null,
+          activated_at: new Date().toISOString(),
         },
       })
-      .eq("reference", canonicalRef);
+      .eq("reference", canonicalRef)
+      .eq("status", "activating");
+    settledOrFlagged = true;
+    if (settleErr) {
+      console.error("handleVerify failed to mark activating payment as success:", settleErr.message || settleErr, {
+        canonicalRef,
+      });
+    }
 
-    return errorResponse(
-      `Payment was received, but campaign activation could not complete (${activation.error || "invalid target"}). Your payment reference (${canonicalRef}) has been flagged for support review.`,
-      409,
-      {
-        reference: canonicalRef,
-        needsManualReview: true,
-      },
-    );
-  }
-
-  const { error: settleErr } = await supabase
-    .from("payments")
-    .update({
+    return jsonResponse({
+      success: true,
       status: "success",
-      metadata: {
-        ...(claimed.metadata || {}),
-        activated_id: activation.activatedId || null,
-        activated_at: new Date().toISOString(),
-      },
-    })
-    .eq("reference", canonicalRef)
-    .eq("status", "activating");
-  if (settleErr) {
-    console.error("handleVerify failed to mark activating payment as success:", settleErr.message || settleErr, {
-      canonicalRef,
+      provider: verified.provider,
+      reference: canonicalRef,
+      amount: expectedAmount,
+      type: payType,
+      activatedId: activation.activatedId,
+      ...(settleErr ? { ledgerSyncPending: true } : {}),
+      message: activation.message || "Payment verified and applied successfully.",
     });
+  } finally {
+    if (!settledOrFlagged) {
+      await supabase
+        .from("payments")
+        .update({ status: "pending" })
+        .eq("reference", canonicalRef)
+        .eq("status", "activating");
+    }
   }
-
-  return jsonResponse({
-    success: true,
-    status: "success",
-    provider: verified.provider,
-    reference: canonicalRef,
-    amount: expectedAmount,
-    activatedId: activation.activatedId,
-    ...(settleErr ? { ledgerSyncPending: true } : {}),
-    message: activation.message || "Payment verified and applied successfully.",
-  });
 }

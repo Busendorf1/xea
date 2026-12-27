@@ -43,8 +43,11 @@ export class KinematicsCollector {
     });
   }
 
-  public record(x: number, y: number, pressure = 1.0): void {
+  public record(x: number, y: number, pressure = 1.0, isTrusted?: boolean): void {
     if (!this.isCollecting) return;
+    if (typeof isTrusted === "boolean" && !isTrusted) {
+      this.isTrusted = false;
+    }
     if (this.vectors.length >= this.maxSamples) return;
 
     const now = performance.now();
@@ -54,6 +57,7 @@ export class KinematicsCollector {
 
     this.lastSampleTime = now;
     const relTimeMs = Math.round(now - this.startPerfTime);
+    const pointTrusted = typeof isTrusted === "boolean" ? isTrusted : this.isTrusted;
 
     this.vectors.push({
       x: Math.round(x * 10) / 10,
@@ -61,16 +65,20 @@ export class KinematicsCollector {
       t: relTimeMs,
       p: Math.round(pressure * 100) / 100,
       mode: this.mode,
-      isTrusted: this.isTrusted,
+      isTrusted: pointTrusted,
     });
   }
 
-  public finish(x: number, y: number, pressure = 1.0): KinematicVector[] {
+  public finish(x: number, y: number, pressure = 1.0, isTrusted?: boolean): KinematicVector[] {
     if (!this.isCollecting) return this.vectors;
     this.isCollecting = false;
+    if (typeof isTrusted === "boolean" && !isTrusted) {
+      this.isTrusted = false;
+    }
 
     const now = performance.now();
     const relTimeMs = Math.round(now - this.startPerfTime);
+    const pointTrusted = typeof isTrusted === "boolean" ? isTrusted : this.isTrusted;
 
     this.vectors.push({
       x: Math.round(x * 10) / 10,
@@ -78,7 +86,7 @@ export class KinematicsCollector {
       t: relTimeMs,
       p: Math.round(pressure * 100) / 100,
       mode: this.mode,
-      isTrusted: this.isTrusted,
+      isTrusted: pointTrusted,
     });
 
     return [...this.vectors];

@@ -7,10 +7,11 @@ import { Transform } from "stream";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import supabaseAdmin from "./dbAdmin";
+import { R2_PUBLIC_ALLOWED_BUCKETS, resolveR2PublicBaseUrl } from "./cdnUrl";
 
 const execFileAsync = promisify(execFile);
 
-const ALLOWED_TRANSCODE_BUCKETS = new Set(["ad-media", "news", "avatars", "dp", "banners"]);
+const ALLOWED_TRANSCODE_BUCKETS = R2_PUBLIC_ALLOWED_BUCKETS;
 const SAFE_MEDIA_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const MAX_SOURCE_VIDEO_BYTES = 60 * 1024 * 1024; // 60 MB hard ceiling
 const MAX_SOURCE_VIDEO_DURATION_SEC = 185; // 3 minutes + 5s tolerance
@@ -35,13 +36,14 @@ function isAllowedTranscodeSourceUrl(sourceUrl: string): boolean {
     } catch {}
   }
 
-  const r2Url = (process.env.R2_PUBLIC_URL || process.env.NEXT_PUBLIC_R2_PUBLIC_URL || "")
-    .trim()
-    .replace(/\/+$/, "");
+  const r2Url = resolveR2PublicBaseUrl();
   if (r2Url) {
     try {
       const u = new URL(r2Url);
-      allowedOrigins.push({ origin: u.origin, pathPrefix: "/" });
+      if (u.protocol === "https:") {
+        const prefix = u.pathname === "/" ? "/" : `${u.pathname.replace(/\/+$/, "")}/`;
+        allowedOrigins.push({ origin: u.origin, pathPrefix: prefix });
+      }
     } catch {}
   }
 

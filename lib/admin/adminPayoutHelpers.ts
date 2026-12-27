@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { PayoutProvider } from "@/lib/payment/payoutProvider";
+import { getPaayhPlatformFee } from "@/lib/utils/currency";
 import { KoraService } from "@/lib/payment/kora";
 import { extractKoraFee } from "@/lib/payment/koraTypesAndUtils";
 import redisConnection, { isRedisReady, scanDeletePattern } from "@/lib/redis";
@@ -64,16 +65,124 @@ export async function invalidatePayoutCaches(): Promise<void> {
   } catch {}
 }
 
+/**
+ * Re-reads fresh `payments.metadata` before writing a metadata patch so stale
+ * in-memory snapshots can never wipe `retry_deduct_reference`, `dispatched_at`,
+ * `refunded_at`, `retry_refunded_at`, or claim fields written earlier in the flow.
+ */
+export async function mergeFreshPaymentMetadata(
+  match: { id?: string; reference?: string },
+  fallbackMeta: Record<string, any> | null | undefined,
+  patch: Record<string, any>
+): Promise<Record<string, any>> {
+  const base = fallbackMeta && typeof fallbackMeta === "object" ? { ...fallbackMeta } : {};
+  let fresh: Record<string, any> | null = null;
+  try {
+    const tbl: any = supabaseAdmin.from("payments");
+    if (tbl && typeof tbl.select === "function") {
+      let query: any = tbl.select("metadata");
+      if (query && typeof query.eq === "function") {
+        if (match.id) {
+          query = query.eq("id", match.id);
+        } else if (match.reference) {
+          query = query.eq("reference", match.reference);
+        } else {
+          query = null;
+        }
+      }
+      if (query && typeof query.maybeSingle === "function") {
+        const { data, error } = await query.maybeSingle();
+        if (!error && data?.metadata && typeof data.metadata === "object") {
+          fresh = data.metadata as Record<string, any>;
+        } else if (error) {
+          console.warn("[adminPayoutHelpers] Failed to re-read fresh payment metadata:", {
+            id: match.id,
+            reference: match.reference,
+            error: error.message || String(error),
+          });
+        }
+      }
+    }
+  } catch {}
+
+  const sanitizedPatch: Record<string, any> = {};
+  if (patch && typeof patch === "object") {
+    for (const [k, v] of Object.entries(patch)) {
+      if (v !== undefined) sanitizedPatch[k] = v;
+    }
+  }
+
+  const merged: Record<string, any> = fresh
+    ? { ...base, ...fresh, ...sanitizedPatch }
+    : { ...base, ...sanitizedPatch };
+  if (fresh) {
+    for (const key of [
+      "retry_deduct_reference",
+      "dispatched_at",
+      "last_dispatch_reference",
+      "refunded_at",
+      "retry_refunded_at",
+      "auto_restored_24h",
+      "auto_restored_at",
+      "needs_reconciliation",
+      "security_status",
+      "out_of_order_success_after_refund",
+      "out_of_order_success_detected_at",
+      "out_of_order_success_gateway_response",
+      "reconciliation_reason",
+      "pending_user_ledger_reconciliation",
+      "cas_exhausted_at",
+    ] as const) {
+      if (fresh[key] !== undefined && fresh[key] !== null && patch[key] === undefined) {
+        merged[key] = fresh[key];
+      }
+    }
+  }
+  return merged;
+}
+
 export function getNetDisburseAmount(payment: any): number {
   const rawAmount = parseFloat(payment.amount);
+  const meta = payment.metadata && typeof payment.metadata === "object" ? payment.metadata : {};
+  const explicitNet = meta.net_amount;
+  if (explicitNet !== undefined && explicitNet !== null && String(explicitNet).trim() !== "") {
+    const parsedNet = Number(explicitNet);
+    if (Number.isFinite(parsedNet) && parsedNet >= 0) {
+      return parsedNet;
+    }
+  }
+  const parseFee = (v: unknown): number | null => {
+    if (v === undefined || v === null || String(v).trim() === "") return null;
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  };
+  const explicitFee = parseFee(meta.fee);
+  const explicitTransferFee = parseFee(meta.transfer_fee);
+  const explicitKoraFee = parseFee(meta.kora_fee ?? meta.gateway_fee);
+  const explicitPaayhFee = parseFee(meta.paayh_fee);
+  const transferFeeIsKoraOnly =
+    explicitFee === null &&
+    explicitTransferFee !== null &&
+    explicitKoraFee !== null &&
+    explicitPaayhFee !== null &&
+    explicitPaayhFee > 0 &&
+    Math.abs(explicitTransferFee - explicitKoraFee) < 0.005;
   const resolvedFee =
-    payment.metadata?.transfer_fee ??
-    payment.metadata?.fee ??
-    PayoutProvider.calculateTransferFee(rawAmount);
-  return (
-    payment.metadata?.net_amount ??
-    Math.max(0, Number((rawAmount - Number(resolvedFee)).toFixed(2)))
-  );
+    explicitFee !== null
+      ? explicitFee
+      : transferFeeIsKoraOnly
+      ? Number((explicitTransferFee! + explicitPaayhFee!).toFixed(2))
+      : explicitTransferFee !== null
+      ? explicitTransferFee
+      : (() => {
+          const koraFee =
+            explicitKoraFee ?? PayoutProvider.calculateTransferFee(rawAmount);
+          const paayhFee =
+            explicitPaayhFee ??
+            getPaayhPlatformFee(meta.country || payment.country).amountNgn;
+          return Number((koraFee + paayhFee).toFixed(2));
+        })();
+  return Math.max(0, Number((rawAmount - resolvedFee).toFixed(2)));
 }
 
 export type PaymentDestinationStatus =
@@ -294,7 +403,13 @@ function isKoraNotFoundError(err: unknown): boolean {
 
 export type VerifyBeforeDispatchResult =
   | { outcome: "safe_to_dispatch" }
-  | { outcome: "already_settled"; status: "success" | "failed" }
+  | {
+      outcome: "already_settled";
+      status: "success" | "failed";
+      outOfOrderSuccessAfterRefund?: boolean;
+      needsReconciliation?: boolean;
+      priorStatus?: string;
+    }
   | { outcome: "still_processing" }
   | { outcome: "ambiguous_verify_error"; message: string };
 
@@ -317,7 +432,7 @@ export async function verifyKoraPayoutBeforeDispatch(
 
     if (remoteStatus === "success" || remoteStatus === "successful") {
       const actualFee = extractKoraFee(verified?.fee);
-      await settleWithdrawalByReference(
+      const settleRes = await settleWithdrawalByReference(
         payment.reference,
         "success",
         `${sourceLabel}_kora_verified_success`,
@@ -330,38 +445,77 @@ export async function verifyKoraPayoutBeforeDispatch(
           needs_reconciliation: false,
         }
       );
+      if (settleRes && !settleRes.success) {
+        return {
+          outcome: "ambiguous_verify_error",
+          message: settleRes.error || "Failed to settle verified successful payout",
+        };
+      }
+      if (settleRes?.outOfOrderSuccessAfterRefund) {
+        console.error(
+          JSON.stringify({
+            level: "critical",
+            event: "verify_before_dispatch_out_of_order_success_after_refund",
+            reference: payment.reference,
+            source: sourceLabel,
+            priorStatus: settleRes.status,
+            needsReconciliation: true,
+            timestamp: new Date().toISOString(),
+          })
+        );
+        return {
+          outcome: "already_settled",
+          status: "failed",
+          priorStatus: settleRes.status || "failed",
+          outOfOrderSuccessAfterRefund: true,
+          needsReconciliation: true,
+        };
+      }
       return { outcome: "already_settled", status: "success" };
     }
 
     if (remoteStatus === "pending" || remoteStatus === "processing") {
+      const mergedMeta = await mergeFreshPaymentMetadata(
+        { id: payment.id, reference: payment.reference },
+        payment.metadata,
+        {
+          needs_reconciliation: true,
+          kora_verified_status: remoteStatus,
+          kora_verified_at: new Date().toISOString(),
+        }
+      );
       await supabaseAdmin
         .from("payments")
         .update({
           status: "processing",
-          metadata: {
-            ...(payment.metadata || {}),
-            needs_reconciliation: true,
-            kora_verified_status: remoteStatus,
-            kora_verified_at: new Date().toISOString(),
-          },
+          metadata: mergedMeta,
         })
         .eq("id", payment.id);
       return { outcome: "still_processing" };
     }
 
     if ((remoteStatus === "failed" || remoteStatus === "reversed") && allowFailedSettlement) {
-      await settleWithdrawalByReference(
+      const nowIso = new Date().toISOString();
+      const settleRes = await settleWithdrawalByReference(
         payment.reference,
         "failed",
         `${sourceLabel}_kora_verified_${remoteStatus}`,
         {
           gateway_status: remoteStatus,
           gateway_reference: verified?.reference || verifyRef,
-          kora_verified_at: new Date().toISOString(),
+          kora_verified_at: nowIso,
           verified_by: adminEmail,
           needs_reconciliation: false,
+          refunded_at: nowIso,
+          ...(payment?.metadata?.retry_deduct_reference ? { retry_refunded_at: nowIso } : {}),
         }
       );
+      if (settleRes && !settleRes.success) {
+        return {
+          outcome: "ambiguous_verify_error",
+          message: settleRes.error || `Failed to settle verified ${remoteStatus} payout`,
+        };
+      }
       return { outcome: "already_settled", status: "failed" };
     }
 
@@ -377,16 +531,20 @@ export async function verifyKoraPayoutBeforeDispatch(
       Boolean(payment.metadata?.ambiguous_error_at);
 
     if (classified.kind === "deterministic_4xx" && !hasAttemptedDispatch) {
+      const mergedMeta = await mergeFreshPaymentMetadata(
+        { id: payment.id, reference: payment.reference },
+        payment.metadata,
+        {
+          needs_reconciliation: false,
+          queued_reason: `Pre-dispatch verify failed (${classified.message})`,
+          last_verify_error_at: new Date().toISOString(),
+        }
+      );
       await supabaseAdmin
         .from("payments")
         .update({
           status: "queued",
-          metadata: {
-            ...(payment.metadata || {}),
-            needs_reconciliation: false,
-            queued_reason: `Pre-dispatch verify failed (${classified.message})`,
-            last_verify_error_at: new Date().toISOString(),
-          },
+          metadata: mergedMeta,
         })
         .eq("id", payment.id)
         .in("status", ["queued", "pending"]);
@@ -394,17 +552,21 @@ export async function verifyKoraPayoutBeforeDispatch(
       return { outcome: "ambiguous_verify_error", message: classified.message };
     }
 
+    const mergedMeta = await mergeFreshPaymentMetadata(
+      { id: payment.id, reference: payment.reference },
+      payment.metadata,
+      {
+        needs_reconciliation: true,
+        reconciliation_reason: `Pre-dispatch verify inconclusive: ${classified.message}`,
+        last_disburse_attempt_at: new Date().toISOString(),
+        ambiguous_error_at: payment.metadata?.ambiguous_error_at || new Date().toISOString(),
+      }
+    );
     await supabaseAdmin
       .from("payments")
       .update({
         status: "processing",
-        metadata: {
-          ...(payment.metadata || {}),
-          needs_reconciliation: true,
-          reconciliation_reason: `Pre-dispatch verify inconclusive: ${classified.message}`,
-          last_disburse_attempt_at: new Date().toISOString(),
-          ambiguous_error_at: payment.metadata?.ambiguous_error_at || new Date().toISOString(),
-        },
+        metadata: mergedMeta,
       })
       .eq("id", payment.id)
       .in("status", ["processing", "queued", "pending"]);
@@ -422,17 +584,21 @@ export async function handleDisbursementFailure(
   const nowIso = new Date().toISOString();
 
   if (kind === "deterministic_4xx") {
+    const mergedMeta = await mergeFreshPaymentMetadata(
+      { id: payment.id, reference: payment.reference },
+      payment.metadata,
+      {
+        queued_reason: message || fallbackReason,
+        disburse_error_kind: "deterministic_4xx",
+        last_retry_at: nowIso,
+        queued_at: payment.metadata?.queued_at || nowIso,
+      }
+    );
     await supabaseAdmin
       .from("payments")
       .update({
         status: "queued",
-        metadata: {
-          ...(payment.metadata || {}),
-          queued_reason: message || fallbackReason,
-          disburse_error_kind: "deterministic_4xx",
-          last_retry_at: nowIso,
-          queued_at: payment.metadata?.queued_at || nowIso,
-        },
+        metadata: mergedMeta,
       })
       .eq("id", payment.id)
       .eq("status", "processing");
@@ -440,18 +606,22 @@ export async function handleDisbursementFailure(
   }
 
   // Ambiguous timeout / 502 / 503 / 504 / network error: NEVER revert to queued
+  const mergedMeta = await mergeFreshPaymentMetadata(
+    { id: payment.id, reference: payment.reference },
+    payment.metadata,
+    {
+      needs_reconciliation: true,
+      disburse_error_kind: "ambiguous_gateway_error",
+      reconciliation_reason: message || "Ambiguous gateway response during disbursement",
+      last_disburse_attempt_at: nowIso,
+      ambiguous_error_at: payment.metadata?.ambiguous_error_at || nowIso,
+    }
+  );
   await supabaseAdmin
     .from("payments")
     .update({
       status: "processing",
-      metadata: {
-        ...(payment.metadata || {}),
-        needs_reconciliation: true,
-        disburse_error_kind: "ambiguous_gateway_error",
-        reconciliation_reason: message || "Ambiguous gateway response during disbursement",
-        last_disburse_attempt_at: nowIso,
-        ambiguous_error_at: payment.metadata?.ambiguous_error_at || nowIso,
-      },
+      metadata: mergedMeta,
     })
     .eq("id", payment.id)
     .eq("status", "processing");
@@ -541,15 +711,19 @@ export async function runPreDispatchSecurityGateForPayment(
 
   if (!dest.ok) {
     const reason = dest.diagnostic || "Missing or undecryptable destination bank details.";
+    const mergedMeta = await mergeFreshPaymentMetadata(
+      { id: payment.id, reference: payment.reference },
+      meta,
+      {
+        security_status: "blocked",
+        security_reasons: [reason],
+        security_checked_at: new Date().toISOString(),
+      }
+    );
     await supabaseAdmin
       .from("payments")
       .update({
-        metadata: {
-          ...meta,
-          security_status: "blocked",
-          security_reasons: [reason],
-          security_checked_at: new Date().toISOString(),
-        },
+        metadata: mergedMeta,
       })
       .eq("id", payment.id);
     return {
@@ -562,6 +736,7 @@ export async function runPreDispatchSecurityGateForPayment(
   }
 
   // 2. Re-resolve deferred bank accounts before calling Kora payout
+  let currentMeta: Record<string, any> = { ...meta };
   const needsDeferredResolve =
     resolvedAccountName === "Verified Beneficiary" ||
     meta.deferred_verification === true;
@@ -571,29 +746,37 @@ export async function runPreDispatchSecurityGateForPayment(
       const resolved = await PayoutProvider.resolveAccount(accountNumber, bankCode);
       if (resolved?.account_name) {
         resolvedAccountName = resolved.account_name;
+        currentMeta = await mergeFreshPaymentMetadata(
+          { id: payment.id, reference: payment.reference },
+          currentMeta,
+          {
+            accountName: resolvedAccountName,
+            deferred_verification: false,
+            bank_resolved_at: new Date().toISOString(),
+          }
+        );
         await supabaseAdmin
           .from("payments")
           .update({
-            metadata: {
-              ...meta,
-              accountName: resolvedAccountName,
-              deferred_verification: false,
-              bank_resolved_at: new Date().toISOString(),
-            },
+            metadata: currentMeta,
           })
           .eq("id", payment.id);
       }
     } catch (resolveErr: any) {
       const msg = String(resolveErr?.message || "Account name verification failed");
+      const mergedMeta = await mergeFreshPaymentMetadata(
+        { id: payment.id, reference: payment.reference },
+        currentMeta,
+        {
+          security_status: "hold_review",
+          security_reasons: [`Deferred bank verification failed: ${msg}`],
+          security_checked_at: new Date().toISOString(),
+        }
+      );
       await supabaseAdmin
         .from("payments")
         .update({
-          metadata: {
-            ...meta,
-            security_status: "hold_review",
-            security_reasons: [`Deferred bank verification failed: ${msg}`],
-            security_checked_at: new Date().toISOString(),
-          },
+          metadata: mergedMeta,
         })
         .eq("id", payment.id);
       recordSecuritySignal("withdrawal_anomaly_review", {
@@ -618,18 +801,22 @@ export async function runPreDispatchSecurityGateForPayment(
       const tamperReason =
         sealCheck.reason ||
         "Withdrawal failed tamper-evident HMAC ledger seal verification.";
+      const mergedMeta = await mergeFreshPaymentMetadata(
+        { id: payment.id, reference: payment.reference },
+        currentMeta,
+        {
+          accountName: resolvedAccountName,
+          security_status: "ledger_mismatch",
+          security_reasons: [tamperReason],
+          security_code: "LEDGER_HMAC_TAMPER",
+          security_checked_at: new Date().toISOString(),
+          security_checked_by: actorEmail,
+        }
+      );
       await supabaseAdmin
         .from("payments")
         .update({
-          metadata: {
-            ...meta,
-            accountName: resolvedAccountName,
-            security_status: "ledger_mismatch",
-            security_reasons: [tamperReason],
-            security_code: "LEDGER_HMAC_TAMPER",
-            security_checked_at: new Date().toISOString(),
-            security_checked_by: actorEmail,
-          },
+          metadata: mergedMeta,
         })
         .eq("id", payment.id);
 
@@ -646,8 +833,46 @@ export async function runPreDispatchSecurityGateForPayment(
         riskScore: 100,
       };
     }
-  } catch {
-    // Gracefully proceed to SQL security gate if seal module fails to load in tests
+  } catch (sealErr: any) {
+    const errorReason = `Ledger HMAC seal verification error (fail-closed): ${String(
+      sealErr?.message || sealErr || "unexpected error"
+    )}`;
+    console.error("[adminPayoutHelpers] CRITICAL: verifyWithdrawalLedgerSeal threw:", {
+      reference: payment?.reference,
+      source,
+      error: sealErr?.message || String(sealErr),
+    });
+    const mergedMeta = await mergeFreshPaymentMetadata(
+      { id: payment.id, reference: payment.reference },
+      currentMeta,
+      {
+        accountName: resolvedAccountName,
+        security_status: "ledger_mismatch",
+        security_reasons: [errorReason],
+        security_code: "LEDGER_HMAC_CHECK_ERROR",
+        security_checked_at: new Date().toISOString(),
+        security_checked_by: actorEmail,
+      }
+    );
+    await supabaseAdmin
+      .from("payments")
+      .update({
+        metadata: mergedMeta,
+      })
+      .eq("id", payment.id);
+
+    recordSecuritySignal("withdrawal_gate_blocked", {
+      email: userEmail,
+      detail: `ref=${payment.reference} code=LEDGER_HMAC_CHECK_ERROR source=${source}`,
+    }).catch(() => {});
+
+    return {
+      outcome: "blocked",
+      reason: errorReason,
+      reasons: [errorReason],
+      code: "LEDGER_HMAC_CHECK_ERROR",
+      riskScore: 100,
+    };
   }
 
   // 3. Evaluate central withdrawal security gate
@@ -675,19 +900,23 @@ export async function runPreDispatchSecurityGateForPayment(
       gateRes.code === "LEDGER_DEBIT_CHECK_FAILED" ||
       gateRes.code === "LEDGER_MISMATCH" ||
       gateRes.ledgerVerified === false;
+    const mergedMeta = await mergeFreshPaymentMetadata(
+      { id: payment.id, reference: payment.reference },
+      currentMeta,
+      {
+        accountName: resolvedAccountName,
+        security_status: isLedgerMismatch ? "ledger_mismatch" : "blocked",
+        security_reasons: reasons,
+        risk_score: riskScore,
+        security_code: gateRes.code || "SECURITY_BLOCKED",
+        security_checked_at: checkedAt,
+        security_checked_by: actorEmail,
+      }
+    );
     await supabaseAdmin
       .from("payments")
       .update({
-        metadata: {
-          ...meta,
-          accountName: resolvedAccountName,
-          security_status: isLedgerMismatch ? "ledger_mismatch" : "blocked",
-          security_reasons: reasons,
-          risk_score: riskScore,
-          security_code: gateRes.code || "SECURITY_BLOCKED",
-          security_checked_at: checkedAt,
-          security_checked_by: actorEmail,
-        },
+        metadata: mergedMeta,
       })
       .eq("id", payment.id);
 
@@ -706,19 +935,23 @@ export async function runPreDispatchSecurityGateForPayment(
   }
 
   if (gateRes.decision === "hold_review") {
+    const mergedMeta = await mergeFreshPaymentMetadata(
+      { id: payment.id, reference: payment.reference },
+      currentMeta,
+      {
+        accountName: resolvedAccountName,
+        security_status: "hold_review",
+        security_reasons: reasons,
+        risk_score: riskScore,
+        security_code: gateRes.code || "HOLD_REVIEW",
+        security_checked_at: checkedAt,
+        security_checked_by: actorEmail,
+      }
+    );
     await supabaseAdmin
       .from("payments")
       .update({
-        metadata: {
-          ...meta,
-          accountName: resolvedAccountName,
-          security_status: "hold_review",
-          security_reasons: reasons,
-          risk_score: riskScore,
-          security_code: gateRes.code || "HOLD_REVIEW",
-          security_checked_at: checkedAt,
-          security_checked_by: actorEmail,
-        },
+        metadata: mergedMeta,
       })
       .eq("id", payment.id);
 

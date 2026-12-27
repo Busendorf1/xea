@@ -1,8 +1,14 @@
 import supabaseAdmin from "./utils/dbAdmin";
 import redisConnection, { isRedisReady } from "./redis";
+import {
+  getBufferReadKeys,
+  getProcessingBatchKey,
+  getProcessingIndexKey,
+  resolveBufferShardKey,
+} from "./redis/clusterKeys";
 import { PRECONFIGURED_SPECIAL_ROLES } from "./adminHelper";
 
-const AFFILIATE_BUFFER_KEY = "xea:affiliate:yield:buffer:v1";
+export const AFFILIATE_BUFFER_KEY = "xea:affiliate:{yield}:buffer:v1";
 const AFFILIATE_FLUSH_LOCK_KEY = "xea:affiliate:yield:flush_lock:v1";
 const AFFILIATE_ROSTER_REDIS_KEY = "paayh:affiliates:roster:v1";
 // 10% of the 18% platform fee = 1.8% of raw CPI shared evenly across ALL active affiliates
@@ -13,18 +19,21 @@ let l1AffiliateRoster: { emails: string[]; expiresAt: number } | null = null;
 
 const AFFILIATE_ORPHAN_AGE_MS = 180_000;
 
-// Two-phase atomic Redis Lua scripts (zero loss on crash/DB failure):
-// 1. Move active buffer to a dedicated :processing:<batchId> hash atomically
+// Two-phase atomic Redis Lua scripts (single-slot via `{yield}`, maintaining `:processing_index` SET):
+// 1. Move active buffer to a dedicated :processing:<batchId> hash atomically and register in KEYS[3]
 const LUA_RENAME_AFFILIATE_TO_PROCESSING = `
 local exists = redis.call("EXISTS", KEYS[1])
 if exists == 1 then
   redis.call("RENAME", KEYS[1], KEYS[2])
+  if KEYS[3] and KEYS[3] ~= "" then
+    redis.call("SADD", KEYS[3], KEYS[2])
+  end
   return redis.call("HGETALL", KEYS[2])
 end
 return {}
 `;
 
-// 2. Rollback script: re-merge uncommitted fields back into active buffer
+// 2. Rollback script: re-merge uncommitted fields back into active buffer and SREM from KEYS[3]
 const LUA_RESTORE_AFFILIATE_BUFFER = `
 local inFlight = redis.call("HGETALL", KEYS[1])
 if #inFlight > 0 then
@@ -36,41 +45,111 @@ if #inFlight > 0 then
   end
   redis.call("DEL", KEYS[1])
 end
+if KEYS[3] and KEYS[3] ~= "" then
+  redis.call("SREM", KEYS[3], KEYS[1])
+end
 return 1
 `;
 
-async function recoverOrphanedAffiliateProcessingKeys(): Promise<void> {
+// 3. Selective rollback script: restore only fields NOT listed in ARGV (committed fields whose HDEL failed)
+const LUA_RESTORE_AFFILIATE_EXCEPT_FIELDS = `
+local skip = {}
+for i = 1, #ARGV do
+  skip[ARGV[i]] = true
+end
+local inFlight = redis.call("HGETALL", KEYS[1])
+if #inFlight > 0 then
+  for i = 1, #inFlight, 2 do
+    local field = inFlight[i]
+    if not skip[field] then
+      local delta = tonumber(inFlight[i+1])
+      if delta and delta > 0 then
+        redis.call("HINCRBYFLOAT", KEYS[2], field, delta)
+      end
+    end
+  end
+  redis.call("DEL", KEYS[1])
+end
+if KEYS[3] and KEYS[3] ~= "" then
+  redis.call("SREM", KEYS[3], KEYS[1])
+end
+return 1
+`;
+
+async function recoverOrphanedAffiliateProcessingKeys(
+  baseKey: string = AFFILIATE_BUFFER_KEY
+): Promise<void> {
   if (
     !isRedisReady() ||
-    typeof (redisConnection as any).scan !== "function" ||
     typeof (redisConnection as any).eval !== "function"
   ) {
     return;
   }
-  const prefix = `${AFFILIATE_BUFFER_KEY}:processing:`;
-  const pattern = `${prefix}*`;
+  const client = redisConnection as any;
+  if (typeof client.sscan !== "function" && typeof client.smembers !== "function") {
+    return;
+  }
+  const indexKey = getProcessingIndexKey(baseKey);
+  const prefix = `${baseKey}:processing:`;
   const now = Date.now();
-  let cursor = "0";
-  let iterations = 0;
+  const stale: string[] = [];
+  const keys = new Set<string>();
+
   try {
-    do {
-      iterations++;
-      const res = (await (redisConnection as any).scan(cursor, "MATCH", pattern, "COUNT", 50)) as
-        | [string, string[]]
-        | undefined;
-      if (!Array.isArray(res) || res.length < 2) break;
-      cursor = String(res[0] ?? "0");
-      const keys = Array.isArray(res[1]) ? res[1] : [];
-      for (const key of keys) {
-        if (!key.startsWith(prefix)) continue;
-        const ts = Number(key.slice(prefix.length).split("_")[0]);
-        if (Number.isFinite(ts) && ts > 0 && now - ts > AFFILIATE_ORPHAN_AGE_MS) {
-          await (redisConnection as any)
-            .eval(LUA_RESTORE_AFFILIATE_BUFFER, 2, key, AFFILIATE_BUFFER_KEY)
-            .catch(() => {});
+    if (typeof client.sscan === "function") {
+      let cursor = "0";
+      let iterations = 0;
+      do {
+        iterations++;
+        const res = (await client.sscan(indexKey, cursor, "COUNT", 50)) as
+          | [string, string[]]
+          | undefined;
+        if (!Array.isArray(res) || res.length < 2) break;
+        cursor = String(res[0] ?? "0");
+        const batch = Array.isArray(res[1]) ? res[1] : [];
+        for (const k of batch) {
+          if (typeof k === "string" && k.length > 0) keys.add(k);
+        }
+      } while (cursor !== "0" && iterations < 10);
+    } else {
+      const members = await client.smembers(indexKey);
+      if (Array.isArray(members)) {
+        for (const k of members) {
+          if (typeof k === "string" && k.length > 0) keys.add(k);
         }
       }
-    } while (cursor !== "0" && iterations < 10);
+    }
+
+    for (const key of keys) {
+      if (!key.startsWith(prefix)) {
+        stale.push(key);
+        continue;
+      }
+      if (typeof client.exists === "function") {
+        const exists = await client.exists(key).catch(() => 1);
+        if (Number(exists) === 0) {
+          stale.push(key);
+          continue;
+        }
+      }
+      const ts = Number(key.slice(prefix.length).split("_")[0]);
+      if (Number.isFinite(ts) && ts > 0 && now - ts > AFFILIATE_ORPHAN_AGE_MS) {
+        let restored = false;
+        await client
+          .eval(LUA_RESTORE_AFFILIATE_BUFFER, 3, key, baseKey, indexKey)
+          .then(() => {
+            restored = true;
+          })
+          .catch(() => {});
+        if (restored && typeof client.srem === "function") {
+          await client.srem(indexKey, key).catch(() => {});
+        }
+      }
+    }
+
+    if (stale.length > 0 && typeof client.srem === "function") {
+      await client.srem(indexKey, ...stale).catch(() => {});
+    }
   } catch {}
 }
 
@@ -175,90 +254,157 @@ export async function flushPendingAffiliateYield(targetEmail?: string | null): P
 
   try {
     // 1. Two-phase atomic drain of Redis-buffered affiliate yields into Postgres:
-    // move active buffer -> :processing:<batchId>, HDEL each field ONLY after DB commit succeeds,
-    // restore remaining uncommitted fields on error, and recover orphaned :processing:* batches.
+    // drains the legacy unsharded key plus every shard (`s0..s{N-1}`) when `REDIS_BUFFER_SHARDS > 1`.
+    // For each shard: move active buffer -> :processing:<batchId>, HDEL each field ONLY after DB commit
+    // succeeds, restore remaining uncommitted fields on error, and recover orphaned :processing:* batches.
     if (isRedisReady()) {
-      const batchId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const processingKey = `${AFFILIATE_BUFFER_KEY}:processing:${batchId}`;
-      let movedToProcessing = false;
-      try {
-        await recoverOrphanedAffiliateProcessingKeys();
-        const entries: Array<[string, number]> = [];
-        if (typeof (redisConnection as any).eval === "function") {
-          const rawPairs = (await (redisConnection as any).eval(
-            LUA_RENAME_AFFILIATE_TO_PROCESSING,
-            2,
-            AFFILIATE_BUFFER_KEY,
-            processingKey
-          )) as string[] | null;
-          if (Array.isArray(rawPairs) && rawPairs.length > 0) {
-            movedToProcessing = true;
-            for (let i = 0; i < rawPairs.length; i += 2) {
-              const em = String(rawPairs[i] || "").trim().toLowerCase();
-              const delta = Math.round((Number(rawPairs[i + 1]) || 0) * 10000) / 10000;
-              if (em && delta > 0) entries.push([em, delta]);
+      const bufferKeys = getBufferReadKeys(AFFILIATE_BUFFER_KEY);
+      for (let shardIdx = 0; shardIdx < bufferKeys.length; shardIdx++) {
+        const bufferKey = bufferKeys[shardIdx];
+        const batchId = `${Date.now()}_${shardIdx}_${Math.random().toString(36).slice(2, 8)}`;
+        const indexKey = getProcessingIndexKey(bufferKey);
+        const processingKey = getProcessingBatchKey(bufferKey, batchId);
+        let movedToProcessing = false;
+        const committedFields: string[] = [];
+        try {
+          await recoverOrphanedAffiliateProcessingKeys(bufferKey);
+          const entries: Array<[string, number]> = [];
+          if (typeof (redisConnection as any).eval === "function") {
+            const rawPairs = (await (redisConnection as any).eval(
+              LUA_RENAME_AFFILIATE_TO_PROCESSING,
+              3,
+              bufferKey,
+              processingKey,
+              indexKey
+            )) as string[] | null;
+            if (Array.isArray(rawPairs) && rawPairs.length > 0) {
+              movedToProcessing = true;
+              for (let i = 0; i < rawPairs.length; i += 2) {
+                const em = String(rawPairs[i] || "").trim().toLowerCase();
+                const delta = Math.round((Number(rawPairs[i + 1]) || 0) * 10000) / 10000;
+                if (em && delta > 0) entries.push([em, delta]);
+              }
             }
-          }
-        } else if (typeof (redisConnection as any).rename === "function") {
-          const exists = await redisConnection.exists(AFFILIATE_BUFFER_KEY).catch(() => 0);
-          if (exists) {
-            await (redisConnection as any).rename(AFFILIATE_BUFFER_KEY, processingKey);
-            movedToProcessing = true;
-            const buffered = await redisConnection.hgetall(processingKey);
+          } else if (typeof (redisConnection as any).rename === "function") {
+            const exists = await redisConnection.exists(bufferKey).catch(() => 0);
+            if (exists) {
+              await (redisConnection as any).rename(bufferKey, processingKey);
+              if (typeof (redisConnection as any).sadd === "function") {
+                await (redisConnection as any).sadd(indexKey, processingKey).catch(() => {});
+              }
+              movedToProcessing = true;
+              const buffered = await redisConnection.hgetall(processingKey);
+              for (const [emailKey, rawVal] of Object.entries(buffered || {})) {
+                const cleanEmail = emailKey.trim().toLowerCase();
+                const delta = Math.round((Number(rawVal) || 0) * 10000) / 10000;
+                if (cleanEmail && delta > 0) entries.push([cleanEmail, delta]);
+              }
+            }
+          } else {
+            // Non-eval fallback (e.g. minimal mock): commit BEFORE deleting committed fields
+            const buffered = await redisConnection.hgetall(bufferKey);
             for (const [emailKey, rawVal] of Object.entries(buffered || {})) {
               const cleanEmail = emailKey.trim().toLowerCase();
               const delta = Math.round((Number(rawVal) || 0) * 10000) / 10000;
-              if (cleanEmail && delta > 0) entries.push([cleanEmail, delta]);
-            }
-          }
-        } else {
-          // Non-eval fallback (e.g. minimal mock): commit BEFORE deleting committed fields
-          const buffered = await redisConnection.hgetall(AFFILIATE_BUFFER_KEY);
-          for (const [emailKey, rawVal] of Object.entries(buffered || {})) {
-            const cleanEmail = emailKey.trim().toLowerCase();
-            const delta = Math.round((Number(rawVal) || 0) * 10000) / 10000;
-            if (cleanEmail && delta > 0) {
-              const ok = await creditSingleAffiliateDirect(cleanEmail, delta);
-              if (ok && typeof (redisConnection as any).hdel === "function") {
-                await (redisConnection as any).hdel(AFFILIATE_BUFFER_KEY, emailKey).catch(() => {});
-              }
-            }
-          }
-        }
-
-        if (movedToProcessing) {
-          let allCommitted = true;
-          for (const [cleanEmail, delta] of entries) {
-            const committed = await creditSingleAffiliateDirect(cleanEmail, delta);
-            if (committed) {
-              if (typeof (redisConnection as any).hdel === "function") {
-                const hdelOk = await (redisConnection as any)
-                  .hdel(processingKey, cleanEmail)
-                  .then(() => true)
-                  .catch(() => false);
-                if (!hdelOk) {
-                  console.warn(`[AffiliateEngine] Failed HDEL for committed field in ${processingKey}`);
+              if (cleanEmail && delta > 0) {
+                const ok = await creditSingleAffiliateDirect(cleanEmail, delta);
+                if (ok && typeof (redisConnection as any).hdel === "function") {
+                  await (redisConnection as any).hdel(bufferKey, emailKey).catch(() => {});
                 }
               }
-            } else {
-              allCommitted = false;
             }
           }
-          if (allCommitted) {
-            await redisConnection.del(processingKey).catch(() => {});
-          } else if (typeof (redisConnection as any).eval === "function") {
-            await (redisConnection as any)
-              .eval(LUA_RESTORE_AFFILIATE_BUFFER, 2, processingKey, AFFILIATE_BUFFER_KEY)
-              .catch(() => {});
+
+          if (movedToProcessing) {
+            let allCommitted = true;
+            for (const [cleanEmail, delta] of entries) {
+              const committed = await creditSingleAffiliateDirect(cleanEmail, delta);
+              if (committed) {
+                committedFields.push(cleanEmail);
+                if (typeof (redisConnection as any).hdel === "function") {
+                  const hdelOk = await (redisConnection as any)
+                    .hdel(processingKey, cleanEmail)
+                    .then(() => true)
+                    .catch(() => false);
+                  if (!hdelOk) {
+                    console.warn(`[AffiliateEngine] Failed HDEL for committed field in ${processingKey}`);
+                  }
+                }
+              } else {
+                allCommitted = false;
+              }
+            }
+            if (allCommitted) {
+              let deleted = false;
+              await redisConnection
+                .del(processingKey)
+                .then(() => {
+                  deleted = true;
+                })
+                .catch(() => {});
+              if (deleted && typeof (redisConnection as any).srem === "function") {
+                await (redisConnection as any).srem(indexKey, processingKey).catch(() => {});
+              }
+            } else if (typeof (redisConnection as any).eval === "function") {
+              let restored = false;
+              const restorePromise =
+                committedFields.length > 0
+                  ? (redisConnection as any).eval(
+                      LUA_RESTORE_AFFILIATE_EXCEPT_FIELDS,
+                      3,
+                      processingKey,
+                      bufferKey,
+                      indexKey,
+                      ...committedFields
+                    )
+                  : (redisConnection as any).eval(
+                      LUA_RESTORE_AFFILIATE_BUFFER,
+                      3,
+                      processingKey,
+                      bufferKey,
+                      indexKey
+                    );
+              await restorePromise
+                .then(() => {
+                  restored = true;
+                })
+                .catch(() => {});
+              if (restored && typeof (redisConnection as any).srem === "function") {
+                await (redisConnection as any).srem(indexKey, processingKey).catch(() => {});
+              }
+            }
           }
+        } catch (redisErr) {
+          if (movedToProcessing && typeof (redisConnection as any).eval === "function") {
+            let restored = false;
+            const restorePromise =
+              committedFields.length > 0
+                ? (redisConnection as any).eval(
+                    LUA_RESTORE_AFFILIATE_EXCEPT_FIELDS,
+                    3,
+                    processingKey,
+                    bufferKey,
+                    indexKey,
+                    ...committedFields
+                  )
+                : (redisConnection as any).eval(
+                    LUA_RESTORE_AFFILIATE_BUFFER,
+                    3,
+                    processingKey,
+                    bufferKey,
+                    indexKey
+                  );
+            await restorePromise
+              .then(() => {
+                restored = true;
+              })
+              .catch(() => {});
+            if (restored && typeof (redisConnection as any).srem === "function") {
+              await (redisConnection as any).srem(indexKey, processingKey).catch(() => {});
+            }
+          }
+          console.warn(`[AffiliateEngine] Two-phase flush warning (${bufferKey}):`, redisErr);
         }
-      } catch (redisErr) {
-        if (movedToProcessing && typeof (redisConnection as any).eval === "function") {
-          await (redisConnection as any)
-            .eval(LUA_RESTORE_AFFILIATE_BUFFER, 2, processingKey, AFFILIATE_BUFFER_KEY)
-            .catch(() => {});
-        }
-        console.warn("[AffiliateEngine] Two-phase flush warning:", redisErr);
       }
     }
 
@@ -308,7 +454,7 @@ async function creditSingleAffiliateDirect(email: string, amount: number): Promi
 
   const updatePayload: Record<string, any> = {
     balance: nextBal,
-    monetized: true,
+    monetized: "true",
   };
 
   if ("affiliate_earned_total" in row) {
@@ -337,7 +483,7 @@ async function creditSingleAffiliateDirect(email: string, amount: number): Promi
     // Fallback minimal CAS update if new columns are not yet migrated
     const { data: minCasRow, error: minErr } = await supabaseAdmin
       .from("users")
-      .update({ balance: nextBal, monetized: true })
+      .update({ balance: nextBal, monetized: "true" })
       .eq("id", row.id)
       .eq("balance", row.balance)
       .select("id")
@@ -356,8 +502,8 @@ async function creditSingleAffiliateDirect(email: string, amount: number): Promi
  */
 export async function creditAffiliatePlatformShare(rawCpi: number, adId?: string | null, earnerEmail?: string | null): Promise<void> {
   if (!supabaseAdmin) return;
-  const safeCpi = Number(rawCpi) > 0 ? Number(rawCpi) : 25.0;
-  if (safeCpi <= 0) return;
+  const safeCpi = Number(rawCpi);
+  if (!Number.isFinite(safeCpi) || safeCpi <= 0) return;
 
   // 1. Primary: Atomic Lock-Free PostgreSQL RPC (reads tiny platform_affiliates roster, divides 1.8% / N)
   try {
@@ -389,7 +535,10 @@ export async function creditAffiliatePlatformShare(rawCpi: number, adId?: string
     try {
       const pipe = redisConnection.pipeline();
       for (const email of affiliateEmails) {
-        pipe.hincrbyfloat(AFFILIATE_BUFFER_KEY, email, perAffiliateCut);
+        const cleanEmail = email.trim().toLowerCase();
+        if (!cleanEmail) continue;
+        const shardKey = resolveBufferShardKey(AFFILIATE_BUFFER_KEY, cleanEmail);
+        pipe.hincrbyfloat(shardKey, cleanEmail, perAffiliateCut);
       }
       await pipe.exec();
 

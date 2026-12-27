@@ -159,8 +159,9 @@ describe("Monetization graphs, Session History & Language selection (Web)", () =
     expect(res.totals.totalTimeSpentSeconds).toBe(60);
     expect(res.totals.totalClicks).toBe(3);
     expect(res.totals.totalCtaClicks).toBe(2);
-    // 60s * 2 NGN/s * 0.51 base share = 61.2 NGN (projected, NOT 999)
-    expect(res.totals.totalAmountNgn).toBe(61.2);
+    // 60s * 2 NGN/s * 0.492 base share = 59.04 NGN (projected, NOT 999)
+    expect(res.basePayoutSharePct).toBe(49.2);
+    expect(res.totals.totalAmountNgn).toBe(59.04);
     expect(res.points.every((p) => p.isProjected === true)).toBe(true);
   });
 

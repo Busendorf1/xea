@@ -1,4 +1,9 @@
 import redisConnection, { isRedisReady } from "../redis";
+import {
+  getBufferRoutedAndLegacyKeys,
+  REDIS_KEY_ATW_BUFFER,
+  REDIS_KEY_USER_CLICK_PROGRESS,
+} from "../impressions/constants";
 import supabaseAdmin from "./dbAdmin";
 import { invalidateCachedProfile } from "./cache";
 import { isExemptFromBarriersAndInactivity } from "../adminHelper";
@@ -69,19 +74,62 @@ export async function touchUserActivity(
 
       if (!isExempt && daysInactive >= 30 && (wasMonetized || hadClicks)) {
         console.warn(` User ${emailLower} inactive for ${daysInactive} days. Revoking monetization & resetting clicks...`);
-        await supabaseAdmin.rpc("check_and_update_monetization_status", {
+        const rpcRes = await supabaseAdmin.rpc("check_and_update_monetization_status", {
           user_email_param: emailLower,
         });
+        const rpcData = rpcRes?.data as Record<string, unknown> | null | undefined;
+        const rpcRejectedReset =
+          Boolean(rpcRes?.error) ||
+          (rpcData !== null &&
+            rpcData !== undefined &&
+            typeof rpcData === "object" &&
+            "was_reset" in rpcData &&
+            rpcData.was_reset === false);
+        if (rpcRejectedReset) {
+          markL1ActivityTouched(emailLower);
+          return { daysInactive, isDeMonetized: false };
+        }
         await invalidateCachedProfile(emailLower);
         await clearMonetizationUnlockDedup(emailLower).catch(() => {});
         if (isRedisReady()) {
+          const epochKey = `user:progress_epoch:${emailLower}`;
+          const resetAtKey = `user:progress_reset_at:${emailLower}`;
+          const epochTtlSeconds = 86400 * 90;
           await Promise.allSettled([
+            typeof (redisConnection as any).incr === "function"
+              ? Promise.resolve((redisConnection as any).incr(epochKey))
+                  .then(() =>
+                    typeof (redisConnection as any).expire === "function"
+                      ? (redisConnection as any).expire(epochKey, epochTtlSeconds).catch(() => {})
+                      : undefined
+                  )
+                  .catch(() => {})
+              : Promise.resolve(),
+            typeof (redisConnection as any).set === "function"
+              ? Promise.resolve(
+                  redisConnection.set(resetAtKey, String(Date.now()), "EX", epochTtlSeconds)
+                ).catch(() => {})
+              : Promise.resolve(),
             redisConnection.del(`user:live_clicks:v2:${emailLower}`),
             redisConnection.del(`user:live_clicks:${emailLower}`),
+            redisConnection.del(`user:live_atw_score:v2:${emailLower}`),
             redisConnection.del(`monetize:status:v2:${emailLower}`),
             redisConnection.del(`monetize:status:${emailLower}`),
+            redisConnection.del(`monetize:inactivity_sync_cd:${emailLower}`),
+            redisConnection.del(`monetize:db_sync_cd:${emailLower}`),
             typeof (redisConnection as any).hdel === "function"
-              ? (redisConnection as any).hdel("buffer:atw_score_deltas", emailLower)
+              ? Promise.allSettled(
+                  getBufferRoutedAndLegacyKeys(REDIS_KEY_ATW_BUFFER, emailLower).map((k) =>
+                    (redisConnection as any).hdel(k, emailLower)
+                  )
+                )
+              : Promise.resolve(),
+            typeof (redisConnection as any).hdel === "function"
+              ? Promise.allSettled(
+                  getBufferRoutedAndLegacyKeys(REDIS_KEY_USER_CLICK_PROGRESS, emailLower).map((k) =>
+                    (redisConnection as any).hdel(k, emailLower)
+                  )
+                )
               : Promise.resolve(),
           ]);
         }

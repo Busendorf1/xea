@@ -108,7 +108,7 @@ SELECT pg_temp._zero('ad_impressions', ARRAY['total_earned', 'platform_retained_
 SELECT pg_temp._zero('platform_stats_rollup', ARRAY['total_balance', 'total_withdrawal']);
 SELECT pg_temp._zero('admin_listener_rollup', ARRAY['total_earned', 'platform_retained_revenue']);
 
--- Ledger reconciliation cursor: restart from now with 0 cumulative totals
+-- Ledger reconciliation cursor: restart from now with 0 cumulative totals and cleared composite cursor
 DO $$
 BEGIN
   IF to_regclass('public.ledger_reconciliation_checkpoints') IS NOT NULL THEN
@@ -116,6 +116,19 @@ BEGIN
        SET cumulative_sent = 0, cumulative_received = 0,
            last_reconciled_at = NOW(), updated_at = NOW()
      WHERE true;
+
+    IF EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name = 'ledger_reconciliation_checkpoints'
+        AND column_name = 'last_reconciled_id'
+    ) THEN
+      UPDATE public.ledger_reconciliation_checkpoints
+         SET last_reconciled_id = '00000000-0000-0000-0000-000000000000'::uuid,
+             cumulative_rows = 0,
+             in_progress_timestamp = NULL
+       WHERE true;
+    END IF;
   END IF;
 END $$;
 

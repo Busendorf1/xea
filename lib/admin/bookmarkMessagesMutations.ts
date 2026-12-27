@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { isAdminEmail } from "@/lib/adminHelper";
+import { isProtectedAdminAccount } from "@/lib/security/adminRbac";
 import redisConnection, { scanDeletePattern } from "@/lib/redis";
 import {
   evictAdFromL1FeedCaches,
@@ -90,35 +91,60 @@ export async function deleteBookmarkMessageAndSyncLatest(params: {
   advertiserEmail: string | null;
   message: string | null;
   remainingLatestAt: string | null;
+  error?: string;
 }> {
   const targetId = params.messageId ? String(params.messageId).trim() : "";
   let targetAdId = params.adId ? String(params.adId).trim() : "";
   let targetEmail = normalizeEmail(params.advertiserEmail);
   let targetMsg = params.message ? String(params.message).trim() : "";
 
-  if (targetId && (!targetAdId || !targetEmail || !targetMsg)) {
+  const rowsToArchive: Record<string, any>[] = [];
+  const seenArchiveIds = new Set<string>();
+  const addArchiveRow = (row: Record<string, any> | null | undefined) => {
+    if (!row || typeof row !== "object") return;
+    const rowId = row.id ? String(row.id) : "";
+    if (rowId) {
+      if (seenArchiveIds.has(rowId)) return;
+      seenArchiveIds.add(rowId);
+    }
+    rowsToArchive.push(row);
+  };
+
+  if (targetId) {
     try {
-      const { data: existingRow } = await supabaseAdmin
+      const { data: existingRow, error: existingErr } = await supabaseAdmin
         .from("ad_bookmark_messages")
         .select("*")
         .eq("id", targetId)
         .maybeSingle();
+      if (existingErr) {
+        console.error("❌ Failed to fetch bookmark message before deletion:", existingErr);
+        return {
+          deleted: false,
+          adId: targetAdId || null,
+          advertiserEmail: targetEmail || null,
+          message: targetMsg || null,
+          remainingLatestAt: null,
+          error: "Failed to load bookmark message before deletion",
+        };
+      }
       if (existingRow) {
         targetAdId = targetAdId || String((existingRow as any).ad_id || "").trim();
         targetEmail = targetEmail || normalizeEmail((existingRow as any).advertiser_email);
         targetMsg = targetMsg || String((existingRow as any).message || "").trim();
-        await params.archiveRows([existingRow as Record<string, any>]);
+        addArchiveRow(existingRow as Record<string, any>);
       }
-    } catch {}
-  } else if (targetId || (targetAdId && targetEmail && targetMsg)) {
-    try {
-      const msgSnapshotRes = targetId
-        ? await supabaseAdmin.from("ad_bookmark_messages").select("*").eq("id", targetId).maybeSingle()
-        : { data: null };
-      if (msgSnapshotRes?.data) {
-        await params.archiveRows([msgSnapshotRes.data as Record<string, any>]);
-      }
-    } catch {}
+    } catch (err) {
+      console.error("❌ Exception fetching bookmark message before deletion:", err);
+      return {
+        deleted: false,
+        adId: targetAdId || null,
+        advertiserEmail: targetEmail || null,
+        message: targetMsg || null,
+        remainingLatestAt: null,
+        error: "Failed to load bookmark message before deletion",
+      };
+    }
   }
 
   if (!targetId && (!targetAdId || !targetEmail || !targetMsg)) {
@@ -131,17 +157,151 @@ export async function deleteBookmarkMessageAndSyncLatest(params: {
     };
   }
 
-  if (targetId) {
-    await supabaseAdmin.from("ad_bookmark_messages").delete().eq("id", targetId);
+  // Fetch all matching duplicate rows so every deleted row is archived before deletion
+  let matchedDuplicateRows: Record<string, any>[] | null = null;
+  if (targetAdId && targetEmail && targetMsg) {
+    try {
+      const dupQuery: any = supabaseAdmin
+        .from("ad_bookmark_messages")
+        .select("*")
+        .eq("ad_id", targetAdId)
+        .eq("advertiser_email", targetEmail)
+        .eq("message", targetMsg);
+      const boundedDupQuery =
+        typeof dupQuery?.limit === "function" ? dupQuery.limit(500) : dupQuery;
+      if (typeof boundedDupQuery?.then === "function") {
+        const dupRes = await boundedDupQuery;
+        if (dupRes?.error) {
+          console.error("❌ Failed to fetch duplicate bookmark messages before deletion:", dupRes.error);
+          return {
+            deleted: false,
+            adId: targetAdId || null,
+            advertiserEmail: targetEmail || null,
+            message: targetMsg || null,
+            remainingLatestAt: null,
+            error: "Failed to load duplicate bookmark messages before deletion",
+          };
+        }
+        if (Array.isArray(dupRes?.data)) {
+          matchedDuplicateRows = dupRes.data as Record<string, any>[];
+          for (const row of matchedDuplicateRows) addArchiveRow(row);
+        }
+      }
+    } catch (err) {
+      console.error("❌ Exception fetching duplicate bookmark messages before deletion:", err);
+      return {
+        deleted: false,
+        adId: targetAdId || null,
+        advertiserEmail: targetEmail || null,
+        message: targetMsg || null,
+        remainingLatestAt: null,
+        error: "Failed to load duplicate bookmark messages before deletion",
+      };
+    }
   }
 
-  if (targetAdId && targetEmail && targetMsg) {
-    await supabaseAdmin
-      .from("ad_bookmark_messages")
-      .delete()
-      .eq("ad_id", targetAdId)
-      .eq("advertiser_email", targetEmail)
-      .eq("message", targetMsg);
+  if (rowsToArchive.length > 0) {
+    try {
+      await params.archiveRows(rowsToArchive);
+    } catch (err) {
+      console.error("❌ Failed to archive bookmark message rows before deletion:", err);
+      return {
+        deleted: false,
+        adId: targetAdId || null,
+        advertiserEmail: targetEmail || null,
+        message: targetMsg || null,
+        remainingLatestAt: null,
+        error: "Failed to archive bookmark message before deletion",
+      };
+    }
+  }
+
+  const archivedIds = Array.from(seenArchiveIds);
+  const canSingleBatchDelete =
+    Boolean(targetAdId && targetEmail && targetMsg) &&
+    archivedIds.length > 0 &&
+    (!targetId || seenArchiveIds.has(targetId));
+
+  if (canSingleBatchDelete) {
+    const delBuilder: any = supabaseAdmin.from("ad_bookmark_messages").delete();
+    if (typeof delBuilder?.in === "function") {
+      // Single atomic batch delete of ONLY the exact rows we fetched and archived
+      const delBatchRes = await delBuilder.in("id", archivedIds);
+      if (delBatchRes?.error) {
+        console.error("❌ Failed to delete bookmark messages:", delBatchRes.error);
+        return {
+          deleted: false,
+          adId: targetAdId || null,
+          advertiserEmail: targetEmail || null,
+          message: targetMsg || null,
+          remainingLatestAt: null,
+          error: "Failed to delete bookmark messages",
+        };
+      }
+    } else {
+      const delDupRes = await delBuilder
+        .eq("ad_id", targetAdId)
+        .eq("advertiser_email", targetEmail)
+        .eq("message", targetMsg);
+      if (delDupRes?.error) {
+        console.error("❌ Failed to delete duplicate bookmark messages:", delDupRes.error);
+        return {
+          deleted: false,
+          adId: targetAdId || null,
+          advertiserEmail: targetEmail || null,
+          message: targetMsg || null,
+          remainingLatestAt: null,
+          error: "Failed to delete duplicate bookmark messages",
+        };
+      }
+    }
+  } else {
+    if (targetId) {
+      const delByIdRes = await supabaseAdmin
+        .from("ad_bookmark_messages")
+        .delete()
+        .eq("id", targetId);
+      if (delByIdRes?.error) {
+        console.error("❌ Failed to delete bookmark message by id:", delByIdRes.error);
+        return {
+          deleted: false,
+          adId: targetAdId || null,
+          advertiserEmail: targetEmail || null,
+          message: targetMsg || null,
+          remainingLatestAt: null,
+          error: "Failed to delete bookmark message",
+        };
+      }
+    }
+
+    if (targetAdId && targetEmail && targetMsg) {
+      const delBuilder: any = supabaseAdmin.from("ad_bookmark_messages").delete();
+      let delDupRes: any;
+      if (archivedIds.length > 0 && typeof delBuilder?.in === "function") {
+        // Delete ONLY the exact rows we fetched and archived (1:1 bijection; never delete unarchived >500 overflow rows)
+        delDupRes = await delBuilder.in("id", archivedIds);
+      } else if (matchedDuplicateRows !== null && archivedIds.length === 0) {
+        delDupRes = { error: null };
+      } else {
+        delDupRes = await delBuilder
+          .eq("ad_id", targetAdId)
+          .eq("advertiser_email", targetEmail)
+          .eq("message", targetMsg);
+      }
+      if (delDupRes?.error) {
+        console.error("❌ Failed to delete duplicate bookmark messages:", delDupRes.error);
+        return {
+          deleted: false,
+          adId: targetAdId || null,
+          advertiserEmail: targetEmail || null,
+          message: targetMsg || null,
+          remainingLatestAt: null,
+          error: targetId
+            ? "Primary bookmark message deleted, but failed to delete matching duplicate bookmark messages"
+            : "Failed to delete duplicate bookmark messages",
+        };
+      }
+    }
   }
 
   let remainingLatestAt: string | null = null;
@@ -198,7 +358,21 @@ export async function deleteBookmarkMessageAndSyncLatest(params: {
       );
     }
 
-    await Promise.allSettled(syncTasks);
+    const syncResults = await Promise.allSettled(syncTasks);
+    for (let i = 0; i < syncResults.length; i++) {
+      const r = syncResults[i];
+      if (r.status === "rejected") {
+        console.error(
+          `❌ Bookmark message sync task [${i}] rejected for ad ${targetAdId}:`,
+          r.reason
+        );
+      } else if (r.value && typeof r.value === "object" && (r.value as any).error) {
+        console.error(
+          `❌ Bookmark message sync task [${i}] returned DB error for ad ${targetAdId}:`,
+          (r.value as any).error
+        );
+      }
+    }
   }
 
   await bustBookmarkMessageCaches(targetAdId || null);
@@ -245,6 +419,14 @@ export async function handleDeleteBookmarkMessageAction(params: {
     message,
     archiveRows,
   });
+
+  if (deletedResult.error) {
+    return {
+      status: 500,
+      body: { error: deletedResult.error },
+      headers: NO_STORE_HEADERS,
+    };
+  }
 
   const deleteNotice: BookmarkModerationNotice = {
     action: "message_deleted",
@@ -311,7 +493,7 @@ export async function handleSuspendBookmarkUserAction(params: {
   if (!targetEmail) {
     return { status: 400, body: { error: "Missing advertiserEmail" }, headers: NO_STORE_HEADERS };
   }
-  if (isAdminEmail(targetEmail)) {
+  if (isAdminEmail(targetEmail) || (await isProtectedAdminAccount(targetEmail))) {
     return {
       status: 403,
       body: { error: "Cannot restrict an administrator account." },
@@ -355,6 +537,7 @@ export async function handleSuspendBookmarkUserAction(params: {
   ]);
 
   let messageDeleted = false;
+  let messageDeleteError: string | undefined;
   let resolvedAdId = body?.adId || body?.ad_id ? String(body?.adId || body?.ad_id).trim() : null;
   if (body?.alsoDeleteMessage === true) {
     const delRes = await deleteBookmarkMessageAndSyncLatest({
@@ -365,6 +548,10 @@ export async function handleSuspendBookmarkUserAction(params: {
       archiveRows,
     });
     messageDeleted = delRes.deleted;
+    messageDeleteError = delRes.error;
+    if (delRes.error) {
+      console.warn("⚠️ User suspended, but associated bookmark message delete failed:", delRes.error);
+    }
     resolvedAdId = resolvedAdId || delRes.adId;
   } else if (!resolvedAdId && (body?.messageId || body?.id)) {
     resolvedAdId = await resolveTargetAdIdFromMessageId(body?.messageId || body?.id);
@@ -399,6 +586,7 @@ export async function handleSuspendBookmarkUserAction(params: {
       adId: resolvedAdId,
       alsoDeleteMessage: Boolean(body?.alsoDeleteMessage),
       messageDeleted,
+      ...(messageDeleteError ? { messageDeleteError } : {}),
       notice: suspendNotice,
     },
     req,
@@ -411,6 +599,7 @@ export async function handleSuspendBookmarkUserAction(params: {
       message: `Bookmark privileges suspended for ${targetEmail} for ${days} day${days === 1 ? "" : "s"}.`,
       restrictedUntil,
       messageDeleted,
+      ...(messageDeleteError ? { messageDeleteError } : {}),
       notice: suspendNotice,
     },
     headers: NO_STORE_HEADERS,
@@ -429,7 +618,7 @@ export async function handlePermBanBookmarkUserAction(params: {
   if (!targetEmail) {
     return { status: 400, body: { error: "Missing advertiserEmail" }, headers: NO_STORE_HEADERS };
   }
-  if (isAdminEmail(targetEmail)) {
+  if (isAdminEmail(targetEmail) || (await isProtectedAdminAccount(targetEmail))) {
     return {
       status: 403,
       body: { error: "Cannot restrict an administrator account." },
@@ -470,6 +659,7 @@ export async function handlePermBanBookmarkUserAction(params: {
   ]);
 
   let messageDeleted = false;
+  let messageDeleteError: string | undefined;
   let resolvedAdId = body?.adId || body?.ad_id ? String(body?.adId || body?.ad_id).trim() : null;
   if (body?.alsoDeleteMessage === true) {
     const delRes = await deleteBookmarkMessageAndSyncLatest({
@@ -480,6 +670,10 @@ export async function handlePermBanBookmarkUserAction(params: {
       archiveRows,
     });
     messageDeleted = delRes.deleted;
+    messageDeleteError = delRes.error;
+    if (delRes.error) {
+      console.warn("⚠️ User permanently banned, but associated bookmark message delete failed:", delRes.error);
+    }
     resolvedAdId = resolvedAdId || delRes.adId;
   } else if (!resolvedAdId && (body?.messageId || body?.id)) {
     resolvedAdId = await resolveTargetAdIdFromMessageId(body?.messageId || body?.id);
@@ -513,6 +707,7 @@ export async function handlePermBanBookmarkUserAction(params: {
       adId: resolvedAdId,
       alsoDeleteMessage: Boolean(body?.alsoDeleteMessage),
       messageDeleted,
+      ...(messageDeleteError ? { messageDeleteError } : {}),
       notice: permBanNotice,
     },
     req,
@@ -525,6 +720,7 @@ export async function handlePermBanBookmarkUserAction(params: {
       message: `Bookmark privileges permanently banned for ${targetEmail}.`,
       restrictedUntil: PERM_BAN_UNTIL_ISO,
       messageDeleted,
+      ...(messageDeleteError ? { messageDeleteError } : {}),
       notice: permBanNotice,
     },
     headers: NO_STORE_HEADERS,

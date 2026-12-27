@@ -1,29 +1,43 @@
 import supabaseAdmin from "./utils/dbAdmin";
+import {
+  PERM_BAN_TOMBSTONE_REASONS,
+  markTombstoneRejoined,
+} from "./security/deactivatedTombstone";
 
-const PERMANENT_BAN_REASONS = new Set(["admin_perm_banned", "perm_banned"]);
 export const SESSION_ABSOLUTE_MAX_MS = 24 * 60 * 60 * 1000; // 24-hour hard session lifetime
 
-async function upstashDel(keys: string[]): Promise<void> {
+async function upstashDel(keys: string[], sremDeactivatedEmail?: string): Promise<void> {
   const url = process.env.UPSTASH_REDIS_REST_URL;
   const token = process.env.UPSTASH_REDIS_REST_TOKEN;
-  if (!url || !token || keys.length === 0) return;
+  if (!url || !token || (keys.length === 0 && !sremDeactivatedEmail)) return;
+  const base = url.replace(/\/+$/, "");
 
   try {
-    await fetch(`${url.replace(/\/+$/, "")}/del/${keys.map((k) => encodeURIComponent(k)).join("/")}`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    if (keys.length > 0) {
+      await fetch(`${base}/del/${keys.map((k) => encodeURIComponent(k)).join("/")}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    }
+    if (sremDeactivatedEmail) {
+      await fetch(`${base}/srem/deactivated%3Ausers/${encodeURIComponent(sremDeactivatedEmail)}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    }
   } catch {
     // Best-effort cache eviction only
   }
 }
 
-export async function isEmailPermanentlyBannedEdge(email: string): Promise<boolean> {
+async function checkEmailPermanentBanStateEdge(
+  email: string
+): Promise<"banned" | "not_banned" | "unavailable"> {
   const cleanEmail = email.toLowerCase().trim();
-  if (!cleanEmail) return false;
+  if (!cleanEmail) return "unavailable";
 
   try {
-    const [{ data: deact }, { data: userRow }] = await Promise.all([
+    const [{ data: deact, error: deactErr }, { data: userRow, error: userErr }] = await Promise.all([
       supabaseAdmin
         .from("deactivated_users")
         .select("email, reason")
@@ -36,17 +50,33 @@ export async function isEmailPermanentlyBannedEdge(email: string): Promise<boole
         .maybeSingle(),
     ]);
 
+    if (deactErr || userErr) {
+      return "unavailable";
+    }
+
     const reason = String((deact as { reason?: string } | null)?.reason || "")
       .toLowerCase()
       .trim();
-    if (PERMANENT_BAN_REASONS.has(reason) || userRow?.ad_account_status === "perm_banned") {
-      return true;
+    const acctStatus = String((userRow as { ad_account_status?: string } | null)?.ad_account_status || "")
+      .toLowerCase()
+      .trim();
+    if (
+      PERM_BAN_TOMBSTONE_REASONS.has(reason) ||
+      acctStatus === "perm_banned" ||
+      acctStatus === "banned"
+    ) {
+      return "banned";
     }
+    return "not_banned";
   } catch {
-    // Fail open only for permanent-ban precheck; downstream route guards re-verify
+    return "unavailable";
   }
+}
 
-  return false;
+export async function isEmailPermanentlyBannedEdge(email: string): Promise<boolean> {
+  const state = await checkEmailPermanentBanStateEdge(email);
+  // Fail closed on DB errors so transient outages never allow permanent-ban bypasses
+  return state !== "not_banned";
 }
 
 export async function isSessionRevokedEdge(
@@ -125,19 +155,31 @@ export async function isSessionRevokedEdge(
 /**
  * Edge-safe counterpart to clearSelfDeactivationForRejoin.
  * Never imports ioredis / Node built-ins so Next.js Edge Middleware compiles cleanly.
+ * Preserves `deactivated_users` rows by setting `rejoined_at` (never deleting AML linkage).
  */
 export async function clearSelfDeactivationForRejoinEdge(
   email: string
-): Promise<{ allowed: boolean; permanentlyBanned: boolean }> {
+): Promise<{ allowed: boolean; permanentlyBanned: boolean; unavailable?: boolean }> {
   const cleanEmail = email.toLowerCase().trim();
   if (!cleanEmail) return { allowed: false, permanentlyBanned: false };
 
-  if (await isEmailPermanentlyBannedEdge(cleanEmail)) {
+  const banState = await checkEmailPermanentBanStateEdge(cleanEmail);
+  if (banState === "banned") {
     return { allowed: false, permanentlyBanned: true };
+  }
+  if (banState === "unavailable") {
+    // Fail closed without deleting or falsely permanently banning during transient DB outage
+    return { allowed: false, permanentlyBanned: false, unavailable: true };
   }
 
   try {
-    await supabaseAdmin.from("deactivated_users").delete().eq("email", cleanEmail);
+    const markRes = await markTombstoneRejoined(supabaseAdmin, cleanEmail);
+    if (markRes.permanentlyBanned) {
+      return { allowed: false, permanentlyBanned: true };
+    }
+    if (!markRes.ok) {
+      return { allowed: false, permanentlyBanned: false, unavailable: true };
+    }
 
     const { data: leftoverUser } = await supabaseAdmin
       .from("users")
@@ -173,10 +215,15 @@ export async function clearSelfDeactivationForRejoinEdge(
       }
     }
   } catch {
-    // Non-blocking cleanup
+    return { allowed: false, permanentlyBanned: false, unavailable: true };
   }
 
-  await upstashDel([`deactivated:${cleanEmail}`, `user_profile:${cleanEmail}`, `auth:status:${cleanEmail}`]);
+  await upstashDel([
+    `deactivated:${cleanEmail}`,
+    `user:profile:${cleanEmail}`,
+    `profile:${cleanEmail}`,
+    `auth:status:${cleanEmail}`,
+  ], cleanEmail);
 
   return { allowed: true, permanentlyBanned: false };
 }

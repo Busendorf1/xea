@@ -151,7 +151,7 @@ describe("Pre-Production Security Audit Remediation Suite", () => {
     expect(feedHl).toContain('verifiedEmail === "service_role"');
 
     // cancel_ad returns 404 before clearAdBookmarksEdge when caller owns no rows
-    expect(engManage).toContain("if (!draftRow && !completedRow)");
+    expect(engManage).toContain("if (!draftRow && !ownedCompleted)");
     expect(engManage).toContain("isAdminPauseStatementEdge");
     expect(engManage).toContain("isNewsStoragePathSafeToDeleteEdge");
 
@@ -174,9 +174,9 @@ describe("Pre-Production Security Audit Remediation Suite", () => {
     const lifecycle = readRepoFile("lib/workers/lifecycle.ts");
     const mediaRoute = readRepoFile("app/api/media/[...path]/route.ts");
 
-    expect(deactivateRoute).toContain('purgeStorageMedia(adUrlsToPurge, "ad-media", emailLower)');
-    expect(deactivateRoute).toContain('purgeStorageMedia(newsUrlsToPurge, "news", emailLower)');
-    expect(deactivateRoute).toContain('purgeStorageMedia(avatarUrlToPurge, "dp", emailLower)');
+    expect(deactivateRoute).toContain('purgeStorageMedia(adUrlsToPurge, "ad-media", emailLower, ownerUserId)');
+    expect(deactivateRoute).toContain('purgeStorageMedia(newsUrlsToPurge, "news", emailLower, ownerUserId)');
+    expect(deactivateRoute).toContain('purgeStorageMedia(avatarUrlToPurge, "dp", emailLower, ownerUserId)');
     expect(deactivateRoute).not.toContain('supabaseAdmin.storage.from("ad-media").remove');
 
     expect(transcoder).not.toContain('promisify(exec)');

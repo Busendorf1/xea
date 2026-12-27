@@ -17,11 +17,15 @@ const cleanDomain = auth0Domain.replace(/^https?:\/\//, "").replace(/\/+$/, "");
 const AUTH_STATUS_L1_TTL_MS = 60_000; // 60s L1 negative/positive auth status cache
 const AUTH_STATUS_REDIS_TTL_S = 300; // 5m L2 Redis cache (explicitly invalidated on block/unblock/ban/deactivation)
 const TOKEN_REVOCATION_L1_TTL_MS = 10_000; // 10s bounded L1 negative cache for token revocation checks
+const DB_REVOKED_AT_L1_TTL_MS = 8_000; // 8s bounded L1 cache to prevent Postgres thundering herds during Redis outage
 const SESSION_ABSOLUTE_MAX_MS = 24 * 60 * 60 * 1000; // 24-hour hard session lifetime
+type DbRevokedAtResult = { checked: boolean; revokedAtMs: number; columnMissing?: boolean };
 const authStatusCache = new Map<string, { status: AccountAccessStatus; expiresAt: number }>();
 const authStatusVersion = new Map<string, number>();
 const inFlightAuthStatus = new Map<string, Promise<AccountAccessStatus>>();
 const tokenRevocationNegCache = new Map<string, number>();
+const dbSessionsRevokedCache = new Map<string, { result: DbRevokedAtResult; expiresAt: number }>();
+const inFlightDbRevokedAt = new Map<string, Promise<DbRevokedAtResult>>();
 
 function getAuthStatusVersion(cleanEmail: string): number {
   return authStatusVersion.get(cleanEmail) || 0;
@@ -37,37 +41,78 @@ function bumpAuthStatusVersion(cleanEmail: string): number {
   return next;
 }
 
-async function getDbSessionsRevokedAtMs(
-  cleanEmail: string
-): Promise<{ checked: boolean; revokedAtMs: number; columnMissing?: boolean }> {
-  try {
-    const { default: supabaseAdmin } = await import("./utils/dbAdmin");
-    const { data, error } = await supabaseAdmin
-      .from("users")
-      .select("sessions_revoked_at")
-      .eq("email", cleanEmail)
-      .maybeSingle();
-
-    if (error) {
-      const msg = String(error.message || "").toLowerCase();
-      if (error.code === "42703" || msg.includes("sessions_revoked_at")) {
-        return { checked: false, revokedAtMs: 0, columnMissing: true };
-      }
-      return { checked: false, revokedAtMs: 0 };
-    }
-
-    const rawIso = (data as any)?.sessions_revoked_at;
-    const ms = rawIso ? Date.parse(String(rawIso)) : 0;
-    return {
-      checked: true,
-      revokedAtMs: Number.isFinite(ms) && ms > 0 ? ms : 0,
-    };
-  } catch {
-    return { checked: false, revokedAtMs: 0 };
+function setL1DbSessionsRevokedAt(cleanEmail: string, result: DbRevokedAtResult) {
+  if (dbSessionsRevokedCache.has(cleanEmail)) {
+    dbSessionsRevokedCache.delete(cleanEmail);
+  } else if (dbSessionsRevokedCache.size >= MAX_CACHE_SIZE) {
+    const oldest = dbSessionsRevokedCache.keys().next().value;
+    if (oldest) dbSessionsRevokedCache.delete(oldest);
   }
+  dbSessionsRevokedCache.set(cleanEmail, {
+    result,
+    expiresAt: Date.now() + DB_REVOKED_AT_L1_TTL_MS,
+  });
 }
 
-const PERMANENT_BAN_REASONS = new Set(["admin_perm_banned", "perm_banned"]);
+async function getDbSessionsRevokedAtMs(cleanEmail: string): Promise<DbRevokedAtResult> {
+  const now = Date.now();
+  const cached = dbSessionsRevokedCache.get(cleanEmail);
+  if (cached && cached.expiresAt > now) {
+    return cached.result;
+  }
+
+  const existingFlight = inFlightDbRevokedAt.get(cleanEmail);
+  if (existingFlight) {
+    return existingFlight;
+  }
+
+  const capturedVersion = getAuthStatusVersion(cleanEmail);
+  const flight: Promise<DbRevokedAtResult> = (async () => {
+    try {
+      const { default: supabaseAdmin } = await import("./utils/dbAdmin");
+      const { data, error } = await supabaseAdmin
+        .from("users")
+        .select("sessions_revoked_at")
+        .eq("email", cleanEmail)
+        .maybeSingle();
+
+      if (error) {
+        const msg = String(error.message || "").toLowerCase();
+        if (error.code === "42703" || msg.includes("sessions_revoked_at")) {
+          return { checked: false, revokedAtMs: 0, columnMissing: true };
+        }
+        return { checked: false, revokedAtMs: 0 };
+      }
+
+      const rawIso = (data as any)?.sessions_revoked_at;
+      const ms = rawIso ? Date.parse(String(rawIso)) : 0;
+      const result: DbRevokedAtResult = {
+        checked: true,
+        revokedAtMs: Number.isFinite(ms) && ms > 0 ? ms : 0,
+      };
+      // Only cache verified DB responses if no local revoke occurred mid-flight
+      if (getAuthStatusVersion(cleanEmail) === capturedVersion) {
+        setL1DbSessionsRevokedAt(cleanEmail, result);
+      }
+      return result;
+    } catch {
+      return { checked: false, revokedAtMs: 0 };
+    }
+  })().finally(() => {
+    if (inFlightDbRevokedAt.get(cleanEmail) === flight) {
+      inFlightDbRevokedAt.delete(cleanEmail);
+    }
+  });
+
+  if (inFlightDbRevokedAt.size >= MAX_CACHE_SIZE) {
+    const oldest = inFlightDbRevokedAt.keys().next().value;
+    if (oldest) inFlightDbRevokedAt.delete(oldest);
+  }
+  inFlightDbRevokedAt.set(cleanEmail, flight);
+  return flight;
+}
+
+const PERMANENT_BAN_REASONS = new Set(["admin_perm_banned", "perm_banned", "banned"]);
 
 export function formatAccountBlockedMessage(params: {
   blockType: "temporary" | "permanent";
@@ -120,6 +165,8 @@ export function revokeUserTokensLocally(email: string) {
   bumpAuthStatusVersion(cleanEmail);
   authStatusCache.delete(cleanEmail);
   inFlightAuthStatus.delete(cleanEmail);
+  dbSessionsRevokedCache.delete(cleanEmail);
+  inFlightDbRevokedAt.delete(cleanEmail);
   const negPrefix = `${cleanEmail}|`;
   for (const k of tokenRevocationNegCache.keys()) {
     if (k.startsWith(negPrefix)) {
@@ -131,6 +178,13 @@ export function revokeUserTokensLocally(email: string) {
       tokenCache.delete(tok);
     }
   }
+  import("./security/deviceSessions")
+    .then((mod) => {
+      if (typeof mod.invalidateDeviceRevocationCache === "function") {
+        mod.invalidateDeviceRevocationCache(cleanEmail);
+      }
+    })
+    .catch(() => {});
 }
 
 export async function invalidateAuthStatusCache(email: string): Promise<void> {
@@ -234,12 +288,27 @@ export async function getAccountAccessStatus(email: string): Promise<AccountAcce
   const lookupPromise: Promise<AccountAccessStatus> = (async (): Promise<AccountAccessStatus> => {
     try {
       const { default: supabaseAdmin } = await import("./utils/dbAdmin");
-      const [{ data: deact }, { data: userRow }] = await Promise.all([
-        supabaseAdmin
+      const { isMissingTombstoneColumnError, isTombstoneRowActive, isTombstoneRowPermBanned } =
+        await import("./security/deactivatedTombstone");
+
+      const fetchDeact = async () => {
+        const res = await supabaseAdmin
           .from("deactivated_users")
-          .select("email, reason")
+          .select("email, reason, rejoined_at")
           .eq("email", cleanEmail)
-          .maybeSingle(),
+          .maybeSingle();
+        if (res?.error && isMissingTombstoneColumnError(res.error, "rejoined_at")) {
+          return await supabaseAdmin
+            .from("deactivated_users")
+            .select("email, reason")
+            .eq("email", cleanEmail)
+            .maybeSingle();
+        }
+        return res;
+      };
+
+      const [{ data: deact, error: deactErr }, { data: userRow, error: userErr }] = await Promise.all([
+        fetchDeact(),
         supabaseAdmin
           .from("users")
           .select("id, ad_account_status, suspended_until, ad_ban_reason")
@@ -247,7 +316,21 @@ export async function getAccountAccessStatus(email: string): Promise<AccountAcce
           .maybeSingle(),
       ]);
 
-      const deactReason = String((deact as any)?.reason || "").toLowerCase().trim();
+      if (deactErr || userErr) {
+        if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
+          return {
+            state: "temp_blocked",
+            blocked: true,
+            blockType: "temporary",
+            blockedUntil: null,
+            reason: "Account verification temporarily unavailable.",
+            message: "Account verification is temporarily unavailable. Please try again shortly.",
+          };
+        }
+      }
+
+      const activeDeact = isTombstoneRowActive(deact as any) ? deact : null;
+      const deactReason = String((activeDeact as any)?.reason || "").toLowerCase().trim();
       const userStatus = String((userRow as any)?.ad_account_status || "").toLowerCase().trim();
       const banReason = (userRow as any)?.ad_ban_reason
         ? String((userRow as any).ad_ban_reason).trim()
@@ -255,7 +338,12 @@ export async function getAccountAccessStatus(email: string): Promise<AccountAcce
 
       let resolved: AccountAccessStatus = { state: "active", blocked: false };
 
-      if (PERMANENT_BAN_REASONS.has(deactReason) || userStatus === "perm_banned" || userStatus === "banned") {
+      if (
+        isTombstoneRowPermBanned(activeDeact as any) ||
+        PERMANENT_BAN_REASONS.has(deactReason) ||
+        userStatus === "perm_banned" ||
+        userStatus === "banned"
+      ) {
         resolved = {
           state: "perm_banned",
           blocked: true,
@@ -264,7 +352,7 @@ export async function getAccountAccessStatus(email: string): Promise<AccountAcce
           reason: banReason,
           message: formatAccountBlockedMessage({ blockType: "permanent", reason: banReason }),
         };
-      } else if (userStatus === "temp_blocked" || userStatus === "suspended") {
+      } else if (userStatus === "temp_blocked" || userStatus === "temp_banned" || userStatus === "suspended") {
         const rawUntil = (userRow as any)?.suspended_until || null;
         const untilMs = rawUntil ? new Date(rawUntil).getTime() : NaN;
         if (Number.isFinite(untilMs) && untilMs <= now) {
@@ -290,7 +378,7 @@ export async function getAccountAccessStatus(email: string): Promise<AccountAcce
             }),
           };
         }
-      } else if (deact || userStatus === "deactivated") {
+      } else if (activeDeact || userStatus === "deactivated") {
         resolved = { state: "deactivated", blocked: false };
       }
 
@@ -396,7 +484,7 @@ export async function isEmailPermanentlyBanned(email: string): Promise<boolean> 
 
 export async function clearSelfDeactivationForRejoin(
   email: string
-): Promise<{ allowed: boolean; permanentlyBanned: boolean }> {
+): Promise<{ allowed: boolean; permanentlyBanned: boolean; unavailable?: boolean }> {
   const cleanEmail = email.toLowerCase().trim();
   if (!cleanEmail) return { allowed: false, permanentlyBanned: false };
 
@@ -405,18 +493,18 @@ export async function clearSelfDeactivationForRejoin(
   }
 
   try {
-    const { default: redisConnection, isRedisReady } = await import("./redis");
-    if (isRedisReady()) {
-      await redisConnection.del(`deactivated:${cleanEmail}`).catch(() => {});
-    }
-  } catch {}
-
-  try {
     const { default: supabaseAdmin } = await import("./utils/dbAdmin");
-    await supabaseAdmin
-      .from("deactivated_users")
-      .delete()
-      .eq("email", cleanEmail);
+    const { markTombstoneRejoined } = await import("./security/deactivatedTombstone");
+
+    // Preserve `deactivated_users` row for AML `email <-> deleted_hmac_*` linkage:
+    // mark `rejoined_at` instead of deleting the row.
+    const markRes = await markTombstoneRejoined(supabaseAdmin, cleanEmail);
+    if (markRes.permanentlyBanned) {
+      return { allowed: false, permanentlyBanned: true };
+    }
+    if (!markRes.ok) {
+      return { allowed: false, permanentlyBanned: false, unavailable: true };
+    }
 
     const { data: leftoverUser } = await supabaseAdmin
       .from("users")
@@ -449,6 +537,18 @@ export async function clearSelfDeactivationForRejoin(
             referred_by: null,
           })
           .eq("id", leftoverUser.id);
+      }
+    }
+  } catch {
+    return { allowed: false, permanentlyBanned: false, unavailable: true };
+  }
+
+  try {
+    const { default: redisConnection, isRedisReady } = await import("./redis");
+    if (isRedisReady()) {
+      await redisConnection.del(`deactivated:${cleanEmail}`).catch(() => {});
+      if (typeof (redisConnection as any).srem === "function") {
+        await (redisConnection as any).srem("deactivated:users", cleanEmail).catch(() => {});
       }
     }
   } catch {}
@@ -632,18 +732,42 @@ async function evaluateBearerOrSessionAccess(
     if (iatMs) {
       try {
         const { default: supabaseAdmin } = await import("./utils/dbAdmin");
-        const { data: deact } = await supabaseAdmin
+        const { isMissingTombstoneColumnError, isTombstoneRowActive } = await import(
+          "./security/deactivatedTombstone"
+        );
+        let deactRes: any = await supabaseAdmin
           .from("deactivated_users")
-          .select("deactivated_at, reason")
+          .select("deactivated_at, reason, rejoined_at")
           .eq("email", cleanEmail)
           .maybeSingle();
+        if (deactRes?.error && isMissingTombstoneColumnError(deactRes.error, "rejoined_at")) {
+          deactRes = await supabaseAdmin
+            .from("deactivated_users")
+            .select("deactivated_at, reason")
+            .eq("email", cleanEmail)
+            .maybeSingle();
+        }
+        const deact = deactRes?.data;
 
         const reason = String((deact as any)?.reason || "").toLowerCase().trim();
+        if (deact && !isTombstoneRowActive(deact as any) && !PERMANENT_BAN_REASONS.has(reason)) {
+          try {
+            const { default: redisConnection, isRedisReady } = await import("./redis");
+            if (isRedisReady()) {
+              await redisConnection.del(`deactivated:${cleanEmail}`).catch(() => {});
+              if (typeof (redisConnection as any).srem === "function") {
+                await (redisConnection as any).srem("deactivated:users", cleanEmail).catch(() => {});
+              }
+            }
+          } catch {}
+          await invalidateAuthStatusCache(cleanEmail);
+          return { allowed: true };
+        }
         if (deact && !PERMANENT_BAN_REASONS.has(reason)) {
           const deactMs = deact.deactivated_at ? new Date(deact.deactivated_at).getTime() : 0;
           if (!Number.isNaN(deactMs) && iatMs > deactMs + 1000) {
-            await clearSelfDeactivationForRejoin(cleanEmail);
-            return { allowed: true };
+            const rejoinRes = await clearSelfDeactivationForRejoin(cleanEmail);
+            return { allowed: rejoinRes.allowed };
           }
         }
       } catch {}
@@ -677,8 +801,8 @@ function withSecuritySignals(fn: (mod: SecuritySignalsModule) => unknown): void 
 
 export async function getAuthenticatedEmailWithBlockInfo(
   req: NextRequest,
-  options?: { allowMobileHeader?: boolean }
-): Promise<{ email: string | null; blocked?: AccountAccessStatus }> {
+  options?: { allowMobileHeader?: boolean; requireEmailVerified?: boolean }
+): Promise<{ email: string | null; blocked?: AccountAccessStatus; iatMs?: number }> {
   const result = await resolveAuthenticatedEmailCore(
     req,
     cleanDomain,
@@ -686,20 +810,61 @@ export async function getAuthenticatedEmailWithBlockInfo(
     options
   );
 
-  // Per-device session revocation check & throttled activity heartbeat (only when a valid device ID is present)
+  // Per-device session revocation check & throttled activity heartbeat.
+  // Fails closed if a device cookie is malformed/flooded or if the revocation check itself throws.
   if (result.email) {
+    let rawDeviceIds: string[] = [];
+    let primaryDeviceId: string | null = null;
     try {
-      const { getRawDeviceIdFromRequest, isDeviceSessionRevoked, recordActiveDeviceSession } =
-        await import("./security/deviceSessions");
-      const rawDeviceId = getRawDeviceIdFromRequest(req);
-      if (rawDeviceId) {
-        const deviceRevoked = await isDeviceSessionRevoked(result.email, rawDeviceId);
-        if (deviceRevoked) {
+      const dsMod = await import("./security/deviceSessions");
+      let getCandidatesFn: typeof dsMod.getDeviceIdCandidatesFromRequest | undefined;
+      try {
+        getCandidatesFn = dsMod.getDeviceIdCandidatesFromRequest;
+      } catch {}
+      if (typeof getCandidatesFn === "function") {
+        const candidates = getCandidatesFn(req);
+        if (candidates.invalidCookie) {
           return { email: null };
         }
-        void recordActiveDeviceSession(req, result.email, rawDeviceId).catch(() => {});
+        rawDeviceIds = candidates.deviceIds;
+        primaryDeviceId = rawDeviceIds[0] ?? null;
+      } else if (typeof dsMod.getRawDeviceIdFromRequest === "function") {
+        const raw = dsMod.getRawDeviceIdFromRequest(req);
+        if (raw) {
+          rawDeviceIds = [raw];
+          primaryDeviceId = raw;
+        }
+      } else {
+        return { email: null };
       }
-    } catch {}
+
+      if (rawDeviceIds.length > 0) {
+        if (typeof dsMod.isDeviceSessionRevoked !== "function") {
+          return { email: null };
+        }
+        const revokedResults = await Promise.all(
+          rawDeviceIds.map((id) =>
+            dsMod.isDeviceSessionRevoked(result.email!, id, result.iatMs)
+          )
+        );
+        if (revokedResults.some(Boolean)) {
+          return { email: null };
+        }
+        if (primaryDeviceId && typeof dsMod.recordActiveDeviceSession === "function") {
+          void dsMod
+            .recordActiveDeviceSession(req, result.email, primaryDeviceId, {
+              sessionEpoch: result.iatMs ?? null,
+            })
+            .catch(() => {});
+        }
+      }
+    } catch (err) {
+      console.warn(
+        "[authHelper] Per-device revocation check failed unexpectedly (failing closed):",
+        err instanceof Error ? err.message : String(err)
+      );
+      return { email: null };
+    }
   }
 
   try {
@@ -724,10 +889,20 @@ export async function getAuthenticatedEmailWithBlockInfo(
 
 export async function getAuthenticatedEmail(
   req: NextRequest,
-  options?: { allowMobileHeader?: boolean }
+  options?: { allowMobileHeader?: boolean; requireEmailVerified?: boolean }
 ): Promise<string | null> {
   const { email } = await getAuthenticatedEmailWithBlockInfo(req, options);
   return email;
+}
+
+/**
+ * Verifies the caller's authenticated admin-capable identity (CSRF/Same-Origin,
+ * strict `email_verified === true` with no Apple relay bypass, revocation, and block checks)
+ * WITHOUT restricting solely to `ADMIN_EMAIL`, so `resolveAdminRole()` can authorize
+ * active `public.admin_roles` accounts.
+ */
+export async function verifyAdminIdentity(req: NextRequest): Promise<{ email: string } | null> {
+  return verifyAdminUserCore(req, getAuthenticatedEmail, { skipEnvAdminEmailCheck: true });
 }
 
 export async function verifyAdminUser(req: NextRequest): Promise<{ email: string } | null> {

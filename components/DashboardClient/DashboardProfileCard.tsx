@@ -12,6 +12,7 @@ import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
 import { isExemptFromBarriersAndInactivity, isAdminEmail } from "@/lib/adminHelper";
 import { getProfileEditCooldownState } from "@/lib/utils/profileCooldown";
 import { UserProfile } from "./types";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import Skeleton from "@/components/ui/Skeleton";
 import profileStyles from "./DashboardProfile.module.css";
 import atwStyles from "./DashboardProfileAtw.module.css";
@@ -95,6 +96,7 @@ export default function DashboardProfileCard({
   onSelectTab,
   isLoading = false,
 }: DashboardProfileCardProps) {
+  const { t } = useI18n();
   const [showAtwTooltip, setShowAtwTooltip] = useState(false);
   const progressFillRef = useRef<HTMLDivElement>(null);
   const clicksCountEarly = Number(user?.monetization_clicks ?? 0);
@@ -263,7 +265,7 @@ export default function DashboardProfileCard({
               : "Edit profile"
           }
         >
-          <span>Edit profile</span>
+          <span>{t("profile.editProfile", "Edit profile")}</span>
           {editCooldown.isLocked && editCooldown.buttonCountdownLabel && (
             <span className={styles.editProfileCountdownBadge}>
               {editCooldown.buttonCountdownLabel}
@@ -297,11 +299,11 @@ export default function DashboardProfileCard({
 
         {user.business_name && user.business_name.trim() !== "" && (
           <p className={styles.representativeBadge}>
-            Representative: <strong>{user.firstName} {user.lastName}</strong>
+            {t("profile.representative", "Representative:")} <strong>{user.firstName} {user.lastName}</strong>
           </p>
         )}
 
-        <p className={styles.profileBio}>{user.bio || "No bio set yet."}</p>
+        <p className={styles.profileBio}>{user.bio || t("profile.noBio", "No bio set yet.")}</p>
 
         {/* X / Bluesky Horizontal Metadata Row (Location + Last Updated) */}
         <div className={styles.profileMetaRow}>
@@ -316,7 +318,7 @@ export default function DashboardProfileCard({
           )}
           <div className={styles.detailItem}>
             <Clock size={14} strokeWidth={2} className={styles.detailIcon} />
-            <span>Updated {ago}</span>
+            <span>{t("profile.updated", "Updated")} {ago}</span>
           </div>
         </div>
 
@@ -334,7 +336,7 @@ export default function DashboardProfileCard({
           {/* ATW Level + Interactive Circular Gauge & Tooltip */}
           <div className={`${styles.profileStatItem} ${styles.detailItemCenter}`}>
             <strong className={styles.atwTierCode}>{tierDetails.tierCode}</strong>
-            <span className={styles.profileStatLabel}>Tier</span>
+            <span className={styles.profileStatLabel}>{t("profile.tier", "Tier")}</span>
 
             <div
               className={styles.atwGaugeContainer}
@@ -420,7 +422,7 @@ export default function DashboardProfileCard({
                   checkColor="var(--background, #ffffff)"
                   title="Monetized Account"
                 />
-                <strong className={styles.profileStatValue}>Monetized</strong>
+                <strong className={styles.profileStatValue}>{t("profile.monetized", "Monetized")}</strong>
               </div>
             </>
           ) : null}
@@ -446,13 +448,13 @@ export default function DashboardProfileCard({
               onClick={() => onSelectTab("monetize")}
               className={`${styles.renewBtn} ${styles.monetizeProgressLink}`}
             >
-              Reapply in Monetization Hub
+              {t("profile.reapplyMonetization", "Reapply in Monetization Hub")}
             </Link>
           </div>
         ) : !isMonetized && (
           <div className={styles.renewalSection}>
             <div className={styles.monetizeProgressHeader}>
-              <span>Monetization Progress</span>
+              <span>{t("profile.monetizationProgress", "Monetization Progress")}</span>
               <span className={styles.monetizeProgressValue}>{clicksCount} / 500 clicks</span>
             </div>
             <div className={styles.monetizeProgressTrack}>
@@ -466,7 +468,7 @@ export default function DashboardProfileCard({
               onClick={() => onSelectTab("monetize")}
               className={`${styles.renewBtn} ${styles.monetizeProgressLink}`}
             >
-              View Monetization Details
+              {t("profile.viewMonetizationDetails", "View Monetization Details")}
             </Link>
           </div>
         )}

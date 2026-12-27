@@ -132,6 +132,9 @@ export interface Ad {
   product_cta_type?: string | null;
   product_cta_link?: string | null;
   clicks_product_cta?: number | null;
+  poll_question?: string | null;
+  poll_options?: string[] | null;
+  user_poll_vote?: number | null;
   is_ai_content?: boolean;
 }
 

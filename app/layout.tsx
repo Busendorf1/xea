@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Suspense } from "react";
+import { headers } from "next/headers";
 import { Geist } from "next/font/google";
 import "./globals.css"; 
 import { ThemeProvider } from "@/components/ThemeProvider";
@@ -64,11 +65,13 @@ export const metadata: Metadata = {
   keywords: ["Paayh", "mandatory watch time", "digital advertising", "rewarded attention", "attention exchange"],
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const nonce = (await headers()).get("x-nonce") || undefined;
+
   return (
     <html
       lang="en"
@@ -80,6 +83,8 @@ export default function RootLayout({
           <link rel="preconnect" href={supabasePreconnectOrigin} crossOrigin="anonymous" />
         )}
         <script
+          nonce={nonce}
+          suppressHydrationWarning
           dangerouslySetInnerHTML={{
             __html: `
               (function() {

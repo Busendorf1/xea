@@ -1,5 +1,6 @@
 import crypto from "crypto";
-import { flushAllClickHouseQueues, getClickHouseClient } from "../clickhouse";
+import * as clickhouseModule from "../clickhouse";
+const { flushAllClickHouseQueues, getClickHouseClient } = clickhouseModule;
 import { closeAllQueues } from "../queue";
 import { flushAtwScoreBufferToDB } from "../atwBuffer";
 import { flushImpressionBuffersToDB } from "../impressionBuffer";
@@ -37,6 +38,19 @@ export function resolveWorkerRole(rawRole?: string | null): WorkerRole {
 }
 
 const CLICKHOUSE_HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000;
+const CLICKHOUSE_ERASURE_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
+const CLICKHOUSE_FLUSH_INTERVAL_MS = 5 * 1000;
+
+function isClickHouseKeepAliveEnabled(): boolean {
+  return process.env.CLICKHOUSE_KEEP_ALIVE === "true";
+}
+const CLICKHOUSE_FLUSH_BACKOFF_STEPS_MS = [
+  CLICKHOUSE_FLUSH_INTERVAL_MS,
+  15 * 1000,
+  30 * 1000,
+  60 * 1000,
+];
+const CLICKHOUSE_BACKOFF_TICK_TOLERANCE_MS = 250;
 const ATW_FLUSH_INTERVAL_MS = 10 * 1000;
 const IMPRESSION_FLUSH_INTERVAL_MS = 10 * 1000;
 const SHARD_FLUSH_INTERVAL_MS = 15 * 1000;
@@ -90,12 +104,15 @@ const inFlightFlushJobs = new Set<string>();
 async function runWithDistributedFlushLock(
   jobName: string,
   fn: () => Promise<unknown>
-): Promise<void> {
-  if (inFlightFlushJobs.has(jobName)) return;
+): Promise<boolean> {
+  if (inFlightFlushJobs.has(jobName)) return false;
   const lockKey = `lock:flush:${jobName}`;
   const lockOwner = crypto.randomUUID();
   const isProdRuntime = process.env.NODE_ENV === "production" && !process.env.VITEST;
-  let acquired = !isProdRuntime;
+  // Allow draining local L1 ClickHouse queues when Redis is unavailable, while keeping
+  // cross-node DB/Redis buffer flushes fail-closed in production.
+  const allowLocalFallback = jobName === "clickhouse" && !isRedisReady();
+  let acquired = !isProdRuntime || allowLocalFallback;
 
   if (isRedisReady()) {
     try {
@@ -103,11 +120,11 @@ async function runWithDistributedFlushLock(
       acquired = Boolean(res);
     } catch {
       // Fail closed in production so concurrent replicas do not double-flush when Redis drops
-      acquired = !isProdRuntime;
+      acquired = !isProdRuntime || (jobName === "clickhouse" && !isRedisReady());
     }
   }
 
-  if (!acquired) return;
+  if (!acquired) return false;
   inFlightFlushJobs.add(jobName);
 
   const renewTimer =
@@ -126,6 +143,7 @@ async function runWithDistributedFlushLock(
 
   try {
     await fn();
+    return true;
   } finally {
     if (renewTimer) clearInterval(renewTimer);
     inFlightFlushJobs.delete(jobName);
@@ -170,6 +188,10 @@ export async function pingClickHouseHeartbeat(): Promise<boolean> {
 
 let clickhouseWarmupTimer: NodeJS.Timeout | null = null;
 let clickhouseHeartbeatTimer: NodeJS.Timeout | null = null;
+let clickhouseErasureTimer: NodeJS.Timeout | null = null;
+let clickhouseFlushTimer: NodeJS.Timeout | null = null;
+let clickhouseIdleBackoffIndex = 0;
+let nextClickHouseFlushAt = 0;
 let atwFlushTimer: NodeJS.Timeout | null = null;
 let impressionFlushTimer: NodeJS.Timeout | null = null;
 let shardFlushTimer: NodeJS.Timeout | null = null;
@@ -189,15 +211,87 @@ export function getActiveWorkerRole(): WorkerRole {
 function startCorePeriodicTimers(): void {
   if (timersStarted) return;
   timersStarted = true;
+  clickhouseIdleBackoffIndex = 0;
+  nextClickHouseFlushAt = 0;
 
-  clickhouseWarmupTimer = setTimeout(() => {
-    clickhouseWarmupTimer = null;
-    pingClickHouseHeartbeat().catch(() => {});
-  }, 10000);
+  if (isClickHouseKeepAliveEnabled()) {
+    clickhouseWarmupTimer = setTimeout(() => {
+      clickhouseWarmupTimer = null;
+      pingClickHouseHeartbeat().catch(() => {});
+    }, 10000);
 
-  clickhouseHeartbeatTimer = setInterval(() => {
-    pingClickHouseHeartbeat().catch(() => {});
-  }, CLICKHOUSE_HEARTBEAT_INTERVAL_MS);
+    clickhouseHeartbeatTimer = setInterval(() => {
+      pingClickHouseHeartbeat().catch(() => {});
+    }, CLICKHOUSE_HEARTBEAT_INTERVAL_MS);
+  }
+
+  clickhouseErasureTimer = setInterval(() => {
+    const isCircuitOpen =
+      Object.prototype.hasOwnProperty.call(clickhouseModule, "isClickHouseCircuitOpen") &&
+      typeof clickhouseModule.isClickHouseCircuitOpen === "function"
+        ? Boolean(clickhouseModule.isClickHouseCircuitOpen())
+        : false;
+    if (isCircuitOpen) {
+      return;
+    }
+    const processErasures =
+      Object.prototype.hasOwnProperty.call(clickhouseModule, "processPendingClickHouseErasures") &&
+      typeof (clickhouseModule as { processPendingClickHouseErasures?: () => Promise<unknown> })
+        .processPendingClickHouseErasures === "function"
+        ? (clickhouseModule as { processPendingClickHouseErasures: () => Promise<unknown> })
+            .processPendingClickHouseErasures
+        : null;
+    if (!processErasures) return;
+    runWithDistributedFlushLock("clickhouse-gdpr-erasure", () => processErasures()).catch((err) => {
+      console.warn(
+        "⚠️ [GDPR] ClickHouse pending erasure sweep warning:",
+        err?.message || err
+      );
+    });
+  }, CLICKHOUSE_ERASURE_SWEEP_INTERVAL_MS);
+
+  clickhouseFlushTimer = setInterval(() => {
+    const tickStartedAt = Date.now();
+    if (tickStartedAt + CLICKHOUSE_BACKOFF_TICK_TOLERANCE_MS < nextClickHouseFlushAt) {
+      return;
+    }
+    const isCircuitOpen =
+      Object.prototype.hasOwnProperty.call(clickhouseModule, "isClickHouseCircuitOpen") &&
+      typeof clickhouseModule.isClickHouseCircuitOpen === "function"
+        ? Boolean(clickhouseModule.isClickHouseCircuitOpen())
+        : false;
+    if (isCircuitOpen) {
+      return;
+    }
+    runWithDistributedFlushLock("clickhouse", () => flushAllClickHouseQueues())
+      .then((ran) => {
+        if (!ran) return;
+        const wasActive =
+          Object.prototype.hasOwnProperty.call(clickhouseModule, "wasLastClickHouseFlushActive") &&
+          typeof clickhouseModule.wasLastClickHouseFlushActive === "function"
+            ? Boolean(clickhouseModule.wasLastClickHouseFlushActive())
+            : false;
+        if (wasActive) {
+          clickhouseIdleBackoffIndex = 0;
+        } else {
+          clickhouseIdleBackoffIndex = Math.min(
+            clickhouseIdleBackoffIndex + 1,
+            CLICKHOUSE_FLUSH_BACKOFF_STEPS_MS.length - 1
+          );
+        }
+        nextClickHouseFlushAt =
+          tickStartedAt + CLICKHOUSE_FLUSH_BACKOFF_STEPS_MS[clickhouseIdleBackoffIndex];
+      })
+      .catch((err) => {
+        console.warn("⚠️ [Write-Behind] ClickHouse queue drain interval warning:", err?.message || err);
+        clickhouseIdleBackoffIndex = Math.min(
+          clickhouseIdleBackoffIndex + 1,
+          CLICKHOUSE_FLUSH_BACKOFF_STEPS_MS.length - 1
+        );
+        nextClickHouseFlushAt =
+          tickStartedAt + CLICKHOUSE_FLUSH_BACKOFF_STEPS_MS[clickhouseIdleBackoffIndex];
+      });
+  }, CLICKHOUSE_FLUSH_INTERVAL_MS);
 
   atwFlushTimer = setInterval(() => {
     runWithDistributedFlushLock("atw", () => flushAtwScoreBufferToDB()).catch((err) => {
@@ -230,6 +324,8 @@ function startCorePeriodicTimers(): void {
   for (const t of [
     clickhouseWarmupTimer,
     clickhouseHeartbeatTimer,
+    clickhouseErasureTimer,
+    clickhouseFlushTimer,
     atwFlushTimer,
     impressionFlushTimer,
     shardFlushTimer,
@@ -251,6 +347,16 @@ function stopCorePeriodicTimers(): void {
     clearInterval(clickhouseHeartbeatTimer);
     clickhouseHeartbeatTimer = null;
   }
+  if (clickhouseErasureTimer) {
+    clearInterval(clickhouseErasureTimer);
+    clickhouseErasureTimer = null;
+  }
+  if (clickhouseFlushTimer) {
+    clearInterval(clickhouseFlushTimer);
+    clickhouseFlushTimer = null;
+  }
+  clickhouseIdleBackoffIndex = 0;
+  nextClickHouseFlushAt = 0;
   if (atwFlushTimer) {
     clearInterval(atwFlushTimer);
     atwFlushTimer = null;
@@ -366,7 +472,6 @@ export async function shutdownWorkers(): Promise<void> {
       flushPendingCommissionAndYieldShards().catch(() => {}),
       flushBookmarkMessageQueueToDB().catch(() => {}),
       flushBookmarkStateBuffersToDB().catch(() => {}),
-      flushAllClickHouseQueues().catch(() => {}),
     ]);
   }
 
@@ -403,6 +508,19 @@ export async function shutdownWorkers(): Promise<void> {
       }
       await Promise.all(workersToClose.map((worker) => worker.close()));
     }
+
+    if (role !== "hls") {
+      await flushAllClickHouseQueues().catch(() => {});
+      if (
+        Object.prototype.hasOwnProperty.call(clickhouseModule, "closeClickHouseClient") &&
+        typeof (clickhouseModule as { closeClickHouseClient?: () => Promise<void> }).closeClickHouseClient === "function"
+      ) {
+        await (clickhouseModule as { closeClickHouseClient: () => Promise<void> })
+          .closeClickHouseClient()
+          .catch(() => {});
+      }
+    }
+
     await closeAllQueues().catch(() => {});
     console.log(`✅ All BullMQ workers closed gracefully (role=${role}).`);
   } catch (err) {

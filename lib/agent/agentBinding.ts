@@ -1,10 +1,11 @@
-import crypto from "crypto";
 import supabaseAdmin, * as dbAdminNs from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { decryptProfilePII } from "@/lib/security/piiCrypto";
+import { checkIpSubnetRateLimit } from "@/lib/referralEngine";
 import type { AdvertiserProfileData } from "@/components/ui/AdvertiserHoverCard";
 import { StoredReferralEdge } from "./agentTypes";
 import {
+  getRedisValuesClusterSafe,
   memoryAgentFlags,
   memoryReferralEdges,
   invalidateAgentCaches,
@@ -26,115 +27,380 @@ export async function bindUserToAgentByCode({
   refereeEmail,
   referralCode,
   ipAddress,
+  deviceHash,
 }: {
   refereeEmail: string;
   referralCode: string;
   ipAddress?: string;
-}): Promise<{ success: boolean; referrerEmail?: string; error?: string }> {
+  deviceHash?: string | null;
+}): Promise<{
+  success: boolean;
+  referrerEmail?: string;
+  error?: string;
+  statusCode?: number;
+  retryable?: boolean;
+  alreadyBound?: boolean;
+}> {
   const cleanReferee = refereeEmail.toLowerCase().trim();
   const cleanCode = referralCode.trim();
   if (!cleanReferee || !cleanCode) {
-    return { success: false, error: "Missing parameters." };
+    return { success: false, error: "Missing parameters.", statusCode: 400 };
+  }
+
+  // Guard malformed deviceHash while allowing legitimate null/omitted server & cookie-less browser calls
+  if (deviceHash !== undefined && deviceHash !== null) {
+    if (typeof deviceHash !== "string" || !deviceHash.trim() || deviceHash.trim().length > 128) {
+      return { success: false, error: "Invalid device identifier.", statusCode: 400 };
+    }
+  }
+
+  // IP subnet rate-limiting parity with lib/referralEngine.ts (30/day per IPv4 /24 or IPv6 /64, fail-closed)
+  const cleanIp = typeof ipAddress === "string" && ipAddress.trim() ? ipAddress.trim() : null;
+  if (cleanIp) {
+    const ipCheck = await checkIpSubnetRateLimit(cleanIp);
+    if (ipCheck.unavailable) {
+      return {
+        success: false,
+        error: "Referral service is temporarily unavailable. Please try again shortly.",
+        statusCode: 503,
+        retryable: true,
+      };
+    }
+    if (!ipCheck.allowed) {
+      return {
+        success: false,
+        error: "Daily referral limit reached from this network. Please try again tomorrow.",
+        statusCode: 429,
+        retryable: true,
+      };
+    }
   }
 
   const referrerEmail = await resolveReferrerEmailByCode(cleanCode);
   if (!referrerEmail) {
-    return { success: false, error: "Invalid referral code." };
+    return { success: false, error: "Invalid referral code.", statusCode: 400 };
   }
 
   if (referrerEmail === cleanReferee) {
-    return { success: false, error: "You cannot refer your own account." };
+    return { success: false, error: "You cannot refer your own account.", statusCode: 400 };
   }
 
   // Block circular referrals (A <-> B) so two accounts cannot mutually farm agent commission
   try {
-    const { data: reverseEdge } = await supabaseAdmin
+    const { data: reverseEdge, error: reverseErr } = await supabaseAdmin
       .from("referrals")
       .select("id")
       .eq("referrer_email", cleanReferee)
       .eq("referee_email", referrerEmail)
       .maybeSingle();
-    if (reverseEdge) {
-      return { success: false, error: "Circular referrals are not permitted." };
+    if (reverseErr) {
+      console.error("❌ Reverse referral lookup error:", reverseErr);
+      return {
+        success: false,
+        error: "Something went wrong, please try again.",
+        statusCode: 503,
+        retryable: true,
+      };
     }
-  } catch {}
+    if (reverseEdge) {
+      return { success: false, error: "Circular referrals are not permitted.", statusCode: 400 };
+    }
+  } catch (err) {
+    console.error("❌ Unexpected reverse referral lookup error:", err);
+    return {
+      success: false,
+      error: "Something went wrong, please try again.",
+      statusCode: 503,
+      retryable: true,
+    };
+  }
 
   // Block banned/revoked referrers while allowing active regular users & agents to invite followers
   const referrerStatus = await checkIsUserAgent(referrerEmail);
+  if (referrerStatus.lookupFailed) {
+    return {
+      success: false,
+      error: "Something went wrong, please try again.",
+      statusCode: 503,
+      retryable: true,
+    };
+  }
   if (referrerStatus.isBanned) {
-    return { success: false, error: "This referral link is currently unavailable." };
+    return { success: false, error: "This referral link is currently unavailable.", statusCode: 400 };
   }
 
+  let existingReferrerEmail: string | null = null;
+  let existingTotalCommissionEarned = 0;
   try {
-    const { data: existingRef } = await supabaseAdmin
+    const { data: existingRef, error: existingErr } = await supabaseAdmin
       .from("referrals")
-      .select("id, referrer_email, status, opt_out_status, is_opted_out")
+      .select("id, referrer_email, status, opt_out_status, is_opted_out, total_commission_earned")
       .eq("referee_email", cleanReferee)
       .maybeSingle();
 
-    if (
-      existingRef &&
-      existingRef.is_opted_out !== true &&
-      existingRef.status !== "opted_out" &&
-      existingRef.opt_out_status !== "accepted" &&
-      existingRef.opt_out_status !== "forced"
-    ) {
+    if (existingErr) {
+      console.error("❌ Existing referral lookup error:", existingErr);
       return {
-        success: true,
-        referrerEmail: String(existingRef.referrer_email || "").toLowerCase().trim(),
+        success: false,
+        error: "Something went wrong, please try again.",
+        statusCode: 503,
+        retryable: true,
       };
     }
-  } catch {}
+
+    if (existingRef) {
+      existingReferrerEmail = String(existingRef.referrer_email || "").toLowerCase().trim() || null;
+      existingTotalCommissionEarned = Math.max(0, Number(existingRef.total_commission_earned) || 0);
+      if (
+        existingRef.is_opted_out !== true &&
+        existingRef.status !== "opted_out" &&
+        existingRef.opt_out_status !== "accepted" &&
+        existingRef.opt_out_status !== "forced"
+      ) {
+        return {
+          success: true,
+          alreadyBound: true,
+          referrerEmail: existingReferrerEmail || undefined,
+        };
+      }
+      // Never reset opted-out referral history back to pending / interactions_count: 0 / created_at: nowIso
+      return {
+        success: false,
+        error: "This account has previously opted out of referrals and cannot be re-bound.",
+        statusCode: 409,
+      };
+    }
+  } catch (err) {
+    console.error("❌ Unexpected existing referral lookup error:", err);
+    return {
+      success: false,
+      error: "Something went wrong, please try again.",
+      statusCode: 503,
+      retryable: true,
+    };
+  }
+
+  // Never fabricate a fake hash from the email address (which defeats same-device sybil detection).
+  // Use only a real device fingerprint hash supplied by the caller, or NULL when unavailable.
+  const cleanDeviceHash =
+    typeof deviceHash === "string" && deviceHash.trim()
+      ? deviceHash.trim().slice(0, 128)
+      : null;
+
+  if (cleanDeviceHash) {
+    try {
+      const { data: dupDevice, error: dupErr } = await supabaseAdmin
+        .from("referrals")
+        .select("referee_email")
+        .eq("device_hash", cleanDeviceHash)
+        .limit(1)
+        .maybeSingle();
+
+      if (dupErr) {
+        console.error("❌ Referral duplicate-device lookup error:", dupErr);
+        return {
+          success: false,
+          error: "Something went wrong, please try again.",
+          statusCode: 503,
+          retryable: true,
+        };
+      }
+
+      if (dupDevice && String(dupDevice.referee_email || "").toLowerCase().trim() !== cleanReferee) {
+        return {
+          success: false,
+          error: "This device has already been registered with a referral.",
+          statusCode: 409,
+        };
+      }
+    } catch (err) {
+      console.error("❌ Unexpected duplicate-device lookup error:", err);
+      return {
+        success: false,
+        error: "Something went wrong, please try again.",
+        statusCode: 503,
+        retryable: true,
+      };
+    }
+  }
 
   const { isAgent: isRefereeAlreadyAgent } = await checkIsUserAgent(cleanReferee);
   const initialRate = isRefereeAlreadyAgent ? 0.02 : 0.01;
   const nowIso = new Date().toISOString();
-  const deviceHash = `web_${crypto.createHash("sha256").update(cleanReferee).digest("hex").slice(0, 20)}`;
+
+  const preservedCommission =
+    existingReferrerEmail === referrerEmail ? existingTotalCommissionEarned : 0.0;
 
   try {
-    const { error: upsertErr } = await supabaseAdmin.from("referrals").upsert(
-      {
+    // ignoreDuplicates: true emits ON CONFLICT (referee_email) DO NOTHING so concurrent races never reset opted-out rows.
+    // Select back referrer_email when supported so a losing concurrent request never hijacks users.referred_by, caches, or notifications.
+    const upsertPayload = {
+      referrer_email: referrerEmail,
+      referee_email: cleanReferee,
+      device_hash: cleanDeviceHash,
+      ip_address: cleanIp,
+      status: "pending",
+      interactions_count: 0,
+      commission_rate: initialRate,
+      total_commission_earned: preservedCommission,
+      is_opted_out: false,
+      opt_out_status: "none",
+      opt_out_requested_by: null,
+      opt_out_requested_at: null,
+      created_at: nowIso,
+      qualified_at: null,
+    };
+    const executeUpsert = async (payload: Record<string, any>) => {
+      const chain: any = supabaseAdmin
+        .from("referrals")
+        .upsert(payload, { onConflict: "referee_email", ignoreDuplicates: true });
+      if (chain && typeof chain.select === "function") {
+        const res = await chain.select("referrer_email").maybeSingle();
+        return { data: res?.data ?? null, error: res?.error ?? null, checkedRow: true };
+      }
+      const res = await chain;
+      return { data: res?.data ?? null, error: res?.error ?? null, checkedRow: false };
+    };
+
+    let upsertRes = await executeUpsert(upsertPayload);
+    if (upsertRes.error) {
+      if (upsertRes.error.code === "23505") {
+        return {
+          success: false,
+          error: "This device or account has already been registered with a referral.",
+          statusCode: 409,
+        };
+      }
+
+      const isMissingColErr = /column .* does not exist|schema cache/i.test(
+        String(upsertRes.error.message || "")
+      );
+      if (!isMissingColErr) {
+        console.error("❌ Failed to upsert referral binding:", upsertRes.error);
+        return {
+          success: false,
+          error: "Something went wrong, please try again.",
+          statusCode: 503,
+          retryable: true,
+        };
+      }
+
+      upsertRes = await executeUpsert({
         referrer_email: referrerEmail,
         referee_email: cleanReferee,
-        device_hash: deviceHash,
-        ip_address: ipAddress || null,
-        status: "qualified",
-        interactions_count: 5,
-        commission_rate: initialRate,
-        total_commission_earned: 0.0,
-        is_opted_out: false,
-        opt_out_status: "none",
-        opt_out_requested_at: null,
-        created_at: nowIso,
-        qualified_at: nowIso,
-      },
-      { onConflict: "referee_email" }
-    );
+        device_hash: cleanDeviceHash,
+        ip_address: cleanIp,
+        status: "pending",
+        interactions_count: 0,
+      });
 
-    if (upsertErr) {
-      await supabaseAdmin.from("referrals").upsert(
-        {
-          referrer_email: referrerEmail,
-          referee_email: cleanReferee,
-          device_hash: deviceHash,
-          ip_address: ipAddress || null,
-          status: "qualified",
-          interactions_count: 5,
-        },
-        { onConflict: "referee_email" }
-      );
+      if (upsertRes.error) {
+        if (upsertRes.error.code === "23505") {
+          return {
+            success: false,
+            error: "This device or account has already been registered with a referral.",
+            statusCode: 409,
+          };
+        }
+        console.error("❌ Fallback referral binding upsert failed:", upsertRes.error);
+        return {
+          success: false,
+          error: "Something went wrong, please try again.",
+          statusCode: 503,
+          retryable: true,
+        };
+      }
     }
-  } catch {}
+
+    if (upsertRes.checkedRow && !upsertRes.data) {
+      const { data: winner } = await supabaseAdmin
+        .from("referrals")
+        .select("referrer_email, status, opt_out_status, is_opted_out")
+        .eq("referee_email", cleanReferee)
+        .maybeSingle();
+      if (
+        winner &&
+        (winner.is_opted_out === true ||
+          winner.status === "opted_out" ||
+          winner.opt_out_status === "accepted" ||
+          winner.opt_out_status === "forced")
+      ) {
+        return {
+          success: false,
+          error: "This account has previously opted out of referrals and cannot be re-bound.",
+          statusCode: 409,
+        };
+      }
+      return {
+        success: true,
+        alreadyBound: true,
+        referrerEmail: winner?.referrer_email
+          ? String(winner.referrer_email).toLowerCase().trim()
+          : undefined,
+      };
+    }
+  } catch (err) {
+    console.error("❌ Unexpected referral binding upsert error:", err);
+    return {
+      success: false,
+      error: "Something went wrong, please try again.",
+      statusCode: 503,
+      retryable: true,
+    };
+  }
 
   try {
-    await supabaseAdmin.from("users").update({ referred_by: referrerEmail }).eq("email", cleanReferee);
-  } catch {}
+    const userUpdBase: any = supabaseAdmin
+      .from("users")
+      .update({ referred_by: referrerEmail })
+      .eq("email", cleanReferee);
+    const { error: userUpdErr } = await (
+      typeof userUpdBase?.is === "function" ? userUpdBase.is("referred_by", null) : userUpdBase
+    );
+    if (userUpdErr) {
+      console.error("❌ Failed to update users.referred_by in agentBinding:", userUpdErr);
+      try {
+        const delChain: any = supabaseAdmin.from("referrals");
+        if (typeof delChain?.delete === "function") {
+          await delChain
+            .delete()
+            .eq("referee_email", cleanReferee)
+            .eq("referrer_email", referrerEmail);
+        }
+      } catch {}
+      await invalidateAgentCaches([cleanReferee, referrerEmail]).catch(() => {});
+      return {
+        success: false,
+        error: "Something went wrong, please try again.",
+        statusCode: 503,
+        retryable: true,
+      };
+    }
+  } catch (userUpdErr) {
+    console.error("❌ Unexpected users.referred_by update error in agentBinding:", userUpdErr);
+    try {
+      const delChain: any = supabaseAdmin.from("referrals");
+      if (typeof delChain?.delete === "function") {
+        await delChain
+          .delete()
+          .eq("referee_email", cleanReferee)
+          .eq("referrer_email", referrerEmail);
+      }
+    } catch {}
+    await invalidateAgentCaches([cleanReferee, referrerEmail]).catch(() => {});
+    return {
+      success: false,
+      error: "Something went wrong, please try again.",
+      statusCode: 503,
+      retryable: true,
+    };
+  }
 
   const edge: StoredReferralEdge = {
     referrerEmail,
     refereeEmail: cleanReferee,
     commissionRate: initialRate,
-    totalCommissionEarned: 0,
+    totalCommissionEarned: preservedCommission,
     optOutStatus: "none",
     optOutRequestedAt: null,
     createdAt: nowIso,
@@ -149,24 +415,68 @@ export async function bindUserToAgentByCode({
     ]);
   }
 
-  // Notify upline agent of new follower joined
-  try {
-    const { data: refUser } = await supabaseAdmin
-      .from("users")
-      .select("username, firstName, lastName")
-      .eq("email", cleanReferee)
-      .maybeSingle();
-    const displayName = refUser?.username
-      ? `@${refUser.username.replace(/^@/, "")}`
-      : `${refUser?.firstName || ""} ${refUser?.lastName || ""}`.trim() || cleanReferee;
+  // Notify upline agent of new follower joined (deduped so retries/re-binds don't spam notifications)
+  if (existingReferrerEmail !== referrerEmail) {
+    try {
+      let shouldNotify = true;
+      if (isRedisReady()) {
+        const dedupeRes = await redisConnection
+          .set(`agent:join_notif:${referrerEmail}:${cleanReferee}`, "1", "EX", 86400, "NX")
+          .catch(() => "OK");
+        if (dedupeRes !== "OK") {
+          shouldNotify = false;
+        }
+      }
 
-    await supabaseAdmin.from("notifications").insert({
-      user_email: referrerEmail,
-      title: "New Follower Joined Your Network",
-      message: `${displayName} has joined using your referral code. You will earn ${Math.round(initialRate * 100)}% commission on their qualified ad earnings.`,
-    });
-  } catch (notifErr) {
-    console.warn("⚠️ Failed to send new follower notification:", notifErr);
+      if (shouldNotify) {
+        const { data: refUserRaw } = await supabaseAdmin
+          .from("users")
+          .select('username, "firstName", "lastName"')
+          .eq("email", cleanReferee)
+          .maybeSingle();
+        const refUser = refUserRaw ? decryptProfilePII(refUserRaw) || refUserRaw : null;
+        const cleanHandle =
+          typeof refUser?.username === "string"
+            ? refUser.username.replace(/^@+/, "").trim()
+            : "";
+        const safeFirst =
+          typeof refUser?.firstName === "string" && !/^enc:v\d+:/i.test(refUser.firstName.trim())
+            ? refUser.firstName.trim()
+            : "";
+        const safeLast =
+          typeof refUser?.lastName === "string" && !/^enc:v\d+:/i.test(refUser.lastName.trim())
+            ? refUser.lastName.trim()
+            : "";
+        const displayName =
+          cleanHandle && !cleanHandle.includes("@") && !/^enc:v\d+:/i.test(cleanHandle)
+            ? `@${cleanHandle}`
+            : `${safeFirst} ${safeLast}`.trim() || "A new member";
+        const notifTitle = "New Follower Joined Your Network";
+        const notifMessage = `${displayName} has joined using your referral code. You will earn ${Math.round(initialRate * 100)}% commission on their qualified ad earnings.`;
+
+        const { data: existingNotif, error: notifLookupErr } = await supabaseAdmin
+          .from("notifications")
+          .select("id")
+          .eq("user_email", referrerEmail)
+          .eq("title", notifTitle)
+          .eq("message", notifMessage)
+          .limit(1)
+          .maybeSingle();
+
+        if (!notifLookupErr && !existingNotif) {
+          const { error: notifInsertErr } = await supabaseAdmin.from("notifications").insert({
+            user_email: referrerEmail,
+            title: notifTitle,
+            message: notifMessage,
+          });
+          if (notifInsertErr) {
+            console.warn("⚠️ Failed to insert new follower notification:", notifInsertErr);
+          }
+        }
+      }
+    } catch (notifErr) {
+      console.warn("⚠️ Failed to send new follower notification:", notifErr);
+    }
   }
 
   await invalidateAgentCaches([cleanReferee, referrerEmail]);
@@ -210,7 +520,9 @@ export async function fetchUserDisplayMap(emails: string[]): Promise<
   const redisAgentFlagMap = new Map<string, boolean>();
   if (isRedisReady()) {
     try {
-      const rawStatuses = await redisConnection.mget(uniqueEmails.map((e) => `agent:status:${e}`));
+      const rawStatuses = await getRedisValuesClusterSafe(
+        uniqueEmails.map((e) => `agent:status:${e}`)
+      );
       uniqueEmails.forEach((e, idx) => {
         const raw = rawStatuses[idx];
         if (raw) {
@@ -229,27 +541,21 @@ export async function fetchUserDisplayMap(emails: string[]): Promise<
     const readDb = getSafeReadDb();
     const selectCols =
       'email, username, "firstName", "lastName", business_name, "profileImage", bio, location, country, monetized, monetization_clicks, created_at, gender, is_agent, is_career, is_affiliate, affiliate_role';
+    const { fetchActiveDeactivatedEmailSet } = await import("@/lib/security/deactivatedTombstone");
     const [{ data: rows, error }, deactRes] = await Promise.all([
       readDb.from("users").select(selectCols).in("email", uniqueEmails),
-      readDb
-        .from("deactivated_users")
-        .select("email")
-        .in("email", uniqueEmails)
-        .then((r: any) => r, () => ({ data: [] })),
+      fetchActiveDeactivatedEmailSet(readDb, uniqueEmails).then(
+        (r) => r,
+        () => ({ set: new Set<string>(), errored: false })
+      ),
     ]);
 
     if (!error && Array.isArray(rows)) dbLookupSucceeded = true;
     const finalRows: any[] = !error && Array.isArray(rows) ? [...rows] : [];
 
-    // Check bounded deactivated_users set so deactivated accounts never surface in follower lists
-    const deactivatedSet = new Set<string>();
-    const deactRows = (deactRes as any)?.data;
-    if (Array.isArray(deactRows)) {
-      for (const d of deactRows) {
-        const de = String(d?.email || "").toLowerCase().trim();
-        if (de) deactivatedSet.add(de);
-      }
-    }
+    // Check bounded active deactivated_users set so deactivated accounts never surface
+    // in follower lists while rejoined users (rejoined_at IS NOT NULL) stay visible.
+    const deactivatedSet = deactRes.set;
 
     for (const rawRow of finalRows as any[]) {
       const r = decryptProfilePII(rawRow) || rawRow;

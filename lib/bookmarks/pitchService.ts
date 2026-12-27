@@ -174,6 +174,15 @@ export async function requestPitchForBuyer(
   }
 
   const restriction = await getBookmarkRestrictionStatus(cleanEmail);
+  if (restriction.unavailable) {
+    return {
+      success: false,
+      status: 503,
+      error:
+        restriction.message ||
+        "Bookmark access temporarily unavailable. Please try again in a moment.",
+    };
+  }
   if (restriction.restricted) {
     return {
       success: false,
@@ -458,6 +467,15 @@ export async function sendPitchForAdvertiser(
   }
 
   const restriction = await getBookmarkRestrictionStatus(cleanAdv);
+  if (restriction.unavailable) {
+    return {
+      success: false,
+      status: 503,
+      error:
+        restriction.message ||
+        "Bookmark access temporarily unavailable. Please try again in a moment.",
+    };
+  }
   if (restriction.restricted) {
     return {
       success: false,

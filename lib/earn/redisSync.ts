@@ -3,6 +3,7 @@ import redisConnection, { isRedisReady } from "@/lib/redis";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { isAdminEmail } from "@/lib/authHelper";
 import { isExemptFromBarriersAndInactivity } from "../adminHelper";
+import * as cacheUtils from "@/lib/utils/cache";
 import { getCachedProfile, setCachedProfile, publishLiveBalanceUpdate } from "@/lib/utils/cache";
 import { dispatchEarningWebhook } from "@/lib/webhookDispatcher";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
@@ -283,6 +284,7 @@ export async function syncPostEarnCaches(params: {
   cachedProf?: Record<string, any> | null;
   includePacingAndSeen?: boolean;
   hasCancelledMonetization?: boolean;
+  skipImpressionFreqIncrement?: boolean;
 }): Promise<void> {
   const {
     emailKey,
@@ -296,7 +298,13 @@ export async function syncPostEarnCaches(params: {
     cachedProf: suppliedProf,
     includePacingAndSeen,
     hasCancelledMonetization,
+    skipImpressionFreqIncrement,
   } = params;
+  // Always evict local L1 profile cache immediately (even when Redis is down or lagging)
+  // so subsequent /api/sync and /api/profile reads cannot revert balance to a pre-earn snapshot.
+  try {
+    cacheUtils.evictL1ProfileCache?.(emailKey);
+  } catch {}
   if (!isRedisReady()) return;
 
   try {
@@ -331,22 +339,26 @@ export async function syncPostEarnCaches(params: {
       if (typeof (pipe as any).incr === "function") {
         (pipe as any).incr(`statement:ver:${emailKey}`);
       }
-      pipe.hincrby(`user:freq:${emailKey}:${todayDate}`, adId, 1);
-      pipe.expire(`user:freq:${emailKey}:${todayDate}`, 86400 * 2);
-      pipe.hincrby(`user:freq_lifetime:${emailKey}`, adId, 1);
-      pipe.expire(`user:freq_lifetime:${emailKey}`, 86400 * 30);
-      pipe.hset(`user:last_viewed:${emailKey}`, adId, nowIso);
-      pipe.expire(`user:last_viewed:${emailKey}`, 86400 * 30);
+      if (!skipImpressionFreqIncrement) {
+        pipe.hincrby(`user:freq:${emailKey}:${todayDate}`, adId, 1);
+        pipe.expire(`user:freq:${emailKey}:${todayDate}`, 86400 * 2);
+        pipe.hincrby(`user:freq_lifetime:${emailKey}`, adId, 1);
+        pipe.expire(`user:freq_lifetime:${emailKey}`, 86400 * 60);
+        pipe.hset(`user:last_viewed:${emailKey}`, adId, nowIso);
+        pipe.expire(`user:last_viewed:${emailKey}`, 86400 * 60);
+      }
       if (reachedCap) {
         pipe.sadd(earnedSetKey, adId);
         pipe.expire(earnedSetKey, 86400 * 30);
       }
       if (includePacingAndSeen) {
-        pipe.hincrby(pacingHashKey, adId, 1);
-        pipe.expire(pacingHashKey, 86400);
+        if (!skipImpressionFreqIncrement) {
+          pipe.hincrby(pacingHashKey, adId, 1);
+          pipe.expire(pacingHashKey, 86400);
+        }
         if (reachedCap) {
           pipe.sadd(seenSetKey, adId);
-          pipe.expire(seenSetKey, 86400);
+          pipe.expire(seenSetKey, 86400 * 60);
         }
       }
       if (shouldFetchProfile) {
@@ -367,12 +379,16 @@ export async function syncPostEarnCaches(params: {
         ...(typeof (redisConnection as any).incr === "function"
           ? [redisConnection.incr(`statement:ver:${emailKey}`).catch(() => {})]
           : []),
-        redisConnection.hincrby(`user:freq:${emailKey}:${todayDate}`, adId, 1).catch(() => {}),
-        redisConnection.expire(`user:freq:${emailKey}:${todayDate}`, 86400 * 2).catch(() => {}),
-        redisConnection.hincrby(`user:freq_lifetime:${emailKey}`, adId, 1).catch(() => {}),
-        redisConnection.expire(`user:freq_lifetime:${emailKey}`, 86400 * 30).catch(() => {}),
-        redisConnection.hset(`user:last_viewed:${emailKey}`, adId, nowIso).catch(() => {}),
-        redisConnection.expire(`user:last_viewed:${emailKey}`, 86400 * 30).catch(() => {}),
+        ...(!skipImpressionFreqIncrement
+          ? [
+              redisConnection.hincrby(`user:freq:${emailKey}:${todayDate}`, adId, 1).catch(() => {}),
+              redisConnection.expire(`user:freq:${emailKey}:${todayDate}`, 86400 * 2).catch(() => {}),
+              redisConnection.hincrby(`user:freq_lifetime:${emailKey}`, adId, 1).catch(() => {}),
+              redisConnection.expire(`user:freq_lifetime:${emailKey}`, 86400 * 60).catch(() => {}),
+              redisConnection.hset(`user:last_viewed:${emailKey}`, adId, nowIso).catch(() => {}),
+              redisConnection.expire(`user:last_viewed:${emailKey}`, 86400 * 60).catch(() => {}),
+            ]
+          : []),
       ];
       if (reachedCap) {
         syncPromises.push(
@@ -381,14 +397,16 @@ export async function syncPostEarnCaches(params: {
         );
       }
       if (includePacingAndSeen) {
-        syncPromises.push(
-          redisConnection.hincrby(pacingHashKey, adId, 1).catch(() => null),
-          redisConnection.expire(pacingHashKey, 86400).catch(() => null)
-        );
+        if (!skipImpressionFreqIncrement) {
+          syncPromises.push(
+            redisConnection.hincrby(pacingHashKey, adId, 1).catch(() => null),
+            redisConnection.expire(pacingHashKey, 86400).catch(() => null)
+          );
+        }
         if (reachedCap) {
           syncPromises.push(
             redisConnection.sadd(seenSetKey, adId).catch(() => null),
-            redisConnection.expire(seenSetKey, 86400).catch(() => null)
+            redisConnection.expire(seenSetKey, 86400 * 60).catch(() => null)
           );
         }
       }
@@ -439,6 +457,11 @@ export async function syncPostEarnCaches(params: {
       }
       if (!hasCancelled && (liveClicks >= 500 || isExemptSync)) parsed.monetized = "true";
       await setCachedProfile(emailKey, parsed).catch(() => {});
+    } else if (typeof (redisConnection as any).del === "function") {
+      await Promise.allSettled([
+        redisConnection.del(profileKey).catch(() => {}),
+        redisConnection.del(`profile:${emailKey}`).catch(() => {}),
+      ]);
     }
   } catch (rErr) {
     console.warn("⚠️ Redis sync warning in /api/earn:", rErr);

@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import { CANONICAL_WEB_ORIGIN, buildInviteUrl } from "@/lib/utils/inviteLink";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import styles from "./page.module.css";
 
 interface InviteLinkProps {
@@ -10,6 +11,7 @@ interface InviteLinkProps {
 }
 
 export default function InviteLink({ username, referralCode }: InviteLinkProps) {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const [resolvedCode, setResolvedCode] = useState<string>(referralCode || "");
   const [inviteUrl, setInviteUrl] = useState("");
@@ -53,8 +55,8 @@ export default function InviteLink({ username, referralCode }: InviteLinkProps) 
 
   return (
     <div className={styles.inviteCard}>
-      <h4 className={styles.inviteHeader}>Invite Friends</h4>
-      <p className={styles.inviteText}>Share Paayh with your network and earn together.</p>
+      <h4 className={styles.inviteHeader}>{t("invite.title", "Invite Friends")}</h4>
+      <p className={styles.inviteText}>{t("invite.subtitle", "Share Paayh with your network and earn together.")}</p>
       <div className={styles.inviteLinkContainer}>
         <input
           type="text"
@@ -64,7 +66,7 @@ export default function InviteLink({ username, referralCode }: InviteLinkProps) 
           onClick={handleCopy}
         />
         <button onClick={handleCopy} className={styles.copyBtn}>
-          {copied ? "Copied!" : "Copy"}
+          {copied ? t("invite.copied", "Copied!") : t("invite.copy", "Copy")}
         </button>
       </div>
     </div>

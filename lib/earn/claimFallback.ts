@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { isAdminEmail } from "@/lib/authHelper";
+import { primeUserIdCache, resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
 import { isExemptFromBarriersAndInactivity } from "../adminHelper";
 import { creditAffiliatePlatformShare } from "@/lib/affiliateEngine";
 import { bufferAdImpression } from "@/lib/impressionBuffer";
@@ -23,6 +24,7 @@ export interface EarnClaimFallbackInput {
   bonusSeconds: number;
   now: number;
   evictExhaustedAdCaches: (adId: string) => Promise<void>;
+  progressAlreadyCounted?: boolean;
 }
 
 export interface EarnClaimFallbackResult {
@@ -47,6 +49,7 @@ export async function runEarnClaimFallback(
   input: EarnClaimFallbackInput
 ): Promise<EarnClaimFallbackResult> {
   const { adId, emailKey, adIdToUnlock, bonusSeconds, now, evictExhaustedAdCaches } = input;
+  const progressAlreadyCounted = Boolean(input.progressAlreadyCounted);
   let rawCpi = input.rawCpi;
   const earnedSetKey = `earned:ads:${emailKey}`;
 
@@ -70,6 +73,24 @@ export async function runEarnClaimFallback(
     atwUpgraded: false,
   });
 
+  const { isMissingTombstoneColumnError, isTombstoneRowActive } = await import(
+    "@/lib/security/deactivatedTombstone"
+  );
+  const fetchDeactivatedRow = async () => {
+    const res = await supabaseAdmin
+      .from("deactivated_users")
+      .select("email, reason, rejoined_at")
+      .eq("email", emailKey)
+      .maybeSingle();
+    if (res?.error && isMissingTombstoneColumnError(res.error, "rejoined_at")) {
+      return await supabaseAdmin
+        .from("deactivated_users")
+        .select("email, reason")
+        .eq("email", emailKey)
+        .maybeSingle();
+    }
+    return res;
+  };
   const [{ data: dbUser, error: userFetchErr }, { data: deactivatedRow }] = await Promise.all([
     supabaseAdmin
       .from("users")
@@ -78,7 +99,7 @@ export async function runEarnClaimFallback(
       )
       .eq("email", emailKey)
       .maybeSingle(),
-    supabaseAdmin.from("deactivated_users").select("email").eq("email", emailKey).maybeSingle(),
+    fetchDeactivatedRow(),
   ]);
 
   if (userFetchErr) {
@@ -94,7 +115,16 @@ export async function runEarnClaimFallback(
     );
   }
 
-  if (deactivatedRow) {
+  if (dbUser.id) {
+    primeUserIdCache(emailKey, String(dbUser.id));
+  }
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const earnerUserId =
+    typeof dbUser.id === "string" && UUID_RE.test(dbUser.id.trim())
+      ? dbUser.id.trim().toLowerCase()
+      : await resolveUserIdByEmail(emailKey);
+
+  if (deactivatedRow && isTombstoneRowActive(deactivatedRow as any)) {
     return emptyFailure(
       NextResponse.json(
         { success: false, code: "ACCOUNT_DEACTIVATED", error: "Account is deactivated." },
@@ -233,12 +263,22 @@ export async function runEarnClaimFallback(
   const maxCap = plan.maxPossibleUserCap ?? userFreqCap;
   const impressionsTarget = Number(adRow.impressions || 0);
   const impressionCount = Number(adRow.impression_count || 0);
+  const completedAtMs = adRow.completed_at ? new Date(String(adRow.completed_at)).getTime() : NaN;
+  const isFinalSeenCompletion = Boolean(
+    progressAlreadyCounted &&
+      !(adRow as any).is_paused &&
+      !adRow.is_admin_post &&
+      impressionsTarget > 0 &&
+      impressionCount === impressionsTarget &&
+      Number.isFinite(completedAtMs) &&
+      now - completedAtMs <= 10 * 60_000
+  );
   const adCompleted =
-    Boolean(adRow.completed_at) ||
+    Boolean(adRow.completed_at && !isFinalSeenCompletion) ||
     Boolean((adRow as any).is_paused === true) ||
     plan.isScheduledFuture ||
     plan.isExpiredPlatformPost ||
-    (impressionsTarget > 0 && impressionCount >= impressionsTarget);
+    (!progressAlreadyCounted && impressionsTarget > 0 && impressionCount >= impressionsTarget);
 
   if (adCompleted) {
     return emptyFailure(
@@ -255,16 +295,61 @@ export async function runEarnClaimFallback(
     );
   }
 
-  const { data: existingImp } = await supabaseAdmin
-    .from("ad_impressions")
-    .select("id, view_count, today_view_count, last_viewed_at")
-    .eq("ad_id", adId)
-    .eq("user_email", emailKey)
-    .maybeSingle();
+  const buildImpSelect = (cols: string) => {
+    let q = supabaseAdmin.from("ad_impressions").select(cols).eq("ad_id", adId);
+    q = earnerUserId ? q.eq("user_id", earnerUserId) : q.eq("user_email", emailKey);
+    return q.maybeSingle();
+  };
+  let impQueryRes = await buildImpSelect(
+    "id, view_count, today_view_count, last_viewed_at, earned_count, today_earned_count, last_earned_at, total_earned"
+  );
+  const isMissingEarnColErr = (err: unknown): boolean => {
+    if (!err || typeof err !== "object") return false;
+    const rec = err as Record<string, unknown>;
+    const code = String(rec.code || "");
+    const msg = String(rec.message || "").toLowerCase();
+    return (
+      code === "42703" ||
+      code === "PGRST204" ||
+      msg.includes("last_earned_at") ||
+      msg.includes("earned_count") ||
+      msg.includes("does not exist")
+    );
+  };
+  let hasEarnCols = !impQueryRes?.error;
+  if (impQueryRes?.error && isMissingEarnColErr(impQueryRes.error)) {
+    hasEarnCols = false;
+    impQueryRes = (await buildImpSelect(
+      "id, view_count, today_view_count, last_viewed_at, total_earned"
+    )) as any;
+    if (impQueryRes?.error && isMissingEarnColErr(impQueryRes.error)) {
+      impQueryRes = (await buildImpSelect(
+        "id, view_count, today_view_count, last_viewed_at"
+      )) as any;
+    }
+  }
+  const existingImp = impQueryRes?.data as Record<string, any> | null | undefined;
 
   const existingViews = existingImp ? Number(existingImp.view_count || 0) : 0;
-  if (existingViews >= userFreqCap) {
-    if (isRedisReady() && existingViews >= maxCap) {
+  const rawEarnedCount = Number(existingImp?.earned_count || 0);
+  const rawTotalEarned = Number(existingImp?.total_earned || 0);
+  const rawLastEarnedAt = existingImp?.last_earned_at || null;
+  const effectiveLastEarnedAt =
+    rawLastEarnedAt || (rawTotalEarned > 0 ? existingImp?.last_viewed_at || null : null);
+  const hasPriorEarn = Boolean(
+    rawLastEarnedAt || rawEarnedCount > 0 || (existingViews > 0 && rawTotalEarned > 0)
+  );
+  const effectiveEarnedCount =
+    rawEarnedCount > 0
+      ? rawEarnedCount
+      : rawLastEarnedAt
+      ? Math.max(1, existingViews)
+      : existingViews > 0 && rawTotalEarned > 0
+      ? Math.max(1, existingViews)
+      : 0;
+
+  if (effectiveEarnedCount >= userFreqCap) {
+    if (isRedisReady() && effectiveEarnedCount >= maxCap) {
       await redisConnection.sadd(earnedSetKey, adId).catch(() => {});
     }
     return emptyFailure(
@@ -315,16 +400,20 @@ export async function runEarnClaimFallback(
     }
   }
 
-  // Enforce strict daily cap & unified spacing (`24h / dailyUserCap`) matching Feed & SQL
+  // Enforce strict daily cap & unified spacing (`24h / dailyUserCap`) based on EARNS (never /api/seen-only views)
   const nowIsoCheck = new Date(now).toISOString().slice(0, 10);
-  const existingLastDate = existingImp?.last_viewed_at
-    ? String(existingImp.last_viewed_at).slice(0, 10)
+  const existingLastEarnDate = effectiveLastEarnedAt
+    ? String(effectiveLastEarnedAt).slice(0, 10)
     : "";
-  const existingTodayViews =
-    existingLastDate === nowIsoCheck ? Number(existingImp?.today_view_count || 0) : 0;
+  const existingTodayEarns =
+    existingLastEarnDate === nowIsoCheck
+      ? Number(existingImp?.today_earned_count || 0) > 0
+        ? Number(existingImp?.today_earned_count || 0)
+        : Number(existingImp?.today_view_count || 0)
+      : 0;
   const dailyUserCap = Math.max(1, Math.floor(Number(plan?.dailyUserCap || 1)));
 
-  if (existingViews > 0 && existingTodayViews >= dailyUserCap) {
+  if (hasPriorEarn && existingTodayEarns >= dailyUserCap) {
     return emptyFailure(
       NextResponse.json(
         {
@@ -342,8 +431,8 @@ export async function runEarnClaimFallback(
     );
   }
 
-  if (existingViews > 0 && existingImp?.last_viewed_at) {
-    const lastMs = new Date(String(existingImp.last_viewed_at)).getTime();
+  if (hasPriorEarn && effectiveLastEarnedAt) {
+    const lastMs = new Date(String(effectiveLastEarnedAt)).getTime();
     const spacingMs = computeEarnRetargetSpacingMs(dailyUserCap);
     const elapsedMs = now - lastMs;
     if (Number.isFinite(lastMs) && elapsedMs + 120_000 < spacingMs) {
@@ -364,13 +453,13 @@ export async function runEarnClaimFallback(
     }
   }
 
-  const atomicViews = existingViews + 1;
+  const atomicViews = progressAlreadyCounted ? Math.max(1, existingViews) : existingViews + 1;
   const atomicCap = userFreqCap;
 
   const currentBal = Number(dbUser.balance) || 0;
   const attentionWorthScore = (dbUser as any).attention_worth_score;
 
-  const liveClicks = currentClicks + 1;
+  const liveClicks = progressAlreadyCounted ? currentClicks : currentClicks + 1;
   const tierDetails = computeAtwTierDetails(
     liveClicks,
     dbUser.atw_tier,
@@ -378,7 +467,11 @@ export async function runEarnClaimFallback(
     attentionWorthScore
   );
   const holdingCap = tierDetails.isUnlimited ? Infinity : tierDetails.holdingCap;
-  const dynamicFallbackShare = 0.492 + (bonusSeconds / 20.0) * 0.328;
+  const clampedBonusSeconds = Math.min(
+    20,
+    Math.max(0, Math.floor(Number.isFinite(bonusSeconds) ? bonusSeconds : 0))
+  );
+  const dynamicFallbackShare = 0.492 + (clampedBonusSeconds / 20.0) * 0.328;
   const uncappedEarn = isMonetized ? Math.round(adCpi * dynamicFallbackShare * 100) / 100 : 0;
   const remainingCapRoom =
     holdingCap === Infinity ? Infinity : Math.max(0, Math.round((holdingCap - currentBal) * 100) / 100);
@@ -394,7 +487,7 @@ export async function runEarnClaimFallback(
   const nowIso = new Date().toISOString();
   const todayUtc = nowIso.slice(0, 10);
   const redisReady = isRedisReady();
-  const isNowExhausted = impressionsTarget > 0 && impressionCount + 1 >= impressionsTarget;
+  const isNowExhausted = !progressAlreadyCounted && impressionsTarget > 0 && impressionCount + 1 >= impressionsTarget;
   const completedIso = isNowExhausted ? nowIso : null;
   const nextImpCount = impressionCount + 1;
   const previousImpCount = adRow.impression_count == null ? null : impressionCount;
@@ -448,22 +541,39 @@ export async function runEarnClaimFallback(
   const rollbackWebImpressionRecord = async () => {
     try {
       if (existingImp) {
-        await supabaseAdmin
-          .from("ad_impressions")
-          .update({
-            view_count: existingViews,
-            today_view_count: Number((existingImp as any).today_view_count || 0),
-            last_viewed_at: existingImp.last_viewed_at ?? null,
-          })
-          .eq("id", existingImp.id)
-          .eq("last_viewed_at", nowIso);
+        const rbPayload: Record<string, unknown> = {
+          ...(progressAlreadyCounted
+            ? {}
+            : {
+                view_count: existingViews,
+                today_view_count: Number((existingImp as any).today_view_count || 0),
+                last_viewed_at: existingImp.last_viewed_at ?? null,
+              }),
+          ...(hasEarnCols
+            ? {
+                last_earned_at: existingImp.last_earned_at ?? null,
+                earned_count: rawEarnedCount,
+                today_earned_count: Number((existingImp as any).today_earned_count || 0),
+              }
+            : {}),
+        };
+        if (Object.keys(rbPayload).length > 0) {
+          await supabaseAdmin
+            .from("ad_impressions")
+            .update(rbPayload)
+            .eq("id", existingImp.id)
+            .eq(hasEarnCols ? "last_earned_at" : "last_viewed_at", nowIso);
+        }
       } else {
-        await supabaseAdmin
+        let delImpQuery = supabaseAdmin
           .from("ad_impressions")
           .delete()
-          .eq("ad_id", adId)
-          .eq("user_email", emailKey)
-          .eq("view_count", 1)
+          .eq("ad_id", adId);
+        delImpQuery = earnerUserId
+          ? delImpQuery.eq("user_id", earnerUserId)
+          : delImpQuery.eq("user_email", emailKey);
+        await delImpQuery
+          .eq("view_count", progressAlreadyCounted ? 0 : 1)
           .eq("last_viewed_at", nowIso);
       }
     } catch (rbErr) {
@@ -472,7 +582,7 @@ export async function runEarnClaimFallback(
   };
 
   let updatedAdRow: any = null;
-  if (!redisReady) {
+  if (!redisReady && !progressAlreadyCounted) {
     let adCasQuery = supabaseAdmin
       .from("addsactive")
       .update({
@@ -510,33 +620,62 @@ export async function runEarnClaimFallback(
     const impLastDate = existingImp.last_viewed_at
       ? String(existingImp.last_viewed_at).slice(0, 10)
       : "";
-    const nextTodayViews =
-      impLastDate === todayUtc ? Number((existingImp as any).today_view_count || 0) + 1 : 1;
-    const res = await supabaseAdmin
-      .from("ad_impressions")
-      .update({
-        view_count: atomicViews,
-        today_view_count: nextTodayViews,
-        last_viewed_at: nowIso,
-      })
-      .eq("id", existingImp.id)
-      .eq("view_count", existingViews)
-      .select("id")
-      .maybeSingle();
+    const nextTodayViews = progressAlreadyCounted
+      ? Math.max(1, Number((existingImp as any).today_view_count || 1))
+      : impLastDate === todayUtc
+      ? Number((existingImp as any).today_view_count || 0) + 1
+      : 1;
+    const nextTodayEarns =
+      existingLastEarnDate === todayUtc ? existingTodayEarns + 1 : 1;
+    const nextEarnedCount = Math.max(rawEarnedCount, effectiveEarnedCount) + 1;
+    const impPatch: Record<string, any> = {
+      ...(progressAlreadyCounted
+        ? {}
+        : {
+            view_count: atomicViews,
+            today_view_count: nextTodayViews,
+            last_viewed_at: nowIso,
+          }),
+      ...(hasEarnCols
+        ? {
+            last_earned_at: nowIso,
+            earned_count: nextEarnedCount,
+            today_earned_count: nextTodayEarns,
+          }
+        : {}),
+    };
+    const res =
+      Object.keys(impPatch).length > 0
+        ? await supabaseAdmin
+            .from("ad_impressions")
+            .update(impPatch)
+            .eq("id", existingImp.id)
+            .eq("view_count", existingViews)
+            .select("id")
+            .maybeSingle()
+        : { data: { id: existingImp.id }, error: null };
     impWriteErr = res?.error ?? (!res?.data ? new Error("CONCURRENT_IMPRESSION_UPDATE") : null);
   } else {
     const res = await supabaseAdmin.from("ad_impressions").insert({
       ad_id: adId,
       user_email: emailKey,
-      view_count: 1,
-      today_view_count: 1,
+      ...(earnerUserId ? { user_id: earnerUserId } : {}),
+      view_count: progressAlreadyCounted ? 0 : 1,
+      today_view_count: progressAlreadyCounted ? 0 : 1,
       last_viewed_at: nowIso,
+      ...(hasEarnCols
+        ? {
+            last_earned_at: nowIso,
+            earned_count: 1,
+            today_earned_count: 1,
+          }
+        : {}),
     });
     impWriteErr = res?.error ?? null;
   }
 
   if (impWriteErr) {
-    if (!redisReady) {
+    if (!redisReady && !progressAlreadyCounted) {
       await rollbackWebAdSlot();
     }
     return emptyFailure(
@@ -591,7 +730,7 @@ export async function runEarnClaimFallback(
   if (userUpdateErr || !casUpdatedUser) {
     await Promise.all([
       rollbackWebImpressionRecord(),
-      ...(!redisReady ? [rollbackWebAdSlot()] : []),
+      ...(!redisReady && !progressAlreadyCounted ? [rollbackWebAdSlot()] : []),
     ]);
     if (userUpdateErr) {
       console.error("❌ DB fallback error updating user balance:", userUpdateErr);
@@ -624,9 +763,257 @@ export async function runEarnClaimFallback(
     );
   }
 
+  const rollbackWebUserCredit = async () => {
+    try {
+      const rollbackPayload: Record<string, unknown> = {
+        balance: dbUser.balance,
+        monetization_clicks: dbUser.monetization_clicks,
+        atw_tier: dbUser.atw_tier,
+        monetized: dbUser.monetized,
+      };
+      if (nextMonetizedFallback && !prevMonetizedFallback) {
+        rollbackPayload.monetized_at = null;
+      }
+      await supabaseAdmin
+        .from("users")
+        .update(rollbackPayload)
+        .eq("email", emailKey)
+        .eq("balance", updatedBalance)
+        .eq("monetization_clicks", liveClicks);
+    } catch (rbErr) {
+      console.error("❌ Failed to roll back user balance after ledger failure:", rbErr);
+    }
+  };
+
+  let fallbackTxRef: string | null = null;
+  let fallbackEarningMeta: Record<string, any> | null = null;
+
+  // MANDATORY statement + balanced double-entry ledger writes BEFORE side effects
+  if (earnedRateNumber > 0) {
+    const txRef = `earn_${adId.replace(/-/g, "").slice(0, 12)}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    fallbackTxRef = txRef;
+    const payerEmail = adOwnerEmail ? adOwnerEmail.toLowerCase().trim() : "platform@paayh.com";
+    let ownerUserId: string | null = null;
+    let brandName =
+      (typeof (adRow as any).custom_brand_name === "string" && !/^enc:v[12]:/.test((adRow as any).custom_brand_name)
+        ? (adRow as any).custom_brand_name.trim()
+        : "") ||
+      (typeof (adRow as any).custom_sponsor_name === "string" && !/^enc:v[12]:/.test((adRow as any).custom_sponsor_name)
+        ? (adRow as any).custom_sponsor_name.trim()
+        : "");
+
+    let categoryLabel = "Business";
+    try {
+      const { getAdCategoryLabel } = await import("@/lib/utils/currency");
+      categoryLabel = getAdCategoryLabel(
+        String((adRow as any).ad_type || "business").toLowerCase().trim() || "business"
+      );
+    } catch {}
+
+    if (adOwnerEmail) {
+      try {
+        const { data: advRow } = await supabaseAdmin
+          .from("users")
+          .select('id, business_name, "firstName", username')
+          .eq("email", adOwnerEmail.toLowerCase().trim())
+          .maybeSingle();
+        if (advRow) {
+          ownerUserId = (advRow as any).id ? String((advRow as any).id) : null;
+          if (ownerUserId) {
+            primeUserIdCache(adOwnerEmail.toLowerCase().trim(), ownerUserId);
+          }
+          if (!brandName) {
+            const { decryptSensitiveField } = await import("@/lib/security/piiCrypto");
+            const decFirst = decryptSensitiveField(advRow.firstName);
+            brandName =
+              (advRow.business_name && !/^enc:v[12]:/.test(String(advRow.business_name)) ? String(advRow.business_name).trim() : "") ||
+              (decFirst && !/^enc:v[12]:/.test(decFirst) ? decFirst.trim() : "") ||
+              (advRow.username ? String(advRow.username).replace(/^@+/, "").trim() : "");
+          }
+        }
+      } catch {}
+    }
+
+    if (!brandName) {
+      brandName =
+        (typeof (adRow as any).product_name === "string" ? (adRow as any).product_name.trim() : "") ||
+        (adRow.is_admin_post ? "Paayh" : "Advertiser");
+    }
+
+    let isBidded = Boolean((adRow as any).is_bidded);
+    if (!isBidded) {
+      try {
+        const { data: bidRow } = await supabaseAdmin
+          .from("bidded_ads")
+          .select("id")
+          .eq("ad_id", adId)
+          .eq("is_active", true)
+          .maybeSingle();
+        if (bidRow?.id) isBidded = true;
+      } catch {}
+    }
+
+    const pollOptsRaw = (adRow as any).poll_options;
+    let isPoll = Array.isArray(pollOptsRaw) && pollOptsRaw.filter(Boolean).length >= 2;
+    if (!isPoll) {
+      try {
+        const { data: voteRow } = await supabaseAdmin
+          .from("ad_poll_votes")
+          .select("option_index")
+          .eq("ad_id", adId)
+          .eq("user_email", emailKey)
+          .maybeSingle();
+        if (voteRow && typeof voteRow.option_index === "number") isPoll = true;
+      } catch {}
+    }
+
+    const categoryKey = String((adRow as any).ad_type || "business").toLowerCase().trim() || "business";
+    const sourceKind =
+      isBidded && isPoll ? "bidded_poll" : isBidded ? "bidded_ad" : isPoll ? "poll" : "ad";
+    const sourceLabel =
+      isBidded && isPoll
+        ? "Bidded Ad • From Poll"
+        : isBidded
+        ? "Bidded Ad"
+        : isPoll
+        ? "From Poll"
+        : "Ad View";
+
+    const description = `Earned from ${brandName} (${categoryLabel} • ${sourceLabel})`;
+    const metadata = {
+      ad_id: adId,
+      transaction_id: txRef,
+      brand_name: brandName,
+      advertiser_email: adOwnerEmail ? adOwnerEmail.toLowerCase().trim() : "",
+      ad_category: categoryKey,
+      ad_category_label: categoryLabel,
+      is_bidded: isBidded,
+      is_poll: isPoll,
+      earning_source: sourceKind,
+      earning_source_label: sourceLabel,
+      raw_cpi: adCpi,
+      gross_amount: earnedRateNumber,
+    };
+    fallbackEarningMeta = metadata;
+
+    let ledgerFailure: unknown = null;
+    try {
+      const paymentRes = await supabaseAdmin.from("payments").insert({
+        user_email: emailKey,
+        ...(earnerUserId ? { user_id: earnerUserId } : {}),
+        reference: txRef,
+        amount: earnedRateNumber,
+        currency: "NGN",
+        status: "success",
+        type: "earning",
+        description,
+        metadata,
+      });
+      if (paymentRes?.error) {
+        ledgerFailure = paymentRes.error;
+      }
+    } catch (payErr) {
+      ledgerFailure = payErr;
+    }
+
+    if (ledgerFailure) {
+      console.error("❌ DB fallback payments.insert failed; rolling back earn credit:", ledgerFailure);
+      await Promise.all([
+        rollbackWebUserCredit(),
+        rollbackWebImpressionRecord(),
+        ...(!redisReady && !progressAlreadyCounted ? [rollbackWebAdSlot()] : []),
+      ]);
+      return emptyFailure(
+        NextResponse.json(
+          {
+            success: false,
+            code: "LEDGER_INSERT_FAILED",
+            error: "Unable to record earning statement right now. Please retry.",
+          },
+          { status: 503 }
+        ),
+        atomicCap,
+        maxCap,
+        existingViews
+      );
+    }
+
+    // Balanced double-entry ledger write (`_debit` + `_credit`)
+    const amountKobo = Math.round(earnedRateNumber * 100);
+    if (amountKobo > 0) {
+      let doubleEntryFailure: unknown = null;
+      try {
+        const rpcRes =
+          typeof (supabaseAdmin as any).rpc === "function"
+            ? await (supabaseAdmin as any).rpc("write_double_entry_ledger_pair", {
+                p_base_reference: txRef,
+                p_sender_email: payerEmail,
+                p_recipient_email: emailKey,
+                p_amount_kobo: amountKobo,
+                p_sender_user_id: ownerUserId,
+                p_recipient_user_id: (dbUser as any).id ? String((dbUser as any).id) : null,
+                p_sender_balance_kobo: null,
+                p_recipient_balance_kobo: Math.round(updatedBalance * 100),
+                p_metadata: { ...metadata, source_type: "ad_earning" },
+              })
+            : { data: null, error: { code: "42883", message: "rpc unavailable" } };
+
+        const rpcErr: any = rpcRes?.error;
+        if (rpcErr) {
+          const rpcErrCode = String(rpcErr.code || "");
+          const rpcErrMsg = String(rpcErr.message || "").toLowerCase();
+          const isMissingHelper =
+            rpcErrCode === "42883" ||
+            rpcErrCode === "PGRST202" ||
+            rpcErrMsg.includes("could not find the function") ||
+            rpcErrMsg.includes("does not exist");
+
+          if (!isMissingHelper) {
+            doubleEntryFailure = rpcErr;
+          } else {
+            const directRes = await supabaseAdmin.from("ledger_entries").insert([
+              {
+                reference: `${txRef}_debit`,
+                sender_email: payerEmail,
+                recipient_email: emailKey,
+                amount_kobo: amountKobo,
+                entry_type: "DEBIT",
+                status: "POSTED",
+                metadata: { ...metadata, source_type: "ad_earning", leg: "debit", base_reference: txRef },
+              },
+              {
+                reference: `${txRef}_credit`,
+                sender_email: payerEmail,
+                recipient_email: emailKey,
+                amount_kobo: amountKobo,
+                entry_type: "CREDIT",
+                status: "POSTED",
+                metadata: { ...metadata, source_type: "ad_earning", leg: "credit", base_reference: txRef },
+              },
+            ]);
+            if (directRes?.error) {
+              doubleEntryFailure = directRes.error;
+            }
+          }
+        }
+      } catch (leErr) {
+        doubleEntryFailure = leErr;
+      }
+
+      if (doubleEntryFailure) {
+        console.error(
+          "❌ DB fallback double-entry ledger_entries write failed (statement row preserved):",
+          doubleEntryFailure
+        );
+      }
+    }
+  }
+
   if (redisReady) {
-    bufferAdImpression(adId).catch(() => {});
-  } else {
+    if (!progressAlreadyCounted) {
+      bufferAdImpression(adId).catch(() => {});
+    }
+  } else if (!progressAlreadyCounted) {
     await supabaseAdmin
       .from("adds")
       .update({
@@ -638,20 +1025,77 @@ export async function runEarnClaimFallback(
 
     if (isNowExhausted) {
       try {
-        if (updatedAdRow) {
-          await supabaseAdmin.from("completed_ads").upsert([updatedAdRow], { onConflict: "id" });
-          await supabaseAdmin
-            .from("addscompleted")
-            .upsert([updatedAdRow], { onConflict: "id" })
-            .then(() => {}, () => {});
+        let archErr: unknown = null;
+        try {
+          const { error: rpcErr } = await supabaseAdmin.rpc("archive_completed_ad", {
+            p_ad_id: adId,
+          });
+          if (rpcErr) {
+            archErr = rpcErr;
+          }
+        } catch (err) {
+          archErr = err;
         }
-        await supabaseAdmin.from("addsactive").delete().eq("id", adId);
-        await supabaseAdmin.from("bidded_ads").delete().eq("ad_id", adId).then(() => {}, () => {});
-        await supabaseAdmin
-          .from("adds")
-          .update({ completed_at: completedIso, impression_count: nextImpCount })
-          .eq("id", adId);
-        await evictExhaustedAdCaches(adId);
+
+        let archivedSuccessfully = !archErr;
+        if (archErr) {
+          if (updatedAdRow) {
+            const { buildCompletedAdSnapshot } = await import("@/lib/ads/completedAdSnapshot");
+            const completedAdSnapshot = buildCompletedAdSnapshot(updatedAdRow, {
+              completedAt: completedIso ?? new Date().toISOString(),
+              impressionCount: nextImpCount,
+            });
+            let compErr: unknown = null;
+            try {
+              const res = await supabaseAdmin
+                .from("completed_ads")
+                .upsert([completedAdSnapshot], { onConflict: "id" });
+              if (res?.error) {
+                compErr = res.error;
+              }
+            } catch (err) {
+              compErr = err;
+            }
+            if (compErr) {
+              console.error("[claimFallback] Aborting live delete because completed_ads.upsert failed:", {
+                adId,
+                error: compErr,
+              });
+            } else {
+              archivedSuccessfully = true;
+              try {
+                const { error: legacyErr } = await supabaseAdmin
+                  .from("addscompleted")
+                  .upsert([{ ...updatedAdRow, completed_at: completedIso ?? new Date().toISOString() }], {
+                    onConflict: "id",
+                  });
+                if (legacyErr) {
+                  console.error("[claimFallback] addscompleted.upsert failed after completed_ads succeeded:", {
+                    adId,
+                    error: legacyErr,
+                  });
+                }
+              } catch (legacyThrow) {
+                console.error("[claimFallback] addscompleted.upsert threw after completed_ads succeeded:", {
+                  adId,
+                  error: legacyThrow,
+                });
+              }
+            }
+          }
+          if (archivedSuccessfully) {
+            await supabaseAdmin.from("bidded_ads").delete().eq("ad_id", adId).then(() => {}, () => {});
+            await supabaseAdmin.from("addsactive").delete().eq("id", adId);
+          }
+        }
+
+        if (archivedSuccessfully) {
+          await supabaseAdmin
+            .from("adds")
+            .update({ completed_at: completedIso, impression_count: nextImpCount })
+            .eq("id", adId);
+          await evictExhaustedAdCaches(adId);
+        }
       } catch {}
     }
   }
@@ -660,116 +1104,6 @@ export async function runEarnClaimFallback(
   if (adOwnerToInvalidate) {
     const { invalidateCachedUserCampaigns } = await import("@/lib/utils/cache");
     invalidateCachedUserCampaigns(adOwnerToInvalidate).catch(() => {});
-  }
-
-  let fallbackTxRef: string | null = null;
-  let fallbackEarningMeta: Record<string, any> | null = null;
-
-  if (earnedRateNumber > 0) {
-    try {
-      const txRef = `earn_${adId.replace(/-/g, "").slice(0, 12)}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      fallbackTxRef = txRef;
-      const { getAdCategoryLabel } = await import("@/lib/utils/currency");
-      const { decryptSensitiveField } = await import("@/lib/security/piiCrypto");
-      let brandName =
-        (typeof (adRow as any).custom_brand_name === "string" && !/^enc:v[12]:/.test((adRow as any).custom_brand_name)
-          ? (adRow as any).custom_brand_name.trim()
-          : "") ||
-        (typeof (adRow as any).custom_sponsor_name === "string" && !/^enc:v[12]:/.test((adRow as any).custom_sponsor_name)
-          ? (adRow as any).custom_sponsor_name.trim()
-          : "");
-
-      if (!brandName && adOwnerEmail) {
-        try {
-          const { data: advRow } = await supabaseAdmin
-            .from("users")
-            .select('business_name, "firstName", username')
-            .eq("email", adOwnerEmail.toLowerCase().trim())
-            .maybeSingle();
-          if (advRow) {
-            const decFirst = decryptSensitiveField(advRow.firstName);
-            brandName =
-              (advRow.business_name && !/^enc:v[12]:/.test(String(advRow.business_name)) ? String(advRow.business_name).trim() : "") ||
-              (decFirst && !/^enc:v[12]:/.test(decFirst) ? decFirst.trim() : "") ||
-              (advRow.username ? String(advRow.username).replace(/^@+/, "").trim() : "");
-          }
-        } catch {}
-      }
-
-      if (!brandName) {
-        brandName =
-          (typeof (adRow as any).product_name === "string" ? (adRow as any).product_name.trim() : "") ||
-          (adRow.is_admin_post ? "Paayh" : "Advertiser");
-      }
-
-      let isBidded = Boolean((adRow as any).is_bidded);
-      if (!isBidded) {
-        try {
-          const { data: bidRow } = await supabaseAdmin
-            .from("bidded_ads")
-            .select("id")
-            .eq("ad_id", adId)
-            .eq("is_active", true)
-            .maybeSingle();
-          if (bidRow?.id) isBidded = true;
-        } catch {}
-      }
-
-      const pollOptsRaw = (adRow as any).poll_options;
-      let isPoll = Array.isArray(pollOptsRaw) && pollOptsRaw.filter(Boolean).length >= 2;
-      if (!isPoll) {
-        try {
-          const { data: voteRow } = await supabaseAdmin
-            .from("ad_poll_votes")
-            .select("option_index")
-            .eq("ad_id", adId)
-            .eq("user_email", emailKey)
-            .maybeSingle();
-          if (voteRow && typeof voteRow.option_index === "number") isPoll = true;
-        } catch {}
-      }
-
-      const categoryKey = String((adRow as any).ad_type || "business").toLowerCase().trim() || "business";
-      const categoryLabel = getAdCategoryLabel(categoryKey);
-      const sourceKind =
-        isBidded && isPoll ? "bidded_poll" : isBidded ? "bidded_ad" : isPoll ? "poll" : "ad";
-      const sourceLabel =
-        isBidded && isPoll
-          ? "Bidded Ad • From Poll"
-          : isBidded
-          ? "Bidded Ad"
-          : isPoll
-          ? "From Poll"
-          : "Ad View";
-
-      const description = `Earned from ${brandName} (${categoryLabel} • ${sourceLabel})`;
-      const metadata = {
-        ad_id: adId,
-        transaction_id: txRef,
-        brand_name: brandName,
-        advertiser_email: adOwnerEmail ? adOwnerEmail.toLowerCase().trim() : "",
-        ad_category: categoryKey,
-        ad_category_label: categoryLabel,
-        is_bidded: isBidded,
-        is_poll: isPoll,
-        earning_source: sourceKind,
-        earning_source_label: sourceLabel,
-        raw_cpi: adCpi,
-        gross_amount: earnedRateNumber,
-      };
-      fallbackEarningMeta = metadata;
-
-      await supabaseAdmin.from("payments").insert({
-        user_email: emailKey,
-        reference: txRef,
-        amount: earnedRateNumber,
-        currency: "NGN",
-        status: "success",
-        type: "earning",
-        description,
-        metadata,
-      });
-    } catch {}
   }
 
   let milestoneNotified = false;

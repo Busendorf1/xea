@@ -3,6 +3,7 @@
 import React from "react";
 import { ArrowLeft, Bookmark, RefreshCw } from "lucide-react";
 import Button from "@/components/ui/Button";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import styles from "./BookmarksFeed.module.css";
 
 interface BookmarksHeaderProps {
@@ -20,6 +21,7 @@ export function BookmarksHeader({
   onRefresh,
   onBackToFeed,
 }: BookmarksHeaderProps) {
+  const { t } = useI18n();
   return (
     <header className={styles.header}>
       <div className={styles.headerLeft}>
@@ -27,7 +29,7 @@ export function BookmarksHeader({
           <Bookmark size={19} strokeWidth={2} />
         </div>
         <div className={styles.headerTitleGroup}>
-          <h2 className={styles.headerTitle}>Bookmarks</h2>
+          <h2 className={styles.headerTitle}>{t("bookmarks.title", "Bookmarks")}</h2>
           <p className={styles.headerSubtitle}>
             <span className={styles.headerStatusDot} aria-hidden="true" />
             <span>{subtitle}</span>
@@ -41,8 +43,8 @@ export function BookmarksHeader({
           onClick={onRefresh}
           disabled={refreshing}
           className={styles.refreshBtn}
-          title="Refresh bookmarks"
-          aria-label="Refresh bookmarks"
+          title={t("common.refresh", "Refresh")}
+          aria-label={t("common.refresh", "Refresh")}
         >
           <RefreshCw size={14} className={refreshing ? styles.spinIcon : undefined} />
           <span>{count}</span>
@@ -55,7 +57,7 @@ export function BookmarksHeader({
           className={styles.primaryPillBtn}
           icon={<ArrowLeft size={14} />}
         >
-          Feed
+          {t("nav.feed", "Feed")}
         </Button>
       </div>
     </header>
@@ -69,6 +71,7 @@ export function BookmarksErrorState({
   error: string;
   onRetry: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <div className={styles.errorCard} role="alert">
       <p className={styles.errorText}>{error}</p>
@@ -79,7 +82,7 @@ export function BookmarksErrorState({
         onClick={onRetry}
         className={`${styles.primaryPillBtn} ${styles.primaryPillBtnLg}`}
       >
-        Try Again
+        {t("common.retry", "Try Again")}
       </Button>
     </div>
   );
@@ -90,14 +93,20 @@ export function BookmarksEmptyState({
 }: {
   onBackToFeed: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <div className={styles.emptyState}>
       <div className={styles.emptyIconBadge}>
         <Bookmark size={22} strokeWidth={1.8} />
       </div>
-      <h3 className={styles.emptyTitle}>No active bookmarked ads</h3>
+      <h3 className={styles.emptyTitle}>
+        {t("bookmarks.emptyTitle", "No active bookmarked ads")}
+      </h3>
       <p className={styles.emptyBody}>
-        Save any ad from your feed to take action later. Deleted or completed ads disappear automatically.
+        {t(
+          "bookmarks.emptyBody",
+          "Save any ad from your feed to take action later. Deleted or completed ads disappear automatically."
+        )}
       </p>
       <Button
         type="button"
@@ -107,7 +116,7 @@ export function BookmarksEmptyState({
         className={`${styles.primaryPillBtn} ${styles.primaryPillBtnLg}`}
         icon={<ArrowLeft size={14} />}
       >
-        Back to Feed
+        {t("common.backToFeed", "Back to Feed")}
       </Button>
     </div>
   );

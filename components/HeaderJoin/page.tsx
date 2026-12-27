@@ -6,7 +6,9 @@ import { useUser } from "@auth0/nextjs-auth0";
 import { Sun, Moon, Bookmark } from "lucide-react";
 import { useBookmarkSummary } from "@/lib/hooks/useBookmarks";
 import { decodeSharedAdParam } from "@/lib/utils/adShare";
+import { writePendingSharedAdId } from "@/lib/utils/scopedClientStorage";
 import { useTheme } from "../ThemeProvider";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import SidebarMenu from "../SidebarToggle/page";
 import SignInModal from "@/components/ui/SignInModal";
 import styles from "../HeaderJoin/page.module.css";
@@ -22,6 +24,7 @@ function persistActiveTab(tab: "feed" | "bookmarks") {
 }
 
 export default function HeaderJoin() {
+  const { t } = useI18n();
   const [menuActive, setMenuActive] = useState(false);
   const [isSmallScreen, setIsSmallScreen] = useState(false);
   const [isSignInOpen, setIsSignInOpen] = useState(false);
@@ -87,7 +90,7 @@ export default function HeaderJoin() {
         urlParams.get("adId");
       const decodedId = decodeSharedAdParam(rawParam);
       if (decodedId) {
-        localStorage.setItem("sharedAdId", decodedId);
+        writePendingSharedAdId(decodedId);
       }
     } catch {
       // Ignore invalid query parameters or storage restrictions
@@ -147,7 +150,7 @@ export default function HeaderJoin() {
       >
         <div className={styles.name}>
           <p className={styles.baggyt}>Paayh</p>
-          <span className={styles.bag}>Your feeds are ads</span>
+          <span className={styles.bag}>{t("header.tagline", "Your feeds are ads")}</span>
         </div>
       </Link>
       {isSmallScreen ? (

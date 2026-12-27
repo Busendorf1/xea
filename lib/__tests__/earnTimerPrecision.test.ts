@@ -15,7 +15,7 @@ describe("Per-card 16s mandatory + optional 16s bonus timer tightening", () => {
     vi.clearAllMocks();
   });
 
-  it("POST /api/feed/view-start is stateless with zero Redis RAM, clamps debounceMs <= 2500ms, and mints valid HMAC viewToken", async () => {
+  it("POST /api/feed/view-start is stateless with zero Redis RAM, ignores client debounceMs, and mints valid HMAC viewToken", async () => {
     const redisSetSpy = vi.fn(async () => "OK");
     const redisGetSpy = vi.fn(async () => null);
     const getSessionSpy = vi.fn(async () => ({ user: { sub: "auth0|123" } }));
@@ -71,20 +71,21 @@ describe("Per-card 16s mandatory + optional 16s bonus timer tightening", () => {
     expect(redisGetSpy).not.toHaveBeenCalled();
     expect(getSessionSpy).not.toHaveBeenCalled();
 
-    // Debounce compensation is strictly server-capped to 2500ms and never precedes servedAt
+    // Client debounceMs / debounce_ms must be ignored completely (server-authoritative now)
     const beforeCall = Date.now();
     const debouncedRes = await POST(
       makeJsonReq("http://localhost:3000/api/feed/view-start", {
         adId,
         token,
         servedAt,
-        debounceMs: 60000, // spoofed 60s -> must clamp to 2500ms
+        debounceMs: 60000, // spoofed 60s -> must be ignored completely
       })
     );
     expect(debouncedRes.status).toBe(200);
     const debouncedJson = await debouncedRes.json();
-    expect(debouncedJson.viewStartedAt).toBeGreaterThanOrEqual(beforeCall - 2600);
-    expect(debouncedJson.viewStartedAt).toBeLessThanOrEqual(Date.now() - 2400);
+    const afterCall = Date.now();
+    expect(debouncedJson.viewStartedAt).toBeGreaterThanOrEqual(beforeCall);
+    expect(debouncedJson.viewStartedAt).toBeLessThanOrEqual(afterCall);
     expect(debouncedJson.viewStartedAt).toBeGreaterThanOrEqual(servedAt);
     expect(
       verifyHmacSignature(
@@ -240,6 +241,7 @@ describe("Per-card 16s mandatory + optional 16s bonus timer tightening", () => {
       viewToken: signAdViewStartToken(adA, email, startA, servedAt),
       telemetry: [{ x: 1, y: 2, t: 100, p: 0.5 }],
       bonusSecondsInput: 0,
+      adDetail: { poll_options: [] },
     });
     expect(resA.errorResponse).toBeUndefined();
     expect(resA.bonusSeconds).toBe(0);
@@ -265,6 +267,7 @@ describe("Per-card 16s mandatory + optional 16s bonus timer tightening", () => {
       viewToken: signAdViewStartToken(adB, email, prefetchedStartB, servedAt),
       telemetry: [{ x: 3, y: 4, t: 200, p: 0.5 }],
       bonusSecondsInput: 20,
+      adDetail: { poll_options: [] },
     });
     expect(resB.errorResponse).toBeUndefined();
     expect(resB.bonusSeconds).toBe(0);
@@ -287,15 +290,16 @@ describe("Per-card 16s mandatory + optional 16s bonus timer tightening", () => {
       viewToken: signAdViewStartToken(adC, email, startC, servedAt),
       telemetry: [{ x: 5, y: 6, t: 300, p: 0.5 }],
       bonusSecondsInput: 20,
+      adDetail: { poll_options: [] },
     });
     expect(resC.errorResponse).toBeUndefined();
     expect(resC.bonusSeconds).toBe(20);
     expect(resC.attentionSharePercent).toBeCloseTo(0.82, 5);
 
-    // Assert telemetry replay key uses 2h5m TTL (7500s) matching 2h session window, never 24h (86400s)
+    // Assert telemetry replay key uses UUID owner-token lock + 2h5m TTL (7500s) matching 2h session window, never 24h (86400s)
     expect(setSpy).toHaveBeenCalledWith(
       expect.stringMatching(/^used:telemetry:earner@paayh\.com:/),
-      "1",
+      expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i),
       "EX",
       7500,
       "NX"
@@ -369,7 +373,7 @@ describe("Per-card 16s mandatory + optional 16s bonus timer tightening", () => {
     );
     const canonicalEdgeClaim = fs.readFileSync(canonicalEdgeClaimPath, "utf8");
     expect(canonicalEdgeClaim).toContain("rpcResult.net_credited ?? rpcResult.credited ?? rpcResult.amount ?? 0");
-    expect(canonicalEdgeClaim).toContain("!rpcResult.affiliate_credited && netCredited > 0");
+    expect(canonicalEdgeClaim).toContain("!rpcResult.affiliate_credited && resultMonetized && netCredited > 0");
     expect(canonicalEdgeClaim).toContain("balance: finalBalance");
 
     if (fs.existsSync(mobileInteractionBarPath)) {
@@ -429,6 +433,7 @@ describe("Per-card 16s mandatory + optional 16s bonus timer tightening", () => {
       viewToken: signAdViewStartToken(ad1, email, viewStartedAt, servedAt),
       telemetry: [{ x: 1, y: 2, t: 100, p: 0.5 }],
       bonusSecondsInput: 0,
+      adDetail: { poll_options: [] },
     });
     expect(res1.errorResponse).toBeUndefined();
     expect(resolveSpy1).not.toHaveBeenCalled();
@@ -449,6 +454,7 @@ describe("Per-card 16s mandatory + optional 16s bonus timer tightening", () => {
       viewToken: signAdViewStartToken(ad2, "auth0|legacy-2", viewStartedAt, servedAt),
       telemetry: [{ x: 2, y: 3, t: 150, p: 0.5 }],
       bonusSecondsInput: 0,
+      adDetail: { poll_options: [] },
     });
     expect(res2.errorResponse).toBeUndefined();
     expect(resolveSpy2).toHaveBeenCalledTimes(1);

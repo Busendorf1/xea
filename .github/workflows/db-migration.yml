@@ -35,6 +35,18 @@ jobs:
             const path = require("path");
             const migDir = "supabase/migrations";
             const legacyKnownDuplicates = new Set(["003", "008", "20261220020000"]);
+            // Narrow allowlist for exact-value (zero % wildcard) NOT ILIKE predicates in
+            // the already-live partial-index migration, matching PostgREST .not.ilike. filters
+            // in lib/services/payoutAutoRestoreService.ts for PostgreSQL predtest.c.
+            const EXACT_NOT_ILIKE_INDEX_ALLOWLIST = new Map([
+              [
+                "20261226140000_auto_restore_withdrawal_indexes_rec1.sql",
+                new Set([
+                  "OR (metadata->>\x27gateway_status\x27) NOT ILIKE \x27success\x27",
+                  "OR (metadata->>\x27security_status\x27) NOT ILIKE \x27expired_restored\x27",
+                ]),
+              ],
+            ]);
             const files = fs.readdirSync(migDir).filter(f => f.endsWith(".sql")).sort();
             const seen = new Map();
             const errors = [];
@@ -60,7 +72,14 @@ jobs:
                   }
                 }
                 if (/\bILIKE\b/i.test(stripped)) {
-                  errors.push(`Active ILIKE found in forward migration ${file}`);
+                  const allowedLines = EXACT_NOT_ILIKE_INDEX_ALLOWLIST.get(file);
+                  const disallowedIlikeLines = stripped
+                    .split(/\r?\n/)
+                    .map(l => l.trim())
+                    .filter(l => /\bILIKE\b/i.test(l) && (!allowedLines || !allowedLines.has(l) || l.includes("%")));
+                  if (disallowedIlikeLines.length > 0) {
+                    errors.push(`Active ILIKE found in forward migration ${file}:\n  ${disallowedIlikeLines.join("\n  ")}`);
+                  }
                 }
                 const bareIndexLines = rawSql.split(/\r?\n/).filter(l =>
                   /^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\b/i.test(l) &&

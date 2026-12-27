@@ -105,6 +105,7 @@ export async function POST(req: NextRequest) {
       actorRole: access.role,
       decision: parsed.data.decision,
       reason: parsed.data.reason,
+      req,
     });
 
     return NextResponse.json(result, {

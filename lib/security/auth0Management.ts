@@ -91,6 +91,16 @@ export async function deleteAuth0IdentitiesByEmail(email: string): Promise<boole
 /**
  * Revokes Auth0 sessions and refresh tokens for all identities registered to this email
  * when Auth0 Management API credentials are configured (best-effort global sign-out).
+ *
+ * IMPORTANT (P0-3): Auth0's `/api/v2/users/{id}/sessions` and `/api/v2/users/{id}/refresh-tokens`
+ * endpoints are GLOBAL-only — calling this on a single-device revoke or `revokeAllOthers` would
+ * also kill the user's current active device session. Do NOT call this from per-device session
+ * revocation handlers (`/api/profile/sessions` or `user-action/sessions.ts`).
+ *
+ * Per-session Auth0 revocation requires calling `DELETE /api/v2/sessions/{id}` and/or
+ * `DELETE /api/v2/refresh-tokens/{id}` (scopes `delete:sessions` / `delete:refresh_tokens`),
+ * which in turn requires persisting the Auth0 `sid` / refresh-token ID per device row in
+ * `public.user_sessions` (not currently stored).
  */
 export async function revokeAuth0SessionsByEmail(email: string): Promise<boolean> {
   const domain = resolveAuth0Domain();

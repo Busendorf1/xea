@@ -29,8 +29,12 @@ function isStrictProd(): boolean {
 }
 
 function getAuthTokenSecret(): string {
+  const dedicated = String(process.env.WITHDRAWAL_AUTH_SECRET || "").trim();
+  if (isStrictProd()) {
+    return dedicated.length >= 16 ? dedicated : "";
+  }
   const s =
-    process.env.WITHDRAWAL_AUTH_SECRET ||
+    dedicated ||
     process.env.WITHDRAWAL_GATE_SECRET ||
     process.env.PII_ENCRYPTION_KEY ||
     process.env.EARN_TOKEN_SECRET ||

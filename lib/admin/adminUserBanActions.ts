@@ -1,7 +1,12 @@
+import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import supabaseAdmin from "../utils/dbAdmin";
-import { isAdminEmail } from "../adminHelper";
+import { invalidateAdminRbacCache, isProtectedAdminAccount } from "../security/adminRbac";
 import { invalidateAuthStatusCache } from "../authHelper";
+import {
+  markTombstoneRejoined,
+  recordDeactivatedTombstonePreservingReason,
+} from "../security/deactivatedTombstone";
 import { recordAdminAudit } from "./adminAudit";
 
 const VALID_AD_ACCOUNT_STATUSES = new Set([
@@ -12,45 +17,220 @@ const VALID_AD_ACCOUNT_STATUSES = new Set([
   "deactivated",
 ]);
 
-async function forfeitUserBalanceOnPermanentBan(
-  targetUser: { email?: string | null; username?: string | null; balance?: unknown; ad_account_status?: string | null }
-): Promise<void> {
-  const emailLower = String(targetUser?.email || "").toLowerCase().trim();
-  const bal = Number(targetUser?.balance || 0);
-  if (!emailLower || !Number.isFinite(bal) || bal <= 0) return;
-  if (targetUser?.ad_account_status === "perm_banned") return;
+const PERM_BAN_UNTIL_ISO = "2099-12-31T23:59:59.000Z";
 
-  const username = targetUser?.username || emailLower.split("@")[0];
-  const safeHandle = `@${String(username || "user").replace(/@.*$/, "")}`;
+interface ForfeitureUnblockSummary {
+  forfeitureStatus: "NONE" | "PENDING" | "RESOLVED" | "REVERSED" | "UNKNOWN";
+  forfeitedPendingAmount: number;
+  forfeitedResolvedAmount: number;
+  forfeitureIds: string[];
+  balanceRestored: false;
+  warning: string | null;
+}
+
+/**
+ * Inspects preserved `forfeited_balances` records when unblocking a previously
+ * `perm_banned` user. Never mutates `forfeited_balances` or silently restores
+ * forfeited wallet balances.
+ */
+async function readForfeitureStateOnUnblock(
+  emailLower: string
+): Promise<ForfeitureUnblockSummary> {
+  const empty: ForfeitureUnblockSummary = {
+    forfeitureStatus: "NONE",
+    forfeitedPendingAmount: 0,
+    forfeitedResolvedAmount: 0,
+    forfeitureIds: [],
+    balanceRestored: false,
+    warning: null,
+  };
+  if (!emailLower) return empty;
 
   try {
-    await supabaseAdmin.from("forfeited_balances").insert([
-      {
-        user_email: emailLower,
-        username,
-        amount: bal,
-        currency: "NGN",
-        reason: `Permanent ban forfeiture — Paayh Platform Payment Rail & Maintenance Fee (Balance: ₦${bal.toFixed(2)})`,
-        status: "PENDING",
-      },
-    ]);
-  } catch {
-    // Non-blocking when mocked in unit tests without forfeited_balances table
+    const { data, error } = await supabaseAdmin
+      .from("forfeited_balances")
+      .select("id, amount, status")
+      .eq("user_email", emailLower)
+      .order("created_at", { ascending: false })
+      .limit(200);
+
+    if (error) {
+      console.warn(
+        "⚠️ Could not inspect forfeited_balances during unblock of perm_banned user:",
+        error.message || error
+      );
+      return {
+        ...empty,
+        forfeitureStatus: "UNKNOWN",
+        warning:
+          "Account unblocked, but prior forfeiture status could not be verified. Balance was NOT automatically restored; review forfeited_balances before making any restoration commitment.",
+      };
+    }
+
+    const rows = Array.isArray(data) ? data : [];
+    if (rows.length === 0) return empty;
+    const isTruncated = rows.length >= 200;
+    const truncationNote = isTruncated
+      ? " (Note: showing latest 200 forfeiture records; review forfeited_balances for full total.)"
+      : "";
+
+    let pendingAmount = 0;
+    let resolvedAmount = 0;
+    let hasReversed = false;
+    const ids: string[] = [];
+
+    for (const row of rows) {
+      const st = String((row as any)?.status || "").toUpperCase();
+      const amt = Number((row as any)?.amount || 0);
+      if ((row as any)?.id) ids.push(String((row as any).id));
+      if (st === "PENDING" && Number.isFinite(amt) && amt > 0) pendingAmount += amt;
+      else if (st === "RESOLVED" && Number.isFinite(amt) && amt > 0) resolvedAmount += amt;
+      else if (st === "REVERSED") hasReversed = true;
+    }
+
+    pendingAmount = Math.round(pendingAmount * 100) / 100;
+    resolvedAmount = Math.round(resolvedAmount * 100) / 100;
+
+    if (resolvedAmount > 0) {
+      const extraPending =
+        pendingAmount > 0 ? ` and ₦${pendingAmount.toFixed(2)} PENDING` : "";
+      return {
+        forfeitureStatus: "RESOLVED",
+        forfeitedPendingAmount: pendingAmount,
+        forfeitedResolvedAmount: resolvedAmount,
+        forfeitureIds: ids,
+        balanceRestored: false,
+        warning: `Account unblocked, but forfeited balance (₦${resolvedAmount.toFixed(2)} RESOLVED${extraPending}) was NOT automatically restored. Forfeiture audit records remain preserved; funds remain forfeited unless explicitly restored via dual-auth reconciliation.${truncationNote}`,
+      };
+    }
+
+    if (pendingAmount > 0) {
+      return {
+        forfeitureStatus: "PENDING",
+        forfeitedPendingAmount: pendingAmount,
+        forfeitedResolvedAmount: 0,
+        forfeitureIds: ids,
+        balanceRestored: false,
+        warning: `Account unblocked, but forfeited balance (₦${pendingAmount.toFixed(2)} PENDING) was NOT automatically restored. Forfeiture audit records remain preserved unless explicitly resolved/restored via reconciliation.${truncationNote}`,
+      };
+    }
+
+    if (hasReversed) {
+      return {
+        forfeitureStatus: "REVERSED",
+        forfeitedPendingAmount: 0,
+        forfeitedResolvedAmount: 0,
+        forfeitureIds: ids,
+        balanceRestored: false,
+        warning: null,
+      };
+    }
+
+    return empty;
+  } catch (err) {
+    console.warn("⚠️ Exception inspecting forfeited_balances on unblock:", err);
+    return {
+      ...empty,
+      forfeitureStatus: "UNKNOWN",
+      warning:
+        "Account unblocked, but prior forfeiture status could not be verified. Balance was NOT automatically restored; review forfeited_balances before making any restoration commitment.",
+    };
+  }
+}
+
+interface PermBanRpcResult {
+  success?: boolean;
+  code?: string;
+  error?: string;
+  already_perm_banned?: boolean;
+  already_processed?: boolean;
+  forfeited?: boolean;
+  forfeited_amount?: number;
+  forfeiture_id?: string | null;
+  reference?: string | null;
+  email?: string;
+  previous_status?: string;
+  previous_balance?: number;
+  status?: string;
+}
+
+export async function executeAtomicPermBan(params: {
+  adminEmail: string;
+  userId: string;
+  reason: string | null;
+  suspendedUntil?: string | null;
+  adBanUntil?: string | null;
+  idempotencyKey?: string | null;
+}): Promise<{ ok: true; data: PermBanRpcResult } | { ok: false; response: NextResponse }> {
+  const cleanIdemKey =
+    typeof params.idempotencyKey === "string" && params.idempotencyKey.trim()
+      ? params.idempotencyKey.trim().slice(0, 128)
+      : null;
+
+  const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc("perm_ban_user_atomic", {
+    p_admin_email: String(params.adminEmail || "").toLowerCase().trim(),
+    p_user_id: params.userId,
+    p_reason: params.reason,
+    p_suspended_until: params.suspendedUntil || PERM_BAN_UNTIL_ISO,
+    p_ad_ban_until: params.adBanUntil || PERM_BAN_UNTIL_ISO,
+    ...(cleanIdemKey ? { p_idempotency_key: cleanIdemKey } : {}),
+  });
+
+  if (rpcErr) {
+    const pgCode = String((rpcErr as { code?: string }).code || "");
+    if (pgCode === "22P02") {
+      return {
+        ok: false,
+        response: NextResponse.json(
+          {
+            error: "Invalid target user ID format.",
+            code: "INVALID_USER_ID",
+          },
+          { status: 400 }
+        ),
+      };
+    }
+    console.error("❌ perm_ban_user_atomic RPC error (fail-closed):", rpcErr.message || rpcErr);
+    return {
+      ok: false,
+      response: NextResponse.json(
+        {
+          error:
+            "Atomic permanent-ban forfeiture RPC failed or is unavailable; account status and balance were NOT modified.",
+        },
+        { status: 503 }
+      ),
+    };
   }
 
-  try {
-    await supabaseAdmin.from("system_reconciliation_logs").insert([
-      {
-        status: "FLAGGED",
-        total_credits_kobo: Math.round(bal * 100),
-        total_debits_kobo: 0,
-        variance_kobo: Math.round(bal * 100),
-        notes: `Permanent ban forfeiture (Platform Payment Rail & Maintenance Fee): ${safeHandle} forfeited ₦${bal.toFixed(2)}.`,
-      },
-    ]);
-  } catch {
-    // Non-blocking audit note
+  const payload = (rpcRes && typeof rpcRes === "object" ? rpcRes : null) as PermBanRpcResult | null;
+  if (!payload || payload.success !== true) {
+    const code = String(payload?.code || "");
+    const status =
+      code === "USER_NOT_FOUND"
+        ? 404
+        : code === "ADMIN_PROTECTED"
+        ? 403
+        : code === "LOCK_TIMEOUT" || code === "IDEMPOTENCY_CONFLICT"
+        ? 409
+        : code === "INVALID_EMAIL" || code === "INVALID_USER_ID" || code === "INVALID_ADMIN_EMAIL"
+        ? 400
+        : 503;
+    return {
+      ok: false,
+      response: NextResponse.json(
+        {
+          error:
+            payload?.error ||
+            "Atomic permanent-ban forfeiture failed; account status and balance were NOT modified.",
+          ...(code ? { code } : {}),
+        },
+        { status }
+      ),
+    };
   }
+
+  return { ok: true, data: payload };
 }
 
 async function cleanupAdvertiserActiveBiddedAds(emailLower: string): Promise<void> {
@@ -67,13 +247,75 @@ async function cleanupAdvertiserActiveBiddedAds(emailLower: string): Promise<voi
       await Promise.allSettled([
         redisConnection.del("attention:market_rates"),
         scanDeletePattern("feed:ads:*"),
-        scanDeletePattern("admin:campaigns:*"),
+        redisConnection.incr("admin:campaigns:version"),
       ]);
     }
   } catch {}
 }
 
-export async function handleSuspendUser(adminEmail: string, userId: string, payload: any) {
+/**
+ * Closes active `user_sessions` rows, revokes Wallet unlock tokens, and marks active device
+ * hashes revoked in Redis — matching `app/api/admin/security-signals/route.ts`.
+ */
+async function revokeSessionsAndUnlockTokens(
+  emailLower: string,
+  revokedAtMs: number = Date.now()
+): Promise<void> {
+  const revokedAtIso = new Date(revokedAtMs).toISOString();
+  let activeDeviceHashes: string[] = [];
+
+  try {
+    const q: any = supabaseAdmin
+      .from("user_sessions")
+      .select("device_id_hash")
+      .eq("user_email", emailLower);
+    const activeQ = typeof q?.is === "function" ? q.is("revoked_at", null) : q;
+    const limitedQ = typeof activeQ?.limit === "function" ? activeQ.limit(100) : activeQ;
+    const { data: activeSess } = await limitedQ;
+    if (Array.isArray(activeSess)) {
+      activeDeviceHashes = activeSess
+        .map((r: any) => String(r?.device_id_hash || "").trim())
+        .filter(Boolean);
+    }
+  } catch {
+    // Safe before user_sessions migration deploys
+  }
+
+  try {
+    const upd: any = supabaseAdmin
+      .from("user_sessions")
+      .update({ revoked_at: revokedAtIso, end_reason: "revoked" })
+      .eq("user_email", emailLower);
+    const res = await (typeof upd?.is === "function" ? upd.is("revoked_at", null) : upd);
+    if (res?.error) {
+      const code = String(res.error.code || "");
+      if (code !== "42P01" && code !== "PGRST205") {
+        console.warn("⚠️ Failed to close user_sessions on admin ban/deactivate:", res.error.message || res.error);
+      }
+    }
+  } catch {
+    // Safe before user_sessions migration deploys
+  }
+
+  try {
+    const { revokeWalletUnlockTokens } = await import("../security/walletPinHelper");
+    await revokeWalletUnlockTokens(emailLower, revokedAtMs).catch(() => {});
+  } catch {}
+
+  if (activeDeviceHashes.length > 0) {
+    try {
+      const { markDevicesRevokedInRedis } = await import("../security/deviceSessions");
+      await markDevicesRevokedInRedis(emailLower, activeDeviceHashes, revokedAtMs).catch(() => {});
+    } catch {}
+  }
+}
+
+export async function handleSuspendUser(
+  adminEmail: string,
+  userId: string,
+  payload: any,
+  req?: NextRequest
+) {
   const { suspendedUntil, reason, permanent } = payload || {};
 
   const { data: targetUser } = await supabaseAdmin
@@ -85,7 +327,7 @@ export async function handleSuspendUser(adminEmail: string, userId: string, payl
   if (!targetUser) {
     return NextResponse.json({ error: "Target user not found" }, { status: 404 });
   }
-  if (isAdminEmail(targetUser.email)) {
+  if (await isProtectedAdminAccount(targetUser.email)) {
     return NextResponse.json(
       { error: "Cannot block or suspend an administrator account." },
       { status: 403 }
@@ -115,79 +357,126 @@ export async function handleSuspendUser(adminEmail: string, userId: string, payl
     ? "perm_banned"
     : "temp_blocked";
 
-  const { error } = await supabaseAdmin
-    .from("users")
-    .update({
-      suspended_until: isPermanentBlock
-        ? "2099-12-31T23:59:59.000Z"
-        : normalizedUntil,
-      ad_account_status: nextStatus,
-      ad_ban_reason: isUnblock ? null : cleanReason,
-      ...(isUnblock ? {} : { sessions_revoked_at: new Date().toISOString() }),
-      ...(isPermanentBlock ? { balance: 0 } : {}),
-    })
-    .eq("id", userId);
+  let permBanResult: PermBanRpcResult | null = null;
+  let forfeitureUnblock: ForfeitureUnblockSummary | null = null;
 
-  if (error) throw error;
+  const prevStatusNorm = String(targetUser.ad_account_status || "").toLowerCase().trim();
+  const wasPermBanned = prevStatusNorm === "perm_banned" || prevStatusNorm === "banned";
 
-  if (isPermanentBlock) {
-    await forfeitUserBalanceOnPermanentBan(targetUser);
+  if (!isPermanentBlock && !isUnblock && wasPermBanned) {
+    return NextResponse.json(
+      {
+        error:
+          "Account is permanently banned. Use explicit unblock/active action first so preserved forfeiture records are reviewed.",
+      },
+      { status: 409 }
+    );
   }
 
+  if (isPermanentBlock) {
+    const atomicRes = await executeAtomicPermBan({
+      adminEmail,
+      userId,
+      reason: cleanReason,
+      suspendedUntil: PERM_BAN_UNTIL_ISO,
+      adBanUntil: PERM_BAN_UNTIL_ISO,
+      idempotencyKey: payload?.idempotencyKey,
+    });
+    if (!atomicRes.ok) {
+      return atomicRes.response;
+    }
+    permBanResult = atomicRes.data;
+  } else {
+    const { error } = await supabaseAdmin
+      .from("users")
+      .update({
+        suspended_until: normalizedUntil,
+        ad_account_status: nextStatus,
+        ad_ban_reason: isUnblock ? null : cleanReason,
+        ...(isUnblock ? { ad_ban_until: null } : { sessions_revoked_at: new Date().toISOString() }),
+      })
+      .eq("id", userId);
+
+    if (error) throw error;
+  }
+
+  let tombstoneUnblockWarning: string | null = null;
   if (targetUser.email) {
     const emailLower = String(targetUser.email).toLowerCase().trim();
     const { invalidateCachedProfile } = await import("../utils/cache");
     const { redisConnection, isRedisReady } = await import("../redis");
 
     if (isPermanentBlock) {
+      const revokedAtMs = Date.now();
       await Promise.allSettled([
         supabaseAdmin
-          .from("deactivated_users")
-          .upsert(
-            {
-              email: emailLower,
-              deactivated_at: new Date().toISOString(),
-              reason: "admin_perm_banned",
-            },
-            { onConflict: "email" }
-          ),
-        supabaseAdmin
           .from("addsactive")
-          .update({ is_paused: true, completed_at: new Date().toISOString() })
+          .update({ is_paused: true, completed_at: new Date(revokedAtMs).toISOString() })
           .eq("user_email", emailLower),
         cleanupAdvertiserActiveBiddedAds(emailLower),
+        revokeSessionsAndUnlockTokens(emailLower, revokedAtMs),
       ]);
       if (isRedisReady()) {
         await Promise.allSettled([
           redisConnection.set(`perm_banned:${emailLower}`, "1", "EX", 315360000),
           redisConnection.set(`deactivated:${emailLower}`, "1", "EX", 315360000),
-          redisConnection.set(`revoked_before:${emailLower}`, String(Date.now()), "EX", 315360000),
+          typeof (redisConnection as any).sadd === "function"
+            ? (redisConnection as any).sadd("deactivated:users", emailLower)
+            : Promise.resolve(),
+          redisConnection.set(`revoked_before:${emailLower}`, String(revokedAtMs), "EX", 315360000),
         ]);
       }
     } else if (isUnblock) {
-      await supabaseAdmin
-        .from("deactivated_users")
-        .delete()
-        .eq("email", emailLower)
-        .in("reason", ["admin_perm_banned", "perm_banned", "admin_deactivated"]);
+      if (wasPermBanned) {
+        forfeitureUnblock = await readForfeitureStateOnUnblock(emailLower);
+        const rpcUnblockRes = await Promise.resolve(
+          supabaseAdmin.rpc("unblock_perm_ban_tombstone", {
+            p_email: emailLower,
+          })
+        ).catch((err: unknown) => ({ error: err }));
+        const rpcUnblockErr = (rpcUnblockRes as { error?: any } | null | undefined)?.error;
+        if (rpcUnblockErr) {
+          tombstoneUnblockWarning =
+            "Permanent-ban tombstone could not be updated (check migration 20261227150000); user will remain blocked until unblock_perm_ban_tombstone succeeds.";
+          console.warn(
+            "⚠️ unblock_perm_ban_tombstone RPC failed on unblock (preserving AML tombstone; check migration 20261227150000):",
+            rpcUnblockErr.message || rpcUnblockErr
+          );
+        }
+      } else {
+        const markRes = await markTombstoneRejoined(supabaseAdmin, emailLower);
+        if (!markRes.ok && !markRes.permanentlyBanned) {
+          console.warn(
+            "⚠️ Failed to mark deactivated_users tombstone rejoined on unblock:",
+            markRes.error
+          );
+        }
+      }
       if (isRedisReady()) {
         await Promise.allSettled([
           redisConnection.del(`perm_banned:${emailLower}`),
           redisConnection.del(`deactivated:${emailLower}`),
+          typeof (redisConnection as any).srem === "function"
+            ? (redisConnection as any).srem("deactivated:users", emailLower)
+            : Promise.resolve(),
           redisConnection.del(`revoked_before:${emailLower}`),
           redisConnection.del(`user:frozen:${emailLower}`),
         ]);
       }
     } else {
-      await cleanupAdvertiserActiveBiddedAds(emailLower);
+      const revokedAtMs = Date.now();
+      await Promise.allSettled([
+        cleanupAdvertiserActiveBiddedAds(emailLower),
+        revokeSessionsAndUnlockTokens(emailLower, revokedAtMs),
+      ]);
       if (isRedisReady()) {
         const ttlSecs = Math.max(
           60,
-          Math.ceil((Date.parse(normalizedUntil!) - Date.now()) / 1000)
+          Math.ceil((Date.parse(normalizedUntil!) - revokedAtMs) / 1000)
         );
         const clampedTtl = Math.min(ttlSecs, 31536000);
         await Promise.allSettled([
-          redisConnection.set(`revoked_before:${emailLower}`, String(Date.now()), "EX", clampedTtl),
+          redisConnection.set(`revoked_before:${emailLower}`, String(revokedAtMs), "EX", clampedTtl),
           redisConnection.set(`user:frozen:${emailLower}`, "true", "EX", clampedTtl),
         ]);
       }
@@ -195,6 +484,7 @@ export async function handleSuspendUser(adminEmail: string, userId: string, payl
 
     await invalidateAuthStatusCache(emailLower).catch(() => {});
     await invalidateCachedProfile(emailLower).catch(() => {});
+    await invalidateAdminRbacCache(emailLower).catch(() => {});
   }
 
   await recordAdminAudit(
@@ -208,63 +498,182 @@ export async function handleSuspendUser(adminEmail: string, userId: string, payl
       ad_account_status: targetUser.ad_account_status,
     },
     {
-      suspended_until: isPermanentBlock ? "2099-12-31T23:59:59.000Z" : normalizedUntil,
+      suspended_until: isPermanentBlock ? PERM_BAN_UNTIL_ISO : normalizedUntil,
       ad_account_status: nextStatus,
       reason: cleanReason,
-    }
+      ...(permBanResult
+        ? {
+            already_perm_banned: Boolean(permBanResult.already_perm_banned),
+            forfeited: Boolean(permBanResult.forfeited),
+            forfeited_amount: Number(permBanResult.forfeited_amount || 0),
+            forfeiture_id: permBanResult.forfeiture_id || null,
+            reference: permBanResult.reference || null,
+          }
+        : {}),
+      ...(forfeitureUnblock
+        ? {
+            forfeiture_status: forfeitureUnblock.forfeitureStatus,
+            forfeited_balance_restored: false,
+            forfeited_pending_amount: forfeitureUnblock.forfeitedPendingAmount,
+            forfeited_resolved_amount: forfeitureUnblock.forfeitedResolvedAmount,
+            forfeiture_ids: forfeitureUnblock.forfeitureIds,
+          }
+        : {}),
+    },
+    req
   );
 
   return NextResponse.json({
     success: true,
     status: nextStatus,
     blockedUntil: isPermanentBlock ? null : normalizedUntil,
+    ...(permBanResult
+      ? {
+          alreadyPermBanned: Boolean(permBanResult.already_perm_banned),
+          forfeited: Boolean(permBanResult.forfeited),
+          forfeitedAmount: Number(permBanResult.forfeited_amount || 0),
+          forfeitureId: permBanResult.forfeiture_id || null,
+          reference: permBanResult.reference || null,
+        }
+      : {}),
+    ...(forfeitureUnblock
+      ? {
+          forfeitureStatus: forfeitureUnblock.forfeitureStatus,
+          balanceRestored: false,
+          forfeitedPendingAmount: forfeitureUnblock.forfeitedPendingAmount,
+          forfeitedResolvedAmount: forfeitureUnblock.forfeitedResolvedAmount,
+          ...(forfeitureUnblock.warning || tombstoneUnblockWarning
+            ? {
+                warning: [forfeitureUnblock.warning, tombstoneUnblockWarning]
+                  .filter(Boolean)
+                  .join(" "),
+              }
+            : {}),
+        }
+      : tombstoneUnblockWarning
+      ? { warning: tombstoneUnblockWarning }
+      : {}),
   });
 }
 
-export async function handleBlockUser(adminEmail: string, userId: string, payload: any) {
+export async function handleBlockUser(
+  adminEmail: string,
+  userId: string,
+  payload: any,
+  req?: NextRequest
+) {
   const mode = String(payload?.mode || "temporary").toLowerCase().trim();
   const reason = typeof payload?.reason === "string" ? payload.reason.trim() : "";
 
   if (mode === "unblock") {
-    return handleSuspendUser(adminEmail, userId, { suspendedUntil: null, permanent: false, reason });
+    return handleSuspendUser(adminEmail, userId, { suspendedUntil: null, permanent: false, reason }, req);
   }
   if (mode === "permanent") {
-    return handleSuspendUser(adminEmail, userId, {
-      suspendedUntil: "2099-12-31T23:59:59.000Z",
-      permanent: true,
-      reason,
-    });
+    return handleSuspendUser(
+      adminEmail,
+      userId,
+      {
+        suspendedUntil: PERM_BAN_UNTIL_ISO,
+        permanent: true,
+        reason,
+        ...(payload?.idempotencyKey ? { idempotencyKey: payload.idempotencyKey } : {}),
+      },
+      req
+    );
   }
 
+  if (mode !== "temporary") {
+    return NextResponse.json(
+      { error: "Invalid mode. Allowed: temporary, permanent, unblock." },
+      { status: 400 }
+    );
+  }
+
+  const MAX_TEMP_BLOCK_MS = 40 * 365 * 24 * 60 * 60 * 1000;
   let blockedUntil = payload?.blockedUntil || payload?.suspendedUntil || null;
-  if (!blockedUntil) {
-    const durationHours = Number(payload?.durationHours);
-    const durationDays = Number(payload?.durationDays);
-    const ms =
-      Number.isFinite(durationHours) && durationHours > 0
-        ? durationHours * 60 * 60 * 1000
-        : Number.isFinite(durationDays) && durationDays > 0
-        ? durationDays * 24 * 60 * 60 * 1000
-        : 24 * 60 * 60 * 1000;
+  if (blockedUntil !== null && blockedUntil !== undefined && blockedUntil !== "") {
+    const parsedMs = Date.parse(String(blockedUntil));
+    if (Number.isNaN(parsedMs)) {
+      return NextResponse.json({ error: "Invalid blockedUntil timestamp" }, { status: 400 });
+    }
+    const deltaMs = parsedMs - Date.now();
+    if (deltaMs <= 0) {
+      return NextResponse.json(
+        { error: "Temporary block expiration must be in the future." },
+        { status: 400 }
+      );
+    }
+    if (deltaMs >= MAX_TEMP_BLOCK_MS) {
+      return NextResponse.json(
+        { error: "Temporary block duration must be less than 40 years. Use mode 'permanent' for permanent bans." },
+        { status: 400 }
+      );
+    }
+    blockedUntil = new Date(parsedMs).toISOString();
+  } else {
+    const hasDurationHours =
+      payload?.durationHours !== undefined && payload?.durationHours !== null && payload?.durationHours !== "";
+    const hasDurationDays =
+      payload?.durationDays !== undefined && payload?.durationDays !== null && payload?.durationDays !== "";
+    let ms = 24 * 60 * 60 * 1000;
+    if (hasDurationHours) {
+      const durationHours = Number(payload.durationHours);
+      if (!Number.isFinite(durationHours) || durationHours <= 0) {
+        return NextResponse.json({ error: "durationHours must be a positive finite number." }, { status: 400 });
+      }
+      ms = durationHours * 60 * 60 * 1000;
+    } else if (hasDurationDays) {
+      const durationDays = Number(payload.durationDays);
+      if (!Number.isFinite(durationDays) || durationDays <= 0) {
+        return NextResponse.json({ error: "durationDays must be a positive finite number." }, { status: 400 });
+      }
+      ms = durationDays * 24 * 60 * 60 * 1000;
+    }
+    if (!Number.isFinite(ms) || ms >= MAX_TEMP_BLOCK_MS) {
+      return NextResponse.json(
+        { error: "Temporary block duration must be less than 40 years. Use mode 'permanent' for permanent bans." },
+        { status: 400 }
+      );
+    }
     blockedUntil = new Date(Date.now() + ms).toISOString();
   }
 
-  return handleSuspendUser(adminEmail, userId, {
-    suspendedUntil: blockedUntil,
-    permanent: false,
-    reason,
-  });
+  return handleSuspendUser(
+    adminEmail,
+    userId,
+    {
+      suspendedUntil: blockedUntil,
+      permanent: false,
+      reason,
+    },
+    req
+  );
 }
 
-export async function handleUnblockUser(adminEmail: string, userId: string, payload: any) {
-  return handleSuspendUser(adminEmail, userId, {
-    suspendedUntil: null,
-    permanent: false,
-    reason: payload?.reason || "Admin unblocked user",
-  });
+export async function handleUnblockUser(
+  adminEmail: string,
+  userId: string,
+  payload: any,
+  req?: NextRequest
+) {
+  return handleSuspendUser(
+    adminEmail,
+    userId,
+    {
+      suspendedUntil: null,
+      permanent: false,
+      reason: payload?.reason || "Admin unblocked user",
+    },
+    req
+  );
 }
 
-export async function handleAdAccountAction(adminEmail: string, userId: string, payload: any) {
+export async function handleAdAccountAction(
+  adminEmail: string,
+  userId: string,
+  payload: any,
+  req?: NextRequest
+) {
   const { adStatus, banDays, banReason } = payload || {};
   if (!adStatus || !VALID_AD_ACCOUNT_STATUSES.has(String(adStatus))) {
     return NextResponse.json(
@@ -282,12 +691,15 @@ export async function handleAdAccountAction(adminEmail: string, userId: string, 
   if (!targetUser) {
     return NextResponse.json({ error: "Target user not found" }, { status: 404 });
   }
-  if (adStatus !== "active" && isAdminEmail(targetUser.email)) {
+  if (adStatus !== "active" && (await isProtectedAdminAccount(targetUser.email))) {
     return NextResponse.json(
       { error: "Cannot ban or deactivate an administrator account." },
       { status: 403 }
     );
   }
+
+  const cleanReason =
+    typeof banReason === "string" && banReason.trim() ? banReason.trim().slice(0, 500) : null;
 
   let adBanUntil: string | null = null;
   if (adStatus === "temp_banned" || adStatus === "temp_blocked") {
@@ -297,79 +709,108 @@ export async function handleAdAccountAction(adminEmail: string, userId: string, 
     }
     adBanUntil = new Date(Date.now() + parsedDays * 24 * 60 * 60 * 1000).toISOString();
   } else if (adStatus === "perm_banned") {
-    adBanUntil = new Date("2099-12-31T23:59:59Z").toISOString();
+    adBanUntil = PERM_BAN_UNTIL_ISO;
   }
 
-  const { data: updatedUser, error } = await supabaseAdmin
-    .from("users")
-    .update({
-      ad_account_status: adStatus,
-      ad_ban_until: adBanUntil,
-      ...(adStatus === "temp_blocked"
-        ? { suspended_until: adBanUntil }
-        : adStatus === "active"
-        ? { suspended_until: null }
-        : {}),
-      ad_ban_reason: adStatus === "active" ? null : banReason || null,
-      ...(adStatus === "active" ? {} : { sessions_revoked_at: new Date().toISOString() }),
-      ...(adStatus === "perm_banned" ? { balance: 0 } : {}),
-    })
-    .eq("id", userId)
-    .select("email")
-    .maybeSingle();
+  let permBanResult: PermBanRpcResult | null = null;
+  let forfeitureUnblock: ForfeitureUnblockSummary | null = null;
+  let resolvedEmail: string | null = targetUser.email ? String(targetUser.email) : null;
 
-  if (error) throw error;
+  const prevAdStatusNorm = String(targetUser.ad_account_status || "").toLowerCase().trim();
+  const wasAdPermBanned = prevAdStatusNorm === "perm_banned" || prevAdStatusNorm === "banned";
+
+  if (
+    adStatus !== "perm_banned" &&
+    adStatus !== "active" &&
+    wasAdPermBanned
+  ) {
+    return NextResponse.json(
+      {
+        error:
+          "Account is permanently banned. Use explicit active/unblock action first so preserved forfeiture records are reviewed.",
+      },
+      { status: 409 }
+    );
+  }
 
   if (adStatus === "perm_banned") {
-    await forfeitUserBalanceOnPermanentBan(targetUser);
+    const atomicRes = await executeAtomicPermBan({
+      adminEmail,
+      userId,
+      reason: cleanReason,
+      suspendedUntil: PERM_BAN_UNTIL_ISO,
+      adBanUntil: PERM_BAN_UNTIL_ISO,
+      idempotencyKey: payload?.idempotencyKey,
+    });
+    if (!atomicRes.ok) {
+      return atomicRes.response;
+    }
+    permBanResult = atomicRes.data;
+    if (permBanResult.email) {
+      resolvedEmail = permBanResult.email;
+    }
+  } else {
+    const { data: updatedUser, error } = await supabaseAdmin
+      .from("users")
+      .update({
+        ad_account_status: adStatus,
+        ad_ban_until: adBanUntil,
+        ...(adStatus === "temp_blocked"
+          ? { suspended_until: adBanUntil }
+          : adStatus === "active"
+          ? { suspended_until: null }
+          : {}),
+        ad_ban_reason: adStatus === "active" ? null : cleanReason,
+        ...(adStatus === "active" ? {} : { sessions_revoked_at: new Date().toISOString() }),
+      })
+      .eq("id", userId)
+      .select("email")
+      .maybeSingle();
+
+    if (error) throw error;
+    if (updatedUser?.email) {
+      resolvedEmail = String(updatedUser.email);
+    }
   }
 
-  if (updatedUser?.email) {
-    const emailLower = String(updatedUser.email).trim().toLowerCase();
+  let adTombstoneUnblockWarning: string | null = null;
+  if (resolvedEmail) {
+    const emailLower = resolvedEmail.trim().toLowerCase();
     const { invalidateCachedProfile } = await import("../utils/cache");
     await invalidateCachedProfile(emailLower).catch(() => {});
 
     const { redisConnection, isRedisReady } = await import("../redis");
+    const revokedAtMs = Date.now();
     if (adStatus !== "active") {
-      await cleanupAdvertiserActiveBiddedAds(emailLower);
+      await Promise.allSettled([
+        cleanupAdvertiserActiveBiddedAds(emailLower),
+        revokeSessionsAndUnlockTokens(emailLower, revokedAtMs),
+      ]);
     }
 
     if (adStatus === "perm_banned") {
       await Promise.allSettled([
         supabaseAdmin
-          .from("deactivated_users")
-          .upsert(
-            {
-              email: emailLower,
-              deactivated_at: new Date().toISOString(),
-              reason: "admin_perm_banned",
-            },
-            { onConflict: "email" }
-          ),
-        supabaseAdmin
           .from("addsactive")
-          .update({ is_paused: true, completed_at: new Date().toISOString() })
+          .update({ is_paused: true, completed_at: new Date(revokedAtMs).toISOString() })
           .eq("user_email", emailLower),
       ]);
       if (isRedisReady()) {
         await Promise.allSettled([
           redisConnection.set(`perm_banned:${emailLower}`, "1", "EX", 315360000),
           redisConnection.set(`deactivated:${emailLower}`, "1", "EX", 315360000),
-          redisConnection.set(`revoked_before:${emailLower}`, String(Date.now()), "EX", 315360000),
+          typeof (redisConnection as any).sadd === "function"
+            ? (redisConnection as any).sadd("deactivated:users", emailLower)
+            : Promise.resolve(),
+          redisConnection.set(`revoked_before:${emailLower}`, String(revokedAtMs), "EX", 315360000),
         ]);
       }
     } else if (adStatus === "deactivated") {
       await Promise.allSettled([
-        supabaseAdmin
-          .from("deactivated_users")
-          .upsert(
-            {
-              email: emailLower,
-              deactivated_at: new Date().toISOString(),
-              reason: "admin_deactivated",
-            },
-            { onConflict: "email" }
-          ),
+        recordDeactivatedTombstonePreservingReason(supabaseAdmin, {
+          email: emailLower,
+          reason: "admin_deactivated",
+        }),
         supabaseAdmin
           .from("addsactive")
           .update({ is_paused: true })
@@ -377,31 +818,58 @@ export async function handleAdAccountAction(adminEmail: string, userId: string, 
       ]);
       if (isRedisReady()) {
         await redisConnection.set(`deactivated:${emailLower}`, "1", "EX", 2592000).catch(() => {});
-        await redisConnection.set(`revoked_before:${emailLower}`, String(Date.now()), "EX", 2592000).catch(() => {});
+        if (typeof (redisConnection as any).sadd === "function") {
+          await (redisConnection as any).sadd("deactivated:users", emailLower).catch(() => {});
+        }
+        await redisConnection.set(`revoked_before:${emailLower}`, String(revokedAtMs), "EX", 2592000).catch(() => {});
       }
     } else if (adStatus === "temp_blocked") {
       if (isRedisReady()) {
         await Promise.allSettled([
-          redisConnection.set(`revoked_before:${emailLower}`, String(Date.now()), "EX", 2592000),
+          redisConnection.set(`revoked_before:${emailLower}`, String(revokedAtMs), "EX", 2592000),
           redisConnection.set(`user:frozen:${emailLower}`, "true", "EX", 2592000),
         ]);
       }
     } else if (adStatus === "active") {
-      await supabaseAdmin
-        .from("deactivated_users")
-        .delete()
-        .eq("email", emailLower)
-        .in("reason", ["admin_perm_banned", "perm_banned", "admin_deactivated"]);
+      if (wasAdPermBanned) {
+        forfeitureUnblock = await readForfeitureStateOnUnblock(emailLower);
+        const rpcUnblockRes = await Promise.resolve(
+          supabaseAdmin.rpc("unblock_perm_ban_tombstone", {
+            p_email: emailLower,
+          })
+        ).catch((err: unknown) => ({ error: err }));
+        const rpcUnblockErr = (rpcUnblockRes as { error?: any } | null | undefined)?.error;
+        if (rpcUnblockErr) {
+          adTombstoneUnblockWarning =
+            "Permanent-ban tombstone could not be updated (check migration 20261227150000); user will remain blocked until unblock_perm_ban_tombstone succeeds.";
+          console.warn(
+            "⚠️ unblock_perm_ban_tombstone RPC failed on unblock (preserving AML tombstone; check migration 20261227150000):",
+            rpcUnblockErr.message || rpcUnblockErr
+          );
+        }
+      } else {
+        const markRes = await markTombstoneRejoined(supabaseAdmin, emailLower);
+        if (!markRes.ok && !markRes.permanentlyBanned) {
+          console.warn(
+            "⚠️ Failed to mark deactivated_users tombstone rejoined on unblock:",
+            markRes.error
+          );
+        }
+      }
       if (isRedisReady()) {
         await Promise.allSettled([
           redisConnection.del(`perm_banned:${emailLower}`),
           redisConnection.del(`deactivated:${emailLower}`),
+          typeof (redisConnection as any).srem === "function"
+            ? (redisConnection as any).srem("deactivated:users", emailLower)
+            : Promise.resolve(),
           redisConnection.del(`revoked_before:${emailLower}`),
           redisConnection.del(`user:frozen:${emailLower}`),
         ]);
       }
     }
     await invalidateAuthStatusCache(emailLower).catch(() => {});
+    await invalidateAdminRbacCache(emailLower).catch(() => {});
   }
 
   await recordAdminAudit(
@@ -409,15 +877,71 @@ export async function handleAdAccountAction(adminEmail: string, userId: string, 
     "update_ad_account_status",
     userId,
     "user",
-    banReason || null,
+    cleanReason,
     { ad_account_status: targetUser.ad_account_status },
-    { adStatus, adBanUntil, banReason }
+    {
+      adStatus,
+      adBanUntil,
+      banReason: cleanReason,
+      ...(permBanResult
+        ? {
+            already_perm_banned: Boolean(permBanResult.already_perm_banned),
+            forfeited: Boolean(permBanResult.forfeited),
+            forfeited_amount: Number(permBanResult.forfeited_amount || 0),
+            forfeiture_id: permBanResult.forfeiture_id || null,
+            reference: permBanResult.reference || null,
+          }
+        : {}),
+      ...(forfeitureUnblock
+        ? {
+            forfeiture_status: forfeitureUnblock.forfeitureStatus,
+            forfeited_balance_restored: false,
+            forfeited_pending_amount: forfeitureUnblock.forfeitedPendingAmount,
+            forfeited_resolved_amount: forfeitureUnblock.forfeitedResolvedAmount,
+            forfeiture_ids: forfeitureUnblock.forfeitureIds,
+          }
+        : {}),
+    },
+    req
   );
 
-  return NextResponse.json({ success: true });
+  return NextResponse.json({
+    success: true,
+    ...(permBanResult
+      ? {
+          alreadyPermBanned: Boolean(permBanResult.already_perm_banned),
+          forfeited: Boolean(permBanResult.forfeited),
+          forfeitedAmount: Number(permBanResult.forfeited_amount || 0),
+          forfeitureId: permBanResult.forfeiture_id || null,
+          reference: permBanResult.reference || null,
+        }
+      : {}),
+    ...(forfeitureUnblock
+      ? {
+          forfeitureStatus: forfeitureUnblock.forfeitureStatus,
+          balanceRestored: false,
+          forfeitedPendingAmount: forfeitureUnblock.forfeitedPendingAmount,
+          forfeitedResolvedAmount: forfeitureUnblock.forfeitedResolvedAmount,
+          ...(forfeitureUnblock.warning || adTombstoneUnblockWarning
+            ? {
+                warning: [forfeitureUnblock.warning, adTombstoneUnblockWarning]
+                  .filter(Boolean)
+                  .join(" "),
+              }
+            : {}),
+        }
+      : adTombstoneUnblockWarning
+      ? { warning: adTombstoneUnblockWarning }
+      : {}),
+  });
 }
 
-export async function handleDeactivateAccount(adminEmail: string, userId: string, payload: any) {
+export async function handleDeactivateAccount(
+  adminEmail: string,
+  userId: string,
+  payload: any,
+  req?: NextRequest
+) {
   const { deactivated, reason } = payload || {};
   const isDeactivated = Boolean(deactivated);
 
@@ -430,10 +954,20 @@ export async function handleDeactivateAccount(adminEmail: string, userId: string
   if (!previousUser) {
     return NextResponse.json({ error: "Target user not found" }, { status: 404 });
   }
-  if (isDeactivated && isAdminEmail(previousUser.email)) {
+  if (isDeactivated && (await isProtectedAdminAccount(previousUser.email))) {
     return NextResponse.json(
       { error: "Cannot deactivate an administrator account." },
       { status: 403 }
+    );
+  }
+  const prevDeactStatusNorm = String(previousUser.ad_account_status || "").toLowerCase().trim();
+  if (!isDeactivated && (prevDeactStatusNorm === "perm_banned" || prevDeactStatusNorm === "banned")) {
+    return NextResponse.json(
+      {
+        error:
+          "Account is permanently banned. Use explicit unblock_user or ad_account_action(active) so preserved forfeiture records are reviewed.",
+      },
+      { status: 409 }
     );
   }
 
@@ -458,42 +992,47 @@ export async function handleDeactivateAccount(adminEmail: string, userId: string
 
     const { redisConnection, isRedisReady } = await import("../redis");
     if (isDeactivated) {
+      const revokedAtMs = Date.now();
       await Promise.allSettled([
-        supabaseAdmin
-          .from("deactivated_users")
-          .upsert(
-            {
-              email: emailLower,
-              deactivated_at: new Date().toISOString(),
-              reason: "admin_deactivated",
-            },
-            { onConflict: "email" }
-          ),
+        recordDeactivatedTombstonePreservingReason(supabaseAdmin, {
+          email: emailLower,
+          reason: "admin_deactivated",
+        }),
         supabaseAdmin
           .from("addsactive")
           .update({ is_paused: true })
           .eq("user_email", emailLower),
         cleanupAdvertiserActiveBiddedAds(emailLower),
+        revokeSessionsAndUnlockTokens(emailLower, revokedAtMs),
       ]);
       if (isRedisReady()) {
         await redisConnection.set(`deactivated:${emailLower}`, "1", "EX", 2592000).catch(() => {});
-        await redisConnection.set(`revoked_before:${emailLower}`, String(Date.now()), "EX", 2592000).catch(() => {});
+        if (typeof (redisConnection as any).sadd === "function") {
+          await (redisConnection as any).sadd("deactivated:users", emailLower).catch(() => {});
+        }
+        await redisConnection.set(`revoked_before:${emailLower}`, String(revokedAtMs), "EX", 2592000).catch(() => {});
       }
     } else {
-      await supabaseAdmin
-        .from("deactivated_users")
-        .delete()
-        .eq("email", emailLower)
-        .not("reason", "in", '("admin_perm_banned","perm_banned")');
+      const markRes = await markTombstoneRejoined(supabaseAdmin, emailLower);
+      if (!markRes.ok && !markRes.permanentlyBanned) {
+        console.warn(
+          "⚠️ Failed to mark deactivated_users tombstone rejoined on reactivate:",
+          markRes.error
+        );
+      }
       if (isRedisReady()) {
         await Promise.allSettled([
           redisConnection.del(`deactivated:${emailLower}`),
+          typeof (redisConnection as any).srem === "function"
+            ? (redisConnection as any).srem("deactivated:users", emailLower)
+            : Promise.resolve(),
           redisConnection.del(`revoked_before:${emailLower}`),
           redisConnection.del(`user:frozen:${emailLower}`),
         ]);
       }
     }
     await invalidateAuthStatusCache(emailLower).catch(() => {});
+    await invalidateAdminRbacCache(emailLower).catch(() => {});
   }
 
   await recordAdminAudit(
@@ -503,7 +1042,8 @@ export async function handleDeactivateAccount(adminEmail: string, userId: string
     "user",
     banReason,
     previousUser,
-    { ad_account_status: adStatus }
+    { ad_account_status: adStatus },
+    req
   );
 
   return NextResponse.json({ success: true, deactivated: isDeactivated });

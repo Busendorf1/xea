@@ -203,34 +203,74 @@ paymentWorker.on("failed", async (job, err) => {
   }
 });
 
+async function persistAdRatingCursor(
+  job: { updateData?: (data: AdRatingJobData) => Promise<void> },
+  nextData: AdRatingJobData,
+  adId: string,
+  batchCount: number
+): Promise<void> {
+  if (typeof job.updateData !== "function") return;
+  let lastErr: unknown = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      await job.updateData(nextData);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
+  }
+  const reason = (lastErr as Error)?.message || String(lastErr);
+  console.error(
+    `❌ Ad Rating Worker: Failed to persist cursor progress for ad [${adId}] at batch ${batchCount} (lastEmail=${nextData.lastEmail ?? "START"}, updatedSoFar=${nextData.totalUpdated ?? 0}): ${reason}`
+  );
+  throw new Error(`Failed to persist ad rating cursor at batch ${batchCount}: ${reason}`);
+}
+
 export const adRatingWorker = new Worker<AdRatingJobData>(
   "ad-rating-events",
   async (job) => {
-    const { adId, advertiserEmail, starRating } = job.data;
+    const jobData = job.data;
+    const { adId, advertiserEmail, starRating } = jobData;
     console.log(`⭐ Ad Rating Worker: Processing ${starRating}-star audience rating for ad [${adId}]...`);
 
     try {
-      let hasMore = true;
-      let lastEmail: string | null = null;
-      let totalUpdated = 0;
-      let batchCount = 0;
+      let hasMore = jobData.chunksCompleted !== true;
+      let lastEmail: string | null =
+        typeof jobData.lastEmail === "string" && jobData.lastEmail.length > 0
+          ? jobData.lastEmail
+          : null;
+      let totalUpdated = Number.isFinite(Number(jobData.totalUpdated))
+        ? Math.max(0, Number(jobData.totalUpdated))
+        : 0;
+      let batchCount = Number.isFinite(Number(jobData.batchCount))
+        ? Math.max(0, Number(jobData.batchCount))
+        : 0;
       const CHUNK_SIZE = 5000;
-      let increment = 0;
-      let usedChunked = false;
+      const MAX_WORKER_CHUNKS = 2000;
+      let increment = Number.isFinite(Number(jobData.increment)) ? Number(jobData.increment) : 0;
       let sqlReturnedUpgradedList = false;
 
-      // Capture lightweight snapshot for legacy unmigrated DB fallback (capped at 500 rows)
-      const { data: impRows } = await supabaseAdmin
-        .from("ad_impressions")
-        .select("user_email")
-        .eq("ad_id", adId)
-        .limit(500);
-      const fallbackSnapshot =
-        impRows && impRows.length > 0 && impRows.length <= 500
-          ? await snapshotUserLevelsByEmails(impRows.map((r: any) => String(r.user_email || "")))
-          : new Map<string, number>();
+      // Capture lightweight snapshot for older chunk RPC builds that omit upgraded_users (capped at 500 rows)
+      let fallbackSnapshot = new Map<string, number>();
+      if (hasMore && lastEmail === null) {
+        const { data: impRows } = await supabaseAdmin
+          .from("ad_impressions")
+          .select("user_email")
+          .eq("ad_id", adId)
+          .limit(500);
+        if (impRows && impRows.length > 0 && impRows.length <= 500) {
+          fallbackSnapshot = await snapshotUserLevelsByEmails(
+            impRows.map((r: any) => String(r.user_email || ""))
+          );
+        }
+      }
 
-      while (hasMore) {
+      let chunksThisAttempt = 0;
+      while (hasMore && chunksThisAttempt < MAX_WORKER_CHUNKS) {
+        chunksThisAttempt++;
         batchCount++;
         const { data: chunkRes, error: chunkErr } = await supabaseAdmin.rpc("apply_ad_rating_chunk", {
           p_ad_id: adId,
@@ -239,23 +279,55 @@ export const adRatingWorker = new Worker<AdRatingJobData>(
           p_last_email: lastEmail,
         });
 
-        if (chunkErr) {
-          console.warn(`⚠️ Ad Rating Worker: Chunked RPC not available (${chunkErr.message}), falling back to direct RPC.`);
-          break;
+        if (chunkErr || !chunkRes || typeof chunkRes !== "object") {
+          const reason = chunkErr?.message || "Invalid response from apply_ad_rating_chunk";
+          console.error(
+            `❌ Ad Rating Worker: apply_ad_rating_chunk failed for ad [${adId}] at batch ${batchCount} (lastEmail=${lastEmail ?? "START"}, updatedSoFar=${totalUpdated}): ${reason}`
+          );
+          throw new Error(`Chunked ad rating failed at batch ${batchCount}: ${reason}`);
         }
 
-        usedChunked = true;
         const res = chunkRes as {
-          updated_count: number;
-          last_email: string | null;
-          has_more: boolean;
-          increment: number;
+          updated_count?: number;
+          last_email?: string | null;
+          has_more?: boolean;
+          increment?: number;
           upgraded_users?: Array<{ email: string; atw_tier: string; level: number }>;
         };
-        totalUpdated += res?.updated_count || 0;
-        increment = res?.increment || 0;
-        hasMore = Boolean(res?.has_more && res?.last_email);
-        lastEmail = res?.last_email || null;
+        totalUpdated += Number(res?.updated_count || 0);
+        if (Number.isFinite(Number(res?.increment)) && Number(res?.increment) > 0) {
+          increment = Number(res.increment);
+        }
+        const nextLastEmail =
+          typeof res?.last_email === "string" && res.last_email.length > 0
+            ? res.last_email
+            : null;
+        const cursorAdvanced = nextLastEmail !== null && nextLastEmail !== lastEmail;
+        if (res?.has_more && !cursorAdvanced) {
+          console.error(
+            `❌ Ad Rating Worker: Non-advancing cursor for ad [${adId}] at batch ${batchCount} (lastEmail=${lastEmail ?? "START"})`
+          );
+          throw new Error(`Chunked ad rating cursor did not advance at batch ${batchCount}`);
+        }
+        hasMore = Boolean(res?.has_more && cursorAdvanced);
+        // Never reset a non-null cursor back to null on an empty terminal chunk
+        if (nextLastEmail !== null) {
+          lastEmail = nextLastEmail;
+        }
+
+        await persistAdRatingCursor(
+          job,
+          {
+            ...jobData,
+            lastEmail,
+            totalUpdated,
+            batchCount,
+            increment,
+            chunksCompleted: !hasMore,
+          },
+          adId,
+          batchCount
+        );
 
         if (Array.isArray(res?.upgraded_users)) {
           sqlReturnedUpgradedList = true;
@@ -269,42 +341,38 @@ export const adRatingWorker = new Worker<AdRatingJobData>(
         }
       }
 
-      if (usedChunked) {
-        if (!sqlReturnedUpgradedList && fallbackSnapshot.size > 0) {
-          await notifyUpgradedUsersFromLevelMap(fallbackSnapshot).catch(() => {});
-        }
-        await supabaseAdmin.from("completed_ads_ratings").upsert(
-          {
-            ad_id: adId,
-            advertiser_email: advertiserEmail.toLowerCase(),
-            star_rating: starRating,
-            score_increment: increment,
-            listeners_count: totalUpdated,
-          },
-          { onConflict: "ad_id,advertiser_email" }
+      if (hasMore) {
+        console.error(
+          `❌ Ad Rating Worker: Reached max chunk cap (${MAX_WORKER_CHUNKS}) for ad [${adId}] with remaining listeners (lastEmail=${lastEmail}, updatedSoFar=${totalUpdated}).`
         );
-
-        console.log(`✅ Ad Rating Worker: Successfully updated ${totalUpdated} listeners across ${batchCount} streaming chunk(s) (+${increment} ATW).`);
-        return { totalUpdated, increment, mode: "chunked_streaming" };
+        throw new Error(
+          `Chunked ad rating exceeded max ${MAX_WORKER_CHUNKS} chunks; resume queued from saved cursor.`
+        );
       }
 
-      const { data: legacyIncrement, error: rpcErr } = await supabaseAdmin.rpc("apply_ad_rating_to_listeners", {
-        p_ad_id: adId,
-        p_advertiser_email: advertiserEmail,
-        p_star_rating: starRating,
-      });
-
-      if (rpcErr) {
-        console.error(`❌ Ad Rating Worker RPC error for ad [${adId}]:`, rpcErr);
-        throw new Error(rpcErr.message || "Failed to apply ad rating to listeners");
-      }
-
-      if (fallbackSnapshot.size > 0) {
+      if (!sqlReturnedUpgradedList && fallbackSnapshot.size > 0) {
         await notifyUpgradedUsersFromLevelMap(fallbackSnapshot).catch(() => {});
       }
 
-      console.log(`✅ Ad Rating Worker: Successfully applied +${legacyIncrement} ATW score increment to listeners of ad [${adId}].`);
-      return { increment: legacyIncrement, mode: "legacy_set" };
+      const { error: upsertErr } = await supabaseAdmin.from("completed_ads_ratings").upsert(
+        {
+          ad_id: adId,
+          advertiser_email: advertiserEmail.toLowerCase().trim(),
+          star_rating: starRating,
+          score_increment: increment,
+          listeners_count: totalUpdated,
+        },
+        { onConflict: "ad_id,advertiser_email" }
+      );
+      if (upsertErr) {
+        console.error(
+          `❌ Ad Rating Worker: Failed to record completed_ads_ratings for ad [${adId}]: ${upsertErr.message}`
+        );
+        throw new Error(`Failed to persist completed_ads_ratings: ${upsertErr.message}`);
+      }
+
+      console.log(`✅ Ad Rating Worker: Successfully updated ${totalUpdated} listeners across ${batchCount} streaming chunk(s) (+${increment} ATW).`);
+      return { totalUpdated, increment, batchCount, mode: "chunked_streaming" };
     } catch (err: unknown) {
       console.error(`❌ Ad Rating Worker: Error rating ad [${adId}]:`, (err as Error)?.message || err);
       throw err;

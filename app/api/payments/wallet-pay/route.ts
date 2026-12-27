@@ -20,6 +20,7 @@ import {
   executeWalletActivation,
   isApprovalValidWithin72Hours,
 } from "@/lib/payment/walletPayActivations";
+import { primeUserIdCache, resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
 
 const RELEASE_OWNED_LOCK_LUA = `
 if redis.call("GET", KEYS[1]) == ARGV[1] then
@@ -27,6 +28,24 @@ if redis.call("GET", KEYS[1]) == ARGV[1] then
 end
 return 0
 `;
+
+function extractWalletPayTargetSignature(type: unknown, metadata: any, body?: any): string {
+  const m = metadata && typeof metadata === "object" ? metadata : {};
+  const t = String(type || "").toLowerCase().trim();
+  const adId = String(m.adId ?? m.ad_id ?? body?.adId ?? m.adData?.id ?? "").trim();
+  const hlId = String(
+    m.highlightId ?? m.highlight_id ?? body?.highlightId ?? m.editingId ?? m.editing_id ?? ""
+  ).trim();
+  const imp = t === "ad" ? String(m.adData?.impressions ?? "") : "";
+  const days =
+    t === "ad"
+      ? String(m.adData?.campaignDays ?? m.adData?.campaign_days ?? "")
+      : t === "highlight"
+        ? String(m.campaign_days ?? m.campaignDays ?? "")
+        : "";
+  const currency = String(m.currency ?? body?.currency ?? "").trim().toUpperCase();
+  return `${adId}|${hlId}|${imp}|${days}|${currency}`;
+}
 
 export async function POST(req: NextRequest) {
   let walletLockKey: string | null = null;
@@ -87,28 +106,56 @@ export async function POST(req: NextRequest) {
     // Fetch user PIN hash, country & 24h security hold; require 4-Digit Wallet PIN for non-free transactions
     const userPinRes = await supabaseAdmin
       .from("users")
-      .select("wallet_pin_hash, passphrase, country, security_hold_until")
+      .select("id, wallet_pin_hash, passphrase, country, security_hold_until, wallet_pin_failed_attempts, wallet_pin_locked_until")
       .eq("email", emailLower)
       .maybeSingle();
     let userPinData = userPinRes.data;
-    const userPinErr = userPinRes.error;
+    let userPinErr = userPinRes.error;
+    let userHasLockCols = !userPinErr;
 
     if (
       userPinErr &&
       (userPinErr.code === "42703" ||
-        String(userPinErr.message || "").includes("wallet_pin_hash") ||
+        String(userPinErr.message || "").includes("wallet_pin_") ||
         String(userPinErr.message || "").includes("security_hold_until"))
     ) {
+      userHasLockCols = false;
+      const errMsg = String(userPinErr.message || "").toLowerCase();
+      const missingPinHash = errMsg.includes("wallet_pin_hash");
+      const missingHold = errMsg.includes("security_hold_until");
+      const fbCols = [
+        "id",
+        ...(missingPinHash ? [] : ["wallet_pin_hash"]),
+        "passphrase",
+        "country",
+        ...(missingHold ? [] : ["security_hold_until"]),
+      ].join(", ");
       const fb = await supabaseAdmin
         .from("users")
-        .select("passphrase, country")
+        .select(fbCols)
         .eq("email", emailLower)
         .maybeSingle();
       userPinData = fb.data as any;
+      userPinErr = fb.error;
+      if (userPinErr && userPinErr.code === "42703") {
+        const fbMin = await supabaseAdmin
+          .from("users")
+          .select("id, passphrase, country")
+          .eq("email", emailLower)
+          .maybeSingle();
+        userPinData = fbMin.data as any;
+        userPinErr = fbMin.error;
+      }
+    }
+    let resolvedUserId: string | null = (userPinData as any)?.id ? String((userPinData as any).id) : null;
+    if (resolvedUserId) {
+      primeUserIdCache(emailLower, resolvedUserId);
     }
 
     if (!isFreeAdminPublish) {
-      const dbHasHoldColumn = !userPinErr && Boolean(userPinData);
+      const dbHasHoldColumn = Boolean(
+        !userPinErr && userPinData && "security_hold_until" in userPinData
+      );
       const { resolveActiveSecurityHold } = await import("@/lib/security/securityHoldHelper");
       const holdStatus = await resolveActiveSecurityHold({
         emailLower,
@@ -127,10 +174,43 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      const rawUnlockToken = body?.walletUnlockToken;
+      if (
+        rawUnlockToken !== undefined &&
+        rawUnlockToken !== null &&
+        (typeof rawUnlockToken !== "string" || rawUnlockToken.length > 256)
+      ) {
+        return NextResponse.json(
+          { error: "Invalid wallet unlock token." },
+          { status: 400 }
+        );
+      }
+
+      const providedPin = [body?.pin, body?.walletPin, body?.transactionPin].find(
+        (v) => v !== undefined && v !== null && !(typeof v === "string" && v.trim() === "")
+      );
+
+      const storedPinHash = resolveStoredWalletPinHash(userPinData);
+      const directPinHash =
+        typeof userPinData?.wallet_pin_hash === "string"
+          ? userPinData.wallet_pin_hash.trim()
+          : "";
       const pinCheck = await verifyTransactionPin({
         email: emailLower,
-        pin: body?.pin ?? body?.walletPin ?? body?.transactionPin,
-        storedPinHash: resolveStoredWalletPinHash(userPinData),
+        pin: typeof providedPin === "string" ? providedPin : undefined,
+        walletUnlockToken: typeof rawUnlockToken === "string" ? rawUnlockToken : undefined,
+        storedPinHash,
+        usePassphraseFallback: Boolean(storedPinHash && !directPinHash),
+        userId: resolvedUserId,
+        dbLockState:
+          userHasLockCols &&
+          userPinData &&
+          ("wallet_pin_failed_attempts" in userPinData || "wallet_pin_locked_until" in userPinData)
+            ? {
+                wallet_pin_failed_attempts: (userPinData as any).wallet_pin_failed_attempts,
+                wallet_pin_locked_until: (userPinData as any).wallet_pin_locked_until,
+              }
+            : undefined,
       });
 
       if (!pinCheck.valid) {
@@ -254,6 +334,7 @@ export async function POST(req: NextRequest) {
         dailyRetargetCap: metadata?.daily_retarget_cap ?? metadata?.dailyRetargetCap,
         isBidded: !!metadata?.is_bidded,
         bidPrice: metadata?.bid_price,
+        currency: metadata?.currency ?? body?.currency,
         amountNum,
         userCountry: userPinData?.country,
         isAdmin,
@@ -364,6 +445,7 @@ export async function POST(req: NextRequest) {
         dailyRetargetCap: hlCheck.daily_retarget_cap ?? metadata?.daily_retarget_cap ?? metadata?.dailyRetargetCap,
         isBidded: Boolean(hlCheck.is_bidded),
         bidPrice: hlCheck.bid_price,
+        currency: "NGN",
         amountNum,
         userCountry: userPinData?.country,
         isAdmin,
@@ -450,22 +532,53 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const rawClientIdem = String(
-      req.headers.get("x-idempotency-key") || body?.idempotencyKey || ""
-    ).trim();
-    const safeClientIdem =
-      rawClientIdem.length >= 8 && rawClientIdem.length <= 128 && /^[a-zA-Z0-9._:-]+$/.test(rawClientIdem)
-        ? rawClientIdem
-        : "";
-    if (safeClientIdem && redisAvailable) {
+    const rawHeaderIdem = (req.headers.get("x-idempotency-key") || "").trim();
+    const rawBodyIdem =
+      body?.idempotencyKey !== undefined && body?.idempotencyKey !== null
+        ? String(body.idempotencyKey).trim()
+        : body?.idempotency_key !== undefined && body?.idempotency_key !== null
+          ? String(body.idempotency_key).trim()
+          : "";
+    const rawClientIdem = rawHeaderIdem || rawBodyIdem;
+    if (
+      rawClientIdem &&
+      (rawClientIdem.length < 8 ||
+        rawClientIdem.length > 128 ||
+        !/^[a-zA-Z0-9._:-]+$/.test(rawClientIdem))
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            "Invalid 'x-idempotency-key'. Must be 8-128 characters using letters, numbers, '.', '_', ':', or '-'.",
+        },
+        { status: 400 }
+      );
+    }
+    const safeClientIdem = rawClientIdem;
+    if (safeClientIdem) {
+      if (!redisAvailable) {
+        return NextResponse.json(
+          { error: "Idempotency verification service is temporarily unavailable. Please try again shortly." },
+          { status: 503 }
+        );
+      }
       idempotencyKeyRedis = `idempotency:wallet_pay:${emailLower}:${safeClientIdem}`;
       idempotencyPayloadHash = crypto
         .createHash("sha256")
-        .update(`${emailLower}|${type}|${Math.round(amountNum * 100)}`)
+        .update(
+          `${emailLower}|${type}|${Math.round(amountNum * 100)}|${extractWalletPayTargetSignature(type, metadata, body)}`
+        )
         .digest("hex");
       const idemOk = await redisConnection
         .set(idempotencyKeyRedis, idempotencyPayloadHash, "EX", 86400, "NX")
         .catch(() => "OUTAGE");
+      if (idemOk === "OUTAGE") {
+        idempotencyKeyRedis = null;
+        return NextResponse.json(
+          { error: "Idempotency verification service is temporarily unavailable. Please try again shortly." },
+          { status: 503 }
+        );
+      }
       if (!idemOk) {
         const existingHash = await redisConnection.get(idempotencyKeyRedis).catch(() => null);
         return NextResponse.json(
@@ -478,17 +591,53 @@ export async function POST(req: NextRequest) {
           { status: 409 }
         );
       }
-      if (idemOk === "OUTAGE") {
-        idempotencyKeyRedis = null;
-      }
     }
-    const reference = safeClientIdem ? `wallet_${safeClientIdem}` : `wallet_${crypto.randomUUID()}`;
+    const reference = safeClientIdem
+      ? `wallet_${crypto
+          .createHash("sha256")
+          .update(`${emailLower}:${safeClientIdem}`)
+          .digest("hex")
+          .slice(0, 24)}`
+      : `wallet_${crypto.randomUUID()}`;
     referenceRef = reference;
 
+    let rollbackFailed = false;
     const rollbackWallet = async (reason: string) => {
       if (walletDeducted && !deductionCompleted && amountNum > 0) {
-        await refundWalletDeductionAtomic(emailLower, amountNum, reason, reference);
-        walletDeducted = false;
+        const refundRes = await refundWalletDeductionAtomic(
+          emailLower,
+          amountNum,
+          reason,
+          reference
+        ).catch((refundErr) => ({
+          success: false,
+          code: "RPC_ERROR",
+          error: refundErr instanceof Error ? refundErr.message : String(refundErr),
+          needsReconciliation: true,
+        }));
+        if (refundRes?.success) {
+          walletDeducted = false;
+          rollbackFailed = false;
+          await supabaseAdmin.from("payments").update({ status: "reversed" }).eq("reference", reference);
+        } else {
+          rollbackFailed = true;
+          console.error(
+            JSON.stringify({
+              level: "critical",
+              event: "wallet_pay_refund_failed",
+              reference,
+              reason,
+              code: refundRes?.code,
+              error: refundRes?.error || "Refund RPC returned unsuccessful",
+              needsReconciliation: Boolean(refundRes?.needsReconciliation ?? true),
+              timestamp: new Date().toISOString(),
+            })
+          );
+        }
+        return;
+      }
+      if (rollbackFailed) {
+        return;
       }
       await supabaseAdmin.from("payments").update({ status: "reversed" }).eq("reference", reference);
     };
@@ -502,12 +651,40 @@ export async function POST(req: NextRequest) {
         reference
       );
       if (!spendRes.success) {
-        if (idempotencyKeyRedis && typeof (redisConnection as any).eval === "function") {
+        const isConflict = spendRes.code === "IDEMPOTENCY_CONFLICT";
+        const isForbidden =
+          spendRes.code === "SECURITY_HOLD" || spendRes.code === "ACCOUNT_RESTRICTED";
+        const isBusyOrUnavailable =
+          Boolean(spendRes.rpcFailed) ||
+          Boolean(spendRes.isAmbiguousTimeout) ||
+          spendRes.code === "LOCK_TIMEOUT" ||
+          spendRes.code === "RPC_UNAVAILABLE" ||
+          spendRes.code === "RPC_ERROR";
+        if (
+          !isConflict &&
+          !isBusyOrUnavailable &&
+          idempotencyKeyRedis &&
+          typeof (redisConnection as any).eval === "function"
+        ) {
           await (redisConnection as any).eval(RELEASE_OWNED_LOCK_LUA, 1, idempotencyKeyRedis, idempotencyPayloadHash).catch(() => {});
         }
         return NextResponse.json(
-          { error: spendRes.error || "Insufficient fund" },
-          { status: 400 }
+          {
+            error: spendRes.error || "Insufficient fund",
+            ...(spendRes.code ? { code: spendRes.code } : {}),
+          },
+          { status: isConflict ? 409 : isForbidden ? 403 : isBusyOrUnavailable ? 503 : 400 }
+        );
+      }
+      if (spendRes.alreadyProcessed) {
+        // NEVER set walletDeducted = true and NEVER refund on an already-processed replay
+        return NextResponse.json(
+          {
+            error: "Duplicate payment request detected. This payment has already been processed.",
+            already_processed: true,
+            reference,
+          },
+          { status: 409 }
         );
       }
       walletDeducted = true;
@@ -521,8 +698,12 @@ export async function POST(req: NextRequest) {
       non_refundable: true,
     };
 
+    if (!resolvedUserId) {
+      resolvedUserId = await resolveUserIdByEmail(emailLower);
+    }
     const { error: insertPaymentError } = await supabaseAdmin.from("payments").insert({
       user_email: emailLower,
+      ...(resolvedUserId ? { user_id: resolvedUserId } : {}),
       reference,
       amount: amountNum,
       status: "success",
@@ -533,17 +714,71 @@ export async function POST(req: NextRequest) {
 
     if (insertPaymentError) {
       console.error("❌ Error logging wallet payment record:", insertPaymentError);
-      if (walletDeducted && amountNum > 0) {
-        await refundWalletDeductionAtomic(emailLower, amountNum, "wallet_pay_ledger_insert_failed", reference).catch((refundErr) => {
-          console.error("🚨 CRITICAL: Failed wallet refund after payment insert error:", reference, refundErr);
-        });
-        walletDeducted = false;
+      const isDuplicatePayment =
+        String((insertPaymentError as { code?: unknown })?.code || "") === "23505";
+      if (walletDeducted && amountNum > 0 && isDuplicatePayment) {
+        console.error(
+          JSON.stringify({
+            level: "critical",
+            event: "wallet_pay_duplicate_payment_after_deduct",
+            reference,
+            amount: amountNum,
+            timestamp: new Date().toISOString(),
+          })
+        );
+        return NextResponse.json(
+          {
+            error: "Duplicate payment reference detected. This transaction has been flagged for reconciliation.",
+            needsReconciliation: true,
+            reference,
+          },
+          { status: 409 }
+        );
       }
-      if (idempotencyKeyRedis && typeof (redisConnection as any).eval === "function") {
+      let refundSucceeded = !walletDeducted || amountNum <= 0;
+      if (walletDeducted && amountNum > 0) {
+        const refundRes = await refundWalletDeductionAtomic(
+          emailLower,
+          amountNum,
+          "wallet_pay_ledger_insert_failed",
+          reference
+        ).catch((refundErr) => {
+          console.error("🚨 CRITICAL: Failed wallet refund after payment insert error:", reference, refundErr);
+          return {
+            success: false,
+            error: refundErr instanceof Error ? refundErr.message : String(refundErr),
+            needsReconciliation: true,
+          };
+        });
+        refundSucceeded = Boolean(refundRes?.success);
+        if (refundSucceeded) {
+          walletDeducted = false;
+        } else {
+          console.error(
+            JSON.stringify({
+              level: "critical",
+              event: "wallet_pay_insert_rollback_failed",
+              reference,
+              error: refundRes?.error || "Refund RPC returned unsuccessful",
+              timestamp: new Date().toISOString(),
+            })
+          );
+        }
+      }
+      if (
+        refundSucceeded &&
+        idempotencyKeyRedis &&
+        typeof (redisConnection as any).eval === "function"
+      ) {
         await (redisConnection as any).eval(RELEASE_OWNED_LOCK_LUA, 1, idempotencyKeyRedis, idempotencyPayloadHash).catch(() => {});
       }
       return NextResponse.json(
-        { error: "Failed to record wallet payment. Your balance has been restored." },
+        {
+          error: refundSucceeded
+            ? "Failed to record wallet payment. Your balance has been restored."
+            : "Failed to record wallet payment. Your refund is queued for immediate reconciliation; please check your statement or contact support.",
+          ...(refundSucceeded ? {} : { needsReconciliation: true, reference }),
+        },
         { status: 500 }
       );
     }
@@ -566,6 +801,17 @@ export async function POST(req: NextRequest) {
       },
     });
     if (activationResponse) {
+      if (rollbackFailed) {
+        return NextResponse.json(
+          {
+            error:
+              "Payment activation failed and your automatic refund could not be confirmed. It has been flagged for immediate reconciliation; please check your statement or contact support.",
+            needsReconciliation: true,
+            reference,
+          },
+          { status: 500 }
+        );
+      }
       return activationResponse;
     }
     // Invalidate cached profile, statement cache, and user campaigns in Redis
@@ -584,15 +830,35 @@ export async function POST(req: NextRequest) {
   } catch (err: any) {
     console.error("❌ Unexpected error in POST /api/payments/wallet-pay:", err);
     if (walletDeducted && !deductionCompleted && emailLowerRef && amountNumRef > 0 && referenceRef) {
-      await refundWalletDeductionAtomic(
+      const refundRes = await refundWalletDeductionAtomic(
         emailLowerRef,
         amountNumRef,
         `wallet_pay_${deductionType}_exception`,
         referenceRef
-      ).catch(() => {});
-      try {
-        await supabaseAdmin.from("payments").update({ status: "reversed" }).eq("reference", referenceRef);
-      } catch {}
+      ).catch(() => ({ success: false }));
+      if (refundRes?.success) {
+        try {
+          await supabaseAdmin.from("payments").update({ status: "reversed" }).eq("reference", referenceRef);
+        } catch {}
+      } else {
+        console.error(
+          JSON.stringify({
+            level: "critical",
+            event: "wallet_pay_exception_refund_failed",
+            reference: referenceRef,
+            timestamp: new Date().toISOString(),
+          })
+        );
+        return NextResponse.json(
+          {
+            error:
+              "An unexpected error occurred and your automatic refund could not be confirmed. It has been flagged for immediate reconciliation; please check your statement or contact support.",
+            needsReconciliation: true,
+            reference: referenceRef,
+          },
+          { status: 500 }
+        );
+      }
     }
     return NextResponse.json({ error: "Try again later" }, { status: 500 });
   } finally {

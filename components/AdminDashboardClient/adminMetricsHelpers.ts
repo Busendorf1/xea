@@ -22,6 +22,7 @@ const CLICK_CHANNEL_DEFS: Array<{ key: string; label: string }> = [
   { key: "clicks_phone", label: "Phone" },
   { key: "clicks_whatsapp", label: "WhatsApp" },
   { key: "clicks_website", label: "Website" },
+  { key: "clicks_share", label: "Share" },
   { key: "clicks_email", label: "Email" },
   { key: "clicks_product_cta", label: "Product CTA" },
   { key: "clicks_ios", label: "iOS" },

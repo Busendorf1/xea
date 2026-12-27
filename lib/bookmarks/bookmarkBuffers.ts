@@ -1,11 +1,19 @@
 import redisConnection, * as redisModule from "@/lib/redis";
+import {
+  getBufferReadKeys,
+  getBufferRoutedAndLegacyKeys,
+  getProcessingBatchKey,
+  getProcessingIndexKey,
+  resolveBufferShardKey,
+} from "@/lib/redis/clusterKeys";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { recoverOrphanedProcessingKeys } from "@/lib/ads/impressionFlushWorker";
 import { recordBookmarkDbFailure, recordBookmarkDbSuccess } from "./bookmarkCostGuard";
 
-export const REDIS_KEY_BOOKMARK_DELTAS = "buffer:ad_bookmark_deltas";
-export const REDIS_KEY_BOOKMARK_LAST_VIEWED = "buffer:bookmark_last_viewed";
-export const REDIS_KEY_BOOKMARK_MSG_QUEUE = "queue:bookmark_messages";
+// Hash-tagged keys keep each buffer/shard, its `:processing:*` batch key, and `:processing_index` SET co-located.
+export const REDIS_KEY_BOOKMARK_DELTAS = "buffer:{ad_bookmark_deltas}";
+export const REDIS_KEY_BOOKMARK_LAST_VIEWED = "buffer:{bookmark_last_viewed}";
+export const REDIS_KEY_BOOKMARK_MSG_QUEUE = "queue:{bm_legacy}:bookmark_messages";
 export const REDIS_KEY_DELETED_BOOKMARK_ADS = "cleanup:deleted_bookmark_ads";
 
 export const BOOKMARK_MSG_SHARD_COUNT = 16;
@@ -67,7 +75,13 @@ export function getBookmarkMsgShard(adId: string): number {
 }
 
 export function getBookmarkMsgShardKey(shard: number): string {
-  return `${REDIS_KEY_BOOKMARK_MSG_QUEUE}:${shard}`;
+  return `queue:{bm_s${shard}}:bookmark_messages:${shard}`;
+}
+
+export function getBookmarkMsgCooldownKey(adId: string): string {
+  const cleanAdId = String(adId || "").trim();
+  const shard = getBookmarkMsgShard(cleanAdId);
+  return `bookmark:{bm_s${shard}}:msg_cd:${cleanAdId}`;
 }
 
 export function getPendingBookmarkMsgBucketKey(nowMs = Date.now()): string {
@@ -146,7 +160,9 @@ export function unpackBookmarkQueueEntry(raw: string): QueuedBookmarkMessage | n
   }
 }
 
-// Single-call atomic cooldown + shard cap check + enqueue + pending bucket + cache invalidation
+// Single-slot atomic cooldown + shard cap check + enqueue (`KEYS[1]` = cooldown, `KEYS[2]` = shard list;
+// both carry `{bm_s<shard>}` for Redis Cluster CROSSSLOT safety). Pending bucket overlay & cache invalidations
+// run in a follow-up pipeline right after `OK` so `pending:bm_msg:<bucket>` readers remain unchanged.
 export const LUA_ATOMIC_ENQUEUE_BOOKMARK_MSG = `
   local existingCd = redis.call('GET', KEYS[1])
   if existingCd then
@@ -159,17 +175,17 @@ export const LUA_ATOMIC_ENQUEUE_BOOKMARK_MSG = `
   end
   redis.call('SET', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[2]) or 86400)
   local newDepth = redis.call('RPUSH', KEYS[2], ARGV[4])
-  redis.call('HSET', KEYS[3], ARGV[5], ARGV[6])
-  redis.call('EXPIRE', KEYS[3], tonumber(ARGV[7]) or 190)
-  redis.call('DEL', KEYS[4], KEYS[5])
   return {'OK', tostring(newDepth)}
 `;
 
-// Two-Phase Lua Scripts
+// Two-Phase Lua Scripts (single-slot via `{hash_tag}`, maintaining `:processing_index` SET via optional KEYS[3])
 const LUA_RENAME_HASH_TO_PROCESSING = `
   local exists = redis.call('EXISTS', KEYS[1])
   if exists == 1 then
     redis.call('RENAME', KEYS[1], KEYS[2])
+    if KEYS[3] and KEYS[3] ~= '' then
+      redis.call('SADD', KEYS[3], KEYS[2])
+    end
     return redis.call('HGETALL', KEYS[2])
   end
   return {}
@@ -182,6 +198,9 @@ const LUA_RESTORE_DELTAS_HASH = `
       redis.call('HINCRBY', KEYS[2], inFlight[i], tonumber(inFlight[i+1]))
     end
     redis.call('DEL', KEYS[1])
+  end
+  if KEYS[3] and KEYS[3] ~= '' then
+    redis.call('SREM', KEYS[3], KEYS[1])
   end
   return true
 `;
@@ -199,6 +218,9 @@ const LUA_RESTORE_LAST_VIEWED_HASH = `
     end
     redis.call('DEL', KEYS[1])
   end
+  if KEYS[3] and KEYS[3] ~= '' then
+    redis.call('SREM', KEYS[3], KEYS[1])
+  end
   return true
 `;
 
@@ -213,6 +235,9 @@ const LUA_POP_MSG_BATCH_TO_PROCESSING = `
     redis.call('RPUSH', KEYS[2], items[i])
   end
   redis.call('LTRIM', KEYS[1], #items, -1)
+  if KEYS[3] and KEYS[3] ~= '' then
+    redis.call('SADD', KEYS[3], KEYS[2])
+  end
   return items
 `;
 
@@ -223,6 +248,9 @@ const LUA_RESTORE_MSG_PROCESSING_LIST = `
       redis.call('LPUSH', KEYS[2], items[i])
     end
     redis.call('DEL', KEYS[1])
+  end
+  if KEYS[3] and KEYS[3] ~= '' then
+    redis.call('SREM', KEYS[3], KEYS[1])
   end
   return true
 `;
@@ -298,7 +326,7 @@ function mergePendingMessage(
 }
 
 /**
- * Buffers an ad bookmark_count delta (+1 or -1) in Redis write-behind hash.
+ * Buffers an ad bookmark_count delta (+1 or -1) in Redis write-behind hash (sharded when REDIS_BUFFER_SHARDS > 1).
  */
 export async function bufferAdBookmarkCountDelta(adId: string, delta: 1 | -1): Promise<boolean> {
   const cleanAdId = String(adId || "").trim();
@@ -306,7 +334,8 @@ export async function bufferAdBookmarkCountDelta(adId: string, delta: 1 | -1): P
   if (!isRedisAvailable()) return false;
 
   try {
-    await redisConnection.hincrby(REDIS_KEY_BOOKMARK_DELTAS, cleanAdId, delta);
+    const targetKey = resolveBufferShardKey(REDIS_KEY_BOOKMARK_DELTAS, cleanAdId);
+    await redisConnection.hincrby(targetKey, cleanAdId, delta);
     return true;
   } catch {
     return false;
@@ -314,7 +343,8 @@ export async function bufferAdBookmarkCountDelta(adId: string, delta: 1 | -1): P
 }
 
 /**
- * Reads un-flushed Redis + in-flight bookmark_count deltas for a batch of ad IDs.
+ * Reads un-flushed Redis + in-flight bookmark_count deltas for a batch of ad IDs
+ * across both the legacy unsharded key and each ad's deterministic shard.
  */
 export async function getPendingBookmarkCountDeltas(adIds: string[]): Promise<Record<string, number>> {
   const cleanIds = Array.from(
@@ -332,12 +362,36 @@ export async function getPendingBookmarkCountDeltas(adIds: string[]): Promise<Re
 
   if (isRedisAvailable() && typeof (redisConnection as any).hmget === "function") {
     try {
-      const vals = await redisConnection.hmget(REDIS_KEY_BOOKMARK_DELTAS, ...cleanIds);
-      if (Array.isArray(vals)) {
-        for (let i = 0; i < cleanIds.length; i++) {
+      const keyToIds = new Map<string, string[]>();
+      for (const id of cleanIds) {
+        for (const sk of getBufferRoutedAndLegacyKeys(REDIS_KEY_BOOKMARK_DELTAS, id)) {
+          const list = keyToIds.get(sk);
+          if (list) list.push(id);
+          else keyToIds.set(sk, [id]);
+        }
+      }
+      const ops = Array.from(keyToIds.entries());
+      let rowsByOp: Array<Array<string | null> | null> = [];
+      if (ops.length > 1 && typeof (redisConnection as any).pipeline === "function") {
+        const pipe = (redisConnection as any).pipeline();
+        for (const [sk, ids] of ops) pipe.hmget(sk, ...ids);
+        const pipeRes = (await pipe.exec()) as Array<[Error | null, Array<string | null>]> | null;
+        if (Array.isArray(pipeRes)) {
+          rowsByOp = pipeRes.map(([err, vals]) => (!err && Array.isArray(vals) ? vals : null));
+        }
+      } else {
+        rowsByOp = await Promise.all(
+          ops.map(([sk, ids]) => redisConnection.hmget(sk, ...ids).catch(() => null))
+        );
+      }
+      for (let opIdx = 0; opIdx < ops.length; opIdx++) {
+        const ids = ops[opIdx][1];
+        const vals = rowsByOp[opIdx];
+        if (!Array.isArray(vals)) continue;
+        for (let i = 0; i < ids.length; i++) {
           const parsed = vals[i] !== null && vals[i] !== undefined ? parseInt(String(vals[i]), 10) : 0;
           if (Number.isFinite(parsed) && parsed !== 0) {
-            const id = cleanIds[i];
+            const id = ids[i];
             const total = (result[id] || 0) + parsed;
             if (total === 0) {
               delete result[id];
@@ -354,7 +408,7 @@ export async function getPendingBookmarkCountDeltas(adIds: string[]): Promise<Re
 }
 
 /**
- * Buffers a user's `bookmarks_last_viewed_at` timestamp in Redis (write-behind hash + 5m read cache).
+ * Buffers a user's `bookmarks_last_viewed_at` timestamp in Redis (sharded write-behind hash + 5m read cache).
  */
 export async function bufferUserBookmarkLastViewed(
   emailLower: string,
@@ -368,8 +422,9 @@ export async function bufferUserBookmarkLastViewed(
   const ts = Number.isFinite(parsedMs) ? new Date(parsedMs).toISOString() : new Date().toISOString();
 
   try {
+    const targetKey = resolveBufferShardKey(REDIS_KEY_BOOKMARK_LAST_VIEWED, email);
     await Promise.all([
-      redisConnection.hset(REDIS_KEY_BOOKMARK_LAST_VIEWED, email, ts),
+      redisConnection.hset(targetKey, email, ts),
       redisConnection.set(
         `${BOOKMARK_LAST_VIEWED_CACHE_PREFIX}${email}`,
         ts,
@@ -384,7 +439,8 @@ export async function bufferUserBookmarkLastViewed(
 }
 
 /**
- * Returns the newest buffered `bookmarks_last_viewed_at` ISO timestamp for a user, if any.
+ * Returns the newest buffered `bookmarks_last_viewed_at` ISO timestamp for a user across
+ * read cache, legacy unsharded hash, and the user's deterministic shard.
  */
 export async function getBufferedBookmarkLastViewed(emailLower: string): Promise<string | null> {
   const email = String(emailLower || "").toLowerCase().trim();
@@ -394,12 +450,15 @@ export async function getBufferedBookmarkLastViewed(emailLower: string): Promise
 
   if (isRedisAvailable()) {
     try {
-      const [cachedTs, hashTs] = await Promise.all([
+      const hashKeys = getBufferRoutedAndLegacyKeys(REDIS_KEY_BOOKMARK_LAST_VIEWED, email);
+      const [cachedTs, ...hashTimestamps] = await Promise.all([
         redisConnection.get(`${BOOKMARK_LAST_VIEWED_CACHE_PREFIX}${email}`).catch(() => null),
-        redisConnection.hget(REDIS_KEY_BOOKMARK_LAST_VIEWED, email).catch(() => null),
+        ...hashKeys.map((hk) => redisConnection.hget(hk, email).catch(() => null)),
       ]);
       best = pickNewerIso(best, cachedTs);
-      best = pickNewerIso(best, hashTs);
+      for (const hts of hashTimestamps) {
+        best = pickNewerIso(best, hts);
+      }
     } catch {}
   }
 
@@ -429,11 +488,12 @@ export async function atomicEnqueueBookmarkSalesMessage(
   const nextAllowedAt =
     String(params?.nextAllowedAt || "").trim() || new Date(sentAtMs + 86_400_000).toISOString();
 
-  const cdKey = `${BOOKMARK_MSG_COOLDOWN_PREFIX}${adId}`;
+  const cdKey = getBookmarkMsgCooldownKey(adId);
   const shardKey = getBookmarkMsgShardKey(getBookmarkMsgShard(adId));
   const bucketKey = getPendingBookmarkMsgBucketKey(sentAtMs);
   const detailKey = `ad:detail:${adId}`;
   const campaignsKey = `user:campaigns:${advertiserEmail}`;
+  const edgeCampaignsKey = `edge:campaigns:v1:${advertiserEmail}`;
   const packed = packBookmarkQueueEntry({ adId, advertiserEmail, message: sanitizedMsg, sentAt });
   const pendingVal = `${epochSec}|${sanitizedMsg}`;
 
@@ -441,19 +501,13 @@ export async function atomicEnqueueBookmarkSalesMessage(
     try {
       const evalRes = (await (redisConnection as any).eval(
         LUA_ATOMIC_ENQUEUE_BOOKMARK_MSG,
-        5,
+        2,
         cdKey,
         shardKey,
-        bucketKey,
-        detailKey,
-        campaignsKey,
         nextAllowedAt,
         "86400",
         String(BOOKMARK_MSG_SHARD_CAP),
-        packed,
-        adId,
-        pendingVal,
-        String(BOOKMARK_MSG_PENDING_TTL_SEC)
+        packed
       )) as unknown;
 
       if (Array.isArray(evalRes) && typeof evalRes[0] === "string") {
@@ -468,6 +522,21 @@ export async function atomicEnqueueBookmarkSalesMessage(
           return { ok: false, reason: "queue_full" };
         }
         if (evalRes[0] === "OK") {
+          const sideEffects: Promise<unknown>[] = [
+            redisConnection.del(detailKey),
+            redisConnection.del(campaignsKey),
+            redisConnection.del(edgeCampaignsKey),
+          ];
+          if (typeof (redisConnection as any).hset === "function") {
+            const setPendingAndTtl = (async () => {
+              await (redisConnection as any).hset(bucketKey, adId, pendingVal);
+              if (typeof (redisConnection as any).expire === "function") {
+                await (redisConnection as any).expire(bucketKey, BOOKMARK_MSG_PENDING_TTL_SEC);
+              }
+            })();
+            sideEffects.push(setPendingAndTtl);
+          }
+          await Promise.allSettled(sideEffects);
           const queueDepth = Math.max(1, Number(evalRes[1] || 1));
           return { ok: true, queueDepth };
         }
@@ -508,7 +577,9 @@ export async function atomicEnqueueBookmarkSalesMessage(
       return { ok: false, reason: "redis_offline" };
     }
 
-    const sideEffects: Promise<unknown>[] = [redisConnection.del(detailKey, campaignsKey)];
+    const sideEffects: Promise<unknown>[] = [
+      redisConnection.del(detailKey, campaignsKey, edgeCampaignsKey),
+    ];
     if (typeof (redisConnection as any).hset === "function") {
       sideEffects.push((redisConnection as any).hset(bucketKey, adId, pendingVal));
     }
@@ -682,6 +753,7 @@ export async function flushBookmarkMessageShardToDB(
   }
 
   const listKey = shard === "legacy" ? REDIS_KEY_BOOKMARK_MSG_QUEUE : getBookmarkMsgShardKey(shard);
+  const listIndexKey = getProcessingIndexKey(listKey);
   const batchSize = Math.max(
     1,
     Math.min(5000, Math.floor(maxBatchSize || BOOKMARK_MSG_FLUSH_BATCH_SIZE))
@@ -702,13 +774,14 @@ export async function flushBookmarkMessageShardToDB(
       }
 
       const batchId = `${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-      const processingKey = `${listKey}:processing:${batchId}`;
+      const processingKey = getProcessingBatchKey(listKey, batchId);
 
       const rawItems = (await redisConnection.eval(
         LUA_POP_MSG_BATCH_TO_PROCESSING,
-        2,
+        3,
         listKey,
         processingKey,
+        listIndexKey,
         batchSize
       )) as string[];
 
@@ -730,7 +803,16 @@ export async function flushBookmarkMessageShardToDB(
       }
 
       if (parsedMessages.length === 0) {
-        await redisConnection.del(processingKey).catch(() => {});
+        let deleted = false;
+        await redisConnection
+          .del(processingKey)
+          .then(() => {
+            deleted = true;
+          })
+          .catch(() => {});
+        if (deleted) {
+          await (redisConnection as any).srem?.(listIndexKey, processingKey)?.catch?.(() => {});
+        }
         totalSkipped += parseSkipped;
         if (rawItems.length < batchSize) break;
         continue;
@@ -756,18 +838,34 @@ export async function flushBookmarkMessageShardToDB(
             `❌ DB error during bookmark message shard ${shard} flush, restoring batch:`,
             error
           );
+          let restored = false;
           await redisConnection
-            .eval(LUA_RESTORE_MSG_PROCESSING_LIST, 2, processingKey, listKey)
+            .eval(LUA_RESTORE_MSG_PROCESSING_LIST, 3, processingKey, listKey, listIndexKey)
+            .then(() => {
+              restored = true;
+            })
             .catch(() => {});
+          if (restored) {
+            await (redisConnection as any).srem?.(listIndexKey, processingKey)?.catch?.(() => {});
+          }
         } else {
           recordBookmarkDbSuccess();
-          await redisConnection.del(processingKey).catch(() => {});
+          let deleted = false;
+          await redisConnection
+            .del(processingKey)
+            .then(() => {
+              deleted = true;
+            })
+            .catch(() => {});
+          if (deleted) {
+            await (redisConnection as any).srem?.(listIndexKey, processingKey)?.catch?.(() => {});
+          }
 
           const uniqueAdIds = Array.from(new Set(parsedMessages.map((m) => m.adId)));
           if (uniqueAdIds.length > 0 && isRedisAvailable()) {
-            await redisConnection
-              .del(...uniqueAdIds.map((id) => `ad:detail:${id}`))
-              .catch(() => {});
+            await Promise.allSettled(
+              uniqueAdIds.map((id) => redisConnection.del(`ad:detail:${id}`))
+            );
           }
 
           const inserted = Math.max(0, Number((data as any)?.inserted ?? 0));
@@ -782,9 +880,16 @@ export async function flushBookmarkMessageShardToDB(
           `❌ Transport error during bookmark message shard ${shard} flush, restoring batch:`,
           transportErr
         );
+        let restored = false;
         await redisConnection
-          .eval(LUA_RESTORE_MSG_PROCESSING_LIST, 2, processingKey, listKey)
+          .eval(LUA_RESTORE_MSG_PROCESSING_LIST, 3, processingKey, listKey, listIndexKey)
+          .then(() => {
+            restored = true;
+          })
           .catch(() => {});
+        if (restored) {
+          await (redisConnection as any).srem?.(listIndexKey, processingKey)?.catch?.(() => {});
+        }
       } finally {
         for (const msg of parsedMessages) {
           l1InFlightMessages.delete(msg.adId);
@@ -857,148 +962,202 @@ export async function flushBookmarkStateBuffersToDB(): Promise<{
   let cleanedBookmarkRows = 0;
   const batchId = `${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
-  // 1. Flush bookmark count deltas (`buffer:ad_bookmark_deltas`)
-  try {
-    await recoverOrphanedProcessingKeys(REDIS_KEY_BOOKMARK_DELTAS, LUA_RESTORE_DELTAS_HASH);
-    const processingDeltasKey = `${REDIS_KEY_BOOKMARK_DELTAS}:processing:${batchId}`;
-    const rawDeltaPairs = (await redisConnection.eval(
-      LUA_RENAME_HASH_TO_PROCESSING,
-      2,
-      REDIS_KEY_BOOKMARK_DELTAS,
-      processingDeltasKey
-    )) as string[];
+  // 1. Flush bookmark count deltas across legacy key + all REDIS_BUFFER_SHARDS shards
+  for (const deltaKey of getBufferReadKeys(REDIS_KEY_BOOKMARK_DELTAS)) {
+    try {
+      const deltasIndexKey = getProcessingIndexKey(deltaKey);
+      await recoverOrphanedProcessingKeys(deltaKey, LUA_RESTORE_DELTAS_HASH);
+      const processingDeltasKey = getProcessingBatchKey(deltaKey, batchId);
+      const rawDeltaPairs = (await redisConnection.eval(
+        LUA_RENAME_HASH_TO_PROCESSING,
+        3,
+        deltaKey,
+        processingDeltasKey,
+        deltasIndexKey
+      )) as string[];
 
-    if (Array.isArray(rawDeltaPairs) && rawDeltaPairs.length > 0) {
-      const updates: Array<{ adId: string; delta: number }> = [];
-      for (let i = 0; i < rawDeltaPairs.length; i += 2) {
-        const adId = String(rawDeltaPairs[i] || "").trim();
-        const delta = parseInt(String(rawDeltaPairs[i + 1] ?? "0"), 10);
-        if (adId && Number.isFinite(delta) && delta !== 0) {
-          updates.push({ adId, delta });
-        }
-      }
-      updates.sort((a, b) => a.adId.localeCompare(b.adId));
-
-      if (updates.length === 0) {
-        await redisConnection.del(processingDeltasKey).catch(() => {});
-      } else {
-        for (const u of updates) {
-          l1InFlightDeltas.set(u.adId, (l1InFlightDeltas.get(u.adId) || 0) + u.delta);
-        }
-
-        try {
-          const BATCH_SIZE = 200;
-          for (let i = 0; i < updates.length; i += BATCH_SIZE) {
-            const chunk = updates.slice(i, i + BATCH_SIZE);
-            const { data, error } = await supabaseAdmin.rpc("apply_ad_bookmark_count_deltas_batch", {
-              p_ad_ids: chunk.map((u) => u.adId),
-              p_deltas: chunk.map((u) => u.delta),
-            });
-            if (error) {
-              throw error;
-            }
-            recordBookmarkDbSuccess();
-            flushedCounts += typeof data === "number" ? data : chunk.length;
-            await hdelCommittedFields(
-              processingDeltasKey,
-              chunk.map((u) => u.adId)
-            );
+      if (Array.isArray(rawDeltaPairs) && rawDeltaPairs.length > 0) {
+        const updates: Array<{ adId: string; delta: number }> = [];
+        for (let i = 0; i < rawDeltaPairs.length; i += 2) {
+          const adId = String(rawDeltaPairs[i] || "").trim();
+          const delta = parseInt(String(rawDeltaPairs[i + 1] ?? "0"), 10);
+          if (adId && Number.isFinite(delta) && delta !== 0) {
+            updates.push({ adId, delta });
           }
+        }
+        updates.sort((a, b) => a.adId.localeCompare(b.adId));
+
+        if (updates.length === 0) {
           await redisConnection.del(processingDeltasKey).catch(() => {});
-        } catch (dbErr) {
-          recordBookmarkDbFailure(dbErr);
-          console.error("❌ DB error during bookmark count deltas flush, rolling back:", dbErr);
-          await redisConnection
-            .eval(LUA_RESTORE_DELTAS_HASH, 2, processingDeltasKey, REDIS_KEY_BOOKMARK_DELTAS)
-            .catch(() => {});
-        } finally {
+          await (redisConnection as any).srem?.(deltasIndexKey, processingDeltasKey)?.catch?.(() => {});
+        } else {
           for (const u of updates) {
-            const rem = (l1InFlightDeltas.get(u.adId) || 0) - u.delta;
-            if (rem === 0) l1InFlightDeltas.delete(u.adId);
-            else l1InFlightDeltas.set(u.adId, rem);
+            l1InFlightDeltas.set(u.adId, (l1InFlightDeltas.get(u.adId) || 0) + u.delta);
+          }
+
+          try {
+            const BATCH_SIZE = 200;
+            for (let i = 0; i < updates.length; i += BATCH_SIZE) {
+              const chunk = updates.slice(i, i + BATCH_SIZE);
+              const { data, error } = await supabaseAdmin.rpc("apply_ad_bookmark_count_deltas_batch", {
+                p_ad_ids: chunk.map((u) => u.adId),
+                p_deltas: chunk.map((u) => u.delta),
+              });
+              if (error) {
+                throw error;
+              }
+              recordBookmarkDbSuccess();
+              flushedCounts += typeof data === "number" ? data : chunk.length;
+              await hdelCommittedFields(
+                processingDeltasKey,
+                chunk.map((u) => u.adId)
+              );
+            }
+            let deltasDeleted = false;
+            await redisConnection
+              .del(processingDeltasKey)
+              .then(() => {
+                deltasDeleted = true;
+              })
+              .catch(() => {});
+            if (deltasDeleted) {
+              await (redisConnection as any).srem?.(deltasIndexKey, processingDeltasKey)?.catch?.(() => {});
+            }
+          } catch (dbErr) {
+            recordBookmarkDbFailure(dbErr);
+            console.error(`❌ DB error during bookmark count deltas flush (${deltaKey}), rolling back:`, dbErr);
+            let deltasRestored = false;
+            await redisConnection
+              .eval(
+                LUA_RESTORE_DELTAS_HASH,
+                3,
+                processingDeltasKey,
+                deltaKey,
+                deltasIndexKey
+              )
+              .then(() => {
+                deltasRestored = true;
+              })
+              .catch(() => {});
+            if (deltasRestored) {
+              await (redisConnection as any).srem?.(deltasIndexKey, processingDeltasKey)?.catch?.(() => {});
+            }
+          } finally {
+            for (const u of updates) {
+              const rem = (l1InFlightDeltas.get(u.adId) || 0) - u.delta;
+              if (rem === 0) l1InFlightDeltas.delete(u.adId);
+              else l1InFlightDeltas.set(u.adId, rem);
+            }
           }
         }
       }
+    } catch (err) {
+      console.error(`❌ Error flushing bookmark count deltas (${deltaKey}):`, err);
     }
-  } catch (err) {
-    console.error("❌ Error flushing bookmark count deltas:", err);
   }
 
-  // 2. Flush user `bookmarks_last_viewed_at` (`buffer:bookmark_last_viewed`)
-  try {
-    await recoverOrphanedProcessingKeys(
-      REDIS_KEY_BOOKMARK_LAST_VIEWED,
-      LUA_RESTORE_LAST_VIEWED_HASH
-    );
-    const processingViewsKey = `${REDIS_KEY_BOOKMARK_LAST_VIEWED}:processing:${batchId}`;
-    const rawViewPairs = (await redisConnection.eval(
-      LUA_RENAME_HASH_TO_PROCESSING,
-      2,
-      REDIS_KEY_BOOKMARK_LAST_VIEWED,
-      processingViewsKey
-    )) as string[];
+  // 2. Flush user `bookmarks_last_viewed_at` across legacy key + all REDIS_BUFFER_SHARDS shards
+  for (const viewsKey of getBufferReadKeys(REDIS_KEY_BOOKMARK_LAST_VIEWED)) {
+    try {
+      const viewsIndexKey = getProcessingIndexKey(viewsKey);
+      await recoverOrphanedProcessingKeys(viewsKey, LUA_RESTORE_LAST_VIEWED_HASH);
+      const processingViewsKey = getProcessingBatchKey(viewsKey, batchId);
+      const rawViewPairs = (await redisConnection.eval(
+        LUA_RENAME_HASH_TO_PROCESSING,
+        3,
+        viewsKey,
+        processingViewsKey,
+        viewsIndexKey
+      )) as string[];
 
-    if (Array.isArray(rawViewPairs) && rawViewPairs.length > 0) {
-      const updates: Array<{ email: string; ts: string }> = [];
-      for (let i = 0; i < rawViewPairs.length; i += 2) {
-        const email = String(rawViewPairs[i] || "").toLowerCase().trim();
-        const tsRaw = String(rawViewPairs[i + 1] || "").trim();
-        const ms = Date.parse(tsRaw);
-        if (email && Number.isFinite(ms)) {
-          updates.push({ email, ts: new Date(ms).toISOString() });
-        }
-      }
-      updates.sort((a, b) => a.email.localeCompare(b.email));
-
-      if (updates.length === 0) {
-        await redisConnection.del(processingViewsKey).catch(() => {});
-      } else {
-        for (const u of updates) {
-          const newer = pickNewerIso(l1InFlightLastViewed.get(u.email), u.ts);
-          if (newer) l1InFlightLastViewed.set(u.email, newer);
-        }
-
-        try {
-          const BATCH_SIZE = 500;
-          for (let i = 0; i < updates.length; i += BATCH_SIZE) {
-            const chunk = updates.slice(i, i + BATCH_SIZE);
-            const { data, error } = await supabaseAdmin.rpc("flush_bookmark_last_viewed_batch", {
-              p_emails: chunk.map((u) => u.email),
-              p_viewed_at: chunk.map((u) => u.ts),
-            });
-            if (error) {
-              throw error;
-            }
-            recordBookmarkDbSuccess();
-            flushedViews += typeof data === "number" ? data : chunk.length;
-            await hdelCommittedFields(
-              processingViewsKey,
-              chunk.map((u) => u.email)
-            );
+      if (Array.isArray(rawViewPairs) && rawViewPairs.length > 0) {
+        const updates: Array<{ email: string; ts: string }> = [];
+        for (let i = 0; i < rawViewPairs.length; i += 2) {
+          const email = String(rawViewPairs[i] || "").toLowerCase().trim();
+          const tsRaw = String(rawViewPairs[i + 1] || "").trim();
+          const ms = Date.parse(tsRaw);
+          if (email && Number.isFinite(ms)) {
+            updates.push({ email, ts: new Date(ms).toISOString() });
           }
-          await redisConnection.del(processingViewsKey).catch(() => {});
-        } catch (dbErr) {
-          recordBookmarkDbFailure(dbErr);
-          console.error("❌ DB error during bookmark last_viewed flush, rolling back:", dbErr);
+        }
+        updates.sort((a, b) => a.email.localeCompare(b.email));
+
+        if (updates.length === 0) {
+          let viewsDeleted = false;
           await redisConnection
-            .eval(
-              LUA_RESTORE_LAST_VIEWED_HASH,
-              2,
-              processingViewsKey,
-              REDIS_KEY_BOOKMARK_LAST_VIEWED
-            )
+            .del(processingViewsKey)
+            .then(() => {
+              viewsDeleted = true;
+            })
             .catch(() => {});
-        } finally {
+          if (viewsDeleted) {
+            await (redisConnection as any).srem?.(viewsIndexKey, processingViewsKey)?.catch?.(() => {});
+          }
+        } else {
           for (const u of updates) {
-            if (l1InFlightLastViewed.get(u.email) === u.ts) {
-              l1InFlightLastViewed.delete(u.email);
+            const newer = pickNewerIso(l1InFlightLastViewed.get(u.email), u.ts);
+            if (newer) l1InFlightLastViewed.set(u.email, newer);
+          }
+
+          try {
+            const BATCH_SIZE = 500;
+            for (let i = 0; i < updates.length; i += BATCH_SIZE) {
+              const chunk = updates.slice(i, i + BATCH_SIZE);
+              const { data, error } = await supabaseAdmin.rpc("flush_bookmark_last_viewed_batch", {
+                p_emails: chunk.map((u) => u.email),
+                p_viewed_at: chunk.map((u) => u.ts),
+              });
+              if (error) {
+                throw error;
+              }
+              recordBookmarkDbSuccess();
+              flushedViews += typeof data === "number" ? data : chunk.length;
+              await hdelCommittedFields(
+                processingViewsKey,
+                chunk.map((u) => u.email)
+              );
+            }
+            let viewsDeleted = false;
+            await redisConnection
+              .del(processingViewsKey)
+              .then(() => {
+                viewsDeleted = true;
+              })
+              .catch(() => {});
+            if (viewsDeleted) {
+              await (redisConnection as any).srem?.(viewsIndexKey, processingViewsKey)?.catch?.(() => {});
+            }
+          } catch (dbErr) {
+            recordBookmarkDbFailure(dbErr);
+            console.error(`❌ DB error during bookmark last_viewed flush (${viewsKey}), rolling back:`, dbErr);
+            let viewsRestored = false;
+            await redisConnection
+              .eval(
+                LUA_RESTORE_LAST_VIEWED_HASH,
+                3,
+                processingViewsKey,
+                viewsKey,
+                viewsIndexKey
+              )
+              .then(() => {
+                viewsRestored = true;
+              })
+              .catch(() => {});
+            if (viewsRestored) {
+              await (redisConnection as any).srem?.(viewsIndexKey, processingViewsKey)?.catch?.(() => {});
+            }
+          } finally {
+            for (const u of updates) {
+              if (l1InFlightLastViewed.get(u.email) === u.ts) {
+                l1InFlightLastViewed.delete(u.email);
+              }
             }
           }
         }
       }
+    } catch (err) {
+      console.error(`❌ Error flushing bookmark last_viewed timestamps (${viewsKey}):`, err);
     }
-  } catch (err) {
-    console.error("❌ Error flushing bookmark last_viewed timestamps:", err);
   }
 
   // 3. Drain up to 5 chunks of 5,000 bookmark rows for deleted ads (`cleanup:deleted_bookmark_ads`)

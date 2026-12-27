@@ -2,6 +2,7 @@
 
 import React from "react";
 import { AlertCircle, CheckCircle2, Info } from "lucide-react";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import type { AdCapacityAssessment } from "@/lib/hooks/useAdCapacityCheck";
 import { AdFormSelections, normalizePrivacySafeCapacity } from "./types";
 import Step3MediaSection from "./Step3MediaSection";
@@ -29,6 +30,7 @@ export default function Step3Creative({
   checkingCapacity,
   onRetryCapacity,
 }: Step3CreativeProps) {
+  const { t } = useI18n();
   const safeCap = !isAdmin ? normalizePrivacySafeCapacity(capacity) : null;
 
   return (
@@ -36,7 +38,7 @@ export default function Step3Creative({
       {!isAdmin && checkingCapacity && !safeCap && (
         <div className={styles.capacityCheckingPill}>
           <Info size={14} />
-          <span>Checking audience availability...</span>
+          <span>{t("ad.checkingAvailability", "Checking audience availability...")}</span>
         </div>
       )}
       {safeCap && (
@@ -81,7 +83,7 @@ export default function Step3Creative({
             )}
             {safeCap.telemetryAvailable === false && onRetryCapacity && !checkingCapacity && (
               <button type="button" onClick={onRetryCapacity} className={styles.capacityRetryBtn}>
-                Retry
+                {t("common.retry", "Retry")}
               </button>
             )}
           </div>

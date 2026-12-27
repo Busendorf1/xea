@@ -33,6 +33,8 @@ export interface AdminTrafficResponse {
   storageMode: "redis+db" | "db_only" | "redis_only";
   telemetryConfigured?: boolean;
   migrationPending?: boolean;
+  degraded?: boolean;
+  truncated?: boolean;
   totals: {
     pageViews: number;
     uniqueVisitorsEst: number;
@@ -51,6 +53,11 @@ export interface AdminTrafficResponse {
 
 const ADMIN_TRAFFIC_CACHE_TTL_SEC = 120;
 const MAX_CITIES_FLUSH_PER_DAY = 200;
+const TRAFFIC_HSCAN_COUNT = 200;
+const TRAFFIC_HSCAN_MAX_ITERATIONS = 25;
+
+// Single-flight deduplication so concurrent admin cache misses share one query pass
+const inFlightTrafficRequests = new Map<string, Promise<AdminTrafficResponse>>();
 
 function listUtcDays(days: number): string[] {
   const safe = Math.max(1, Math.min(90, Math.floor(days || 30)));
@@ -63,72 +70,196 @@ function listUtcDays(days: number): string[] {
   return out;
 }
 
+function nextUtcMonthStart(monthStart: string): string {
+  const [y, m] = monthStart.split("-").map(Number);
+  return getUtcDayKey(Date.UTC(y, m, 1));
+}
+
+function lastDayOfUtcMonth(monthStart: string): string {
+  const [y, m] = monthStart.split("-").map(Number);
+  return getUtcDayKey(Date.UTC(y, m, 0));
+}
+
+function parseFiniteNonNeg(raw: unknown): number {
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function isPlainRecord(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === "object" && !Array.isArray(val);
+}
+
+function getPipeTupleValue<T>(tuple: unknown): { ok: boolean; value: T | null } {
+  if (!Array.isArray(tuple) || tuple[0] != null) return { ok: false, value: null };
+  return { ok: true, value: (tuple[1] as T) ?? null };
+}
+
+async function scanHashEntriesBounded(hashKey: string): Promise<{
+  entries: Record<string, number>;
+  truncated: boolean;
+  hadError: boolean;
+}> {
+  const out: Record<string, number> = {};
+  let truncated = false;
+  let hadError = false;
+  if (typeof (redisConnection as any)?.hscan === "function") {
+    let cursor = "0";
+    for (let iter = 0; iter < TRAFFIC_HSCAN_MAX_ITERATIONS; iter++) {
+      const res = await (redisConnection as any)
+        .hscan(hashKey, cursor, "COUNT", TRAFFIC_HSCAN_COUNT)
+        .catch(() => null);
+      if (!Array.isArray(res) || res.length < 2) {
+        hadError = true;
+        break;
+      }
+      const nextCursor = String(res[0] ?? "0");
+      const pairs = Array.isArray(res[1]) ? res[1] : [];
+      for (let i = 0; i + 1 < pairs.length; i += 2) {
+        const k = String(pairs[i] ?? "");
+        const n = parseFiniteNonNeg(pairs[i + 1]);
+        if (k && n > 0) out[k] = n;
+      }
+      if (nextCursor === "0") {
+        cursor = "0";
+        break;
+      }
+      cursor = nextCursor;
+    }
+    if (cursor !== "0") {
+      truncated = true;
+    }
+    return { entries: out, truncated, hadError };
+  }
+  if (typeof (redisConnection as any)?.hgetall === "function") {
+    const rawHash = await (redisConnection as any).hgetall(hashKey).catch(() => {
+      hadError = true;
+      return null;
+    });
+    if (isPlainRecord(rawHash)) {
+      for (const [k, v] of Object.entries(rawHash)) {
+        const n = parseFiniteNonNeg(v);
+        if (k && n > 0) out[k] = n;
+      }
+    }
+  }
+  return { entries: out, truncated, hadError };
+}
+
 async function readDayHotFromRedis(day: string): Promise<{
   daily: DailyTrafficPoint | null;
   countries: Record<string, number>;
   cities: Record<string, number>;
+  hadError: boolean;
+  truncated: boolean;
 }> {
   if (!isRedisReady()) {
-    return { daily: null, countries: {}, cities: {} };
+    return { daily: null, countries: {}, cities: {}, hadError: false, truncated: false };
   }
+  let hadError = false;
+  let truncated = false;
   try {
-    const pipe = typeof (redisConnection as any).pipeline === "function"
-      ? (redisConnection as any).pipeline()
-      : null;
-    let dailyHash: Record<string, string> | null = null;
-    let countryHash: Record<string, string> | null = null;
-    let cityHash: Record<string, string> | null = null;
+    const hasHscan = typeof (redisConnection as any)?.hscan === "function";
+    const pipe =
+      typeof (redisConnection as any).pipeline === "function"
+        ? (redisConnection as any).pipeline()
+        : null;
+    let dailyHash: Record<string, unknown> | null = null;
+    let countryHash: Record<string, number> = {};
+    let cityHash: Record<string, number> = {};
     let uvCount = 0;
 
     if (pipe) {
       pipe.hgetall(`traffic:daily:${day}`);
-      pipe.hgetall(`traffic:geo:country:${day}`);
-      pipe.hgetall(`traffic:geo:city:${day}`);
       pipe.pfcount(`traffic:uv:${day}`);
+      if (!hasHscan) {
+        pipe.hgetall(`traffic:geo:country:${day}`);
+        pipe.hgetall(`traffic:geo:city:${day}`);
+      }
       const results = await pipe.exec().catch(() => null);
       if (Array.isArray(results)) {
-        dailyHash = (results[0]?.[1] as Record<string, string>) || null;
-        countryHash = (results[1]?.[1] as Record<string, string>) || null;
-        cityHash = (results[2]?.[1] as Record<string, string>) || null;
-        uvCount = Math.max(0, Number(results[3]?.[1] || 0));
+        const dailyTuple = getPipeTupleValue<unknown>(results[0]);
+        if (!dailyTuple.ok) {
+          hadError = true;
+        } else {
+          dailyHash = isPlainRecord(dailyTuple.value) ? dailyTuple.value : null;
+        }
+        const uvTuple = getPipeTupleValue<unknown>(results[1]);
+        if (!uvTuple.ok) {
+          hadError = true;
+        } else {
+          uvCount = parseFiniteNonNeg(uvTuple.value);
+        }
+        if (!hasHscan) {
+          const cTuple = getPipeTupleValue<unknown>(results[2]);
+          const cityTuple = getPipeTupleValue<unknown>(results[3]);
+          if (!cTuple.ok) {
+            hadError = true;
+          } else if (isPlainRecord(cTuple.value)) {
+            for (const [k, v] of Object.entries(cTuple.value)) {
+              const n = parseFiniteNonNeg(v);
+              if (k && n > 0) countryHash[k] = n;
+            }
+          }
+          if (!cityTuple.ok) {
+            hadError = true;
+          } else if (isPlainRecord(cityTuple.value)) {
+            for (const [k, v] of Object.entries(cityTuple.value)) {
+              const n = parseFiniteNonNeg(v);
+              if (k && n > 0) cityHash[k] = n;
+            }
+          }
+        }
+      } else {
+        hadError = true;
+      }
+      if (hasHscan) {
+        const [cScan, cityScan] = await Promise.all([
+          scanHashEntriesBounded(`traffic:geo:country:${day}`),
+          scanHashEntriesBounded(`traffic:geo:city:${day}`),
+        ]);
+        countryHash = cScan.entries;
+        cityHash = cityScan.entries;
+        if (cScan.hadError || cityScan.hadError) hadError = true;
+        if (cScan.truncated || cityScan.truncated) truncated = true;
       }
     } else {
-      dailyHash = await (redisConnection as any).hgetall?.(`traffic:daily:${day}`).catch(() => null);
-      countryHash = await (redisConnection as any).hgetall?.(`traffic:geo:country:${day}`).catch(() => null);
-      cityHash = await (redisConnection as any).hgetall?.(`traffic:geo:city:${day}`).catch(() => null);
-      uvCount = Math.max(0, Number(await (redisConnection as any).pfcount?.(`traffic:uv:${day}`).catch(() => 0)));
+      const [dRes, uvRes, cScan, cityScan] = await Promise.all([
+        (redisConnection as any).hgetall?.(`traffic:daily:${day}`).catch(() => {
+          hadError = true;
+          return null;
+        }),
+        (redisConnection as any).pfcount?.(`traffic:uv:${day}`).catch(() => {
+          hadError = true;
+          return 0;
+        }),
+        scanHashEntriesBounded(`traffic:geo:country:${day}`),
+        scanHashEntriesBounded(`traffic:geo:city:${day}`),
+      ]);
+      dailyHash = isPlainRecord(dRes) ? dRes : null;
+      uvCount = parseFiniteNonNeg(uvRes);
+      countryHash = cScan.entries;
+      cityHash = cityScan.entries;
+      if (cScan.hadError || cityScan.hadError) hadError = true;
+      if (cScan.truncated || cityScan.truncated) truncated = true;
     }
 
-    const pv = Math.max(0, Number(dailyHash?.pv || 0));
-    const web = Math.max(0, Number(dailyHash?.web || 0));
-    const ios = Math.max(0, Number(dailyHash?.ios || 0));
-    const android = Math.max(0, Number(dailyHash?.android || 0));
-
-    const countries: Record<string, number> = {};
-    if (countryHash) {
-      for (const [k, v] of Object.entries(countryHash)) {
-        const n = Math.max(0, Number(v || 0));
-        if (n > 0) countries[k] = n;
-      }
-    }
-    const cities: Record<string, number> = {};
-    if (cityHash) {
-      for (const [k, v] of Object.entries(cityHash)) {
-        const n = Math.max(0, Number(v || 0));
-        if (n > 0) cities[k] = n;
-      }
-    }
+    const pv = parseFiniteNonNeg(dailyHash?.pv);
+    const web = parseFiniteNonNeg(dailyHash?.web);
+    const ios = parseFiniteNonNeg(dailyHash?.ios);
+    const android = parseFiniteNonNeg(dailyHash?.android);
 
     return {
       daily:
-        pv > 0 || uvCount > 0
+        pv > 0 || uvCount > 0 || web > 0 || ios > 0 || android > 0
           ? { day, pageViews: pv, uniqueVisitorsEst: uvCount, webViews: web, iosViews: ios, androidViews: android }
           : null,
-      countries,
-      cities,
+      countries: countryHash,
+      cities: cityHash,
+      hadError,
+      truncated,
     };
   } catch {
-    return { daily: null, countries: {}, cities: {} };
+    return { daily: null, countries: {}, cities: {}, hadError: true, truncated };
   }
 }
 
@@ -146,6 +277,11 @@ export async function flushTrafficRollupsToDB(daysToFlush = 3): Promise<{
 
   for (const day of days) {
     const hot = await readDayHotFromRedis(day);
+    if (hot.truncated || hot.hadError) {
+      console.warn(
+        `⚠️ Traffic rollup Redis read incomplete for ${day} (truncated=${hot.truncated}, hadError=${hot.hadError}).`
+      );
+    }
     if (hot.daily) {
       dailyRows.push({
         day_date: day,
@@ -237,42 +373,166 @@ export async function getAdminTrafficAnalytics(
     }
   }
 
+  // Deduplicate concurrent cache misses in-process
+  if (!options?.fresh) {
+    const existingFlight = inFlightTrafficRequests.get(cacheKey);
+    if (existingFlight) return existingFlight;
+  }
+
+  const run = computeAdminTrafficAnalytics(safeDays, cacheKey).finally(() => {
+    inFlightTrafficRequests.delete(cacheKey);
+  });
+  if (!options?.fresh) {
+    inFlightTrafficRequests.set(cacheKey, run);
+  }
+  return run;
+}
+
+async function fetchDailyGeoRange(
+  db: any,
+  rangeStart: string,
+  rangeEnd: string
+): Promise<{
+  usedRpc: boolean;
+  usedClickHouse?: boolean;
+  failed: boolean;
+  truncated: boolean;
+  countries: Array<{ country_code: string; visits: number }>;
+  cities: Array<{ country_code: string; city: string; visits: number }>;
+  totalCountryVisits?: number;
+  totalCityVisits?: number;
+  rawRows: Array<Record<string, any>>;
+}> {
+  if (rangeStart > rangeEnd) {
+    return { usedRpc: true, failed: false, truncated: false, countries: [], cities: [], rawRows: [] };
+  }
+
+  // Prefer ClickHouse rollup when configured for multi-year exact denominators & zero Postgres scan
+  try {
+    const chMod = await import("@/lib/clickhouse");
+    if (typeof chMod.getTrafficGeoRollupsFromClickHouse === "function") {
+      const chSummary = await chMod.getTrafficGeoRollupsFromClickHouse(rangeStart, rangeEnd, 40, 30);
+      if (chSummary && (chSummary.countries.length > 0 || chSummary.cities.length > 0)) {
+        return {
+          usedRpc: true,
+          usedClickHouse: true,
+          failed: false,
+          truncated: false,
+          countries: chSummary.countries,
+          cities: chSummary.cities,
+          totalCountryVisits: chSummary.totalCountryVisits,
+          totalCityVisits: chSummary.totalCityVisits,
+          rawRows: [],
+        };
+      }
+    }
+  } catch {}
+
+  if (typeof db?.rpc === "function") {
+    const rpcRes = await Promise.resolve(
+      db.rpc("get_traffic_geo_aggregated_atomic", {
+        p_start_date: rangeStart,
+        p_end_date: rangeEnd,
+        p_limit_countries: 40,
+        p_limit_cities: 30,
+      })
+    ).catch(() => ({ data: null, error: { code: "ERR" } }));
+    const rpcData = (rpcRes as any)?.data;
+    if (
+      !(rpcRes as any)?.error &&
+      rpcData &&
+      typeof rpcData === "object" &&
+      Array.isArray(rpcData.countries) &&
+      Array.isArray(rpcData.cities)
+    ) {
+      return {
+        usedRpc: true,
+        failed: false,
+        truncated: false,
+        countries: rpcData.countries as Array<{ country_code: string; visits: number }>,
+        cities: rpcData.cities as Array<{ country_code: string; city: string; visits: number }>,
+        totalCountryVisits: parseFiniteNonNeg(rpcData.totalCountryVisits ?? rpcData.total_country_visits),
+        totalCityVisits: parseFiniteNonNeg(rpcData.totalCityVisits ?? rpcData.total_city_visits),
+        rawRows: [],
+      };
+    }
+  }
+
+  // Fallback when RPC is unavailable: separate country (city = '') and city (city <> '')
+  // queries so high-volume cities cannot starve smaller countries.
+  const [countryRes, cityRes] = await Promise.all([
+    Promise.resolve(
+      db
+        .from("traffic_geo_daily")
+        .select("day_date, country_code, city, visits")
+        .gte("day_date", rangeStart)
+        .lte("day_date", rangeEnd)
+        .eq("city", "")
+        .order("visits", { ascending: false })
+        .limit(1000)
+    ).catch(() => ({ data: null, error: { code: "ERR" } })),
+    Promise.resolve(
+      db
+        .from("traffic_geo_daily")
+        .select("day_date, country_code, city, visits")
+        .gte("day_date", rangeStart)
+        .lte("day_date", rangeEnd)
+        .neq("city", "")
+        .order("visits", { ascending: false })
+        .limit(1000)
+    ).catch(() => ({ data: null, error: { code: "ERR" } })),
+  ]);
+
+  const cRows = Array.isArray((countryRes as any)?.data) ? (countryRes as any).data : [];
+  const cityRows = Array.isArray((cityRes as any)?.data) ? (cityRes as any).data : [];
+  const failed = Boolean((countryRes as any)?.error || (cityRes as any)?.error);
+  const truncated = cRows.length >= 1000 || cityRows.length >= 1000;
+  return {
+    usedRpc: false,
+    failed,
+    truncated,
+    countries: [],
+    cities: [],
+    rawRows: [...cRows, ...cityRows],
+  };
+}
+
+async function computeAdminTrafficAnalytics(
+  safeDays: 7 | 30 | 90,
+  cacheKey: string
+): Promise<AdminTrafficResponse> {
   const dayList = listUtcDays(safeDays);
   const startDate = dayList[0];
-  const currentMonthStart = `${getUtcDayKey().slice(0, 7)}-01`;
+  const todayUtc = getUtcDayKey();
+  const yesterdayUtc = dayList.length >= 2 ? dayList[dayList.length - 2] : todayUtc;
+  const currentMonthStart = `${todayUtc.slice(0, 7)}-01`;
   const startMonth = `${startDate.slice(0, 7)}-01`;
-  const useMonthlyGeo = safeDays === 90 && startMonth < currentMonthStart;
+  const startIsMonthStart = startDate.endsWith("-01");
+  // Monthly rollup table stores whole calendar months. For a 90D window that begins
+  // mid-month, only query FULL completed months from traffic_geo_monthly and read the
+  // leading partial month days from traffic_geo_daily so the window is never inflated.
+  const firstFullMonthStart = startIsMonthStart ? startMonth : nextUtcMonthStart(startMonth);
+  const leadingPartialEnd = !startIsMonthStart ? lastDayOfUtcMonth(startMonth) : null;
+  const useMonthlyGeo = safeDays === 90 && firstFullMonthStart < currentMonthStart;
   const db = supabaseReadOnly || supabaseAdmin;
   const redisUp = isRedisReady();
   let migrationPending = false;
+  let degraded = false;
+  let truncated = false;
+  let authoritativeCountryDenom = 0;
+  let authoritativeCityDenom = 0;
 
-  const [dbDailyRes, dbGeoMonthlyRes, dbGeoRes, langTotalsRes, hotPerDay] = await Promise.all([
+  // Read Postgres rollups for historical days + live Redis hot counters for today in parallel.
+  const geoDailyStart = useMonthlyGeo ? currentMonthStart : startDate;
+  const [dbDailyRes, langTotalsRes, todayHot] = await Promise.all([
     Promise.resolve(
       db
         .from("traffic_daily_totals")
         .select("day_date, page_views, unique_visitors_est, web_views, ios_views, android_views")
         .gte("day_date", startDate)
+        .lte("day_date", todayUtc)
         .order("day_date", { ascending: true })
         .limit(120)
-    ).catch(() => ({ data: null, error: { code: "ERR" } })),
-    useMonthlyGeo
-      ? Promise.resolve(
-          db
-            .from("traffic_geo_monthly")
-            .select("month_start, country_code, city, visits")
-            .gte("month_start", startMonth)
-            .lt("month_start", currentMonthStart)
-            .order("visits", { ascending: false })
-            .limit(1200)
-        ).catch(() => ({ data: null, error: { code: "ERR" } }))
-      : Promise.resolve({ data: null, error: null }),
-    Promise.resolve(
-      db
-        .from("traffic_geo_daily")
-        .select("day_date, country_code, city, visits")
-        .gte("day_date", useMonthlyGeo ? currentMonthStart : startDate)
-        .order("visits", { ascending: false })
-        .limit(useMonthlyGeo ? 800 : 1500)
     ).catch(() => ({ data: null, error: { code: "ERR" } })),
     Promise.resolve(
       db
@@ -281,43 +541,246 @@ export async function getAdminTrafficAnalytics(
         .order("request_count", { ascending: false })
         .limit(50)
     ).catch(() => ({ data: null, error: { code: "ERR" } })),
-    // Only pull recent days from Redis (hot layer retains 40 days)
     redisUp
-      ? Promise.all(dayList.slice(-40).map((d) => readDayHotFromRedis(d)))
-      : Promise.resolve([]),
+      ? readDayHotFromRedis(todayUtc)
+      : Promise.resolve({ daily: null, countries: {}, cities: {}, hadError: false, truncated: false }),
   ]);
 
-  let monthlyGeoRows: Array<Record<string, any>> = [];
-  let dailyGeoRows: Array<Record<string, any>> = ((dbGeoRes as any)?.data || []) as Array<
-    Record<string, any>
-  >;
+  if (todayHot.hadError) {
+    degraded = true;
+  }
+  if (todayHot.truncated) {
+    truncated = true;
+    degraded = true;
+  }
 
-  if (useMonthlyGeo) {
-    if (!(dbGeoMonthlyRes as any)?.error && Array.isArray((dbGeoMonthlyRes as any)?.data)) {
-      monthlyGeoRows = (dbGeoMonthlyRes as any).data as Array<Record<string, any>>;
+  if ((dbDailyRes as any)?.error) {
+    if ((dbDailyRes as any).error.code === "42P01") {
+      migrationPending = true;
     } else {
-      // Fallback to bounded daily rows when traffic_geo_monthly migration is pending
-      const fbRes = await Promise.resolve(
-        db
-          .from("traffic_geo_daily")
-          .select("day_date, country_code, city, visits")
-          .gte("day_date", startDate)
-          .order("visits", { ascending: false })
-          .limit(1500)
-      ).catch(() => ({ data: null, error: { code: "ERR" } }));
-      if (Array.isArray((fbRes as any)?.data)) {
-        dailyGeoRows = (fbRes as any).data as Array<Record<string, any>>;
+      degraded = true;
+    }
+  }
+  if ((langTotalsRes as any)?.error) {
+    if ((langTotalsRes as any).error.code === "42P01") {
+      migrationPending = true;
+    } else {
+      degraded = true;
+    }
+  }
+
+  const dbDailyRows = ((dbDailyRes as any)?.data || []) as Array<Record<string, any>>;
+  const dbCoveredDays = new Set<string>(
+    dbDailyRows.map((r) => String(r.day_date || "").slice(0, 10)).filter(Boolean)
+  );
+  const todayHasHotGeo =
+    redisUp &&
+    (Object.keys(todayHot.countries).length > 0 || Object.keys(todayHot.cities).length > 0);
+  // When todayUtc has live Redis geo data, sum prior days in SQL up to yesterdayUtc and
+  // reconcile todayUtc separately using Math.max(DB_today, Redis_today) so live visits are
+  // never silently skipped once the 5m DB flush has created today's row.
+  const rpcEndDate = todayHasHotGeo && dayList.length >= 2 ? yesterdayUtc : todayUtc;
+  const shouldFetchYesterdayHot =
+    redisUp && yesterdayUtc !== todayUtc && !dbCoveredDays.has(yesterdayUtc);
+
+  const fullMonthsEnd = useMonthlyGeo
+    ? getUtcDayKey(Date.parse(`${currentMonthStart}T00:00:00.000Z`) - 86_400_000)
+    : "";
+  const chFullMonthsSummary = useMonthlyGeo && fullMonthsEnd >= firstFullMonthStart
+    ? await import("@/lib/clickhouse")
+        .then((chMod) =>
+          typeof chMod.getTrafficGeoRollupsFromClickHouse === "function"
+            ? chMod.getTrafficGeoRollupsFromClickHouse(firstFullMonthStart, fullMonthsEnd, 40, 30)
+            : null
+        )
+        .catch(() => null)
+    : null;
+  const usedClickHouseFullMonths = Boolean(
+    chFullMonthsSummary &&
+      (chFullMonthsSummary.countries.length > 0 || chFullMonthsSummary.cities.length > 0)
+  );
+
+  const [
+    dailyGeoRangeRes,
+    leadingPartialGeoRes,
+    monthlyCountryRes,
+    monthlyCityRes,
+    todayDbCountryRes,
+    todayDbCityRes,
+    yesterdayHot,
+  ] = await Promise.all([
+    fetchDailyGeoRange(db, geoDailyStart, rpcEndDate),
+    useMonthlyGeo && leadingPartialEnd && leadingPartialEnd >= startDate
+      ? fetchDailyGeoRange(db, startDate, leadingPartialEnd)
+      : Promise.resolve(null),
+    useMonthlyGeo && !usedClickHouseFullMonths
+      ? Promise.resolve(
+          db
+            .from("traffic_geo_monthly")
+            .select("month_start, country_code, city, visits")
+            .gte("month_start", firstFullMonthStart)
+            .lt("month_start", currentMonthStart)
+            .eq("city", "")
+            .order("visits", { ascending: false })
+            .limit(1000)
+        ).catch(() => ({ data: null, error: { code: "ERR" } }))
+      : Promise.resolve(null),
+    useMonthlyGeo && !usedClickHouseFullMonths
+      ? Promise.resolve(
+          db
+            .from("traffic_geo_monthly")
+            .select("month_start, country_code, city, visits")
+            .gte("month_start", firstFullMonthStart)
+            .lt("month_start", currentMonthStart)
+            .neq("city", "")
+            .order("visits", { ascending: false })
+            .limit(1000)
+        ).catch(() => ({ data: null, error: { code: "ERR" } }))
+      : Promise.resolve(null),
+    todayHasHotGeo
+      ? Promise.resolve(
+          db
+            .from("traffic_geo_daily")
+            .select("day_date, country_code, city, visits")
+            .eq("day_date", todayUtc)
+            .eq("city", "")
+            .order("visits", { ascending: false })
+            .limit(250)
+        ).catch(() => ({ data: null, error: { code: "ERR" } }))
+      : Promise.resolve(null),
+    todayHasHotGeo
+      ? Promise.resolve(
+          db
+            .from("traffic_geo_daily")
+            .select("day_date, country_code, city, visits")
+            .eq("day_date", todayUtc)
+            .neq("city", "")
+            .order("visits", { ascending: false })
+            .limit(250)
+        ).catch(() => ({ data: null, error: { code: "ERR" } }))
+      : Promise.resolve(null),
+    shouldFetchYesterdayHot
+      ? readDayHotFromRedis(yesterdayUtc)
+      : Promise.resolve(null),
+  ]);
+
+  const countryTotals = new Map<string, number>();
+  const cityTotals = new Map<string, number>();
+  const geoMaxByDayCountry = new Map<string, number>();
+  const geoMaxByDayCity = new Map<string, number>();
+
+  // Fold full completed months (ClickHouse exact denominators when available; Postgres fallback split by country/city)
+  if (useMonthlyGeo) {
+    if (usedClickHouseFullMonths && chFullMonthsSummary) {
+      if (chFullMonthsSummary.totalCountryVisits > 0) {
+        authoritativeCountryDenom += chFullMonthsSummary.totalCountryVisits;
+      }
+      if (chFullMonthsSummary.totalCityVisits > 0) {
+        authoritativeCityDenom += chFullMonthsSummary.totalCityVisits;
+      }
+      for (const r of chFullMonthsSummary.countries) {
+        const cc = String(r.country_code || "XX").toUpperCase();
+        const visits = Math.max(0, Number(r.visits || 0));
+        if (visits > 0) countryTotals.set(cc, (countryTotals.get(cc) || 0) + visits);
+      }
+      for (const r of chFullMonthsSummary.cities) {
+        const cc = String(r.country_code || "XX").toUpperCase();
+        const city = String(r.city || "").trim();
+        const visits = Math.max(0, Number(r.visits || 0));
+        if (city && visits > 0) {
+          const k = `${cc}|${city}`;
+          cityTotals.set(k, (cityTotals.get(k) || 0) + visits);
+        }
+      }
+    } else {
+      if ((monthlyCountryRes as any)?.error || (monthlyCityRes as any)?.error) {
+        degraded = true;
+      }
+      const monthlyCountryRows = Array.isArray((monthlyCountryRes as any)?.data)
+        ? (monthlyCountryRes as any).data
+        : [];
+      const monthlyCityRows = Array.isArray((monthlyCityRes as any)?.data)
+        ? (monthlyCityRes as any).data
+        : [];
+      if (monthlyCountryRows.length >= 1000 || monthlyCityRows.length >= 1000) {
+        truncated = true;
+        degraded = true;
+      }
+      const monthlyRows = [
+        ...monthlyCountryRows,
+        ...monthlyCityRows,
+      ] as Array<Record<string, any>>;
+      for (const r of monthlyRows) {
+        const cc = String(r.country_code || "XX").toUpperCase();
+        const city = String(r.city || "").trim();
+        const visits = Math.max(0, Number(r.visits || 0));
+        if (visits <= 0) continue;
+        if (!city) {
+          countryTotals.set(cc, (countryTotals.get(cc) || 0) + visits);
+        } else {
+          const k = `${cc}|${city}`;
+          cityTotals.set(k, (cityTotals.get(k) || 0) + visits);
+        }
       }
     }
   }
 
-  if (
-    (dbDailyRes as any)?.error?.code === "42P01" ||
-    (langTotalsRes as any)?.error?.code === "42P01"
-  ) {
-    migrationPending = true;
-  }
+  const foldGeoRange = (rangeRes: Awaited<ReturnType<typeof fetchDailyGeoRange>> | null) => {
+    if (!rangeRes) return;
+    if (!rangeRes.usedRpc || rangeRes.failed) {
+      degraded = true;
+    }
+    if (rangeRes.truncated) {
+      truncated = true;
+      degraded = true;
+    }
+    if (rangeRes.usedRpc) {
+      if (rangeRes.totalCountryVisits && rangeRes.totalCountryVisits > 0) {
+        authoritativeCountryDenom += rangeRes.totalCountryVisits;
+      }
+      if (rangeRes.totalCityVisits && rangeRes.totalCityVisits > 0) {
+        authoritativeCityDenom += rangeRes.totalCityVisits;
+      }
+      for (const r of rangeRes.countries) {
+        const cc = String(r.country_code || "XX").toUpperCase();
+        const visits = Math.max(0, Number(r.visits || 0));
+        if (visits > 0) countryTotals.set(cc, (countryTotals.get(cc) || 0) + visits);
+      }
+      for (const r of rangeRes.cities) {
+        const cc = String(r.country_code || "XX").toUpperCase();
+        const city = String(r.city || "").trim();
+        const visits = Math.max(0, Number(r.visits || 0));
+        if (city && visits > 0) {
+          const k = `${cc}|${city}`;
+          cityTotals.set(k, (cityTotals.get(k) || 0) + visits);
+        }
+      }
+    } else {
+      for (const r of rangeRes.rawRows) {
+        const day = String(r.day_date || "").slice(0, 10);
+        // todayUtc is reconciled separately via Math.max(DB_today, Redis_today) when todayHasHotGeo is true
+        if (todayHasHotGeo && day === todayUtc) continue;
+        const cc = String(r.country_code || "XX").toUpperCase();
+        const city = String(r.city || "").trim();
+        const visits = Math.max(0, Number(r.visits || 0));
+        if (visits <= 0) continue;
+        if (!city) {
+          const k = `${day}|${cc}`;
+          geoMaxByDayCountry.set(k, Math.max(geoMaxByDayCountry.get(k) || 0, visits));
+        } else {
+          const k = `${day}|${cc}|${city}`;
+          geoMaxByDayCity.set(k, Math.max(geoMaxByDayCity.get(k) || 0, visits));
+        }
+      }
+    }
+  };
 
+  foldGeoRange(leadingPartialGeoRes);
+  foldGeoRange(dailyGeoRangeRes);
+
+  const usedAggRpc = dailyGeoRangeRes.usedRpc;
+
+  // Build daily series map
   const dailyMap = new Map<string, DailyTrafficPoint>();
   for (const d of dayList) {
     dailyMap.set(d, {
@@ -330,7 +793,7 @@ export async function getAdminTrafficAnalytics(
     });
   }
 
-  for (const r of ((dbDailyRes as any)?.data || []) as Array<Record<string, any>>) {
+  for (const r of dbDailyRows) {
     const day = String(r.day_date || "").slice(0, 10);
     if (!dailyMap.has(day)) continue;
     dailyMap.set(day, {
@@ -343,108 +806,131 @@ export async function getAdminTrafficAnalytics(
     });
   }
 
-  // Track max visits per (day, country, city) so Redis + DB overlap never double-counts
-  const geoMaxByDayCountry = new Map<string, number>();
-  const geoMaxByDayCity = new Map<string, number>();
-  const coveredPriorMonthCountry = new Map<string, number>();
-  const coveredPriorMonthCity = new Map<string, number>();
+  // Reconcile today's live Redis daily counters using Math.max
+  if (redisUp && todayHot.daily && dailyMap.has(todayUtc)) {
+    const existing = dailyMap.get(todayUtc)!;
+    dailyMap.set(todayUtc, {
+      day: todayUtc,
+      pageViews: Math.max(existing.pageViews, todayHot.daily.pageViews),
+      uniqueVisitorsEst: Math.max(existing.uniqueVisitorsEst, todayHot.daily.uniqueVisitorsEst),
+      webViews: Math.max(existing.webViews, todayHot.daily.webViews),
+      iosViews: Math.max(existing.iosViews, todayHot.daily.iosViews),
+      androidViews: Math.max(existing.androidViews, todayHot.daily.androidViews),
+    });
+  }
 
-  for (const r of monthlyGeoRows) {
-    const cc = String(r.country_code || "XX").toUpperCase();
-    const city = String(r.city || "").trim();
-    const visits = Math.max(0, Number(r.visits || 0));
-    if (visits <= 0) continue;
-    if (!city) {
-      coveredPriorMonthCountry.set(cc, (coveredPriorMonthCountry.get(cc) || 0) + visits);
-    } else {
-      const k = `${cc}|${city}`;
-      coveredPriorMonthCity.set(k, (coveredPriorMonthCity.get(k) || 0) + visits);
+  // Reconcile today's live Redis geo counters separately against DB_today via Math.max(DB_today, Redis_today)
+  if (todayHasHotGeo) {
+    if ((todayDbCountryRes as any)?.error || (todayDbCityRes as any)?.error) {
+      degraded = true;
+    }
+    const todayCountryMap = new Map<string, number>();
+    const todayCityMap = new Map<string, number>();
+
+    const dbTodayCountries = Array.isArray((todayDbCountryRes as any)?.data)
+      ? ((todayDbCountryRes as any).data as Array<Record<string, any>>)
+      : [];
+    const dbTodayCities = Array.isArray((todayDbCityRes as any)?.data)
+      ? ((todayDbCityRes as any).data as Array<Record<string, any>>)
+      : [];
+    if (dbTodayCountries.length >= 250 || dbTodayCities.length >= 250) {
+      truncated = true;
+      degraded = true;
+    }
+
+    for (const r of dbTodayCountries) {
+      const cc = String(r.country_code || "XX").toUpperCase();
+      const visits = Math.max(0, Number(r.visits || 0));
+      if (visits > 0) todayCountryMap.set(cc, Math.max(todayCountryMap.get(cc) || 0, visits));
+    }
+    for (const [ccRaw, visits] of Object.entries(todayHot.countries)) {
+      const cc = ccRaw.trim().toUpperCase();
+      const n = parseFiniteNonNeg(visits);
+      if (cc && n > 0) todayCountryMap.set(cc, Math.max(todayCountryMap.get(cc) || 0, n));
+    }
+    for (const r of dbTodayCities) {
+      const cc = String(r.country_code || "XX").toUpperCase();
+      const city = String(r.city || "").trim();
+      const visits = Math.max(0, Number(r.visits || 0));
+      if (city && visits > 0) {
+        const k = `${cc}|${city}`;
+        todayCityMap.set(k, Math.max(todayCityMap.get(k) || 0, visits));
+      }
+    }
+    for (const [pair, visits] of Object.entries(todayHot.cities)) {
+      const sep = pair.indexOf("|");
+      const cc = (sep > 0 ? pair.slice(0, sep) : "XX").trim().toUpperCase();
+      const city = (sep > 0 ? pair.slice(sep + 1) : pair).trim();
+      const n = parseFiniteNonNeg(visits);
+      if (city && n > 0) {
+        const k = `${cc}|${city}`;
+        todayCityMap.set(k, Math.max(todayCityMap.get(k) || 0, n));
+      }
+    }
+
+    for (const [cc, visits] of todayCountryMap.entries()) {
+      countryTotals.set(cc, (countryTotals.get(cc) || 0) + visits);
+    }
+    for (const [pairKey, visits] of todayCityMap.entries()) {
+      cityTotals.set(pairKey, (cityTotals.get(pairKey) || 0) + visits);
     }
   }
 
-  for (const r of dailyGeoRows) {
-    const day = String(r.day_date || "").slice(0, 10);
-    const cc = String(r.country_code || "XX").toUpperCase();
-    const city = String(r.city || "").trim();
-    const visits = Math.max(0, Number(r.visits || 0));
-    if (visits <= 0) continue;
-    if (!city) {
-      const k = `${day}|${cc}`;
-      geoMaxByDayCountry.set(k, Math.max(geoMaxByDayCountry.get(k) || 0, visits));
-    } else {
-      const k = `${day}|${cc}|${city}`;
-      geoMaxByDayCity.set(k, Math.max(geoMaxByDayCity.get(k) || 0, visits));
+  // Overlay yesterday's Redis hot counters when DB does not cover yesterday
+  if (yesterdayHot) {
+    if (yesterdayHot.hadError) {
+      degraded = true;
     }
-  }
-
-  const hotDaysSlice = dayList.slice(-40);
-  hotPerDay.forEach((hot, idx) => {
-    const day = hotDaysSlice[idx];
-    if (hot.daily) {
-      const existing = dailyMap.get(day)!;
-      dailyMap.set(day, {
-        day,
-        pageViews: Math.max(existing.pageViews, hot.daily.pageViews),
-        uniqueVisitorsEst: Math.max(existing.uniqueVisitorsEst, hot.daily.uniqueVisitorsEst),
-        webViews: Math.max(existing.webViews, hot.daily.webViews),
-        iosViews: Math.max(existing.iosViews, hot.daily.iosViews),
-        androidViews: Math.max(existing.androidViews, hot.daily.androidViews),
+    if (yesterdayHot.truncated) {
+      truncated = true;
+      degraded = true;
+    }
+    if (yesterdayHot.daily && dailyMap.has(yesterdayUtc)) {
+      const existing = dailyMap.get(yesterdayUtc)!;
+      dailyMap.set(yesterdayUtc, {
+        day: yesterdayUtc,
+        pageViews: Math.max(existing.pageViews, yesterdayHot.daily.pageViews),
+        uniqueVisitorsEst: Math.max(existing.uniqueVisitorsEst, yesterdayHot.daily.uniqueVisitorsEst),
+        webViews: Math.max(existing.webViews, yesterdayHot.daily.webViews),
+        iosViews: Math.max(existing.iosViews, yesterdayHot.daily.iosViews),
+        androidViews: Math.max(existing.androidViews, yesterdayHot.daily.androidViews),
       });
     }
-    // Skip prior-month hot overlay when prior months already come from traffic_geo_monthly
-    if (monthlyGeoRows.length > 0 && day < currentMonthStart) {
-      return;
+    for (const [ccRaw, visits] of Object.entries(yesterdayHot.countries)) {
+      const cc = ccRaw.trim().toUpperCase();
+      const n = parseFiniteNonNeg(visits);
+      if (!cc || n <= 0) continue;
+      if (usedAggRpc) {
+        countryTotals.set(cc, (countryTotals.get(cc) || 0) + n);
+      } else {
+        const k = `${yesterdayUtc}|${cc}`;
+        geoMaxByDayCountry.set(k, Math.max(geoMaxByDayCountry.get(k) || 0, n));
+      }
     }
-    for (const [cc, visits] of Object.entries(hot.countries)) {
-      const k = `${day}|${cc.toUpperCase()}`;
-      geoMaxByDayCountry.set(k, Math.max(geoMaxByDayCountry.get(k) || 0, visits));
-    }
-    for (const [pair, visits] of Object.entries(hot.cities)) {
+    for (const [pair, visits] of Object.entries(yesterdayHot.cities)) {
       const sep = pair.indexOf("|");
-      const cc = (sep > 0 ? pair.slice(0, sep) : "XX").toUpperCase();
-      const city = sep > 0 ? pair.slice(sep + 1) : pair;
+      const cc = (sep > 0 ? pair.slice(0, sep) : "XX").trim().toUpperCase();
+      const city = (sep > 0 ? pair.slice(sep + 1) : pair).trim();
       if (!city) continue;
-      const k = `${day}|${cc}|${city}`;
-      geoMaxByDayCity.set(k, Math.max(geoMaxByDayCity.get(k) || 0, visits));
+      if (usedAggRpc) {
+        const pairKey = `${cc}|${city}`;
+        cityTotals.set(pairKey, (cityTotals.get(pairKey) || 0) + visits);
+      } else {
+        const k = `${yesterdayUtc}|${cc}|${city}`;
+        geoMaxByDayCity.set(k, Math.max(geoMaxByDayCity.get(k) || 0, visits));
+      }
     }
-  });
+  }
 
-  const countryTotals = new Map<string, number>(coveredPriorMonthCountry);
   for (const [k, visits] of geoMaxByDayCountry.entries()) {
     const cc = k.split("|")[1] || "XX";
     countryTotals.set(cc, (countryTotals.get(cc) || 0) + visits);
   }
-
-  const cityTotals = new Map<string, number>(coveredPriorMonthCity);
   for (const [k, visits] of geoMaxByDayCity.entries()) {
     const parts = k.split("|");
     const pairKey = `${parts[1] || "XX"}|${parts.slice(2).join("|")}`;
     cityTotals.set(pairKey, (cityTotals.get(pairKey) || 0) + visits);
   }
-
-  const totalCountryVisits = Array.from(countryTotals.values()).reduce((a, b) => a + b, 0);
-  const countries: GeoTrafficEntry[] = Array.from(countryTotals.entries())
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 40)
-    .map(([countryCode, visits]) => ({
-      countryCode,
-      visits,
-      sharePct: totalCountryVisits > 0 ? Math.round((visits / totalCountryVisits) * 1000) / 10 : 0,
-    }));
-
-  const totalCityVisits = Array.from(cityTotals.values()).reduce((a, b) => a + b, 0);
-  const cities: GeoTrafficEntry[] = Array.from(cityTotals.entries())
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 30)
-    .map(([pair, visits]) => {
-      const sep = pair.indexOf("|");
-      return {
-        countryCode: sep > 0 ? pair.slice(0, sep) : "XX",
-        city: sep > 0 ? pair.slice(sep + 1) : pair,
-        visits,
-        sharePct: totalCityVisits > 0 ? Math.round((visits / totalCityVisits) * 1000) / 10 : 0,
-      };
-    });
 
   const dailySeries = Array.from(dailyMap.values());
   let pageViews = 0;
@@ -461,6 +947,38 @@ export async function getAdminTrafficAnalytics(
     androidViews += d.androidViews;
     if (d.pageViews > 0 || d.uniqueVisitorsEst > 0) activeDays += 1;
   }
+
+  const rawCountrySum = Array.from(countryTotals.values()).reduce((a, b) => a + b, 0);
+  // Use authoritative global total (ClickHouse / RPC total / daily pageViews when truncated)
+  // so sharePct is never inflated against a truncated slice sum.
+  const totalCountryVisits = truncated
+    ? Math.max(rawCountrySum, authoritativeCountryDenom, pageViews)
+    : Math.max(rawCountrySum, authoritativeCountryDenom);
+  const countries: GeoTrafficEntry[] = Array.from(countryTotals.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 40)
+    .map(([countryCode, visits]) => ({
+      countryCode,
+      visits,
+      sharePct: totalCountryVisits > 0 ? Math.round((visits / totalCountryVisits) * 1000) / 10 : 0,
+    }));
+
+  const rawCitySum = Array.from(cityTotals.values()).reduce((a, b) => a + b, 0);
+  const totalCityVisits = truncated
+    ? Math.max(rawCitySum, authoritativeCityDenom, totalCountryVisits, pageViews)
+    : Math.max(rawCitySum, authoritativeCityDenom);
+  const cities: GeoTrafficEntry[] = Array.from(cityTotals.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 30)
+    .map(([pair, visits]) => {
+      const sep = pair.indexOf("|");
+      return {
+        countryCode: sep > 0 ? pair.slice(0, sep) : "XX",
+        city: sep > 0 ? pair.slice(sep + 1) : pair,
+        visits,
+        sharePct: totalCityVisits > 0 ? Math.round((visits / totalCityVisits) * 1000) / 10 : 0,
+      };
+    });
 
   const languageRequests: LanguageRequestAggregate[] = (
     ((langTotalsRes as any)?.data || []) as Array<Record<string, any>>
@@ -484,6 +1002,8 @@ export async function getAdminTrafficAnalytics(
     storageMode: redisUp ? "redis+db" : "db_only",
     telemetryConfigured,
     migrationPending,
+    ...(degraded ? { degraded: true } : {}),
+    ...(truncated ? { truncated: true } : {}),
     totals: {
       pageViews,
       uniqueVisitorsEst,
@@ -500,7 +1020,7 @@ export async function getAdminTrafficAnalytics(
     languageRequests,
   };
 
-  if (redisUp) {
+  if (redisUp && !degraded) {
     redisConnection
       .set(cacheKey, JSON.stringify(payload), "EX", ADMIN_TRAFFIC_CACHE_TTL_SEC)
       .catch(() => {});

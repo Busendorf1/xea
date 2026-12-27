@@ -7,7 +7,7 @@ export const GENESIS_PREV_HASH = "0".repeat(64);
 export interface LedgerSealInput {
   reference: string;
   userEmail: string;
-  opType?: "withdrawal" | "p2p_transfer" | "refund";
+  opType?: "withdrawal" | "p2p_transfer" | "refund" | "earning";
   grossAmountNgn: number;
   netAmountNgn: number;
   totalFeeNgn: number;
@@ -138,6 +138,7 @@ export async function computeChainedWithdrawalSeal(
     return null;
   }
 
+  const isStrictProd = process.env.NODE_ENV === "production" && !process.env.VITEST;
   let prevHash = GENESIS_PREV_HASH;
   try {
     const { data: latest, error } = await supabaseAdmin
@@ -146,14 +147,21 @@ export async function computeChainedWithdrawalSeal(
       .order("id", { ascending: false })
       .limit(1)
       .maybeSingle();
-    if (error && process.env.NODE_ENV === "production" && !process.env.VITEST) {
+    if (error) {
+      const code = String((error as any)?.code || "").trim();
+      const msg = String(error.message || "").toLowerCase();
+      const isMissingTable = code === "42P01" || msg.includes("does not exist");
       console.error("[ledgerSeal] Failed to read latest prev_hash:", error.message);
+      if (!isMissingTable || isStrictProd) {
+        return null;
+      }
     }
     if (latest?.row_hash && typeof latest.row_hash === "string" && latest.row_hash.length === 64) {
       prevHash = latest.row_hash.toLowerCase();
     }
   } catch (err: any) {
     console.error("[ledgerSeal] Exception reading latest prev_hash:", err?.message || err);
+    return null;
   }
 
   const sealInput: LedgerSealInput = {
@@ -180,9 +188,13 @@ export async function persistWithdrawalLedgerSeal(
   try {
     // Serialize chain appends via Redis lock so concurrent withdrawals never fork `prev_hash`
     const { default: redisConnection, isRedisReady } = await import("@/lib/redis");
+    const redisReady =
+      typeof isRedisReady === "function" &&
+      Boolean(isRedisReady()) &&
+      typeof (redisConnection as any)?.set === "function";
     let lockToken: string | null = null;
     const lockKey = "lock:ledger_seal:chain";
-    if (isRedisReady() && typeof (redisConnection as any).set === "function") {
+    if (redisReady) {
       const candidateToken = crypto.randomUUID();
       for (let i = 0; i < 6; i++) {
         const res = await redisConnection.set(lockKey, candidateToken, "EX", 10, "NX").catch(() => null);
@@ -192,18 +204,34 @@ export async function persistWithdrawalLedgerSeal(
         }
         await new Promise((r) => setTimeout(r, 30 * (i + 1)));
       }
+      if (!lockToken) {
+        console.error("[ledgerSeal] CRITICAL: Failed to acquire lock:ledger_seal:chain; refusing unlocked seal append.");
+        return false;
+      }
+    } else if (isStrictProd) {
+      console.error("[ledgerSeal] CRITICAL: Redis unavailable for lock:ledger_seal:chain in production; failing closed.");
+      return false;
     }
 
     try {
       let effectivePrevHash = prepared.prevHash;
       let effectiveRowHash = prepared.rowHash;
       if (lockToken) {
-        const { data: latest } = await supabaseAdmin
+        const { data: latest, error: latestErr } = await supabaseAdmin
           .from("ledger_hmac_seals")
           .select("row_hash")
           .order("id", { ascending: false })
           .limit(1)
           .maybeSingle();
+        if (latestErr) {
+          const code = String((latestErr as any)?.code || "").trim();
+          const msg = String(latestErr.message || "").toLowerCase();
+          const isMissingTable = code === "42P01" || msg.includes("does not exist");
+          console.error("[ledgerSeal] CRITICAL: Failed to re-read latest prev_hash under lock:", latestErr.message);
+          if (!isMissingTable || isStrictProd) {
+            return false;
+          }
+        }
         if (latest?.row_hash && typeof latest.row_hash === "string" && latest.row_hash.length === 64) {
           const latestHash = latest.row_hash.toLowerCase();
           if (latestHash !== effectivePrevHash) {
@@ -275,6 +303,12 @@ export async function recordWithdrawalLedgerSeal(
 }
 
 /**
+ * Generalized alias for recording chained HMAC-SHA-256 ledger seals for
+ * withdrawals, P2P transfers, refunds, and ad earnings.
+ */
+export const recordLedgerSeal = recordWithdrawalLedgerSeal;
+
+/**
  * Verifies a withdrawal payment row against BOTH `metadata.hmac_seal` and the
  * append-only `public.ledger_hmac_seals` table using timing-safe comparison.
  * - Backward compatible with legacy pre-seal rows (returns valid:true, source:"legacy_unsealed")
@@ -297,6 +331,7 @@ export async function verifyWithdrawalLedgerSeal(
     typeof meta.hmac_seal_version === "string" ? meta.hmac_seal_version.trim() : LEDGER_SEAL_VERSION;
 
   let dbSealRow: any = null;
+  const isStrictProd = process.env.NODE_ENV === "production" && !process.env.VITEST;
   try {
     const { data, error } = await supabaseAdmin
       .from("ledger_hmac_seals")
@@ -305,14 +340,37 @@ export async function verifyWithdrawalLedgerSeal(
       )
       .eq("reference", reference)
       .maybeSingle();
-    if (!error && data) {
+    if (error) {
+      const code = String((error as any)?.code || "").trim();
+      const msg = String(error.message || "").toLowerCase();
+      const isMissingTable = code === "42P01" || msg.includes("does not exist");
+      console.error("[ledgerSeal] Error reading ledger_hmac_seals:", {
+        reference,
+        code: code || undefined,
+        message: error.message || String(error),
+      });
+      if (!isMissingTable || isStrictProd) {
+        return {
+          valid: false,
+          checked: true,
+          reason: `Unable to verify immutable ledger seal: ${error.message || "db_error"}`,
+        };
+      }
+    } else if (data) {
       dbSealRow = data;
     }
-  } catch {
-    // Gracefully fall back to metadata seal if table is not yet migrated
+  } catch (err: any) {
+    console.error("[ledgerSeal] Exception reading ledger_hmac_seals:", {
+      reference,
+      error: err?.message || String(err),
+    });
+    return {
+      valid: false,
+      checked: true,
+      reason: `Exception verifying immutable ledger seal: ${err?.message || "unexpected_error"}`,
+    };
   }
 
-  const isStrictProd = process.env.NODE_ENV === "production" && !process.env.VITEST;
   const allowLegacyUnsealed =
     String(process.env.ALLOW_LEGACY_UNSEALED_LEDGER || "").trim().toLowerCase() === "true";
   const strictRequired =
@@ -348,7 +406,7 @@ export async function verifyWithdrawalLedgerSeal(
   }
 
   const grossAmountNgn = Number(payment?.amount ?? 0);
-  const totalFeeNgn = Number(meta.fee ?? 0);
+  const totalFeeNgn = Number(meta.transfer_fee ?? meta.fee ?? 0);
   const netAmountNgn =
     meta.net_amount !== undefined && meta.net_amount !== null
       ? Number(meta.net_amount)

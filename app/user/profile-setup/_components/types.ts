@@ -1,5 +1,6 @@
 export interface ProfileFormData {
   username: string;
+  referralCode: string;
   dob: string;
   phone: string;
   country: string;

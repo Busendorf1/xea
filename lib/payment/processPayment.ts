@@ -24,7 +24,13 @@ import {
   validateAndSubmitAdCampaignRpc,
   verifyModerationWindowAndBuildActiveAd,
 } from "./processPaymentAdActions";
+import {
+  ACTIVE_AD_PRESERVED_SELECT_COLS,
+  isMissingColumnSelectError,
+  mergeActiveAdEditCounters,
+} from "../ads/activeEditMerge";
 import { normalizeMutualTargets } from "../ads/mutualTargets";
+import { resolveUserIdByEmail } from "../auth/userIdResolver";
 
 const RELEASE_PROC_LOCK_LUA = `
 if redis.call("GET", KEYS[1]) == ARGV[1] then
@@ -149,13 +155,26 @@ export async function processSuccessfulPayment(
       }
 
       let publishedAd: any = null;
+      let effectiveAdId = String(adId);
       if (!adToPublish) {
-        const { data: alreadyActiveAd } = await supabaseAdmin
+        const retryTargetId = String(
+          mergedMetadata.editing_id || mergedMetadata.editingId || adId
+        ).trim();
+        let { data: alreadyActiveAd } = await supabaseAdmin
           .from("addsactive")
           .select("*")
-          .eq("id", adId)
+          .eq("id", retryTargetId)
           .eq("user_email", user_email)
           .maybeSingle();
+        if (!alreadyActiveAd && retryTargetId !== String(adId)) {
+          const fallbackActive = await supabaseAdmin
+            .from("addsactive")
+            .select("*")
+            .eq("id", adId)
+            .eq("user_email", user_email)
+            .maybeSingle();
+          alreadyActiveAd = fallbackActive.data;
+        }
 
         if (!alreadyActiveAd) {
           throw new Error(
@@ -165,6 +184,7 @@ export async function processSuccessfulPayment(
           );
         }
         publishedAd = alreadyActiveAd;
+        effectiveAdId = String(alreadyActiveAd.id || retryTargetId);
       } else {
         let preservedBookmarkCount = Math.max(0, Number(adToPublish.bookmark_count || 0));
         if (isContinue) {
@@ -202,23 +222,115 @@ export async function processSuccessfulPayment(
           activeAd.mutual_targets = [];
         }
 
-        const { data: insertedRows, error: insertErr } = await supabaseAdmin
-          .from("addsactive")
-          .upsert([activeAd])
-          .select("*");
+        const ownerUserId = await resolveUserIdByEmail(user_email);
+        const targetActiveAdId =
+          !isContinue && adToPublish.editing_id
+            ? String(adToPublish.editing_id).trim()
+            : String(adId);
+        let existingActiveAd: Record<string, any> | null = null;
+        if (!isContinue && targetActiveAdId) {
+          let { data: activeLookup, error: activeLookupErr } = await supabaseAdmin
+            .from("addsactive")
+            .select(ACTIVE_AD_PRESERVED_SELECT_COLS)
+            .eq("id", targetActiveAdId)
+            .maybeSingle();
+          if (activeLookupErr && isMissingColumnSelectError(activeLookupErr)) {
+            const fbLookup = await supabaseAdmin
+              .from("addsactive")
+              .select("*")
+              .eq("id", targetActiveAdId)
+              .maybeSingle();
+            activeLookup = fbLookup.data;
+            activeLookupErr = fbLookup.error;
+          }
+          if (activeLookupErr) {
+            throw activeLookupErr;
+          }
+          if (activeLookup && (activeLookup as any).id) {
+            const existingOwner = String((activeLookup as any).user_email || "")
+              .toLowerCase()
+              .trim();
+            if (existingOwner && existingOwner !== user_email) {
+              throw new Error("Cannot edit another user's active campaign.");
+            }
+            existingActiveAd = activeLookup as Record<string, any>;
+          }
+        }
+
+        const isFreeAdminAd =
+          Boolean(adToPublish.is_admin_post) ||
+          (Number(existingPayment.amount || 0) <= 0 &&
+            (await import("@/lib/authHelper")).isAdminEmail(user_email));
+        const activeRowForWrite: Record<string, any> = existingActiveAd
+          ? mergeActiveAdEditCounters(activeAd, existingActiveAd, {
+              targetId: targetActiveAdId,
+              isFreeAdmin: isFreeAdminAd,
+              ownerUserId,
+            })
+          : {
+              ...activeAd,
+              ...(ownerUserId ? { user_id: ownerUserId } : {}),
+            };
+
+        const { data: insertedRows, error: insertErr } = existingActiveAd
+          ? await supabaseAdmin
+              .from("addsactive")
+              .update(activeRowForWrite)
+              .eq("id", targetActiveAdId)
+              .select("*")
+          : await supabaseAdmin
+              .from("addsactive")
+              .upsert([activeRowForWrite])
+              .select("*");
 
         if (insertErr) throw insertErr;
 
-        await Promise.all([
-          supabaseAdmin.from("adds").delete().eq("id", adId).eq("user_email", user_email),
+        const [addsDelSettled, completedDelSettled] = await Promise.allSettled([
+          Promise.resolve().then(() =>
+            supabaseAdmin.from("adds").delete().eq("id", adId).eq("user_email", user_email)
+          ),
           isContinue
-            ? supabaseAdmin
-                .from("completed_ads")
-                .delete()
-                .eq("id", adId)
-                .eq("user_email", user_email)
-            : Promise.resolve(),
+            ? Promise.resolve().then(() =>
+                supabaseAdmin
+                  .from("completed_ads")
+                  .delete()
+                  .eq("id", adId)
+                  .eq("user_email", user_email)
+              )
+            : Promise.resolve({ error: null }),
         ]);
+        const addsDelErr =
+          addsDelSettled.status === "rejected"
+            ? addsDelSettled.reason
+            : addsDelSettled.value?.error;
+        if (addsDelErr) {
+          console.error(
+            JSON.stringify({
+              level: "error",
+              event: "publish_ad_draft_delete_failed",
+              adId,
+              table: "adds",
+              error: addsDelErr?.message || String(addsDelErr),
+              timestamp: new Date().toISOString(),
+            })
+          );
+        }
+        const completedDelErr =
+          completedDelSettled.status === "rejected"
+            ? completedDelSettled.reason
+            : completedDelSettled.value?.error;
+        if (completedDelErr) {
+          console.error(
+            JSON.stringify({
+              level: "error",
+              event: "continue_campaign_archive_delete_failed",
+              adId,
+              table: "completed_ads",
+              error: completedDelErr?.message || String(completedDelErr),
+              timestamp: new Date().toISOString(),
+            })
+          );
+        }
         if (isContinue && isRedisReady()) {
           try {
             const { data: bmRecipients } = await supabaseAdmin
@@ -230,17 +342,23 @@ export async function processSuccessfulPayment(
               const bmKeys = bmRecipients
                 .map((r: any) => String(r?.user_email || "").toLowerCase().trim())
                 .filter(Boolean)
-                .map((em: string) => `bookmark:summary:${em}`);
+                .flatMap((em: string) => [`bookmark:summary:${em}`, `bookmark:ids:${em}`]);
               if (bmKeys.length > 0) {
                 await redisConnection.del(...bmKeys).catch(() => {});
               }
             }
           } catch {}
         }
-        publishedAd = insertedRows?.[0] || activeAd;
+        publishedAd = insertedRows?.[0] || activeRowForWrite;
+        effectiveAdId = String(publishedAd?.id || targetActiveAdId || adId);
       }
 
-      await finalizePublishedAdActivation(adId, user_email, publishedAd);
+      await finalizePublishedAdActivation(
+        effectiveAdId,
+        user_email,
+        publishedAd,
+        effectiveAdId !== String(adId) ? [String(adId)] : undefined
+      );
     }
 
     // 2.B: Publish Approved Highlight (Post-Review Direct-to-Feed)
@@ -254,13 +372,15 @@ export async function processSuccessfulPayment(
 
     // 2. Perform business action based on type
     if (type === "highlight") {
-      await processHighlightSubmissionPayment(mergedMetadata, user_email);
+      await processHighlightSubmissionPayment(mergedMetadata, user_email, reference);
     } else if (type === "boost_campaign" || type === "boost" || type === "boost_highlight") {
       const {
-        ad_id,
+        ad_id: rawBoostAdId,
+        highlight_id: rawBoostHlId,
         additional_impressions = 0,
         additional_days = 0,
         cost_per_impression,
+        newCostPerImpression,
         user_frequency_cap,
         gender,
         country,
@@ -269,217 +389,316 @@ export async function processSuccessfulPayment(
         industry,
         interest,
       } = mergedMetadata as any;
+      const ad_id = rawBoostAdId || rawBoostHlId;
 
       if (ad_id) {
-        const cleanOwnerEmail = String(user_email || "").toLowerCase().trim();
-        let isCompletedTable = false;
-        let { data: ad } = await supabaseAdmin
-          .from("addsactive")
-          .select("*")
-          .eq("id", ad_id)
-          .eq("user_email", cleanOwnerEmail)
-          .maybeSingle();
-        if (!ad) {
-          const { data: compAd } = await supabaseAdmin
-            .from("completed_ads")
+        const boostLockKey = `lock:boost:${String(ad_id).trim()}`;
+        const boostLockToken = crypto.randomUUID();
+        let boostLockAcquired = false;
+        if (isRedisReady() && typeof (redisConnection as any).set === "function") {
+          let setRes: unknown;
+          try {
+            setRes = await redisConnection.set(boostLockKey, boostLockToken, "EX", 60, "NX");
+          } catch (boostLockErr) {
+            console.error("❌ Redis lock error acquiring lock:boost in processSuccessfulPayment:", boostLockErr);
+            throw new Error("Boost lock service temporarily unavailable; please retry payment processing.");
+          }
+          if (!setRes) {
+            throw new Error("Boost update for this campaign is currently in progress; please retry.");
+          }
+          boostLockAcquired = true;
+        }
+
+        let effectiveNotifRate = Number(newCostPerImpression ?? cost_per_impression ?? 25);
+        try {
+          const cleanOwnerEmail = String(user_email || "").toLowerCase().trim();
+          let isCompletedTable = false;
+          let adSourceTable: "addsactive" | "completed_ads" | "adds" = "addsactive";
+          let { data: ad } = await supabaseAdmin
+            .from("addsactive")
             .select("*")
             .eq("id", ad_id)
             .eq("user_email", cleanOwnerEmail)
             .maybeSingle();
-          if (compAd) {
-            ad = compAd;
-            isCompletedTable = true;
-          } else {
-            const { data: queueAd } = await supabaseAdmin
-              .from("adds")
+          if (!ad) {
+            const { data: compAd } = await supabaseAdmin
+              .from("completed_ads")
               .select("*")
               .eq("id", ad_id)
               .eq("user_email", cleanOwnerEmail)
               .maybeSingle();
-            ad = queueAd;
+            if (compAd) {
+              ad = compAd;
+              isCompletedTable = true;
+              adSourceTable = "completed_ads";
+            } else {
+              const { data: queueAd } = await supabaseAdmin
+                .from("adds")
+                .select("*")
+                .eq("id", ad_id)
+                .eq("user_email", cleanOwnerEmail)
+                .maybeSingle();
+              ad = queueAd;
+              adSourceTable = "adds";
+            }
           }
-        }
 
-        if (ad) {
-          const { data: advertiserRow } = await supabaseAdmin
-            .from("users")
-            .select("country")
-            .eq("email", user_email)
-            .maybeSingle();
-          const advertiserCountry = advertiserRow?.country || ad.country || null;
-          const localizedFloorRaw = getLocalizedAdFloorRate(
-            String(ad.ad_type || "individual"),
-            advertiserCountry
-          );
-          const categoryFloorNgn =
-            getUserCurrency(advertiserCountry) === "USD"
-              ? convertUsdToNgn(localizedFloorRaw)
-              : localizedFloorRaw;
-
-          const currentCost = Math.max(15, Number(ad.cost_per_impression || categoryFloorNgn));
-          const effectiveCost =
-            cost_per_impression && Number(cost_per_impression) > currentCost
-              ? Number(cost_per_impression)
-              : currentCost;
-          const isBiddedBoost = Boolean(ad.is_bidded) || effectiveCost > categoryFloorNgn;
-
-          const boostPaidAmount = Number(paidAmount ?? expectedAmount ?? 0);
-          const updatePayload: Record<string, any> = {
-            cost_per_impression: effectiveCost,
-            ...(isBiddedBoost
-              ? {
-                  bid_price: Math.max(Number(ad.bid_price || 0), effectiveCost),
-                  is_bidded: true,
-                }
-              : {}),
-            ...(boostPaidAmount > 0
-              ? { total_cost: Number((Number(ad.total_cost || 0) + boostPaidAmount).toFixed(2)) }
-              : {}),
-            completed_at: null,
-            is_paused: false,
-          };
-
-          if (Number(additional_impressions) > 0) {
-            updatePayload.impressions = Number(ad.impressions || 100) + Number(additional_impressions);
-          }
-          if (Number(additional_days) > 0) {
-            updatePayload.campaign_days = Math.min(
-              90,
-              Number(ad.campaign_days || 1) + Number(additional_days)
+          if (ad) {
+            const { data: advertiserRow } = await supabaseAdmin
+              .from("users")
+              .select("country")
+              .eq("email", user_email)
+              .maybeSingle();
+            const advertiserCountry = advertiserRow?.country || null;
+            const localizedFloorRaw = getLocalizedAdFloorRate(
+              String(ad.ad_type || "individual"),
+              advertiserCountry
             );
-          }
-          if (
-            user_frequency_cap !== undefined &&
-            Number.isFinite(Number(user_frequency_cap)) &&
-            Number(user_frequency_cap) > 0
-          ) {
-            updatePayload.user_frequency_cap = clampFrequencyCap(user_frequency_cap, 1);
-          }
-          if (gender) updatePayload.gender = gender;
-          if (country !== undefined) updatePayload.country = country;
-          if (state !== undefined) updatePayload.state = state;
-          if (province !== undefined) updatePayload.province = province;
-          if (industry) updatePayload.industry = Array.isArray(industry) ? industry : [industry];
-          if (interest) updatePayload.interest = Array.isArray(interest) ? interest : [interest];
+            const categoryFloorNgn =
+              getUserCurrency(advertiserCountry) === "USD"
+                ? convertUsdToNgn(localizedFloorRaw)
+                : localizedFloorRaw;
 
-          await persistBoostedAdAndSync({
-            ad_id,
-            user_email,
-            ad,
-            updatePayload,
-            isCompletedTable,
-            isBiddedBoost,
-            effectiveCost,
-          });
-        } else {
-          // Check highlight tables
-          let { data: hl } = await supabaseAdmin
-            .from("newsactive")
-            .select("*")
-            .eq("id", ad_id)
-            .eq("user_email", user_email)
-            .maybeSingle();
-          if (!hl) {
-            const { data: qHl } = await supabaseAdmin
-              .from("news")
+            const explicitAdCurrency = String((mergedMetadata as any).currency ?? "")
+              .trim()
+              .toUpperCase();
+            const rawBoostCpiInput = newCostPerImpression ?? cost_per_impression;
+            const parsedBoostCpiRaw = rawBoostCpiInput ? Number(rawBoostCpiInput) : 0;
+            const boostCpiNgn =
+              parsedBoostCpiRaw > 0
+                ? explicitAdCurrency === "USD"
+                  ? convertUsdToNgn(parsedBoostCpiRaw)
+                  : parsedBoostCpiRaw
+                : 0;
+            const currentCost = Math.max(15, Number(ad.cost_per_impression || categoryFloorNgn));
+            const effectiveCost = boostCpiNgn > currentCost ? boostCpiNgn : currentCost;
+            const isBiddedBoost = Boolean(ad.is_bidded) || effectiveCost > categoryFloorNgn;
+            effectiveNotifRate = effectiveCost;
+
+            const boostPaidAmount = Number(paidAmount ?? expectedAmount ?? 0);
+            const addImpsNum = Math.max(0, Math.floor(Number(additional_impressions || 0)));
+            const addDaysNum = Math.max(0, Math.floor(Number(additional_days || 0)));
+            const targetingPatch: Record<string, any> = {};
+            const updatePayload: Record<string, any> = {
+              cost_per_impression: effectiveCost,
+              ...(isBiddedBoost
+                ? {
+                    bid_price: Math.max(Number(ad.bid_price || 0), effectiveCost),
+                    is_bidded: true,
+                  }
+                : {}),
+              ...(boostPaidAmount > 0 && !ad.is_admin_post
+                ? {
+                    is_boosted: true,
+                    boosted_amount: Number((Number(ad.boosted_amount || 0) + boostPaidAmount).toFixed(2)),
+                    boosted_at: new Date().toISOString(),
+                  }
+                : ad.is_admin_post
+                ? { total_cost: 0, boosted_amount: 0 }
+                : {}),
+              completed_at: null,
+              is_paused: false,
+            };
+
+            if (addImpsNum > 0) {
+              updatePayload.impressions = Number(ad.impressions || 100) + addImpsNum;
+            }
+            if (addDaysNum > 0) {
+              updatePayload.campaign_days = Math.min(
+                90,
+                Number(ad.campaign_days || 1) + addDaysNum
+              );
+            }
+            if (
+              user_frequency_cap !== undefined &&
+              Number.isFinite(Number(user_frequency_cap)) &&
+              Number(user_frequency_cap) > 0
+            ) {
+              const clampedFreq = clampFrequencyCap(user_frequency_cap, 1);
+              updatePayload.user_frequency_cap = clampedFreq;
+              targetingPatch.user_frequency_cap = clampedFreq;
+            }
+            if (gender) {
+              updatePayload.gender = gender;
+              targetingPatch.gender = gender;
+            }
+            if (country !== undefined) {
+              updatePayload.country = country;
+              targetingPatch.country = country;
+            }
+            if (state !== undefined) {
+              updatePayload.state = state;
+              targetingPatch.state = state;
+            }
+            if (province !== undefined) {
+              updatePayload.province = province;
+              targetingPatch.province = province;
+            }
+            if (industry) {
+              const normInd = Array.isArray(industry) ? industry : [industry];
+              updatePayload.industry = normInd;
+              targetingPatch.industry = normInd;
+            }
+            if (interest) {
+              const normInt = Array.isArray(interest) ? interest : [interest];
+              updatePayload.interest = normInt;
+              targetingPatch.interest = normInt;
+            }
+
+            await persistBoostedAdAndSync({
+              ad_id: String(ad_id),
+              user_email,
+              ad,
+              updatePayload,
+              isCompletedTable,
+              isBiddedBoost,
+              effectiveCost,
+              sourceTable: adSourceTable,
+              reference,
+              addImpressionsNum: addImpsNum,
+              addDaysNum,
+              boostAmount: boostPaidAmount,
+              patch: targetingPatch,
+            });
+          } else {
+            // Check highlight tables
+            let hlSourceTable: "newsactive" | "news" = "newsactive";
+            let { data: hl } = await supabaseAdmin
+              .from("newsactive")
               .select("*")
               .eq("id", ad_id)
               .eq("user_email", user_email)
               .maybeSingle();
-            hl = qHl;
-          }
+            if (!hl) {
+              const { data: qHl } = await supabaseAdmin
+                .from("news")
+                .select("*")
+                .eq("id", ad_id)
+                .eq("user_email", user_email)
+                .maybeSingle();
+              hl = qHl;
+              hlSourceTable = "news";
+            }
 
-          if (hl) {
-            const { data: hlUserRow } = await supabaseAdmin
-              .from("users")
-              .select("country")
-              .eq("email", cleanOwnerEmail)
-              .maybeSingle();
-            const hlType =
-              String(hl.highlight_type || "").trim().toLowerCase() === "feed" ? "feed" : "status";
-            const curRetargetCap =
-              hlType === "feed"
-                ? Math.max(1, Math.min(3, Math.floor(Number(hl.daily_retarget_cap || 1))))
-                : 1;
-            const nextRetargetCap =
-              hlType === "feed"
-                ? Math.max(
-                    1,
-                    Math.min(
-                      3,
-                      Math.floor(
-                        Number(
-                          mergedMetadata.dailyRetargetCap ??
-                            mergedMetadata.daily_retarget_cap ??
-                            curRetargetCap
+            if (hl) {
+              const { data: hlUserRow } = await supabaseAdmin
+                .from("users")
+                .select("country")
+                .eq("email", cleanOwnerEmail)
+                .maybeSingle();
+              const hlType =
+                String(hl.highlight_type || "").trim().toLowerCase() === "feed" ? "feed" : "status";
+              const curRetargetCap =
+                hlType === "feed"
+                  ? Math.max(1, Math.min(3, Math.floor(Number(hl.daily_retarget_cap || 1))))
+                  : 1;
+              const nextRetargetCap =
+                hlType === "feed"
+                  ? Math.max(
+                      1,
+                      Math.min(
+                        3,
+                        Math.floor(
+                          Number(
+                            mergedMetadata.dailyRetargetCap ??
+                              mergedMetadata.daily_retarget_cap ??
+                              curRetargetCap
+                          )
                         )
                       )
                     )
-                  )
-                : 1;
-            const hlPricingCountry = hlUserRow?.country || hl.country || null;
-            let hlFloorNgn = getCanonicalHighlightFloorRateNgn(hlPricingCountry, hlType);
-            if (hlType === "feed") {
-              for (let i = 1; i < nextRetargetCap; i++)
-                hlFloorNgn = Number((hlFloorNgn * 2.75).toFixed(2));
-            }
-            const currentRate =
-              hl.is_bidded && hl.bid_price ? Math.max(hlFloorNgn, Number(hl.bid_price)) : hlFloorNgn;
-            const currentHlDays = Math.max(1, Math.min(90, Math.floor(Number(hl.campaign_days || 1))));
-            const totalHlDays = Math.max(1, Math.min(90, currentHlDays + Math.max(0, additional_days)));
-            const canonicalPriorityNgnRaw = Number(mergedMetadata.custom_priority_bid_ngn ?? 0);
-            const customPriorityRaw = Number(
-              mergedMetadata.customPriorityBid ?? mergedMetadata.custom_priority_bid ?? 0
-            );
-            const customPriorityLocal =
-              Number.isFinite(customPriorityRaw) && customPriorityRaw > 0 ? customPriorityRaw : 0;
-            const customPriorityNgn =
-              Number.isFinite(canonicalPriorityNgnRaw) && canonicalPriorityNgnRaw > 0
-                ? canonicalPriorityNgnRaw
-                : customPriorityLocal > 0 &&
-                  getUserCurrency(hlPricingCountry) === "USD" &&
-                  customPriorityLocal < 2000
-                ? convertUsdToNgn(customPriorityLocal)
-                : customPriorityLocal;
-            const amortizedPriorityPerDay =
-              customPriorityNgn > 0 ? Number((customPriorityNgn / totalHlDays).toFixed(2)) : 0;
-            const requestedRate = Number(mergedMetadata.newBidPrice ?? cost_per_impression ?? 0);
-            const rawEffectiveRate =
-              customPriorityNgn > 0
-                ? Number((Math.max(currentRate, hlFloorNgn) + amortizedPriorityPerDay).toFixed(2))
-                : requestedRate > currentRate
-                ? requestedRate
-                : currentRate;
-            const hlBoostPaidNgn = Number(paidAmount ?? expectedAmount ?? 0);
-            const maxFundedRate = Number(
-              (((Number(hl.total_cost || 0) + hlBoostPaidNgn + 1) / totalHlDays)).toFixed(2)
-            );
-            const effectiveRate = hl.is_admin_post
-              ? 0
-              : Math.max(hlFloorNgn, Math.min(rawEffectiveRate, Math.max(currentRate, maxFundedRate)));
+                  : 1;
+              const hlPricingCountry = hlUserRow?.country || null;
+              let hlFloorNgn = getCanonicalHighlightFloorRateNgn(hlPricingCountry, hlType);
+              if (hlType === "feed") {
+                for (let i = 1; i < nextRetargetCap; i++)
+                  hlFloorNgn = Number((hlFloorNgn * 2.75).toFixed(2));
+              }
+              const currentRate =
+                hl.is_bidded && hl.bid_price ? Math.max(hlFloorNgn, Number(hl.bid_price)) : hlFloorNgn;
+              const currentHlDays = Math.max(1, Math.min(90, Math.floor(Number(hl.campaign_days || 1))));
+              const addHlDaysNum = Math.max(0, Math.floor(Number(additional_days || 0)));
+              const totalHlDays = Math.max(1, Math.min(90, currentHlDays + addHlDaysNum));
+              const canonicalPriorityNgnRaw = Number(mergedMetadata.custom_priority_bid_ngn ?? 0);
+              const customPriorityRaw = Number(
+                mergedMetadata.customPriorityBid ?? mergedMetadata.custom_priority_bid ?? 0
+              );
+              const customPriorityLocal =
+                Number.isFinite(customPriorityRaw) && customPriorityRaw > 0 ? customPriorityRaw : 0;
+              const explicitPriorityCurrency = String(
+                mergedMetadata.custom_priority_bid_currency ?? mergedMetadata.currency ?? ""
+              )
+                .trim()
+                .toUpperCase();
+              const isExplicitUsdPriority = explicitPriorityCurrency === "USD";
+              const customPriorityNgn =
+                Number.isFinite(canonicalPriorityNgnRaw) && canonicalPriorityNgnRaw > 0
+                  ? canonicalPriorityNgnRaw
+                  : customPriorityLocal > 0 && isExplicitUsdPriority
+                  ? convertUsdToNgn(customPriorityLocal)
+                  : customPriorityLocal;
+              const amortizedPriorityPerDay =
+                customPriorityNgn > 0 ? Number((customPriorityNgn / totalHlDays).toFixed(2)) : 0;
+              const requestedRateRaw = Number(mergedMetadata.newBidPrice ?? cost_per_impression ?? 0);
+              const explicitHlRateCurrency = String((mergedMetadata as any).currency ?? "")
+                .trim()
+                .toUpperCase();
+              const requestedRate =
+                Number.isFinite(requestedRateRaw) && requestedRateRaw > 0
+                  ? explicitHlRateCurrency === "USD"
+                    ? convertUsdToNgn(requestedRateRaw)
+                    : requestedRateRaw
+                  : 0;
+              const rawEffectiveRate =
+                customPriorityNgn > 0
+                  ? Number((Math.max(currentRate, hlFloorNgn) + amortizedPriorityPerDay).toFixed(2))
+                  : requestedRate > currentRate
+                  ? requestedRate
+                  : currentRate;
+              const hlBoostPaidNgn = Number(paidAmount ?? expectedAmount ?? 0);
+              const maxFundedRate = Number(
+                (((Number(hl.total_cost || 0) + Number(hl.boosted_amount || 0) + hlBoostPaidNgn + 1) / totalHlDays)).toFixed(2)
+              );
+              const effectiveRate = hl.is_admin_post
+                ? 0
+                : Math.max(hlFloorNgn, Math.min(rawEffectiveRate, Math.max(currentRate, maxFundedRate)));
+              effectiveNotifRate = effectiveRate;
 
-            await applyHighlightBoostUpdate({
-              ad_id,
-              user_email,
-              hl,
-              nextRetargetCap,
-              hlFloorNgn,
-              effectiveRate,
-              additional_days,
-              hlBoostPaid: Number(paidAmount ?? expectedAmount ?? 0),
-              country,
-              state,
-              province,
-              interest,
-            });
+              await applyHighlightBoostUpdate({
+                ad_id: String(ad_id),
+                user_email,
+                hl,
+                nextRetargetCap,
+                hlFloorNgn,
+                effectiveRate,
+                additional_days: addHlDaysNum,
+                hlBoostPaid: hlBoostPaidNgn,
+                country,
+                state,
+                province,
+                interest,
+                sourceTable: hlSourceTable,
+                reference,
+              });
+            }
+          }
+
+          await sendIdempotentNotification(
+            user_email,
+            type === "boost_highlight" ? "Highlight Boosted" : "Campaign Boosted",
+            `Priority boost active at ₦${effectiveNotifRate.toLocaleString()}.`
+          );
+        } finally {
+          if (boostLockAcquired) {
+            if (typeof (redisConnection as any).eval === "function") {
+              await redisConnection
+                .eval(RELEASE_PROC_LOCK_LUA, 1, boostLockKey, boostLockToken)
+                .catch(() => {});
+            } else {
+              await redisConnection.del(boostLockKey).catch(() => {});
+            }
           }
         }
-
-        await sendIdempotentNotification(
-          user_email,
-          type === "boost_highlight" ? "Highlight Boosted" : "Campaign Boosted",
-          `Priority boost active at ₦${Number(cost_per_impression || 25).toLocaleString()}.`
-        );
       }
     } else if (type === "ad") {
       const adData = mergedMetadata.adData as Record<string, unknown> | undefined;
@@ -535,6 +754,23 @@ export async function processSuccessfulPayment(
         pollFields
       );
 
+      // Authoritative DB/allowlist admin check — NEVER trust client-supplied adData.isAdminPost
+      const { isAdminEmail } = await import("@/lib/authHelper");
+      let isAuthoritativeAdminPost = Boolean(isAdminEmail(cleanOwnerEmail));
+      if (!isAuthoritativeAdminPost) {
+        try {
+          const { data: adminRoleRow } = await supabaseAdmin
+            .from("admin_roles")
+            .select("email, is_active")
+            .eq("email", cleanOwnerEmail)
+            .eq("is_active", true)
+            .maybeSingle();
+          if (adminRoleRow?.email && adminRoleRow?.is_active === true) {
+            isAuthoritativeAdminPost = true;
+          }
+        } catch {}
+      }
+
       // If ad is bidded, record in bidded_ads table and Redis ZSET for instant priority auction inclusion
       await syncBiddedAdActivation(
         supabaseAdmin,
@@ -546,7 +782,7 @@ export async function processSuccessfulPayment(
           costPerImpression: effectiveRate as number,
           bidPrice,
           isBidded,
-          isAdminPost: Boolean(adData.isAdminPost),
+          isAdminPost: isAuthoritativeAdminPost,
         },
         { redis: redisConnection }
       );
@@ -571,12 +807,25 @@ export async function processSuccessfulPayment(
     completedSuccessfully = true;
 
     // Record Paayh platform fee (₦10 NGN / $0.01 USD) for Admin Overview revenue tracking
-    void import("@/lib/payment/platformFeeService")
+    let feeUserCountry: string | null = null;
+    try {
+      const { data: feeUserRow } = await supabaseAdmin
+        .from("users")
+        .select("country")
+        .eq("email", user_email)
+        .maybeSingle();
+      if (feeUserRow?.country) {
+        feeUserCountry = String(feeUserRow.country);
+      }
+    } catch {}
+
+    await import("@/lib/payment/platformFeeService")
       .then((m) =>
         m.recordPaayhPlatformFee({
           reference,
           feeType: type,
           userEmail: user_email,
+          country: feeUserCountry,
           grossAmountNgn: expectedAmount || Number(paidAmount || 0),
           metadata: { source: "processSuccessfulPayment" },
         })

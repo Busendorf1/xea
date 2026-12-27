@@ -448,7 +448,12 @@ export async function acquireWithdrawalIdempotency(params: {
     params;
   const suppliedIdempotencyKey = (rawHeaderKey || rawBodyKey || "").trim();
 
-  if ((rawHeaderKey !== null || rawBodyKey !== null) && suppliedIdempotencyKey.length < 8) {
+  if (
+    (rawHeaderKey !== null || rawBodyKey !== null) &&
+    (suppliedIdempotencyKey.length < 8 ||
+      suppliedIdempotencyKey.length > 128 ||
+      !/^[a-zA-Z0-9._:-]+$/.test(suppliedIdempotencyKey))
+  ) {
     return {
       suppliedIdempotencyKey,
       effectiveIdemToken: "",
@@ -457,7 +462,7 @@ export async function acquireWithdrawalIdempotency(params: {
       errorResponse: NextResponse.json(
         {
           error:
-            "Invalid 'x-idempotency-key'. Withdrawal submissions require a unique idempotency key (min 8 chars).",
+            "Invalid 'x-idempotency-key'. Withdrawal submissions require a unique idempotency key (8-128 chars).",
         },
         { status: 400 }
       ),
@@ -632,7 +637,7 @@ export async function fetchAndFlushWithdrawalUser(emailLower: string): Promise<{
   let { data: user, error: userFetchErr } = await supabaseAdmin
     .from("users")
     .select(
-      "balance, withdrawal, phone, country, monetized, monetization_clicks, atw_tier, is_affiliate, is_career, is_agent, agent_invites_count, wallet_pin_hash, passphrase, ad_account_status, suspended_until, security_hold_until"
+      "id, balance, withdrawal, phone, country, monetized, monetization_clicks, atw_tier, is_affiliate, is_career, is_agent, agent_invites_count, wallet_pin_hash, passphrase, wallet_pin_failed_attempts, wallet_pin_locked_until, ad_account_status, suspended_until, security_hold_until"
     )
     .eq("email", emailLower)
     .maybeSingle();
@@ -640,19 +645,51 @@ export async function fetchAndFlushWithdrawalUser(emailLower: string): Promise<{
   if (
     userFetchErr &&
     (userFetchErr.code === "42703" ||
-      String(userFetchErr.message || "").includes("wallet_pin_hash") ||
+      String(userFetchErr.message || "").includes("wallet_pin_") ||
       String(userFetchErr.message || "").includes("security_hold_until") ||
       String(userFetchErr.message || "").includes("agent_invites_count"))
   ) {
+    const errMsg = String(userFetchErr.message || "").toLowerCase();
+    const missingPinHash = errMsg.includes("wallet_pin_hash");
+    const missingHold = errMsg.includes("security_hold_until");
+    const missingAgent =
+      errMsg.includes("agent_invites_count") || errMsg.includes("is_agent");
+    const fbCols = [
+      "id",
+      "balance",
+      "withdrawal",
+      "phone",
+      "country",
+      "monetized",
+      "monetization_clicks",
+      "atw_tier",
+      "is_affiliate",
+      "is_career",
+      ...(missingAgent ? [] : ["is_agent", "agent_invites_count"]),
+      ...(missingPinHash ? [] : ["wallet_pin_hash"]),
+      "passphrase",
+      "ad_account_status",
+      "suspended_until",
+      ...(missingHold ? [] : ["security_hold_until"]),
+    ].join(", ");
     const fb = await supabaseAdmin
       .from("users")
-      .select(
-        "balance, withdrawal, phone, country, monetized, monetization_clicks, atw_tier, is_affiliate, is_career, passphrase, ad_account_status, suspended_until"
-      )
+      .select(fbCols)
       .eq("email", emailLower)
       .maybeSingle();
     user = fb.data as any;
     userFetchErr = fb.error;
+    if (userFetchErr && userFetchErr.code === "42703") {
+      const fbMin = await supabaseAdmin
+        .from("users")
+        .select(
+          "id, balance, withdrawal, phone, country, monetized, monetization_clicks, atw_tier, is_affiliate, is_career, passphrase, ad_account_status, suspended_until"
+        )
+        .eq("email", emailLower)
+        .maybeSingle();
+      user = fbMin.data as any;
+      userFetchErr = fbMin.error;
+    }
   }
 
   if (userFetchErr || !user) {

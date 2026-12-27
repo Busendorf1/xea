@@ -714,7 +714,21 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
           };
           return chain;
         }),
-        rpc: vi.fn(async () => ({ data: null, error: null })),
+        rpc: vi.fn(async (fnName: string, params?: Record<string, any>) => {
+          if (fnName === "upsert_bidded_ad_atomic") {
+            if (params?.p_is_active !== false) {
+              biddedAdsInserts.push({
+                ad_id: params?.p_ad_id,
+                user_email: params?.p_user_email,
+                industry: params?.p_industry,
+                bid_price: params?.p_bid_price,
+                is_active: true,
+              });
+            }
+            return { data: { id: "bid-row-1" }, error: null };
+          }
+          return { data: null, error: null };
+        }),
       });
 
       const sharedMocks = () => {

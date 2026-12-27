@@ -154,7 +154,9 @@ describe("DB Retention, Partition Helpers & ClickHouse Analytics Sinks", () => {
       country_code: "NG",
       city: "Lagos",
       visits: 15,
+      event_ver: expect.any(Number),
     });
+    expect(insertedTables[0].values[0].event_ver).toBeGreaterThan(0);
     // Subsequent enqueue for cooled-down ad_cta_clicks returns false immediately
     const skipped = await ch.streamCtaClicksToClickHouse([
       { ad_id: "ad-2", user_email: "bob@example.com", click_type: "phone", click_delta: 1 },

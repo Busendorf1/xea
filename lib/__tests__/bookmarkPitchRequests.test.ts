@@ -46,6 +46,25 @@ describe("Bookmark Pitch Feature: Validation, Privacy, Lifetime Cap & Decontaine
     expect(PITCH_TEMPLATE_TEXT.length).toBeLessThanOrEqual(MAX_PITCH_MESSAGE_LENGTH);
     expect(PITCH_TEMPLATE_TEXT).toContain("WhatsApp");
     expect(PITCH_COACHING_HINT.length).toBeGreaterThan(20);
+
+    // Multilingual / non-ASCII scripts are allowed
+    expect(validatePitchMessage("Ẹ kú iṣẹ́! Àwọn bàtà wa dára gan-an ní ₦20,000.").valid).toBe(true); // Yoruba
+    expect(validatePitchMessage("Ndewo! Ngwaahịa anyị dị mma nke ukwuu, ọ dị ₦15,000.").valid).toBe(true); // Igbo
+    expect(validatePitchMessage("Sannu! Muna da kyautar 15% yau, ƙwarewarmu ta fi kyau.").valid).toBe(true); // Hausa
+    expect(validatePitchMessage("Bonjour ! Offre spéciale de 15% avec livraison rapide.").valid).toBe(true); // French
+    expect(validatePitchMessage("مرحبا! لدينا عرض خاص بخصم 15% وتوصيل سريع.").valid).toBe(true); // Arabic
+    expect(validatePitchMessage("Promoção especial de 15% com entrega rápida!").valid).toBe(true); // Portuguese
+
+    // Invisible/bidi smuggling, NFKC fullwidth bypasses, and Cyrillic/Greek homographs stay blocked
+    expect(validatePitchMessage("Great offer\u200B today").valid).toBe(false);
+    expect(validatePitchMessage("\u202Eoffer today").valid).toBe(false);
+    expect(validatePitchMessage("＜script＞alert(1)＜/script＞").valid).toBe(false);
+    expect(validatePitchMessage("Visit ｅｖｉｌ．ｃｏｍ today").valid).toBe(false);
+    expect(validatePitchMessage("Call ０８０１２３４５６７８ now").valid).toBe(false);
+    expect(validatePitchMessage("Chat on w\u0430.me today").valid).toBe(false); // Cyrillic a
+    expect(validatePitchMessage("Visit ev\u0456l.com today").valid).toBe(false); // Cyrillic i
+    expect(validatePitchMessage("Visit xn--evil-abc.com today").valid).toBe(false);
+    expect(validatePitchMessage("Visit evil․com today").valid).toBe(false); // one-dot leader
   });
 
   it("migration enforces irreversible 1-time pitch per ad+buyer with no delete RPC", () => {
@@ -248,7 +267,7 @@ describe("Bookmark Pitch Feature: Validation, Privacy, Lifetime Cap & Decontaine
     expect(bookmarkItemSrc).toContain('"Read less"');
     expect(bookmarkItemSrc).toContain("Ready? Send a WhatsApp message, call, or use any action button above.");
     expect(bookmarkItemSrc).not.toContain("style={{");
-    expect(footerSrc).toContain("Pitch request (");
+    expect(footerSrc).toContain('t("myads.pitchRequest", "Pitch request")} (');
     expect(footerSrc).toContain("awaiting");
     expect(footerSrc).not.toContain("style={{");
     expect(pageSrc).toContain(">Pitch request</h1>");

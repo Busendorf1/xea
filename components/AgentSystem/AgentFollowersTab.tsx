@@ -51,14 +51,15 @@ export default function AgentFollowersTab({
   return (
     <>
       {invites.map((item: DownlineInviteItem) => {
+        const rowKey = item.inviteId || item.id || item.refereeKey;
         const isSelected =
-          selectedFollowerKey === item.refereeKey ||
+          selectedFollowerKey === rowKey ||
           item.optOutStatus === "requested" ||
           item.optOutStatus === "agent_requested";
-        const isAskingConfirm = confirmRemoveKey === item.refereeKey;
+        const isAskingConfirm = confirmRemoveKey === rowKey;
 
         return (
-          <div key={item.refereeKey} className={styles.userRow}>
+          <div key={rowKey} className={styles.userRow}>
             <div className={styles.userRowMain}>
               <div className={styles.userInfoLeft}>
                 <AdvertiserHoverCard
@@ -87,7 +88,7 @@ export default function AgentFollowersTab({
                     onClick={() => {
                       setConfirmRemoveKey(null);
                       setSelectedFollowerKey((prev) =>
-                        prev === item.refereeKey ? null : item.refereeKey
+                        prev === rowKey ? null : rowKey
                       );
                     }}
                   >
@@ -198,7 +199,7 @@ export default function AgentFollowersTab({
                       type="button"
                       disabled={actionLoading}
                       className={styles.btnSecondarySmall}
-                      onClick={() => setConfirmRemoveKey(item.refereeKey)}
+                      onClick={() => setConfirmRemoveKey(rowKey)}
                     >
                       <span>Unfollow</span>
                     </button>

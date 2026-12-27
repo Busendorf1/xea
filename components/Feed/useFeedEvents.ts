@@ -1,9 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Ad } from "../ui/AdCard";
 import { getFirstFeedSeenStorageKey } from "@/lib/utils/welcomeMessage";
+import { markFeedHighlightSeen24h } from "@/lib/hooks/useFeedHighlights";
 import { updateFeedClientCacheAd, updateFeedClientCacheAds } from "./feedClientCache";
+
+export function isHighlightFeedItem(item: Record<string, any> | null | undefined): boolean {
+  if (!item) return false;
+  return Boolean(item.is_highlight || item.isHighlightAd || item.feedType === "highlight");
+}
 
 interface UseFeedEventsParams {
   userEmail: string;
@@ -30,6 +36,18 @@ export function useFeedEvents({
     if (initialAds && initialAds.length > 0) return true;
     return false;
   });
+  const recordedAdIdsRef = useRef<Set<string>>(new Set());
+  const viewedHighlightIdsRef = useRef<Set<string>>(new Set());
+  const prevViewerEmailRef = useRef<string>(String(userEmail || "").toLowerCase().trim());
+
+  useEffect(() => {
+    const cleanEmail = String(userEmail || "").toLowerCase().trim();
+    if (prevViewerEmailRef.current !== cleanEmail) {
+      prevViewerEmailRef.current = cleanEmail;
+      recordedAdIdsRef.current = new Set();
+      viewedHighlightIdsRef.current = new Set();
+    }
+  }, [userEmail]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -139,7 +157,19 @@ export function useFeedEvents({
 
   useEffect(() => {
     if (!activeSharedAdId && !sharedAdUnavailable && !locationSkipped && displayFeed.length > 0) {
-      recordFeedExposure(displayFeed);
+      // Do NOT record 24h highlight exposure eagerly on feed load/mount;
+      // highlights are recorded strictly on view (via HighlightCard IntersectionObserver / recordHighlightViewed).
+      const unseenNonHighlightAds: Ad[] = [];
+      for (const item of displayFeed) {
+        if (!item?.id || isHighlightFeedItem(item as unknown as Record<string, any>)) continue;
+        const id = String(item.id).trim();
+        if (!id || recordedAdIdsRef.current.has(id)) continue;
+        recordedAdIdsRef.current.add(id);
+        unseenNonHighlightAds.push(item);
+      }
+      if (unseenNonHighlightAds.length > 0) {
+        recordFeedExposure(unseenNonHighlightAds);
+      }
       if (!hasSeenFirstFeedItem) {
         setHasSeenFirstFeedItem(true);
         try {
@@ -157,5 +187,16 @@ export function useFeedEvents({
     userEmail,
   ]);
 
-  return { hasSeenFirstFeedItem };
+  const recordHighlightViewed = useCallback(
+    (item: Ad | Record<string, any> | null | undefined) => {
+      if (!item || !item.id || !isHighlightFeedItem(item as Record<string, any>)) return;
+      const id = String(item.id).trim();
+      if (!id || viewedHighlightIdsRef.current.has(id)) return;
+      viewedHighlightIdsRef.current.add(id);
+      markFeedHighlightSeen24h(item as Record<string, any>, Date.now(), userEmail);
+    },
+    [userEmail]
+  );
+
+  return { hasSeenFirstFeedItem, recordHighlightViewed };
 }

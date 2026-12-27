@@ -40,7 +40,7 @@ describe("Impression Buffer Engine", () => {
   describe("bufferAdImpression", () => {
     it("should write impression to Redis hash when Redis is ready", async () => {
       await bufferAdImpression("ad-123");
-      expect(redisConnection.hincrby).toHaveBeenCalledWith("buffer:ad_impressions", "ad-123", 1);
+      expect(redisConnection.hincrby).toHaveBeenCalledWith("buffer:{ad_impressions}", "ad-123", 1);
     });
 
     it("should fall back to Supabase DB RPC when Redis throws an error", async () => {
@@ -56,21 +56,21 @@ describe("Impression Buffer Engine", () => {
     it("should return pending deltas from Redis when ready", async () => {
       (redisConnection.hmget as any).mockResolvedValueOnce(["12", "7"]);
       const deltas = await getPendingImpressionDeltas(["ad-1", "ad-2"]);
-      expect(redisConnection.hmget).toHaveBeenCalledWith("buffer:ad_impressions", "ad-1", "ad-2");
+      expect(redisConnection.hmget).toHaveBeenCalledWith("buffer:{ad_impressions}", "ad-1", "ad-2");
       expect(deltas["ad-1"]).toBe(12);
       expect(deltas["ad-2"]).toBe(7);
     });
   });
 
   describe("bufferAdClick", () => {
-    it("should write phone click to Redis hash key buffer:clicks_phone", async () => {
+    it("should write phone click to Redis hash key buffer:{clicks_phone}", async () => {
       await bufferAdClick("ad-789", "phone");
-      expect(redisConnection.hincrby).toHaveBeenCalledWith("buffer:clicks_phone", "ad-789", 1);
+      expect(redisConnection.hincrby).toHaveBeenCalledWith("buffer:{clicks_phone}", "ad-789", 1);
     });
 
-    it("should write website click to Redis hash key buffer:clicks_website", async () => {
+    it("should write website click to Redis hash key buffer:{clicks_website}", async () => {
       await bufferAdClick("ad-789", "website");
-      expect(redisConnection.hincrby).toHaveBeenCalledWith("buffer:clicks_website", "ad-789", 1);
+      expect(redisConnection.hincrby).toHaveBeenCalledWith("buffer:{clicks_website}", "ad-789", 1);
     });
   });
 
@@ -78,7 +78,7 @@ describe("Impression Buffer Engine", () => {
     it("should execute Lua script and flush impression batches to PostgreSQL RPC", async () => {
       // Mock Lua return for impressions: ["ad-101", "5"]
       (redisConnection.eval as any).mockImplementation((script: string, numKeys: number, key: string) => {
-        if (key === "buffer:ad_impressions") {
+        if (key === "buffer:{ad_impressions}") {
           return Promise.resolve(["ad-101", "5"]);
         }
         return Promise.resolve([]);
@@ -101,14 +101,14 @@ describe("Impression Buffer Engine", () => {
         p_deltas: [5],
       });
       expect((redisConnection as any).hdel).toHaveBeenCalledWith(
-        expect.stringMatching(/^buffer:ad_impressions:processing:/),
+        expect.stringMatching(/^buffer:\{ad_impressions\}:processing:/),
         "ad-101"
       );
     });
 
     it("should fall back to increment_ad_impressions_bulk when batch RPC is unavailable", async () => {
       (redisConnection.eval as any).mockImplementation((script: string, numKeys: number, key: string) => {
-        if (key === "buffer:ad_impressions") {
+        if (key === "buffer:{ad_impressions}") {
           return Promise.resolve(["ad-202", "3"]);
         }
         return Promise.resolve([]);
@@ -128,7 +128,7 @@ describe("Impression Buffer Engine", () => {
         p_count: 3,
       });
       expect((redisConnection as any).hdel).toHaveBeenCalledWith(
-        expect.stringMatching(/^buffer:ad_impressions:processing:/),
+        expect.stringMatching(/^buffer:\{ad_impressions\}:processing:/),
         "ad-202"
       );
     });

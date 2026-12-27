@@ -9,6 +9,9 @@ import {
   REDIS_KEY_MUTUAL_ADDS,
   REDIS_KEY_MUTUAL_IMPRESSIONS,
   REDIS_KEY_POLL_VOTES,
+  REDIS_KEY_USER_AD_IMPRESSIONS,
+  REDIS_KEY_USER_CLICK_PROGRESS,
+  resolveBufferShardKey,
 } from "./constants";
 
 /**
@@ -18,7 +21,7 @@ export async function bufferAdImpression(adId: string, count: number = 1): Promi
   if (count <= 0) return;
   try {
     if (isRedisAvailable()) {
-      await redisConnection.hincrby(REDIS_KEY_IMPRESSIONS, adId, count);
+      await redisConnection.hincrby(resolveBufferShardKey(REDIS_KEY_IMPRESSIONS, adId), adId, count);
       return;
     }
   } catch (e) {
@@ -35,16 +38,22 @@ export async function bufferAdImpression(adId: string, count: number = 1): Promi
       }
     }
   } catch (_e) {
-    const { data: currentAd } = await supabaseAdmin
+    const { data: currentAd, error: fetchErr } = await supabaseAdmin
       .from("addsactive")
       .select("impression_count")
       .eq("id", adId)
       .maybeSingle();
+    if (fetchErr) {
+      throw fetchErr;
+    }
     if (currentAd) {
-      await supabaseAdmin
+      const { error: updateErr } = await supabaseAdmin
         .from("addsactive")
         .update({ impression_count: Number(currentAd.impression_count || 0) + count })
         .eq("id", adId);
+      if (updateErr) {
+        throw updateErr;
+      }
     }
   }
 }
@@ -57,7 +66,7 @@ export async function bufferAdMutualImpression(adId: string, count: number = 1):
   if (!adId || count <= 0) return;
   try {
     if (isRedisAvailable()) {
-      await redisConnection.hincrby(REDIS_KEY_MUTUAL_IMPRESSIONS, adId, count);
+      await redisConnection.hincrby(resolveBufferShardKey(REDIS_KEY_MUTUAL_IMPRESSIONS, adId), adId, count);
       return;
     }
   } catch (e) {
@@ -72,24 +81,28 @@ export async function bufferAdMutualImpression(adId: string, count: number = 1):
     if (!rpcOut?.error) return;
   } catch {}
 
-  try {
-    const { data: currentAd } = await supabaseAdmin
+  const { data: currentAd, error: fetchErr } = await supabaseAdmin
+    .from("addsactive")
+    .select("mutual_impression_count, mutual_targets")
+    .eq("id", adId)
+    .maybeSingle();
+  if (fetchErr) {
+    throw fetchErr;
+  }
+  if (currentAd) {
+    const cap = Array.isArray((currentAd as any).mutual_targets)
+      ? (currentAd as any).mutual_targets.length
+      : 0;
+    const rawNext = Number((currentAd as any).mutual_impression_count || 0) + count;
+    const nextCount = cap > 0 ? Math.min(cap, rawNext) : rawNext;
+    const { error: updateErr } = await supabaseAdmin
       .from("addsactive")
-      .select("mutual_impression_count, mutual_targets")
-      .eq("id", adId)
-      .maybeSingle();
-    if (currentAd) {
-      const cap = Array.isArray((currentAd as any).mutual_targets)
-        ? (currentAd as any).mutual_targets.length
-        : 0;
-      const rawNext = Number((currentAd as any).mutual_impression_count || 0) + count;
-      const nextCount = cap > 0 ? Math.min(cap, rawNext) : rawNext;
-      await supabaseAdmin
-        .from("addsactive")
-        .update({ mutual_impression_count: nextCount })
-        .eq("id", adId);
+      .update({ mutual_impression_count: nextCount })
+      .eq("id", adId);
+    if (updateErr) {
+      throw updateErr;
     }
-  } catch {}
+  }
 }
 
 /**
@@ -101,7 +114,7 @@ export async function bufferAdClick(adId: string, clickType: CanonicalClickType)
 
   try {
     if (isRedisAvailable()) {
-      await redisConnection.hincrby(redisKey, adId, 1);
+      await redisConnection.hincrby(resolveBufferShardKey(redisKey, adId), adId, 1);
       return;
     }
   } catch (e) {
@@ -153,7 +166,8 @@ export async function bufferAdPollVote(
   }
   try {
     if (isRedisAvailable() && typeof (redisConnection as any).hincrby === "function") {
-      await redisConnection.hincrby(REDIS_KEY_POLL_VOTES, `${cleanAdId}:${safeOpt}`, safeCount);
+      const field = `${cleanAdId}:${safeOpt}`;
+      await redisConnection.hincrby(resolveBufferShardKey(REDIS_KEY_POLL_VOTES, field), field, safeCount);
       return true;
     }
   } catch (e) {
@@ -172,11 +186,50 @@ export async function bufferAdMutualAdd(adId: string, count: number = 1): Promis
   if (!cleanAdId || safeCount <= 0) return false;
   try {
     if (isRedisAvailable() && typeof (redisConnection as any).hincrby === "function") {
-      await redisConnection.hincrby(REDIS_KEY_MUTUAL_ADDS, cleanAdId, safeCount);
+      await redisConnection.hincrby(resolveBufferShardKey(REDIS_KEY_MUTUAL_ADDS, cleanAdId), cleanAdId, safeCount);
       return true;
     }
   } catch (e) {
     console.warn("⚠️ Redis mutual add buffer fallback:", e);
   }
   return false;
+}
+
+/**
+ * Buffers a per-user `(ad_id, user_email)` view delta into `buffer:{user_ad_impressions}`.
+ * Throws on Redis failure so callers preserve Rec #6 fail-closed rollback guarantees.
+ */
+export async function bufferUserAdImpression(
+  adId: string,
+  userEmail: string,
+  count: number = 1
+): Promise<void> {
+  const cleanAdId = String(adId || "").trim();
+  const cleanEmail = String(userEmail || "").toLowerCase().trim();
+  const safeCount = Math.max(0, Math.floor(Number(count) || 0));
+  if (!cleanAdId || !cleanEmail || safeCount <= 0) return;
+  const field = `${cleanAdId}|${cleanEmail}`;
+  await redisConnection.hincrby(
+    resolveBufferShardKey(REDIS_KEY_USER_AD_IMPRESSIONS, field),
+    field,
+    safeCount
+  );
+}
+
+/**
+ * Buffers a per-user `monetization_clicks` progress delta into `buffer:{user_click_progress}`.
+ * Throws on Redis failure so callers can safely fall back to direct DB RPC.
+ */
+export async function bufferUserClickProgress(
+  email: string,
+  count: number = 1
+): Promise<void> {
+  const cleanEmail = String(email || "").toLowerCase().trim();
+  const safeCount = Math.max(0, Math.floor(Number(count) || 0));
+  if (!cleanEmail || safeCount <= 0) return;
+  await redisConnection.hincrby(
+    resolveBufferShardKey(REDIS_KEY_USER_CLICK_PROGRESS, cleanEmail),
+    cleanEmail,
+    safeCount
+  );
 }

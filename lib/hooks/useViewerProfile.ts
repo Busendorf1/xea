@@ -1,5 +1,6 @@
-import { useState, useCallback, useEffect } from "react";
-import supabase from "@/lib/supabaseClient";
+import { useState, useCallback, useEffect, useRef } from "react";
+import { subscribeUserBroadcast } from "@/lib/realtime/userBroadcastHub";
+import { subscribeAppSync } from "@/lib/sync/clientSyncCoordinator";
 import type {
   InitialProfileInput,
   LiveBalanceSyncEventDetail,
@@ -32,6 +33,36 @@ export function useViewerProfile(userEmail: string, initialProfile?: InitialProf
     }
     return null;
   });
+  const lastCommittedBalanceRef = useRef<number | null>(
+    initialProfile ? parseFloat(String(initialProfile.balance ?? 0)) || 0 : null
+  );
+  const externalBalanceIncreasedRef = useRef(false);
+
+  // Dispatch live-balance-earned strictly after commit (never inside a React state updater).
+  useEffect(() => {
+    const nextBalance = viewerProfile?.balance;
+    if (typeof nextBalance !== "number" || !Number.isFinite(nextBalance)) return;
+    const prevBalance = lastCommittedBalanceRef.current;
+    lastCommittedBalanceRef.current = nextBalance;
+    if (
+      externalBalanceIncreasedRef.current &&
+      prevBalance !== null &&
+      Number.isFinite(prevBalance) &&
+      nextBalance > prevBalance &&
+      typeof window !== "undefined"
+    ) {
+      window.dispatchEvent(
+        new CustomEvent("xea:live-balance-earned", {
+          detail: {
+            previousBalance: prevBalance,
+            newBalance: nextBalance,
+            delta: Math.round((nextBalance - prevBalance) * 100) / 100,
+          },
+        })
+      );
+    }
+    externalBalanceIncreasedRef.current = false;
+  }, [viewerProfile?.balance]);
 
   // Sync viewerProfile when initialProfile updates from parent DashboardClient
   useEffect(() => {
@@ -73,34 +104,54 @@ export function useViewerProfile(userEmail: string, initialProfile?: InitialProf
     }
   }, [userEmail, viewerProfile, fetchViewerProfile]);
 
-  // Real-Time Cross-Device Synchronization (Laptop, TV, Live Screen, Phone)
+  // Real-Time Cross-Device Synchronization via shared ref-counted "broadcast" channel +
+  // consolidated /api/sync coordinator (ZERO Supabase WAL postgres_changes).
   useEffect(() => {
     if (!userEmail) return;
 
     const emailLower = userEmail.toLowerCase().trim();
-    const channelName = `realtime-viewer-balance-${emailLower}`;
-
-    const channel = supabase
-      .channel(channelName)
-      .on(
-        "postgres_changes",
-        {
-          event: "UPDATE",
-          schema: "public",
-          table: "users",
-          filter: `email=eq.${emailLower}`,
-        },
-        (payload) => {
-          if (payload.new) {
-            const newRow = payload.new as UserDatabaseRow;
-            setViewerProfile((prev) => applyRealtimeUserRowUpdate(prev, userEmail, newRow));
-          }
+    const handleBroadcastUpdate = (msg: { payload?: unknown }) => {
+      const payload = msg?.payload;
+      if (payload && typeof payload === "object") {
+        const incomingBal = Number((payload as UserDatabaseRow).balance);
+        const committedBal = lastCommittedBalanceRef.current;
+        if (
+          Number.isFinite(incomingBal) &&
+          committedBal !== null &&
+          Number.isFinite(committedBal) &&
+          incomingBal > committedBal
+        ) {
+          externalBalanceIncreasedRef.current = true;
         }
-      )
-      .subscribe();
+        setViewerProfile((prev) =>
+          applyRealtimeUserRowUpdate(prev, userEmail, payload as UserDatabaseRow)
+        );
+      }
+    };
+
+    const unsubBalance = subscribeUserBroadcast(emailLower, "balance_update", handleBroadcastUpdate);
+    const unsubProfile = subscribeUserBroadcast(emailLower, "profile_update", handleBroadcastUpdate);
+    const unsubscribeSync = subscribeAppSync(emailLower, (snapshot, meta) => {
+      if (meta.status !== 200 || !snapshot?.profile) return;
+      const incomingBal = Number((snapshot.profile as UserDatabaseRow).balance);
+      const committedBal = lastCommittedBalanceRef.current;
+      if (
+        Number.isFinite(incomingBal) &&
+        committedBal !== null &&
+        Number.isFinite(committedBal) &&
+        incomingBal > committedBal
+      ) {
+        externalBalanceIncreasedRef.current = true;
+      }
+      setViewerProfile((prev) =>
+        applyRealtimeUserRowUpdate(prev, userEmail, snapshot.profile as UserDatabaseRow)
+      );
+    });
 
     return () => {
-      supabase.removeChannel(channel);
+      unsubBalance();
+      unsubProfile();
+      unsubscribeSync();
     };
   }, [userEmail]);
 

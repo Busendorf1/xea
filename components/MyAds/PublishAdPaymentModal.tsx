@@ -19,6 +19,7 @@ interface PublishAdPaymentModalProps {
   onClose: () => void;
   ad: Ad | null;
   userBalance: number;
+  userCountry?: string | null;
   isAdmin?: boolean;
   onSuccess: (publishedAd: Ad) => void;
 }
@@ -28,9 +29,11 @@ export default function PublishAdPaymentModal({
   onClose,
   ad,
   userBalance,
+  userCountry = null,
   isAdmin = false,
   onSuccess,
 }: PublishAdPaymentModalProps) {
+  const pricingCountry = userCountry || null;
   const [step, setStep] = useState<"options" | "confirm">("options");
   const [paymentMethod, setPaymentMethod] = useState<"wallet" | "card">("wallet");
   const [walletPin, setWalletPin] = useState<string>("");
@@ -288,13 +291,13 @@ export default function PublishAdPaymentModal({
                   {isContinueCampaign ? (
                     <>
                       This campaign is already approved. Pay{" "}
-                      <strong>{formatCurrency(totalCost, ad.country, { convertFromNgn: true })}</strong> to continue and
+                      <strong>{formatCurrency(totalCost, pricingCountry, { convertFromNgn: true })}</strong> to continue and
                       relaunch it directly without waiting for review.
                     </>
                   ) : (
                     <>
                       Your ad has been reviewed. Pay{" "}
-                      <strong>{formatCurrency(totalCost, ad.country, { convertFromNgn: true })}</strong> to launch
+                      <strong>{formatCurrency(totalCost, pricingCountry, { convertFromNgn: true })}</strong> to launch
                       it directly into the live feed.
                     </>
                   )}
@@ -323,7 +326,7 @@ export default function PublishAdPaymentModal({
                       <div className={styles.optionText}>
                         <span className={styles.optionTitle}>Wallet</span>
                         <span className={styles.optionSub}>
-                          Available: {formatCurrency(userBalance, ad.country, { convertFromNgn: true })}
+                          Available: {formatCurrency(userBalance, pricingCountry, { convertFromNgn: true })}
                         </span>
                       </div>
                     </div>
@@ -368,7 +371,7 @@ export default function PublishAdPaymentModal({
                   Payment is Non-refundable.
                 </p>
                 <p className={styles.noticeModalSubPara}>
-                  Pay <strong>{formatCurrency(totalCost, ad.country, { convertFromNgn: true })}</strong> via{" "}
+                  Pay <strong>{formatCurrency(totalCost, pricingCountry, { convertFromNgn: true })}</strong> via{" "}
                   {paymentMethod === "wallet" ? "Wallet" : "Card / Bank Transfer"} to
                   launch directly into the live feed.
                 </p>

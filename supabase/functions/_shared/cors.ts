@@ -1,3 +1,5 @@
+import { blindHashPIIEdge } from "./crypto.ts";
+
 const PROD_ALLOWED_ORIGINS = new Set([
   "https://paayh.com",
   "https://www.paayh.com",
@@ -87,7 +89,9 @@ export function isAllowedOrigin(origin: string | null): boolean {
 
 const BASE_CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Headers":
-    "authorization, x-client-info, apikey, content-type, x-supabase-auth, x-user-authorization, x-user-email, x-idempotency-key",
+    "authorization, x-client-info, apikey, content-type, x-supabase-auth, x-user-authorization, x-user-email, x-idempotency-key, x-device-id, x-client-platform, x-device-name, x-application-name, x-session-start, x-country-code, if-none-match",
+  "Access-Control-Expose-Headers":
+    "ETag, Retry-After, X-Cache, X-Guard, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset",
   "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
   "Vary": "Origin",
 };
@@ -198,10 +202,13 @@ export async function sha256Hex(input: string): Promise<string> {
 }
 
 export async function computeEmailHash(email: string): Promise<string> {
-  return await sha256Hex(`xea-pii-v1:${email.toLowerCase().trim()}`);
+  return await blindHashPIIEdge(email);
 }
 
 export async function computePhoneHash(phone: string): Promise<string> {
-  const digits = phone.replace(/\D/g, "");
-  return await sha256Hex(`xea-phone-v1:${digits}`);
+  const raw = String(phone ?? "").trim();
+  if (!raw || raw.toUpperCase().startsWith("PLACEHOLDER")) return "";
+  const digits = raw.replace(/\D/g, "");
+  if (!digits) return "";
+  return await blindHashPIIEdge(digits);
 }

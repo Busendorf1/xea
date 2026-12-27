@@ -7,6 +7,7 @@ const PRESERVED_LOCAL_KEYS = new Set([
   "paayh_language_interest",
   "paayh_last_member_count_v1",
   "paayh_last_web_activity_at",
+  "paayh_last_web_activity_session",
 ]);
 
 export interface WebStorageEstimate {

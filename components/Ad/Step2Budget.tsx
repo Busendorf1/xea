@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { Info, AlertCircle, CheckCircle2 } from "lucide-react";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import LocationSelector from "../LocationSelector";
 import type { AdCapacityAssessment } from "@/lib/hooks/useAdCapacityCheck";
 import { clampFrequencyCap } from "@/lib/ads/frequencyCap";
@@ -39,6 +40,7 @@ export default function Step2Budget({
   hasSetAttentions = true,
   onAttentionsTouched,
 }: Step2BudgetProps) {
+  const { t } = useI18n();
   const [freqInputText, setFreqInputText] = useState<string>(
     String(clampFrequencyCap(formSelections.userFrequencyCap, 1))
   );
@@ -107,7 +109,7 @@ export default function Step2Budget({
       <div className={styles.modernSectionCard}>
         <div className={styles.modernSectionHeader}>
           <span className={styles.modernSectionTitle}>
-            Budget &amp; Delivery
+            {t("ad.budgetAndDelivery", "Budget & Delivery")}
           </span>
           <span className={styles.modernSectionBadge}>
             {formSelections.impressions.toLocaleString()} attentions ·{" "}
@@ -120,7 +122,7 @@ export default function Step2Budget({
               htmlFor="impression-input"
               className={`${step2Styles.labelBlock} ${styles.fieldLabelBold}`}
             >
-              Target Attentions
+              {t("ad.targetAttentions", "Target Attentions")}
             </label>
             <div className={step2Styles.impressionStack}>
               <input
@@ -175,7 +177,7 @@ export default function Step2Budget({
               {hasSetAttentions && checkingCapacity && !capacity && (
                 <div className={step2Styles.capacityCheckingPill}>
                   <Info size={14} />
-                  <span>Checking audience availability...</span>
+                  <span>{t("ad.checkingAvailability", "Checking audience availability...")}</span>
                 </div>
               )}
 
@@ -209,7 +211,7 @@ export default function Step2Budget({
                     <div className={styles.capacityHeaderActions}>
                       {checkingCapacity && (
                         <span className={styles.capacityUpdatingText}>
-                          Updating...
+                          {t("common.updating", "Updating...")}
                         </span>
                       )}
                       {isTelemetryOffline &&
@@ -220,7 +222,7 @@ export default function Step2Budget({
                             onClick={onRetryCapacity}
                             className={styles.capacityRetryBtn}
                           >
-                            Retry
+                            {t("common.retry", "Retry")}
                           </button>
                         )}
                     </div>
@@ -241,7 +243,7 @@ export default function Step2Budget({
             <label
               className={`${step2Styles.labelBlock} ${styles.fieldLabelBold}`}
             >
-              Duration (Days)
+              {t("ad.durationDays", "Duration (Days)")}
             </label>
             <input
               type="number"

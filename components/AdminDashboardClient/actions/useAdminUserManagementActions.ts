@@ -149,13 +149,21 @@ export function useAdminUserManagementActions(params: AdminUserManagementParams)
         const err = await response.json();
         await alertDialog(`Failed to update block status: ${err.error || "Server error"}`, "Error");
       } else {
+        const resData = await response.json().catch(() => ({}));
         const descApplied =
           hours === -1
             ? "permanently blocked"
             : hours === 0
             ? "unblocked"
             : `temporarily blocked for ${hours >= 24 ? `${Math.round(hours / 24)} day(s)` : `${hours} hours`}`;
-        await alertDialog(`Successfully ${descApplied} ${userLabel}`, "Access Status Updated");
+        const warningSuffix =
+          typeof resData?.warning === "string" && resData.warning.trim()
+            ? `\n\n⚠️ ${resData.warning.trim()}`
+            : "";
+        await alertDialog(
+          `Successfully ${descApplied} ${userLabel}${warningSuffix}`,
+          resData?.warning ? "Access Status Updated — Forfeiture Preserved" : "Access Status Updated"
+        );
         handleRefresh();
         if (selectedUser && selectedUser.id === user.id) {
           setSelectedUser({

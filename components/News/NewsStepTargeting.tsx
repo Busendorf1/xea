@@ -3,6 +3,7 @@
 import React from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { TrendingUp } from "lucide-react";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import styles from "./page.module.css";
 import targetingStyles from "./NewsStepTargeting.module.css";
 import LocationSelector from "../LocationSelector";
@@ -81,7 +82,8 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
   formatCurrency,
   setStep,
 }: NewsStepTargetingProps) {
-  const pricingCountry = billingCountry || country;
+  const { t } = useI18n();
+  const pricingCountry = billingCountry || null;
   const daysCount = Math.max(1, Number(campaignDays) || 1);
   const statusFloorNgn = getHighlightDailyFloorRateNgn("status", pricingCountry);
   const feedBaseFloorNgn = getHighlightDailyFloorRateNgn("feed", pricingCountry);
@@ -145,7 +147,7 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
       {/* Placement Tier & Fee Card */}
       <div className={styles.modernSectionCard}>
         <div className={styles.modernSectionHeader}>
-          <span className={styles.modernSectionTitle}>Highlight Placement &amp; Fee</span>
+          <span className={styles.modernSectionTitle}>{t("highlight.placementAndFee", "Highlight Placement & Fee")}</span>
           <span className={styles.modernSectionBadge}>
             {highlightType === "feed"
               ? `${formatCurrency(floorDaily)}/day • Feed (${dailyRetargetCap}x/day)`
@@ -275,7 +277,7 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
       {/* Category Card */}
       <div className={styles.modernSectionCard}>
         <div className={styles.modernSectionHeader}>
-          <span className={styles.modernSectionTitle}>Category and Interest</span>
+          <span className={styles.modernSectionTitle}>{t("highlight.categoryInterest", "Category and Interest")}</span>
           <span className={styles.modernSectionBadge}>{interest || "Select Category"}</span>
         </div>
         <div className={styles.modernSectionBody}>
@@ -298,7 +300,7 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
       {/* Target Location Card */}
       <div className={styles.modernSectionCard}>
         <div className={styles.modernSectionHeader}>
-          <span className={styles.modernSectionTitle}>Target Location &amp; Coverage</span>
+          <span className={styles.modernSectionTitle}>{t("highlight.targetLocation", "Target Location & Coverage")}</span>
           <span className={styles.modernSectionBadge}>
             {province || state || country || "All Locations"}
           </span>
@@ -342,7 +344,7 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
             </div>
             <div className={targetingStyles.spotlightTitleCol}>
               <div className={targetingStyles.spotlightTitleRow}>
-                <span className={styles.modernSectionTitle}>Priority Spotlight Auction</span>
+                <span className={styles.modernSectionTitle}>{t("highlight.priorityAuction", "Priority Spotlight Auction")}</span>
                 <span
                   className={`${styles.modernSectionBadge} ${
                     isBiddingEnabled ? targetingStyles.biddingBadgeActive : ""
@@ -400,7 +402,7 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
       {/* Always-Visible Highlight Cost Summary (outside Priority Bidding) */}
       <div className={targetingStyles.spotlightCalcSummary} data-testid="highlight-cost-summary">
         <div className={targetingStyles.spotlightCalcRow}>
-          <span>Placement</span>
+          <span>{t("highlight.placement", "Placement")}</span>
           <strong>
             {highlightType === "feed"
               ? `Feed (${dailyRetargetCap}x/day)`
@@ -408,17 +410,17 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
           </strong>
         </div>
         <div className={targetingStyles.spotlightCalcRow}>
-          <span>Duration</span>
+          <span>{t("highlight.duration", "Duration")}</span>
           <strong>
             {daysCount} {daysCount === 1 ? "day" : "days"}
           </strong>
         </div>
         <div className={targetingStyles.spotlightCalcRow}>
-          <span>{isBiddingEnabled ? "Daily Bid Rate" : "Daily Rate"}</span>
+          <span>{isBiddingEnabled ? "Daily Bid Rate" : t("highlight.dailyRate", "Daily Rate")}</span>
           <strong>{formatCurrency(effectiveBidRate)}/day</strong>
         </div>
         <div className={`${targetingStyles.spotlightCalcRow} ${targetingStyles.spotlightCalcTotal}`}>
-          <span>Total Amount</span>
+          <span>{t("highlight.totalAmount", "Total Amount")}</span>
           <div className={targetingStyles.spotlightTotalWrap}>
             <RollingCounter
               value={
@@ -440,7 +442,7 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
           onClick={() => setStep(2)}
           className={styles.secondaryNavBtn}
         >
-          Back
+          {t("common.back", "Back")}
         </motion.button>
         <motion.button
           whileTap={{ scale: 0.97 }}
@@ -449,7 +451,7 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
           onClick={() => setStep(4)}
           className={styles.primaryNavBtn}
         >
-          Continue to Preview
+          {t("highlight.continuePreview", "Continue to Preview")}
         </motion.button>
       </div>
     </motion.div>

@@ -9,6 +9,7 @@ import { categoryTargetingMap, TARGETING_DIMENSIONS, type AdCategory } from "@/l
 import { isAdminEmail } from "@/lib/adminHelper";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
 import { formatCurrency as globalFormatCurrency, getLocalizedAdFloorRate } from "@/lib/utils/currency";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import NoticeModal from "@/components/MyAds/NoticeModal";
 
 import {
@@ -42,7 +43,19 @@ import { fetchUserCampaignsShared } from "@/lib/campaignsClient";
 export type { Session, MultiStepAdFormProps };
 
 export default function MultiStepAdForm({ session, initialProfile }: MultiStepAdFormProps) {
+  const { t } = useI18n();
   const effectiveEmail = session?.user?.email || initialProfile?.email || null;
+  const translatedSteps = useMemo(
+    () => [
+      t("ad.stepCategory", steps[0]),
+      t("ad.stepAudience", steps[1]),
+      t("ad.stepBudget", steps[2]),
+      t("ad.stepCreative", steps[3]),
+      t("ad.stepSummary", steps[4]),
+      t("ad.stepLaunch", steps[5]),
+    ],
+    [t]
+  );
 
   const isAdmin = useMemo(() => {
     return Boolean((session?.user as any)?.isAdmin ?? isAdminEmail(effectiveEmail));
@@ -348,7 +361,7 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
       <div className={styles.adFormContainer}>
         <FormStepProgress
           className={styles.adStepProgress}
-          steps={steps}
+          steps={translatedSteps}
           currentStep={step}
           onStepClick={(idx) => {
             setStepError("");
@@ -358,10 +371,12 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
 
         <div className={styles.pageHeaderGroup}>
           <h1 className={styles.pageHeading}>
-            {editingId ? "Edit Campaign" : "New Campaign"}
+            {editingId ? t("ad.editCampaign", "Edit Campaign") : t("ad.newCampaign", "New Campaign")}
           </h1>
           <p className={styles.pageSubtitle}>
-            {editingId ? "Update targeting, creative, or duration." : "Target verified audiences across the feed."}
+            {editingId
+              ? t("ad.editSubtitle", "Update targeting, creative, or duration.")
+              : t("ad.newSubtitle", "Target verified audiences across the feed.")}
           </p>
         </div>
 
@@ -372,7 +387,7 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
               onClick={exitEditMode}
               className={styles.switchCampaignBtn}
             >
-              Switch to Create New Campaign
+              {t("ad.switchToCreate", "Switch to Create New Campaign")}
             </button>
           </div>
         )}
@@ -384,7 +399,7 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
               onClick={discardDraft}
               className={styles.switchCampaignBtn}
             >
-              Discard Draft
+              {t("common.discardDraft", "Discard Draft")}
             </button>
           </div>
         )}
@@ -489,7 +504,7 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
                 setStep(step - 1);
               }}
             >
-              Back
+              {t("common.back", "Back")}
             </Button>
           )}
           {stepError && !stepError.includes("limit of 2") && (
@@ -511,7 +526,7 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
                 }
                 if (step >= 2 && !isAdmin) {
                   if (checkingCapacity) {
-                    setStepError("Checking audience availability. Please wait a moment.");
+                    setStepError(t("ad.checkingAvailability", "Checking audience availability. Please wait a moment."));
                     return;
                   }
                   if (normalizedCapacity?.telemetryAvailable && !normalizedCapacity.canPublish) {
@@ -527,7 +542,7 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
                 setStep(step + 1);
               }}
             >
-              Next
+              {t("common.next", "Next")}
             </Button>
           )}
         </div>

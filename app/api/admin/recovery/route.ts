@@ -7,13 +7,17 @@ import {
   rollbackRecoveryTrashItem,
 } from "@/lib/services/recoveryService";
 import {
+  isValidStorageVersionId,
   listStorageObjectVersions,
+  resolveAllowedVersionedBucket,
   restoreStorageObjectVersion,
+  sanitizeStorageObjectPath,
 } from "@/lib/utils/storageRecovery";
 
 export const dynamic = "force-dynamic";
 
 const PAGE_SIZE = 30;
+const MAX_PAGE = 1000;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NO_STORE_HEADERS = {
   "Cache-Control": "no-store, no-cache, must-revalidate",
@@ -49,11 +53,12 @@ function parseSafeInt(raw: string | null, fallback: number): number {
 }
 
 import { requireAdminAccess } from "@/lib/security/adminRbac";
+import { checkRateLimit } from "@/lib/edgeRateLimit";
 
 // GET /api/admin/recovery
 export async function GET(req: NextRequest) {
   try {
-    const gate = await requireAdminAccess(req, "admin:read");
+    const gate = await requireAdminAccess(req, "recovery:manage");
     if (gate.response) return gate.response;
 
     const { searchParams } = new URL(req.url);
@@ -62,11 +67,25 @@ export async function GET(req: NextRequest) {
     const dbClient = fresh ? supabaseAdmin : supabaseReadOnly || supabaseAdmin;
 
     if (mode === "storage_versions") {
-      const bucket = String(searchParams.get("bucket") || "").trim();
-      const objectPath = String(searchParams.get("path") || "").trim();
-      if (!bucket || !objectPath) {
+      const rawBucket = String(searchParams.get("bucket") || "").trim();
+      const rawPath = String(searchParams.get("path") || "").trim();
+      if (!rawBucket || !rawPath) {
         return NextResponse.json(
           { error: "Missing bucket or path" },
+          { status: 400, headers: NO_STORE_HEADERS }
+        );
+      }
+      const bucket = resolveAllowedVersionedBucket(rawBucket);
+      if (!bucket) {
+        return NextResponse.json(
+          { error: "Invalid or disallowed storage bucket" },
+          { status: 400, headers: NO_STORE_HEADERS }
+        );
+      }
+      const objectPath = sanitizeStorageObjectPath(rawPath);
+      if (!objectPath) {
+        return NextResponse.json(
+          { error: "Invalid or unsafe storage object path" },
           { status: 400, headers: NO_STORE_HEADERS }
         );
       }
@@ -76,9 +95,9 @@ export async function GET(req: NextRequest) {
 
     if (mode === "detail") {
       const id = String(searchParams.get("id") || "").trim();
-      if (!id) {
+      if (!id || !UUID_REGEX.test(id)) {
         return NextResponse.json(
-          { error: "Missing recovery item id" },
+          { error: "A valid UUID recovery item id is required" },
           { status: 400, headers: NO_STORE_HEADERS }
         );
       }
@@ -99,7 +118,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ item }, { headers: NO_STORE_HEADERS });
     }
 
-    const page = Math.max(0, parseSafeInt(searchParams.get("page"), 0));
+    const page = Math.min(MAX_PAGE, Math.max(0, parseSafeInt(searchParams.get("page"), 0)));
     const status = String(searchParams.get("status") || "pending").trim();
     const actionGroup = String(searchParams.get("actionGroup") || "all").trim();
     const sourceTable = String(searchParams.get("sourceTable") || "all").trim();
@@ -175,14 +194,29 @@ export async function POST(req: NextRequest) {
     const admin = gate.admin;
 
     const adminEmail = String(admin.email || "").toLowerCase().trim();
+    const rl = await checkRateLimit(req, {
+      limit: 20,
+      windowSeconds: 60,
+      identifierPrefix: "admin_recovery_post",
+      identifier: adminEmail,
+    });
+    if (!rl.allowed) {
+      return (
+        rl.response ||
+        NextResponse.json(
+          { error: "Too many recovery requests. Please wait a moment." },
+          { status: 429, headers: NO_STORE_HEADERS }
+        )
+      );
+    }
     const body = await req.json().catch(() => ({}));
     const action = String(body?.action || "").trim();
 
     if (action === "rollback_item") {
       const trashId = String(body?.trashId || body?.id || "").trim();
-      if (!trashId) {
+      if (!trashId || !UUID_REGEX.test(trashId)) {
         return NextResponse.json(
-          { error: "Missing trashId" },
+          { error: "A valid UUID trashId is required" },
           { status: 400, headers: NO_STORE_HEADERS }
         );
       }
@@ -217,9 +251,9 @@ export async function POST(req: NextRequest) {
 
     if (action === "rollback_batch") {
       const batchId = String(body?.batchId || "").trim();
-      if (!batchId) {
+      if (!batchId || !UUID_REGEX.test(batchId)) {
         return NextResponse.json(
-          { error: "Missing batchId" },
+          { error: "A valid UUID batchId is required" },
           { status: 400, headers: NO_STORE_HEADERS }
         );
       }
@@ -253,15 +287,38 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "restore_storage_file") {
-      const bucket = String(body?.bucket || "").trim();
-      const objectPath = String(body?.path || "").trim();
-      const versionId = body?.versionId ? String(body.versionId).trim() : null;
-      if (!bucket || !objectPath) {
+      const rawBucket = String(body?.bucket || "").trim();
+      const rawPath = String(body?.path || "").trim();
+      const rawVersionId = body?.versionId !== undefined && body?.versionId !== null
+        ? String(body.versionId).trim()
+        : "";
+      if (!rawBucket || !rawPath) {
         return NextResponse.json(
           { error: "Missing bucket or path" },
           { status: 400, headers: NO_STORE_HEADERS }
         );
       }
+      const bucket = resolveAllowedVersionedBucket(rawBucket);
+      if (!bucket) {
+        return NextResponse.json(
+          { error: "Invalid or disallowed storage bucket" },
+          { status: 400, headers: NO_STORE_HEADERS }
+        );
+      }
+      const objectPath = sanitizeStorageObjectPath(rawPath);
+      if (!objectPath) {
+        return NextResponse.json(
+          { error: "Invalid or unsafe storage object path" },
+          { status: 400, headers: NO_STORE_HEADERS }
+        );
+      }
+      if (rawVersionId && !isValidStorageVersionId(rawVersionId)) {
+        return NextResponse.json(
+          { error: "Invalid versionId format" },
+          { status: 400, headers: NO_STORE_HEADERS }
+        );
+      }
+      const versionId = rawVersionId || null;
 
       const storageRes = await restoreStorageObjectVersion(bucket, objectPath, versionId);
       if (!storageRes.restored) {

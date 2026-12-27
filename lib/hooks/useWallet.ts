@@ -2,6 +2,11 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { UserProfile } from "@/components/DashboardClient/types";
+import { subscribeAppSync } from "@/lib/sync/clientSyncCoordinator";
+import {
+  isCancelledMonetizationFlag,
+  isExplicitlyDisabledMonetized,
+} from "@/lib/utils/monetizationStatus";
 
 interface UseWalletOptions {
   initialUser: UserProfile;
@@ -38,15 +43,17 @@ export function useWallet({ initialUser, autoRefreshIntervalMs = 20000 }: UseWal
           rawMon === 1 ||
           (typeof rawMon === "string" &&
             ["true", "yes", "1", "t"].includes(rawMon.trim().toLowerCase()));
-        const hasCancelled = Boolean(data.has_cancelled_monetization);
-        const isMonetized = !hasCancelled && (dbMonetized || liveClicks >= 500);
+        const hasCancelled = isCancelledMonetizationFlag(data.has_cancelled_monetization);
+        const explicitlyDisabled = isExplicitlyDisabledMonetized(data.monetized);
+        const isMonetized =
+          !hasCancelled && !explicitlyDisabled && (dbMonetized || liveClicks >= 500);
 
         if (data && !data.error && data.email) {
           setUser((prev) => ({
             ...data,
             monetization_clicks: liveClicks,
             mutual_count: Number(data.mutual_count) || 0,
-            monetized: isMonetized,
+            monetized: explicitlyDisabled ? "no" : isMonetized,
             balance:
               typeof data.balance !== "undefined" && !isNaN(Number(data.balance))
                 ? Number(data.balance)
@@ -98,20 +105,40 @@ export function useWallet({ initialUser, autoRefreshIntervalMs = 20000 }: UseWal
 
   useEffect(() => {
     if (autoRefreshIntervalMs <= 0) return;
+    const email = user?.email ? String(user.email).toLowerCase().trim() : "";
+    if (!email) return;
 
-    const initialTimer = setTimeout(() => {
-      refreshProfile();
-    }, 3000);
+    // Subscribe to the single consolidated jittered ETag /api/sync coordinator
+    // instead of running an independent setInterval(/api/profile) poll.
+    return subscribeAppSync(email, (snapshot, meta) => {
+      if (meta.status !== 200 || !snapshot?.profile) return;
+      const data = snapshot.profile;
+      const liveClicks = Number(data.monetization_clicks) || 0;
+      const rawMon = data.monetized as unknown;
+      const dbMonetized =
+        rawMon === true ||
+        rawMon === 1 ||
+        (typeof rawMon === "string" &&
+          ["true", "yes", "1", "t"].includes(rawMon.trim().toLowerCase()));
+      const hasCancelled = isCancelledMonetizationFlag(data.has_cancelled_monetization);
+      const explicitlyDisabled = isExplicitlyDisabledMonetized(data.monetized);
+      const isMonetized =
+        !hasCancelled && !explicitlyDisabled && (dbMonetized || liveClicks >= 500);
 
-    const interval = setInterval(() => {
-      refreshProfile();
-    }, autoRefreshIntervalMs);
-
-    return () => {
-      clearTimeout(initialTimer);
-      clearInterval(interval);
-    };
-  }, [refreshProfile, autoRefreshIntervalMs]);
+      setUser((prev) => ({
+        ...prev,
+        ...data,
+        lastUpdated: data.lastUpdated ?? prev.lastUpdated,
+        monetization_clicks: liveClicks,
+        mutual_count: Number(data.mutual_count) || prev.mutual_count || 0,
+        monetized: explicitlyDisabled ? "no" : isMonetized,
+        balance:
+          typeof data.balance !== "undefined" && !isNaN(Number(data.balance))
+            ? Number(data.balance)
+            : prev.balance || 0,
+      }));
+    });
+  }, [user?.email, autoRefreshIntervalMs]);
 
   return {
     user,

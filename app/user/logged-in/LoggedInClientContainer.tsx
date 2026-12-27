@@ -141,9 +141,11 @@ interface Props {
   session: any;
   initialMonetized?: boolean;
   initialHasCancelled?: boolean;
+  initialMonetizationDisabled?: boolean;
   initialClicks?: number;
   initialAtwTier?: string;
   initialTab?: TabKey;
+  initialOpenPinReset?: boolean;
   user?: any;
   parsedInterest?: any;
   email?: string;
@@ -161,9 +163,11 @@ export default function LoggedInClientContainer({
   session,
   initialMonetized,
   initialHasCancelled,
+  initialMonetizationDisabled,
   initialClicks,
   initialAtwTier,
   initialTab = "feed",
+  initialOpenPinReset = false,
   user,
   parsedInterest,
   email,
@@ -184,11 +188,14 @@ export default function LoggedInClientContainer({
     handleSwitchSubTab,
   } = useLoggedInNavigation({
     initialTab,
+    initialOpenPinReset,
     initialSharedAdId,
     initialSharedAdUnavailable,
     email,
     sessionEmail: session?.user?.email,
     initialMonetized,
+    initialHasCancelled,
+    initialMonetizationDisabled,
     initialClicks,
     initialAtwTier,
     user,
@@ -203,7 +210,12 @@ export default function LoggedInClientContainer({
     enabled: !!(email || session?.user?.email),
   });
 
-  useSessionHeartbeat(Boolean(email || session?.user?.email));
+  const sessionLoginAtRaw = session?.user?.loginAt;
+  const sessionLoginAtMs =
+    typeof sessionLoginAtRaw === "number" && Number.isFinite(sessionLoginAtRaw)
+      ? sessionLoginAtRaw
+      : null;
+  useSessionHeartbeat(Boolean(email || session?.user?.email), sessionLoginAtMs);
 
   if (activeTab === "feed" || activeTab === "bookmarks") {
     return (
@@ -255,6 +267,7 @@ export default function LoggedInClientContainer({
               session={session}
               initialMonetized={initialMonetized}
               initialHasCancelled={initialHasCancelled}
+              initialMonetizationDisabled={initialMonetizationDisabled}
               initialClicks={initialClicks}
               initialAtwTier={initialAtwTier}
               userCountry={user?.country}

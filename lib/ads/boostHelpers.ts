@@ -1,6 +1,7 @@
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { syncBiddedAdActivation } from "./biddedAdsSync";
+import { isMissingRpcFunctionError } from "./activeEditMerge";
 import {
   convertUsdToNgn,
   getCanonicalHighlightFloorRateNgn,
@@ -8,6 +9,10 @@ import {
   getUserCurrency,
   MIN_AD_ATTENTIONS,
 } from "../utils/currency";
+import {
+  ACTIVE_MODERATION_REPORT_STATUSES,
+  evaluateBoostModerationHold,
+} from "./moderationConstants";
 
 export type BoostSourceTable = "addsactive" | "completed_ads" | "adds" | "newsactive" | "news";
 
@@ -16,13 +21,20 @@ export interface ResolvedBoostTarget {
   sourceTable: BoostSourceTable;
   isHighlight: boolean;
   userRow: {
+    id?: string | null;
     country?: string | null;
     wallet_pin_hash?: string | null;
     passphrase?: string | null;
     security_hold_until?: string | null;
+    wallet_pin_failed_attempts?: number | null;
+    wallet_pin_locked_until?: string | null;
   } | null;
+  userHasLockCols?: boolean;
+  userHasHoldCol?: boolean;
   userFetchError: any;
   hasActiveReports: boolean;
+  hasEscalatedReport?: boolean;
+  distinctPendingReporters?: number;
 }
 
 /**
@@ -60,24 +72,44 @@ export async function resolveBoostTargetAndContext(
         .from("ad_reports")
         .select("id, status, reporter_email")
         .eq("ad_id", adId)
-        .in("status", ["pending", "action_taken", "suspended", "rejected", "removed", "banned"])
-        .limit(20)
+        .in("status", [...ACTIVE_MODERATION_REPORT_STATUSES])
+        .limit(500)
     ),
     safeQuery(async () => {
       const primary = await supabaseAdmin
         .from("users")
-        .select("country, wallet_pin_hash, passphrase, security_hold_until")
+        .select("id, country, wallet_pin_hash, passphrase, security_hold_until, wallet_pin_failed_attempts, wallet_pin_locked_until")
         .eq("email", emailLower)
         .maybeSingle();
       if (
         primary?.error &&
-        (primary.error.code === "42703" || String(primary.error.message || "").includes("security_hold_until"))
+        (primary.error.code === "42703" ||
+          String(primary.error.message || "").includes("security_hold_until") ||
+          String(primary.error.message || "").includes("wallet_pin_"))
       ) {
-        return supabaseAdmin
+        const errMsg = String(primary.error.message || "").toLowerCase();
+        const missingPinHash = errMsg.includes("wallet_pin_hash");
+        const missingHold = errMsg.includes("security_hold_until");
+        const fbCols = [
+          "id",
+          "country",
+          ...(missingPinHash ? [] : ["wallet_pin_hash"]),
+          "passphrase",
+          ...(missingHold ? [] : ["security_hold_until"]),
+        ].join(", ");
+        const fb = await supabaseAdmin
           .from("users")
-          .select("country, wallet_pin_hash, passphrase")
+          .select(fbCols)
           .eq("email", emailLower)
           .maybeSingle();
+        if (fb?.error && fb.error.code === "42703") {
+          return supabaseAdmin
+            .from("users")
+            .select("id, country, passphrase")
+            .eq("email", emailLower)
+            .maybeSingle();
+        }
+        return fb;
       }
       return primary;
     }),
@@ -107,37 +139,43 @@ export async function resolveBoostTargetAndContext(
   }
 
   const reportRows = Array.isArray(reportsRes?.data) ? reportsRes.data : [];
-  const hasEscalatedReport = reportRows.some((r: any) =>
-    ["action_taken", "suspended", "rejected", "removed", "banned"].includes(
-      String(r?.status || "").toLowerCase()
-    )
+  const moderationHold = evaluateBoostModerationHold(reportRows);
+
+  const userRowData = userRes?.data || null;
+  const userHasLockCols = Boolean(
+    userRowData &&
+      ("wallet_pin_failed_attempts" in userRowData || "wallet_pin_locked_until" in userRowData)
   );
-  const distinctPendingReporters = new Set(
-    reportRows
-      .filter((r: any) => String(r?.status || "").toLowerCase() === "pending")
-      .map((r: any) => String(r?.reporter_email || r?.id || "").trim().toLowerCase())
-      .filter(Boolean)
+  const userHasHoldCol = Boolean(
+    !userRes?.error && userRowData && "security_hold_until" in userRowData
   );
 
   return {
     ad,
     sourceTable,
     isHighlight,
-    userRow: userRes?.data || null,
+    userRow: userRowData,
+    userHasLockCols,
+    userHasHoldCol,
     userFetchError: userRes?.error || null,
-    hasActiveReports: hasEscalatedReport || distinctPendingReporters.size >= 3,
+    hasActiveReports: moderationHold.hasActiveReports,
+    hasEscalatedReport: moderationHold.hasEscalatedReport,
+    distinctPendingReporters: moderationHold.distinctPendingReporters,
   };
 }
 
 /**
  * Checks whether an account has an active 24h security hold (after Wallet PIN reset or phone change)
  * in either PostgreSQL (`users.security_hold_until`) or Redis (`security:hold:{email}`).
+ * Sync-clears stale Redis hold keys when Postgres explicitly shows the hold is cleared/expired.
  */
 export async function checkAccountSecurityHold(
   emailLower: string,
-  dbSecurityHoldUntil?: string | null
+  dbSecurityHoldUntil?: string | null,
+  dbHasHoldColumn?: boolean
 ): Promise<{ active: boolean; holdUntil?: string }> {
   const now = Date.now();
+  const hasExplicitDbColumn = dbHasHoldColumn === true || dbSecurityHoldUntil !== undefined;
   if (dbSecurityHoldUntil) {
     const holdMs = new Date(dbSecurityHoldUntil).getTime();
     if (!Number.isNaN(holdMs) && holdMs > now) {
@@ -149,7 +187,19 @@ export async function checkAccountSecurityHold(
     try {
       const redisHold = await redisConnection.get(`security:hold:${emailLower}`).catch(() => null);
       if (redisHold) {
+        if (hasExplicitDbColumn) {
+          if (typeof (redisConnection as any).del === "function") {
+            await redisConnection.del(`security:hold:${emailLower}`).catch(() => {});
+          }
+          return { active: false };
+        }
         const holdMs = new Date(redisHold).getTime();
+        if (Number.isFinite(holdMs) && holdMs <= now) {
+          if (typeof (redisConnection as any).del === "function") {
+            await redisConnection.del(`security:hold:${emailLower}`).catch(() => {});
+          }
+          return { active: false };
+        }
         if (Number.isNaN(holdMs) || holdMs > now) {
           return { active: true, holdUntil: redisHold };
         }
@@ -164,6 +214,7 @@ export async function computeBoostPricingAndPayload(params: {
   ad: any;
   isHighlight: boolean;
   userCountry: string | null;
+  currency?: unknown;
   isAdmin?: boolean;
   addImpressionsNum: number;
   addDaysNum: number;
@@ -192,6 +243,7 @@ export async function computeBoostPricingAndPayload(params: {
     ad,
     isHighlight,
     userCountry,
+    currency,
     isAdmin = false,
     addImpressionsNum,
     addDaysNum,
@@ -209,9 +261,24 @@ export async function computeBoostPricingAndPayload(params: {
   } = params;
 
   const isUsdUser = getUserCurrency(userCountry) === "USD";
+  const explicitCurrency = String(currency ?? "").trim().toUpperCase();
   const hlType = String(ad?.highlight_type || "").trim().toLowerCase() === "feed" ? "feed" : "status";
   const highlightFloorNgn = getCanonicalHighlightFloorRateNgn(userCountry, hlType);
   let adFloorRate = 15;
+
+  if (explicitCurrency !== "" && explicitCurrency !== "NGN" && explicitCurrency !== "USD") {
+    return {
+      error: "Unsupported currency. Only NGN and USD are supported.",
+      adFloorRate,
+      highlightFloorNgn,
+      currentCost: isHighlight ? highlightFloorNgn : adFloorRate,
+      effectiveCost: isHighlight ? highlightFloorNgn : adFloorRate,
+      customPriorityBidNgn: 0,
+      totalCost: 0,
+      updatePayload: {},
+    };
+  }
+  const isExplicitUsdInput = explicitCurrency === "USD";
 
   if (!isHighlight && !isAdmin) {
     const adCategory = String(
@@ -226,7 +293,7 @@ export async function computeBoostPricingAndPayload(params: {
     if (requestedRaw !== undefined && requestedRaw !== null && requestedRaw !== "") {
       const parsedRequestedRaw = Number(requestedRaw);
       const parsedRequestedNgn =
-        isUsdUser && parsedRequestedRaw > 0 && parsedRequestedRaw < 50
+        isExplicitUsdInput && parsedRequestedRaw > 0
           ? convertUsdToNgn(parsedRequestedRaw)
           : parsedRequestedRaw;
       if (!Number.isFinite(parsedRequestedNgn) || parsedRequestedNgn < adFloorRate - 0.01) {
@@ -301,9 +368,7 @@ export async function computeBoostPricingAndPayload(params: {
 
   const requestedRateNgn =
     requestedRateRaw !== undefined && requestedRateRaw !== null && requestedRateRaw !== ""
-      ? isUsdUser && !isHighlight && Number(requestedRateRaw) > 0 && Number(requestedRateRaw) < 50
-        ? convertUsdToNgn(Number(requestedRateRaw))
-        : isUsdUser && isHighlight && Number(requestedRateRaw) > 0 && Number(requestedRateRaw) < 2000
+      ? isExplicitUsdInput && Number(requestedRateRaw) > 0
         ? convertUsdToNgn(Number(requestedRateRaw))
         : Number(requestedRateRaw)
       : undefined;
@@ -315,10 +380,9 @@ export async function computeBoostPricingAndPayload(params: {
   const customPriorityBidNgn =
     Number.isFinite(parsedCustomPriorityRaw) && parsedCustomPriorityRaw > 0
       ? Number(
-          (
-            isUsdUser && parsedCustomPriorityRaw < 2000
-              ? convertUsdToNgn(parsedCustomPriorityRaw)
-              : parsedCustomPriorityRaw
+          (isExplicitUsdInput
+            ? convertUsdToNgn(parsedCustomPriorityRaw)
+            : parsedCustomPriorityRaw
           ).toFixed(2)
         )
       : 0;
@@ -428,9 +492,6 @@ export async function computeBoostPricingAndPayload(params: {
       updatePayload.bid_price = Math.max(Number(ad.bid_price || 0), effectiveCost);
       updatePayload.is_bidded = effectiveCost > highlightFloorNgn || Boolean(ad.is_bidded);
     }
-    if (!isAdmin && totalCost > 0) {
-      updatePayload.total_cost = Number((Number(ad.total_cost || 0) + totalCost).toFixed(2));
-    }
     if (!isAdmin && (addDaysNum > 0 || effectiveCost > currentCost || totalCost > 0)) {
       updatePayload.is_boosted = true;
       updatePayload.boosted_amount = Number((Number(ad.boosted_amount || 0) + totalCost).toFixed(2));
@@ -454,7 +515,9 @@ export async function computeBoostPricingAndPayload(params: {
       updatePayload.is_bidded = true;
     }
     if (!isAdmin && totalCost > 0) {
-      updatePayload.total_cost = Number((Number(ad.total_cost || 0) + totalCost).toFixed(2));
+      updatePayload.is_boosted = true;
+      updatePayload.boosted_amount = Number((Number(ad.boosted_amount || 0) + totalCost).toFixed(2));
+      updatePayload.boosted_at = new Date().toISOString();
     }
     if (addImpressionsNum > 0) {
       updatePayload.impressions = Number(ad.impressions || MIN_AD_ATTENTIONS) + addImpressionsNum;
@@ -493,61 +556,288 @@ export async function applyCampaignBoostDatabaseUpdates(params: {
   updatePayload: Record<string, any>;
   effectiveCost: number;
   adFloorRate: number;
+  reference?: string;
+  addImpressionsNum?: number;
+  addDaysNum?: number;
+  boostAmount?: number;
+  dailyRetargetCap?: number;
+  hlFloorNgn?: number;
+  isAdmin?: boolean;
+  patch?: Record<string, any>;
 }): Promise<void> {
-  const { ad, adId, emailLower, isHighlight, sourceTable, updatePayload, effectiveCost, adFloorRate } = params;
+  const {
+    ad,
+    adId,
+    emailLower,
+    isHighlight,
+    sourceTable,
+    updatePayload,
+    effectiveCost,
+    adFloorRate,
+    reference,
+    addImpressionsNum,
+    addDaysNum,
+    boostAmount,
+    dailyRetargetCap,
+    hlFloorNgn,
+    isAdmin,
+    patch,
+  } = params;
 
-  if (isHighlight) {
-    await Promise.all([
-      supabaseAdmin.from("news").update(updatePayload).eq("id", adId),
-      supabaseAdmin.from("newsactive").update(updatePayload).eq("id", adId),
-    ]);
-  } else if (sourceTable === "completed_ads") {
-    const reactivatedAd = {
-      ...ad,
-      ...updatePayload,
-      completed_at: null,
-      is_paused: false,
-      is_rollover: false,
-      broadening_stage: 0,
-      rollover_started_at: null,
-      rollover_notified_at: null,
-      approved_at: new Date().toISOString(),
-      created_at: new Date().toISOString(),
-    };
-    await Promise.all([
-      supabaseAdmin.from("addsactive").upsert([reactivatedAd]),
-      supabaseAdmin.from("adds").update(updatePayload).eq("id", adId),
-      supabaseAdmin.from("completed_ads").delete().eq("id", adId),
-    ]);
-  } else {
-    await Promise.all([
-      supabaseAdmin.from("adds").update(updatePayload).eq("id", adId),
-      supabaseAdmin.from("addsactive").update(updatePayload).eq("id", adId),
-    ]);
-  }
+  let effectiveIsAdminPost = Boolean(
+    isAdmin || ad?.is_admin_post || updatePayload.is_admin_post
+  );
+  let authoritativeIndustry = updatePayload.industry ?? ad?.industry;
+  let authoritativeCost = effectiveCost;
+  let authoritativeIsBidded =
+    !effectiveIsAdminPost &&
+    (isHighlight
+      ? Boolean(ad?.is_bidded || updatePayload.is_bidded)
+      : effectiveCost > adFloorRate || Boolean(ad?.is_bidded || updatePayload.is_bidded));
+  let authoritativeCountry = updatePayload.country ?? ad?.country;
 
-  // Keep `bidded_ads` and Redis ranking synced using localized category floor rates
-  if (!isHighlight && !Boolean(updatePayload.is_admin_post)) {
-    if (effectiveCost > adFloorRate) {
-      await syncBiddedAdActivation(
-        supabaseAdmin,
-        {
-          adId,
-          userEmail: emailLower,
-          adType: ad.ad_type,
-          industry: ad.industry,
-          costPerImpression: effectiveCost,
-          bidPrice: effectiveCost,
-          isBidded: true,
-          isAdminPost: Boolean(ad.is_admin_post),
-        },
-        { redis: redisConnection, isRedisReady }
-      );
-    } else if (!ad.is_bidded) {
-      await supabaseAdmin.from("bidded_ads").delete().eq("ad_id", adId).then(() => {}, () => {});
+  const resolvedAddImps =
+    addImpressionsNum !== undefined
+      ? Math.max(0, Math.floor(Number(addImpressionsNum || 0)))
+      : !isHighlight && updatePayload.impressions !== undefined
+      ? Math.max(0, Math.floor(Number(updatePayload.impressions) - Number(ad?.impressions || 0)))
+      : 0;
+  const resolvedAddDays =
+    addDaysNum !== undefined
+      ? Math.max(0, Math.floor(Number(addDaysNum || 0)))
+      : updatePayload.campaign_days !== undefined
+      ? Math.max(0, Math.floor(Number(updatePayload.campaign_days) - Number(ad?.campaign_days || 1)))
+      : 0;
+  const resolvedBoostAmt = effectiveIsAdminPost
+    ? 0
+    : boostAmount !== undefined
+    ? Math.max(0, Number(boostAmount || 0))
+    : updatePayload.boosted_amount !== undefined
+    ? Math.max(0, Number((Number(updatePayload.boosted_amount) - Number(ad?.boosted_amount || 0)).toFixed(2)))
+    : 0;
+  const resolvedPatch: Record<string, any> = patch ?? {
+    ...(updatePayload.user_frequency_cap !== undefined
+      ? { user_frequency_cap: updatePayload.user_frequency_cap }
+      : {}),
+    ...(updatePayload.gender !== undefined ? { gender: updatePayload.gender } : {}),
+    ...(updatePayload.country !== undefined ? { country: updatePayload.country } : {}),
+    ...(updatePayload.state !== undefined ? { state: updatePayload.state } : {}),
+    ...(updatePayload.province !== undefined ? { province: updatePayload.province } : {}),
+    ...(updatePayload.industry !== undefined ? { industry: updatePayload.industry } : {}),
+    ...(updatePayload.interest !== undefined ? { interest: updatePayload.interest } : {}),
+  };
+
+  let usedAtomicRpc = false;
+  if (typeof (supabaseAdmin as any)?.rpc === "function") {
+    if (isHighlight) {
+      const rpcRes = await supabaseAdmin.rpc("apply_highlight_boost_atomic", {
+        p_highlight_id: adId,
+        p_user_email: emailLower,
+        p_source_table: sourceTable === "news" ? "news" : "newsactive",
+        p_add_days: resolvedAddDays,
+        p_boost_amount: resolvedBoostAmt,
+        p_new_bid_price: effectiveIsAdminPost ? 0 : Math.max(0, Number(effectiveCost || 0)),
+        p_floor_ngn: Math.max(0, Number(hlFloorNgn ?? 0)),
+        p_is_bidded: authoritativeIsBidded,
+        p_daily_retarget_cap: Math.max(
+          1,
+          Math.min(3, Math.floor(Number(dailyRetargetCap ?? updatePayload.daily_retarget_cap ?? ad?.daily_retarget_cap ?? 1)))
+        ),
+        p_is_admin_post: effectiveIsAdminPost,
+        p_patch: resolvedPatch,
+        p_reference: reference || null,
+      });
+      if (!rpcRes?.error) {
+        if (rpcRes?.data && rpcRes.data.success === false) {
+          throw new Error(rpcRes.data.error || "Atomic highlight boost failed");
+        }
+        usedAtomicRpc = true;
+      } else if (!isMissingRpcFunctionError(rpcRes.error, "apply_highlight_boost_atomic")) {
+        throw rpcRes.error;
+      }
+    } else {
+      const rpcRes = await supabaseAdmin.rpc("apply_ad_boost_atomic", {
+        p_ad_id: adId,
+        p_user_email: emailLower,
+        p_source_table: sourceTable,
+        p_add_impressions: resolvedAddImps,
+        p_add_days: resolvedAddDays,
+        p_boost_amount: resolvedBoostAmt,
+        p_new_cpi: effectiveIsAdminPost ? 0 : Math.max(0, Number(effectiveCost || 0)),
+        p_is_bidded: authoritativeIsBidded,
+        p_is_admin_post: effectiveIsAdminPost,
+        p_patch: resolvedPatch,
+        p_reference: reference || null,
+      });
+      if (!rpcRes?.error) {
+        if (rpcRes?.data && rpcRes.data.success === false) {
+          throw new Error(rpcRes.data.error || "Atomic campaign boost failed");
+        }
+        usedAtomicRpc = true;
+        if (rpcRes?.data && typeof rpcRes.data === "object") {
+          if (rpcRes.data.industry !== undefined) authoritativeIndustry = rpcRes.data.industry;
+          if (rpcRes.data.bid_price !== undefined || rpcRes.data.cost_per_impression !== undefined) {
+            authoritativeCost = Number(rpcRes.data.bid_price || rpcRes.data.cost_per_impression || effectiveCost);
+          }
+          if (rpcRes.data.is_bidded !== undefined) authoritativeIsBidded = Boolean(rpcRes.data.is_bidded);
+          if (rpcRes.data.is_admin_post !== undefined) effectiveIsAdminPost = Boolean(rpcRes.data.is_admin_post);
+          if (rpcRes.data.country !== undefined) authoritativeCountry = rpcRes.data.country;
+        }
+      } else if (!isMissingRpcFunctionError(rpcRes.error, "apply_ad_boost_atomic")) {
+        throw rpcRes.error;
+      }
     }
   }
 
+  if (!usedAtomicRpc) {
+    if (isHighlight) {
+      const primaryTable = sourceTable === "news" ? "news" : "newsactive";
+      const peerTable = primaryTable === "newsactive" ? "news" : "newsactive";
+      const { error: primaryErr } = await supabaseAdmin
+        .from(primaryTable)
+        .update(updatePayload)
+        .eq("id", adId);
+      if (primaryErr) {
+        throw primaryErr;
+      }
+      try {
+        const { error: peerErr } = await supabaseAdmin
+          .from(peerTable)
+          .update(updatePayload)
+          .eq("id", adId);
+        if (peerErr) {
+          console.error(
+            JSON.stringify({
+              level: "error",
+              event: "boost_highlight_peer_update_failed",
+              adId,
+              sourceTable: primaryTable,
+              peerTable,
+              error: peerErr?.message || String(peerErr),
+              timestamp: new Date().toISOString(),
+            })
+          );
+        }
+      } catch (peerThrow: any) {
+        console.error(
+          JSON.stringify({
+            level: "error",
+            event: "boost_highlight_peer_update_failed",
+            adId,
+            sourceTable: primaryTable,
+            peerTable,
+            error: peerThrow?.message || String(peerThrow),
+            timestamp: new Date().toISOString(),
+          })
+        );
+      }
+    } else if (sourceTable === "completed_ads") {
+      const { resolveUserIdByEmail } = await import("@/lib/auth/userIdResolver");
+      const ownerUserId = await resolveUserIdByEmail(emailLower).catch(() => null);
+      const reactivatedAd = {
+        ...ad,
+        ...updatePayload,
+        ...(ownerUserId ? { user_id: ownerUserId } : {}),
+        completed_at: null,
+        is_paused: false,
+        is_rollover: false,
+        broadening_stage: 0,
+        rollover_started_at: null,
+        rollover_notified_at: null,
+        approved_at: new Date().toISOString(),
+        created_at: new Date().toISOString(),
+      };
+      const { error: upsertErr } = await supabaseAdmin.from("addsactive").upsert([reactivatedAd]);
+      if (upsertErr) {
+        throw upsertErr;
+      }
+      const [addsSettled, delCompletedSettled, delLegacyCompletedSettled] = await Promise.allSettled([
+        Promise.resolve().then(() => supabaseAdmin.from("adds").update(updatePayload).eq("id", adId)),
+        Promise.resolve().then(() => supabaseAdmin.from("completed_ads").delete().eq("id", adId)),
+        Promise.resolve().then(() => supabaseAdmin.from("addscompleted").delete().eq("id", adId)),
+      ]);
+      const addsErr =
+        addsSettled.status === "rejected" ? addsSettled.reason : addsSettled.value?.error;
+      if (addsErr) {
+        console.error(
+          JSON.stringify({
+            level: "error",
+            event: "boost_completed_ad_mirror_update_failed",
+            adId,
+            table: "adds",
+            error: addsErr?.message || String(addsErr),
+            timestamp: new Date().toISOString(),
+          })
+        );
+      }
+      const delCompletedErr =
+        delCompletedSettled.status === "rejected"
+          ? delCompletedSettled.reason
+          : delCompletedSettled.value?.error;
+      if (delCompletedErr) {
+        console.error(
+          JSON.stringify({
+            level: "error",
+            event: "boost_completed_ad_archive_delete_failed",
+            adId,
+            table: "completed_ads",
+            error: delCompletedErr?.message || String(delCompletedErr),
+            timestamp: new Date().toISOString(),
+          })
+        );
+      }
+      const delLegacyErr =
+        delLegacyCompletedSettled.status === "rejected"
+          ? delLegacyCompletedSettled.reason
+          : delLegacyCompletedSettled.value?.error;
+      if (delLegacyErr && String((delLegacyErr as any)?.code || "") !== "42P01") {
+        console.warn("⚠️ boost_completed_ad addscompleted cleanup notice:", delLegacyErr);
+      }
+    } else {
+      const primaryTable = sourceTable === "adds" ? "adds" : "addsactive";
+      const peerTable = primaryTable === "addsactive" ? "adds" : "addsactive";
+      const { error: primaryErr } = await supabaseAdmin
+        .from(primaryTable)
+        .update(updatePayload)
+        .eq("id", adId);
+      if (primaryErr) {
+        throw primaryErr;
+      }
+      try {
+        const { error: peerErr } = await supabaseAdmin
+          .from(peerTable)
+          .update(updatePayload)
+          .eq("id", adId);
+        if (peerErr) {
+          console.error(
+            JSON.stringify({
+              level: "error",
+              event: "boost_ad_peer_update_failed",
+              adId,
+              sourceTable: primaryTable,
+              peerTable,
+              error: peerErr?.message || String(peerErr),
+              timestamp: new Date().toISOString(),
+            })
+          );
+        }
+      } catch (peerThrow: any) {
+        console.error(
+          JSON.stringify({
+            level: "error",
+            event: "boost_ad_peer_update_failed",
+            adId,
+            sourceTable: primaryTable,
+            peerTable,
+            error: peerThrow?.message || String(peerThrow),
+            timestamp: new Date().toISOString(),
+          })
+        );
+      }
+    }
+  }
+
+  // Evict stale L1/Redis pool entries & old bid ZSET entries FIRST, then re-ZADD authoritative bid.
   try {
     const {
       evictAdFromL1FeedCaches,
@@ -570,7 +860,65 @@ export async function applyCampaignBoostDatabaseUpdates(params: {
   } catch {}
   if (isRedisReady()) {
     await redisConnection
-      .del(`ad:detail:${adId}`, `ad:public:status:${adId}`, "campaigns:shared_pool:v1", "highlights:active_pool:v3", "bids:zset:global")
+      .del(
+        `ad:detail:${adId}`,
+        `ad:public:status:${adId}`,
+        "campaigns:shared_pool:v1",
+        "highlights:active_pool:v3",
+        ...(isHighlight ? [`hl:meta:${adId}`] : [])
+      )
       .catch(() => {});
+    if (isHighlight) {
+      await redisConnection.incr("highlights:v4:ver").catch(() => {});
+    }
+    if (!isHighlight) {
+      const { invalidateAdBudgetCache } = await import("@/lib/impressions/budgetReservation");
+      await invalidateAdBudgetCache(adId);
+      const boostCountries = [ad?.country, updatePayload?.country, authoritativeCountry]
+        .flatMap((c) => (Array.isArray(c) ? c : [c]))
+        .map((c) => (typeof c === "string" ? c.trim() : ""))
+        .filter(Boolean)
+        .join(",");
+      const { evictAdFromRedisCategoryPools } = await import("@/lib/feed/categoryPoolKeys");
+      await evictAdFromRedisCategoryPools(redisConnection, adId, {
+        adType: ad?.ad_type,
+        isAdminPost: effectiveIsAdminPost,
+        country: boostCountries || null,
+      }).catch(() => {});
+      if (effectiveIsAdminPost && !Boolean(ad?.is_admin_post)) {
+        await evictAdFromRedisCategoryPools(redisConnection, adId, {
+          adType: ad?.ad_type,
+          isAdminPost: false,
+          country: boostCountries || null,
+        }).catch(() => {});
+        if (ad?.is_bidded) {
+          await supabaseAdmin.from("bidded_ads").delete().eq("ad_id", adId).then(() => {}, () => {});
+        }
+      }
+    }
+  } else if (!isHighlight && effectiveIsAdminPost && !Boolean(ad?.is_admin_post) && ad?.is_bidded) {
+    await supabaseAdmin.from("bidded_ads").delete().eq("ad_id", adId).then(() => {}, () => {});
+  }
+
+  // Keep `bidded_ads` and Redis ranking synced using localized category floor rates
+  if (!isHighlight && !effectiveIsAdminPost) {
+    if (authoritativeCost > adFloorRate || (usedAtomicRpc && authoritativeIsBidded)) {
+      await syncBiddedAdActivation(
+        supabaseAdmin,
+        {
+          adId,
+          userEmail: emailLower,
+          adType: ad.ad_type,
+          industry: authoritativeIndustry,
+          costPerImpression: authoritativeCost,
+          bidPrice: authoritativeCost,
+          isBidded: true,
+          isAdminPost: false,
+        },
+        { redis: redisConnection, isRedisReady }
+      );
+    } else if (!ad.is_bidded) {
+      await supabaseAdmin.from("bidded_ads").delete().eq("ad_id", adId).then(() => {}, () => {});
+    }
   }
 }

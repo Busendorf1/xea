@@ -11,6 +11,7 @@ export type OptOutStatusType =
 
 export interface DownlineInviteItem {
   id: string;
+  inviteId?: string;
   refereeKey: string;
   email?: string;
   refereeEmail?: string;
@@ -73,6 +74,7 @@ export interface AgentNetworkPayload {
 }
 
 export interface StoredReferralEdge {
+  id?: string;
   referrerEmail: string;
   refereeEmail: string;
   commissionRate: number;

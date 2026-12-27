@@ -73,7 +73,7 @@ export default function CookiesPage() {
           <ul className={styles.list}>
             <li className={styles.listItem}>
               <strong>Single Impression Deduplication &amp; Feed State:</strong>{" "}
-              Tracks whether an ad has been delivered, rated, or marked as &quot;Seen&quot; (<code>paayh_seen_first_feed_item_v1:*</code>, <code>paayh_rated_ad_ids</code>, <code>paayh_feed_hl_exposure_24h_v1</code>) to prevent repeat deliveries and advance your feed queue.
+              Tracks whether an ad has been delivered, rated, or marked as &quot;Seen&quot; (<code>paayh_seen_first_feed_item_v1:*</code>, <code>paayh_rated_ad_ids</code>, <code>paayh_feed_hl_exposure_24h_v1:*</code>, <code>hl_impression_*</code>) to prevent repeat deliveries and advance your feed queue.
             </li>
             <li className={styles.listItem}>
               <strong>Challenge Verification State:</strong> Ephemeral tokens that record human verification interactions
@@ -81,7 +81,7 @@ export default function CookiesPage() {
             </li>
             <li className={styles.listItem}>
               <strong>Geo Locality Caching Keys:</strong>{" "}
-              <code>paayh_proof_of_location_v1_*</code>, <code>paayh_revgeo_v1_*</code>, <code>paayh_manual_location_pending</code>, <code>paayh_last_geo_recalibrate</code>, and <code>paayh_location_skipped</code> cache device location verification and recalibration state locally to avoid redundant GPS/network queries and conserve battery.
+              <code>paayh_proof_of_location_v1_*</code>, <code>paayh_revgeo_v1_*</code>, <code>paayh_manual_location_pending</code>, <code>paayh_last_geo_recalibrate</code>, and <code>paayh_location_skipped:*</code> cache device location verification and recalibration state locally to avoid redundant GPS/network queries and conserve battery.
             </li>
           </ul>
 
@@ -92,11 +92,11 @@ export default function CookiesPage() {
           <ul className={styles.list}>
             <li className={styles.listItem}>
               <strong>UI, Theme &amp; Display State:</strong>{" "}
-              <code>paayh_theme</code>, <code>paayh_active_tab</code>, <code>paayh_publications_subtab</code>, <code>paayh_myads_filter_tab</code>, <code>paayh_mynews_filter_tab</code>, <code>paayh_bg_variant_idx</code>, <code>paayh_app_banner_dismissed</code>, <code>paayh_inactivity_dismissed</code>, <code>paayh_fair_attention_pledge_v1</code>, <code>paayh_last_member_count_v1</code>, <code>xea_media_aspect_ratios</code>.
+              <code>paayh_theme</code>, <code>paayh_active_tab</code>, <code>paayh_publications_subtab</code>, <code>paayh_myads_filter_tab</code>, <code>paayh_mynews_filter_tab</code>, <code>paayh_bg_variant_idx</code>, <code>paayh_app_banner_dismissed</code>, <code>paayh_inactivity_dismissed:*</code>, <code>paayh_fair_attention_pledge_v1</code>, <code>paayh_last_member_count_v1</code>, <code>xea_media_aspect_ratios</code>.
             </li>
             <li className={styles.listItem}>
               <strong>Dashboard, Monetization &amp; Campaign Caches:</strong>{" "}
-              <code>paayh_monetize_cache</code>, <code>paayh_monetize_cache_v2</code>, <code>paayh_statement_cache</code>, <code>paayh_highlights_cache</code>, <code>my_ads_cache_*</code>, <code>my_campaigns_data_*</code>.
+              <code>paayh_monetize_cache_v2:*</code>, <code>paayh_statement_cache</code>, <code>paayh_highlights_cache:*</code>, <code>my_ads_cache_*</code>, <code>my_campaigns_data_*</code>.
             </li>
             <li className={styles.listItem}>
               <strong>Drafts, Editing, Sharing &amp; Payment Flow State:</strong>{" "}

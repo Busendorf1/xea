@@ -12,7 +12,22 @@ interface CachedUser {
 
 const MAX_EDGE_TOKEN_CACHE = 2000;
 const EDGE_TOKEN_CACHE_TTL_MS = 5 * 60 * 1000; // 5m L1 TTL (capped by JWT exp)
+const EDGE_OPAQUE_TOKEN_CACHE_TTL_MS = 15 * 60 * 1000; // 15m L2 TTL for opaque /userinfo tokens
+const MAX_EDGE_INVALID_TOKEN_CACHE = 2000;
+const EDGE_INVALID_TOKEN_NEG_TTL_MS = 60 * 1000; // 60s negative cache for invalid opaque/JWE tokens
+const MAX_BEARER_TOKEN_LENGTH = 8192;
+const OPAQUE_TOKEN_PATTERN = /^[A-Za-z0-9_~-]{8,4096}$/;
+const BASE64URL_SEGMENT_PATTERN = /^[A-Za-z0-9_-]+$/;
+const USERINFO_TIMEOUT_MS = 3000;
+const USERINFO_MAX_ATTEMPTS = 2;
+const USERINFO_RETRY_BACKOFF_MS = 250;
+
+// Keyed strictly by SHA-256 tokenDigest so raw Bearer JWTs/opaque tokens are never stored in memory.
 const tokenCache = new Map<string, CachedUser>();
+const invalidTokenCache = new Map<string, number>();
+
+type BearerTokenKind = "jwt" | "opaque" | "jwe" | "malformed";
+
 let jwksCache: {
   keysByKid: Map<string, CryptoKey>;
   defaultKey: CryptoKey | null;
@@ -31,27 +46,111 @@ function timingSafeEqualStrings(a: string, b: string): boolean {
   return diff === 0;
 }
 
-function getEdgeTokenCache(token: string): CachedUser | null {
-  const cached = tokenCache.get(token);
+function getEdgeTokenCache(tokenDigest: string): CachedUser | null {
+  if (!tokenDigest) return null;
+  const cached = tokenCache.get(tokenDigest);
   if (!cached) return null;
   if (cached.expiresAt <= Date.now()) {
-    tokenCache.delete(token);
+    tokenCache.delete(tokenDigest);
     return null;
   }
   // Refresh LRU order
-  tokenCache.delete(token);
-  tokenCache.set(token, cached);
+  tokenCache.delete(tokenDigest);
+  tokenCache.set(tokenDigest, cached);
   return cached;
 }
 
-function setEdgeTokenCache(token: string, entry: CachedUser) {
-  if (tokenCache.has(token)) {
-    tokenCache.delete(token);
+function setEdgeTokenCache(tokenDigest: string, entry: CachedUser) {
+  if (!tokenDigest || entry.expiresAt <= Date.now()) return;
+  if (tokenCache.has(tokenDigest)) {
+    tokenCache.delete(tokenDigest);
   } else if (tokenCache.size >= MAX_EDGE_TOKEN_CACHE) {
-    const oldest = tokenCache.keys().next().value;
-    if (oldest) tokenCache.delete(oldest);
+    const now = Date.now();
+    for (const [k, v] of tokenCache.entries()) {
+      if (v.expiresAt <= now) tokenCache.delete(k);
+    }
+    if (tokenCache.size >= MAX_EDGE_TOKEN_CACHE) {
+      const oldest = tokenCache.keys().next().value;
+      if (oldest) tokenCache.delete(oldest);
+    }
   }
-  tokenCache.set(token, entry);
+  tokenCache.set(tokenDigest, entry);
+}
+
+function isInvalidEdgeTokenCached(tokenDigest: string): boolean {
+  if (!tokenDigest) return false;
+  const expiresAt = invalidTokenCache.get(tokenDigest);
+  if (expiresAt === undefined) return false;
+  if (expiresAt <= Date.now()) {
+    invalidTokenCache.delete(tokenDigest);
+    return false;
+  }
+  invalidTokenCache.delete(tokenDigest);
+  invalidTokenCache.set(tokenDigest, expiresAt);
+  return true;
+}
+
+function setInvalidEdgeTokenCache(tokenDigest: string) {
+  if (!tokenDigest) return;
+  if (invalidTokenCache.has(tokenDigest)) {
+    invalidTokenCache.delete(tokenDigest);
+  } else if (invalidTokenCache.size >= MAX_EDGE_INVALID_TOKEN_CACHE) {
+    const now = Date.now();
+    for (const [k, exp] of invalidTokenCache.entries()) {
+      if (exp <= now) invalidTokenCache.delete(k);
+    }
+    if (invalidTokenCache.size >= MAX_EDGE_INVALID_TOKEN_CACHE) {
+      const oldest = invalidTokenCache.keys().next().value;
+      if (oldest) invalidTokenCache.delete(oldest);
+    }
+  }
+  invalidTokenCache.set(tokenDigest, Date.now() + EDGE_INVALID_TOKEN_NEG_TTL_MS);
+}
+
+function classifyBearerTokenEdge(token: string): BearerTokenKind {
+  if (!token || token.length > MAX_BEARER_TOKEN_LENGTH || /[\s\x00-\x1f\x7f]/.test(token)) {
+    return "malformed";
+  }
+  const parts = token.split(".");
+  if (parts.length === 3) {
+    return "jwt";
+  }
+  if (parts.length === 1) {
+    if (!OPAQUE_TOKEN_PATTERN.test(token) || token.toLowerCase() === "undefined") {
+      return "malformed";
+    }
+    return "opaque";
+  }
+  if (parts.length === 5) {
+    if (
+      !BASE64URL_SEGMENT_PATTERN.test(parts[0]) ||
+      !BASE64URL_SEGMENT_PATTERN.test(parts[2]) ||
+      !BASE64URL_SEGMENT_PATTERN.test(parts[3]) ||
+      !BASE64URL_SEGMENT_PATTERN.test(parts[4])
+    ) {
+      return "malformed";
+    }
+    if (parts[0].length % 4 === 1) {
+      return "malformed";
+    }
+    const header = decodeBase64UrlToJson(parts[0]);
+    if (!header || typeof header !== "object" || Array.isArray(header)) {
+      return "malformed";
+    }
+    const alg = typeof header?.alg === "string" ? header.alg.trim() : "";
+    const enc = typeof header?.enc === "string" ? header.enc.trim() : "";
+    if (!alg || !enc) {
+      return "malformed";
+    }
+    // RFC 7516 §5.1: Direct encryption (alg="dir") uses an empty JWE Encrypted Key segment.
+    if (alg === "dir") {
+      if (parts[1] !== "") return "malformed";
+    } else if (!BASE64URL_SEGMENT_PATTERN.test(parts[1])) {
+      return "malformed";
+    }
+    return "jwe";
+  }
+  return "malformed";
 }
 
 async function hashTokenEdge(token: string): Promise<string> {
@@ -67,7 +166,73 @@ async function hashTokenEdge(token: string): Promise<string> {
 
 const MAX_EDGE_REV_NEG = 5000;
 const EDGE_REV_NEG_TTL_MS = 10 * 1000;
+const MIN_REVOCATION_EPOCH_MS = 1_000_000_000_000;
+const DEVICE_COOKIE_NAME_EDGE = "paayh_device_id";
+const DEVICE_ID_RE_EDGE = /^[a-zA-Z0-9_-]{16,128}$/;
+const MAX_DEVICE_COOKIE_CANDIDATES_EDGE = 5;
 const revNegCache = new Map<string, number>();
+
+function extractCookieValuesEdge(cookieHeader: string, name: string): string[] {
+  if (!cookieHeader) return [];
+  const values: string[] = [];
+  for (const part of cookieHeader.split(";")) {
+    const eqIdx = part.indexOf("=");
+    if (eqIdx <= 0) continue;
+    const k = part.slice(0, eqIdx).trim();
+    if (k === name) {
+      const v = part.slice(eqIdx + 1).trim();
+      if (v) values.push(v);
+    }
+  }
+  return values;
+}
+
+function extractDeviceIdCandidatesFromRequestEdge(req: Request): {
+  deviceIds: string[];
+  invalidCookie: boolean;
+} {
+  // Always prefer server-set HttpOnly cookie(s) over client-supplied x-device-id header
+  // so browser requests cannot spoof a header or toss a duplicate cookie to bypass revocation.
+  const cookieVals = extractCookieValuesEdge(
+    req.headers.get("cookie") || "",
+    DEVICE_COOKIE_NAME_EDGE,
+  );
+  if (cookieVals.length > 0) {
+    const uniqueValid = new Set<string>();
+    for (const val of cookieVals) {
+      if (!DEVICE_ID_RE_EDGE.test(val)) {
+        return { deviceIds: [], invalidCookie: true };
+      }
+      uniqueValid.add(val);
+      if (uniqueValid.size > MAX_DEVICE_COOKIE_CANDIDATES_EDGE) {
+        return { deviceIds: [], invalidCookie: true };
+      }
+    }
+    return { deviceIds: Array.from(uniqueValid), invalidCookie: false };
+  }
+  const hdr = (req.headers.get("x-device-id") || "").trim();
+  return hdr && DEVICE_ID_RE_EDGE.test(hdr)
+    ? { deviceIds: [hdr], invalidCookie: false }
+    : { deviceIds: [], invalidCookie: false };
+}
+
+function isDeviceRevocationValueActiveEdge(
+  rawValue: string | null | undefined,
+  tokenIatMs?: number,
+): boolean {
+  if (rawValue == null) return false;
+  const trimmed = String(rawValue).trim();
+  if (!trimmed) return false;
+  if (!/^\d+$/.test(trimmed)) return true; // Fail closed on legacy/corrupt non-numeric values
+  const revokedMs = Number(trimmed);
+  if (!Number.isFinite(revokedMs) || revokedMs < MIN_REVOCATION_EPOCH_MS) {
+    return true; // Fail closed on legacy boolean "1" (and any implausible timestamp)
+  }
+  if (typeof tokenIatMs !== "number" || !Number.isFinite(tokenIatMs) || tokenIatMs <= 0) {
+    return true; // Fail closed when token issuance time is missing/unverifiable
+  }
+  return tokenIatMs <= revokedMs;
+}
 let edgeRedisQuotaCooldownUntil = 0;
 
 function isUpstashQuotaErrorEdge(bodyText: string): boolean {
@@ -81,10 +246,15 @@ function isUpstashQuotaErrorEdge(bodyText: string): boolean {
 
 function tripEdgeRedisQuotaCooldown(): void {
   edgeRedisQuotaCooldownUntil = Date.now() + 5 * 60 * 1000;
+  (globalThis as Record<string, unknown>).__xeaEdgeRedisQuotaCooldownUntil =
+    edgeRedisQuotaCooldownUntil;
 }
 
 function isEdgeRedisInQuotaCooldown(): boolean {
-  return Date.now() < edgeRedisQuotaCooldownUntil;
+  const sharedUntil = Number(
+    (globalThis as Record<string, unknown>).__xeaEdgeRedisQuotaCooldownUntil || 0,
+  );
+  return Date.now() < Math.max(edgeRedisQuotaCooldownUntil, Number.isFinite(sharedUntil) ? sharedUntil : 0);
 }
 
 function isGenuineAppleRelayEdge(sub: unknown, email: unknown): boolean {
@@ -104,21 +274,22 @@ export function invalidateEdgeAuthCacheForUser(email: string): void {
   for (const key of revNegCache.keys()) {
     if (key.startsWith(negPrefix)) revNegCache.delete(key);
   }
+  const blockCache = (globalThis as Record<string, unknown>).__xeaEdgeAccountBlockCache;
+  if (blockCache instanceof Map) {
+    blockCache.delete(cleanEmail);
+  }
 }
 
-async function checkPostgresSessionRevokedEdge(
-  email: string,
+async function checkPostgresDeviceRevokedEdge(
+  supaUrl: string,
+  serviceKey: string,
+  cleanEmail: string,
+  deviceIdHash: string,
   iatMs?: number,
 ): Promise<boolean> {
-  const cleanEmail = String(email || "").toLowerCase().trim();
-  if (!cleanEmail) return true;
-  const supaUrl = (Deno.env.get("SUPABASE_URL") || "").trim().replace(/\/+$/, "");
-  const serviceKey = (Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "").trim();
-  if (!supaUrl || !serviceKey) return true;
-
   try {
-    const res = await fetch(
-      `${supaUrl}/rest/v1/users?email=eq.${encodeURIComponent(cleanEmail)}&select=sessions_revoked_at&limit=1`,
+    const devRes = await fetch(
+      `${supaUrl}/rest/v1/user_sessions?user_email=eq.${encodeURIComponent(cleanEmail)}&device_id=eq.${encodeURIComponent(deviceIdHash)}&revoked_at=not.is.null&select=revoked_at&order=revoked_at.desc&limit=1`,
       {
         headers: {
           apikey: serviceKey,
@@ -128,33 +299,105 @@ async function checkPostgresSessionRevokedEdge(
         signal: AbortSignal.timeout(2000),
       },
     );
-    if (!res.ok) return true;
-    const rows = await res.json().catch(() => null);
-    if (!Array.isArray(rows)) return true;
-    if (rows.length === 0) return false;
-    const revokedRaw = rows[0]?.sessions_revoked_at;
-    if (revokedRaw) {
-      const revokedMs = new Date(String(revokedRaw)).getTime();
-      if (Number.isFinite(revokedMs) && revokedMs > 0) {
-        if (!iatMs || iatMs < revokedMs) {
-          return true;
+    if (!devRes.ok) {
+      if (devRes.status === 404) {
+        const errBody = await devRes.text().catch(() => "");
+        try {
+          const parsedErr = JSON.parse(errBody) as { code?: unknown } | null;
+          if (parsedErr?.code === "42P01" || parsedErr?.code === "PGRST205") {
+            return false;
+          }
+        } catch {
+          // Non-JSON 404 (e.g. proxy error) fails closed below
         }
       }
+      return true;
     }
-    return false;
+    const devRows = await devRes.json().catch(() => null);
+    if (!Array.isArray(devRows)) return true;
+    if (devRows.length === 0) return false;
+    const rawRevoked = devRows[0]?.revoked_at;
+    const trimmed = rawRevoked == null ? "" : String(rawRevoked).trim();
+    const revokedMs = trimmed
+      ? /^\d+$/.test(trimmed)
+        ? Number(trimmed)
+        : Date.parse(trimmed)
+      : NaN;
+    if (!Number.isFinite(revokedMs) || revokedMs < MIN_REVOCATION_EPOCH_MS) {
+      return true; // Fail closed on corrupt/implausible revocation timestamps
+    }
+    return isDeviceRevocationValueActiveEdge(String(Math.floor(revokedMs)), iatMs);
   } catch {
     return true;
   }
+}
+
+async function checkPostgresSessionRevokedEdge(
+  email: string,
+  iatMs?: number,
+  deviceIdHashes?: string[],
+): Promise<boolean> {
+  const cleanEmail = String(email || "").toLowerCase().trim();
+  if (!cleanEmail) return true;
+  const supaUrl = (Deno.env.get("SUPABASE_URL") || "").trim().replace(/\/+$/, "");
+  const serviceKey = (Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "").trim();
+  if (!supaUrl || !serviceKey) return true;
+
+  const checkUserRevoked = async (): Promise<boolean> => {
+    try {
+      const res = await fetch(
+        `${supaUrl}/rest/v1/users?email=eq.${encodeURIComponent(cleanEmail)}&select=sessions_revoked_at&limit=1`,
+        {
+          headers: {
+            apikey: serviceKey,
+            Authorization: `Bearer ${serviceKey}`,
+            Accept: "application/json",
+          },
+          signal: AbortSignal.timeout(2000),
+        },
+      );
+      if (!res.ok) return true;
+      const rows = await res.json().catch(() => null);
+      if (!Array.isArray(rows)) return true;
+      if (rows.length === 0) return false;
+      const revokedRaw = rows[0]?.sessions_revoked_at;
+      if (revokedRaw) {
+        const revokedMs = new Date(String(revokedRaw)).getTime();
+        if (Number.isFinite(revokedMs) && revokedMs > 0) {
+          if (!iatMs || iatMs < revokedMs) {
+            return true;
+          }
+        }
+      }
+      return false;
+    } catch {
+      return true;
+    }
+  };
+
+  const devHashes = Array.isArray(deviceIdHashes) ? deviceIdHashes.filter(Boolean) : [];
+  if (devHashes.length > 0) {
+    const results = await Promise.all([
+      checkUserRevoked(),
+      ...devHashes.map((h) =>
+        checkPostgresDeviceRevokedEdge(supaUrl, serviceKey, cleanEmail, h, iatMs)
+      ),
+    ]);
+    return results.some(Boolean);
+  }
+
+  return await checkUserRevoked();
 }
 
 async function isTokenRevokedEdge(
   email: string,
   iatMs?: number,
   tokenDigest?: string,
-  deviceIdHash?: string,
+  deviceIdHashes?: string[],
 ): Promise<boolean> {
-  if (!email && !tokenDigest && !deviceIdHash) return false;
-  const negKey = `${email}|${tokenDigest || ""}|${iatMs || 0}|${deviceIdHash || ""}`;
+  const devHashes = Array.isArray(deviceIdHashes) ? [...deviceIdHashes.filter(Boolean)].sort() : [];
+  if (!email && !tokenDigest && devHashes.length === 0) return false;
+  const negKey = `${email}|${tokenDigest || ""}|${iatMs || 0}|${devHashes.join(",")}`;
   const negExp = revNegCache.get(negKey);
   if (negExp !== undefined) {
     if (negExp > Date.now()) {
@@ -177,7 +420,7 @@ async function isTokenRevokedEdge(
 
   const fallbackToPostgres = async (): Promise<boolean> => {
     if (!email) return true;
-    const revokedInPg = await checkPostgresSessionRevokedEdge(email, iatMs);
+    const revokedInPg = await checkPostgresSessionRevokedEdge(email, iatMs, devHashes);
     if (!revokedInPg) cacheNotRevoked();
     return revokedInPg;
   };
@@ -192,7 +435,7 @@ async function isTokenRevokedEdge(
   const cmds: Array<string[]> = [];
   let revokedBeforeIdx = -1;
   let revokedTokenIdx = -1;
-  let revokedDeviceIdx = -1;
+  const revokedDeviceIndices: number[] = [];
   if (email) {
     revokedBeforeIdx = cmds.length;
     cmds.push(["GET", `revoked_before:${email}`]);
@@ -201,9 +444,11 @@ async function isTokenRevokedEdge(
     revokedTokenIdx = cmds.length;
     cmds.push(["GET", `auth:revoked_token:${tokenDigest}`]);
   }
-  if (email && deviceIdHash) {
-    revokedDeviceIdx = cmds.length;
-    cmds.push(["GET", `session:revoked_dev:${email}:${deviceIdHash}`]);
+  if (email && devHashes.length > 0) {
+    for (const h of devHashes) {
+      revokedDeviceIndices.push(cmds.length);
+      cmds.push(["GET", `session:revoked_dev:${email}:${h}`]);
+    }
   }
   if (cmds.length === 0) return false;
 
@@ -233,7 +478,13 @@ async function isTokenRevokedEdge(
     }
 
     const data = await res.json().catch(() => null);
-    if (!Array.isArray(data)) return await fallbackToPostgres();
+    if (
+      !Array.isArray(data) ||
+      data.length !== cmds.length ||
+      data.some((entry) => !entry || typeof entry !== "object")
+    ) {
+      return await fallbackToPostgres();
+    }
     if (
       data.some(
         (entry) =>
@@ -257,12 +508,12 @@ async function isTokenRevokedEdge(
       return true;
     }
 
-    const revokedDeviceFlag =
-      revokedDeviceIdx >= 0 && data[revokedDeviceIdx]?.result != null
-        ? String(data[revokedDeviceIdx].result)
-        : null;
-    if (revokedDeviceFlag) {
-      return true;
+    for (const devIdx of revokedDeviceIndices) {
+      const revokedDeviceFlag =
+        data[devIdx]?.result != null ? String(data[devIdx].result) : null;
+      if (isDeviceRevocationValueActiveEdge(revokedDeviceFlag, iatMs)) {
+        return true;
+      }
     }
 
     const revokedBeforeRaw =
@@ -398,11 +649,18 @@ function extractNormalizedEmail(
   return email;
 }
 
+export interface VerifiedUserIdentity {
+  email: string;
+  iatMs?: number;
+}
+
 /**
- * Extracts and cryptographically/API-verifies user identity from the incoming request.
- * Returns lowercase normalized email or null if unauthenticated/unverified/revoked.
+ * Extracts and cryptographically/API-verifies user identity (and JWT `iatMs` when available)
+ * from the incoming request. Returns null if unauthenticated/unverified/revoked.
  */
-export async function getVerifiedUserEmail(req: Request): Promise<string | null> {
+export async function getVerifiedUserIdentity(
+  req: Request,
+): Promise<VerifiedUserIdentity | null> {
   const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   const apikey = req.headers.get("apikey") || "";
   const authHeader = req.headers.get("authorization") || "";
@@ -414,7 +672,7 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
       timingSafeEqualStrings(authHeader, `Bearer ${serviceKey}`))
   ) {
     const internalEmail = req.headers.get("x-user-email") || "";
-    return internalEmail ? internalEmail.toLowerCase().trim() : "service_role";
+    return { email: internalEmail ? internalEmail.toLowerCase().trim() : "service_role" };
   }
 
   // 2. Extract Bearer token from x-user-authorization or authorization header
@@ -432,20 +690,34 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
     return null;
   }
 
-  const tokenDigest = await hashTokenEdge(token);
-  const rawDeviceId = (req.headers.get("x-device-id") || "").trim();
-  const deviceIdHash = /^[a-zA-Z0-9_-]{16,128}$/.test(rawDeviceId)
-    ? await hashTokenEdge(`paayh_dev_v1:${rawDeviceId}`)
-    : "";
+  const tokenKind = classifyBearerTokenEdge(token);
+  if (tokenKind === "malformed") {
+    return null;
+  }
 
-  // 3. Fast bounded LRU Cache Check (max 2,000, 5m TTL) + Upstash L2 cache
-  const cached = getEdgeTokenCache(token);
+  const tokenDigest = await hashTokenEdge(token);
+  const deviceCandidates = extractDeviceIdCandidatesFromRequestEdge(req);
+  if (deviceCandidates.invalidCookie) {
+    return null;
+  }
+  const deviceIdHashes = (
+    await Promise.all(
+      deviceCandidates.deviceIds.map((raw) => hashTokenEdge(`paayh_dev_v1:${raw}`)),
+    )
+  ).filter(Boolean);
+
+  // 3. Fast bounded LRU Cache Check keyed by SHA-256 tokenDigest (max 2,000, 5m TTL) + negative cache + Upstash L2 cache
+  const cached = getEdgeTokenCache(tokenDigest);
   if (cached) {
-    if (await isTokenRevokedEdge(cached.email, cached.iatMs, tokenDigest, deviceIdHash)) {
-      tokenCache.delete(token);
+    if (await isTokenRevokedEdge(cached.email, cached.iatMs, tokenDigest, deviceIdHashes)) {
+      tokenCache.delete(tokenDigest);
       return null;
     }
-    return cached.email;
+    return { email: cached.email, iatMs: cached.iatMs };
+  }
+
+  if (isInvalidEdgeTokenCached(tokenDigest)) {
+    return null;
   }
 
   const redisUrl = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
@@ -457,11 +729,10 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
       const rRes = await fetch(
         `${redisUrl.replace(/\/+$/, "")}/get/${encodeURIComponent(`auth:bearer:${tokenDigest}`)}`,
         { headers: { Authorization: `Bearer ${redisToken}` }, signal: controller.signal },
-      );
-      clearTimeout(timeoutId);
-      if (!rRes.ok && (rRes.status === 400 || rRes.status === 429)) {
+      ).finally(() => clearTimeout(timeoutId));
+      if (!rRes.ok && (rRes.status === 400 || rRes.status === 402 || rRes.status === 429)) {
         const errBody = await rRes.text().catch(() => "");
-        if (isUpstashQuotaErrorEdge(errBody)) {
+        if (rRes.status === 402 || isUpstashQuotaErrorEdge(errBody)) {
           tripEdgeRedisQuotaCooldown();
         }
       } else if (rRes.ok) {
@@ -473,30 +744,41 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
         if (raw.startsWith("{")) {
           const parsed = JSON.parse(raw);
           if (typeof parsed?.email === "string" && parsed.email.includes("@")) {
-            rEmail = parsed.email.toLowerCase().trim();
-            rIatMs = typeof parsed.iatMs === "number" ? parsed.iatMs : undefined;
-            rExpMs = typeof parsed.expMs === "number" ? parsed.expMs : undefined;
+            const expFieldValid =
+              parsed.expMs === undefined ||
+              parsed.expMs === null ||
+              (typeof parsed.expMs === "number" && Number.isFinite(parsed.expMs) && parsed.expMs > 0);
+            if (expFieldValid) {
+              rEmail = parsed.email.toLowerCase().trim();
+              rIatMs =
+                typeof parsed.iatMs === "number" && Number.isFinite(parsed.iatMs) && parsed.iatMs > 0
+                  ? parsed.iatMs
+                  : undefined;
+              rExpMs = typeof parsed.expMs === "number" ? parsed.expMs : undefined;
+            }
           }
         } else if (raw.includes("@")) {
           rEmail = raw.toLowerCase();
         }
         if (rEmail) {
           if (rExpMs !== undefined && rExpMs <= Date.now()) {
-            return null;
+            tokenCache.delete(tokenDigest);
+            // Fall through to verify fresh (opaque via /userinfo; JWT fails closed if expired)
+          } else {
+            if (await isTokenRevokedEdge(rEmail, rIatMs, tokenDigest, deviceIdHashes)) {
+              return null;
+            }
+            const l1ExpiresAt =
+              rExpMs !== undefined
+                ? Math.min(rExpMs, Date.now() + EDGE_TOKEN_CACHE_TTL_MS)
+                : Date.now() + EDGE_TOKEN_CACHE_TTL_MS;
+            setEdgeTokenCache(tokenDigest, {
+              email: rEmail,
+              iatMs: rIatMs,
+              expiresAt: l1ExpiresAt,
+            });
+            return { email: rEmail, iatMs: rIatMs };
           }
-          if (await isTokenRevokedEdge(rEmail, rIatMs, tokenDigest, deviceIdHash)) {
-            return null;
-          }
-          const l1ExpiresAt =
-            rExpMs !== undefined
-              ? Math.min(rExpMs, Date.now() + EDGE_TOKEN_CACHE_TTL_MS)
-              : Date.now() + EDGE_TOKEN_CACHE_TTL_MS;
-          setEdgeTokenCache(token, {
-            email: rEmail,
-            iatMs: rIatMs,
-            expiresAt: l1ExpiresAt,
-          });
-          return rEmail;
         }
       }
     } catch {
@@ -504,9 +786,10 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
     }
   }
 
-  // 4. Verify RS256 signed JWT via Auth0 JWKS
-  const parts = token.split(".");
-  if (parts.length === 3) {
+  // 4. Verify RS256 signed JWT via Auth0 JWKS.
+  // Any 3-segment JWT that fails verification MUST fail closed immediately — never fall back to /userinfo.
+  if (tokenKind === "jwt") {
+    const parts = token.split(".");
     try {
       const header = decodeBase64UrlToJson(parts[0]);
       const claims = decodeBase64UrlToJson(parts[1]);
@@ -549,7 +832,10 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
           (allowedAudiences.length === 0 ||
             tokenAudList.some((a) => allowedAudiences.includes(a)));
 
-        if (issuer === expectedIss && audienceOk && claims.exp && claims.exp > nowSec) {
+        const expValid =
+          typeof claims.exp === "number" && Number.isFinite(claims.exp) && claims.exp > nowSec;
+
+        if (issuer === expectedIss && audienceOk && expValid) {
           const pubKey = await getAuth0PublicKey(header.kid);
           if (pubKey) {
             const signedData = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
@@ -564,18 +850,19 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
             if (isValid) {
               const email = extractNormalizedEmail(claims);
               if (email) {
-                const iatMs = Number.isFinite(Number(claims.iat))
-                  ? Number(claims.iat) * 1000
-                  : undefined;
-                if (await isTokenRevokedEdge(email, iatMs, tokenDigest, deviceIdHash)) {
+                const iatMs =
+                  typeof claims.iat === "number" && Number.isFinite(claims.iat) && claims.iat > 0
+                    ? claims.iat * 1000
+                    : undefined;
+                if (await isTokenRevokedEdge(email, iatMs, tokenDigest, deviceIdHashes)) {
                   return null;
                 }
-                setEdgeTokenCache(token, {
+                setEdgeTokenCache(tokenDigest, {
                   email,
                   iatMs,
                   expiresAt: Math.min(claims.exp * 1000, Date.now() + EDGE_TOKEN_CACHE_TTL_MS),
                 });
-                return email;
+                return { email, iatMs };
               }
             }
           }
@@ -584,39 +871,44 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
     } catch (jwtErr) {
       console.warn("JWKS verification notice:", jwtErr);
     }
+    return null;
   }
 
-  // 5. Verify opaque or access token via Auth0 /userinfo (with brief backoff on 429/5xx)
-  for (let attempt = 0; attempt < 2; attempt++) {
+  // 5. Verify opaque or structurally valid JWE access token via Auth0 /userinfo (bounded retry on 429/5xx)
+  for (let attempt = 0; attempt < USERINFO_MAX_ATTEMPTS; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), USERINFO_TIMEOUT_MS);
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 4000);
-
       const userinfoRes = await fetch(`https://${cleanDomain}/userinfo`, {
         headers: { Authorization: `Bearer ${token}` },
         signal: controller.signal,
       });
-      clearTimeout(timeoutId);
 
       if (userinfoRes.ok) {
-        const userInfo = await userinfoRes.json();
+        const userInfo = await userinfoRes.json().catch(() => null);
+        if (!userInfo || typeof userInfo !== "object") {
+          return null;
+        }
         const sub = typeof userInfo?.sub === "string" ? userInfo.sub : "";
         const email = extractNormalizedEmail(userInfo || {});
         const isApplePrivateRelay = isGenuineAppleRelayEdge(sub, email);
         if (userInfo?.email_verified !== true && !isApplePrivateRelay) {
+          setInvalidEdgeTokenCache(tokenDigest);
           return null;
         }
         if (email) {
-          if (await isTokenRevokedEdge(email, undefined, tokenDigest)) {
+          if (await isTokenRevokedEdge(email, undefined, tokenDigest, deviceIdHashes)) {
             return null;
           }
-          setEdgeTokenCache(token, {
+          const nowMs = Date.now();
+          const cacheExpMs = nowMs + EDGE_OPAQUE_TOKEN_CACHE_TTL_MS;
+          setEdgeTokenCache(tokenDigest, {
             email,
-            expiresAt: Date.now() + EDGE_TOKEN_CACHE_TTL_MS,
+            expiresAt: Math.min(cacheExpMs, nowMs + EDGE_TOKEN_CACHE_TTL_MS),
           });
           if (redisUrl && redisToken && tokenDigest && !isEdgeRedisInQuotaCooldown()) {
             fetch(
-              `${redisUrl.replace(/\/+$/, "")}/set/${encodeURIComponent(`auth:bearer:${tokenDigest}`)}/${encodeURIComponent(JSON.stringify({ email }))}/EX/900`,
+              `${redisUrl.replace(/\/+$/, "")}/set/${encodeURIComponent(`auth:bearer:${tokenDigest}`)}/${encodeURIComponent(JSON.stringify({ email, expMs: cacheExpMs }))}/EX/900`,
               {
                 method: "POST",
                 headers: { Authorization: `Bearer ${redisToken}` },
@@ -624,23 +916,47 @@ export async function getVerifiedUserEmail(req: Request): Promise<string | null>
               },
             ).catch(() => {});
           }
-          return email;
+          return { email };
         }
+        setInvalidEdgeTokenCache(tokenDigest);
+        return null;
+      }
+
+      if (userinfoRes.status === 400 || userinfoRes.status === 401 || userinfoRes.status === 403) {
+        void userinfoRes.body?.cancel?.().catch(() => {});
+        setInvalidEdgeTokenCache(tokenDigest);
         return null;
       }
 
       if ((userinfoRes.status === 429 || userinfoRes.status >= 500) && attempt === 0) {
-        await new Promise((r) => setTimeout(r, 250));
+        void userinfoRes.body?.cancel?.().catch(() => {});
+        await new Promise((r) => setTimeout(r, USERINFO_RETRY_BACKOFF_MS));
         continue;
       }
+      void userinfoRes.body?.cancel?.().catch(() => {});
       return null;
     } catch (err) {
       console.warn("Auth0 userinfo verification notice:", err);
-      if (attempt === 0) {
-        await new Promise((r) => setTimeout(r, 250));
+      const errName = (err as { name?: string })?.name;
+      if (errName === "AbortError" || errName === "TimeoutError") {
+        break;
       }
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, USERINFO_RETRY_BACKOFF_MS));
+      }
+    } finally {
+      clearTimeout(timeoutId);
     }
   }
 
   return null;
+}
+
+/**
+ * Extracts and cryptographically/API-verifies user identity from the incoming request.
+ * Returns lowercase normalized email or null if unauthenticated/unverified/revoked.
+ */
+export async function getVerifiedUserEmail(req: Request): Promise<string | null> {
+  const identity = await getVerifiedUserIdentity(req);
+  return identity?.email ?? null;
 }

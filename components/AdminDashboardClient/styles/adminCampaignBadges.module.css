@@ -41,15 +41,15 @@
 }
 
 .cardItemBorderPending {
-  border-left: 4px solid #f59e0b;
+  border-left: none;
 }
 
 .cardItemBorderApproved {
-  border-left: 4px solid #10b981;
+  border-left: none;
 }
 
 .cardItemBorderRejected {
-  border-left: 4px solid #ef4444;
+  border-left: none;
 }
 
 .badgePending {

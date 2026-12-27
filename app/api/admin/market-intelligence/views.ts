@@ -4,11 +4,21 @@ import {
   computeAdFinancials,
   dedupeCampaignRows,
   isMonetizedFlag,
+  normalizeMarketCategorySlug,
   resolveDisplayName,
   type AdFinancialSummary,
   type AdvertiserLeaderboardEntry,
   type TopListenerEntry,
 } from "@/lib/admin/adminMarketMetrics";
+
+const AD_TYPE_SEARCH_ALIASES: Record<string, string[]> = {
+  business: ["business", "corporate", "general"],
+  creators_and_artist: ["creator", "creators", "creators_artist", "creators_and_artist", "artist"],
+  product_sales: ["product", "product_sales", "products", "sales"],
+  individual: ["individual", "personal"],
+  government: ["government", "gov"],
+  politics: ["politics", "political"],
+};
 import {
   AD_PRIMARY_COLS,
   fetchProfilesMapByEmails,
@@ -126,6 +136,8 @@ export async function handleAdvertisersView(
   return {
     success: true,
     mode: "fallback" as const,
+    degraded: true,
+    degradedReason: snapshot.degradedReason || "rollup_unavailable_bounded_sample",
     page: opts.page,
     limit: opts.limit,
     total: filtered.length,
@@ -155,9 +167,20 @@ export async function handleAdvertiserAdsView(dbClient: any, rawEmail: string) {
       .limit(100),
   ]);
 
-  const rawActive = !activeRes?.error && Array.isArray(activeRes?.data) ? activeRes.data : [];
+  const activeErrored = Boolean(activeRes?.error);
+  const completedErrored = Boolean(completedRes?.error);
+  if (activeErrored && completedErrored) {
+    return {
+      success: false,
+      error: "Failed to load advertiser campaigns",
+      degraded: true,
+    };
+  }
+
+  const rawActive = !activeErrored && Array.isArray(activeRes?.data) ? activeRes.data : [];
   const rawCompleted =
-    !completedRes?.error && Array.isArray(completedRes?.data) ? completedRes.data : [];
+    !completedErrored && Array.isArray(completedRes?.data) ? completedRes.data : [];
+  const truncated = rawActive.length >= 100 || rawCompleted.length >= 100;
 
   const overlaidActive = await overlayPendingCampaignMetrics(rawActive).catch(() => rawActive);
   const { active, concluded } = dedupeCampaignRows(overlaidActive, rawCompleted, []);
@@ -169,6 +192,8 @@ export async function handleAdvertiserAdsView(dbClient: any, rawEmail: string) {
     success: true,
     email: cleanEmail,
     items,
+    ...(activeErrored || completedErrored ? { degraded: true } : {}),
+    ...(truncated ? { truncated: true } : {}),
   };
 }
 
@@ -192,18 +217,32 @@ export async function handleCampaignsView(
       .select(countOnly ? "id" : AD_PRIMARY_COLS, { count: "estimated", head: countOnly })
       .eq("is_admin_post", false);
     if (opts.category !== "all") {
-      q = q.eq("ad_type", opts.category);
+      const catSlug = normalizeMarketCategorySlug(opts.category);
+      const aliases = AD_TYPE_SEARCH_ALIASES[catSlug];
+      if (aliases && aliases.length > 1 && typeof q.in === "function") {
+        q = q.in("ad_type", aliases);
+      } else {
+        q = q.eq("ad_type", aliases?.[0] || opts.category);
+      }
     }
     if (search) {
       const s = search.trim();
       const lower = s.toLowerCase();
+      const canonical = normalizeMarketCategorySlug(lower);
       const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
       if (isUuid) {
         q = q.eq("id", s);
       } else if (lower.includes("@") && !lower.includes(" ")) {
         q = q.eq("user_email", lower);
-      } else if (Object.prototype.hasOwnProperty.call(NGN_AD_RATES, lower)) {
-        q = q.or(`ad_type.eq.${lower},industry.eq.${lower}`);
+      } else if (
+        Object.prototype.hasOwnProperty.call(NGN_AD_RATES, lower) ||
+        Object.prototype.hasOwnProperty.call(AD_TYPE_SEARCH_ALIASES, canonical)
+      ) {
+        const aliases = AD_TYPE_SEARCH_ALIASES[canonical] || [lower];
+        q =
+          aliases.length > 1 && typeof q.in === "function"
+            ? q.in("ad_type", aliases)
+            : q.eq("ad_type", aliases[0]);
       } else {
         q = q.gte("product_name", s).lt("product_name", `${s}\uffff`);
       }
@@ -221,72 +260,106 @@ export async function handleCampaignsView(
   };
 
   if (opts.status === "active") {
-    const res = await buildTableQuery("addsactive").range(from, from + opts.limit - 1);
-    const rows = !res?.error && Array.isArray(res?.data) ? res.data : [];
+    const res = await buildTableQuery("addsactive").range(from, from + opts.limit);
+    const hasError = Boolean(res?.error);
+    const rawRows = !hasError && Array.isArray(res?.data) ? res.data : [];
+    const hasMore = !hasError && rawRows.length > opts.limit;
+    const rows = hasMore ? rawRows.slice(0, opts.limit) : rawRows;
     const overlaid = await overlayPendingCampaignMetrics(rows).catch(() => rows);
     const items = overlaid.map((r: any) => computeAdFinancials(r, "addsactive"));
-    const total = Number(res?.count ?? items.length);
+    const total = Number(res?.count ?? from + items.length);
     return {
       success: true,
-      mode: "rollup" as const,
+      mode: "indexed" as const,
+      ...(hasError ? { degraded: true } : {}),
       page: opts.page,
       limit: opts.limit,
-      total,
-      hasMore: from + items.length < total,
+      total: Math.max(total, from + items.length),
+      hasMore,
       items,
     };
   }
 
   if (opts.status === "concluded") {
-    const res = await buildTableQuery("completed_ads").range(from, from + opts.limit - 1);
-    const rows = !res?.error && Array.isArray(res?.data) ? res.data : [];
+    const res = await buildTableQuery("completed_ads").range(from, from + opts.limit);
+    const hasError = Boolean(res?.error);
+    const rawRows = !hasError && Array.isArray(res?.data) ? res.data : [];
+    const hasMore = !hasError && rawRows.length > opts.limit;
+    const rows = hasMore ? rawRows.slice(0, opts.limit) : rawRows;
     const items = rows.map((r: any) => computeAdFinancials(r, "completed_ads"));
-    const total = Number(res?.count ?? items.length);
+    const total = Number(res?.count ?? from + items.length);
     return {
       success: true,
-      mode: "rollup" as const,
+      mode: "indexed" as const,
+      ...(hasError ? { degraded: true } : {}),
       page: opts.page,
       limit: opts.limit,
-      total,
-      hasMore: from + items.length < total,
+      total: Math.max(total, from + items.length),
+      hasMore,
       items,
     };
   }
 
-  // Combined "all": active slice then completed_ads slice across indexed tables
-  const [activeCountRes, concludedCountRes] = await Promise.all([
-    buildTableQuery("addsactive", true),
-    buildTableQuery("completed_ads", true),
+  // Combined "all": fetch top-N from both indexed tables and merge-sort globally
+  const MAX_MERGE_WINDOW = 1000;
+  const neededEnd = from + opts.limit;
+  const fetchEnd = Math.min(neededEnd, MAX_MERGE_WINDOW - 1);
+  const exceedsMergeCap = neededEnd > MAX_MERGE_WINDOW;
+
+  const [aRes, cRes] = await Promise.all([
+    buildTableQuery("addsactive").range(0, fetchEnd),
+    buildTableQuery("completed_ads").range(0, fetchEnd),
   ]);
-  const totalActive = Number(activeCountRes?.count ?? 0);
-  const totalConcluded = Number(concludedCountRes?.count ?? 0);
-  const total = totalActive + totalConcluded;
 
-  const items: AdFinancialSummary[] = [];
-  if (from < totalActive) {
-    const activeEnd = Math.min(from + opts.limit - 1, totalActive - 1);
-    const aRes = await buildTableQuery("addsactive").range(from, activeEnd);
-    const aRows = !aRes?.error && Array.isArray(aRes?.data) ? aRes.data : [];
-    const overlaid = await overlayPendingCampaignMetrics(aRows).catch(() => aRows);
-    items.push(...overlaid.map((r: any) => computeAdFinancials(r, "addsactive")));
+  const activeErrored = Boolean(aRes?.error);
+  const completedErrored = Boolean(cRes?.error);
+  const aRows = !activeErrored && Array.isArray(aRes?.data) ? aRes.data : [];
+  const cRows = !completedErrored && Array.isArray(cRes?.data) ? cRes.data : [];
+
+  const overlaidActive = await overlayPendingCampaignMetrics(aRows).catch(() => aRows);
+  const activeItems = overlaidActive.map((r: any) => computeAdFinancials(r, "addsactive"));
+  const concludedItems = cRows.map((r: any) => computeAdFinancials(r, "completed_ads"));
+
+  const seenIds = new Set<string>();
+  const dedupedItems: AdFinancialSummary[] = [];
+  for (const ad of [...activeItems, ...concludedItems]) {
+    const id = String(ad.id || "");
+    if (id) {
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
+    }
+    dedupedItems.push(ad);
   }
 
-  const remaining = opts.limit - items.length;
-  if (remaining > 0 && totalConcluded > 0) {
-    const cStart = Math.max(0, from - totalActive);
-    const cEnd = cStart + remaining - 1;
-    const cRes = await buildTableQuery("completed_ads").range(cStart, cEnd);
-    const cRows = !cRes?.error && Array.isArray(cRes?.data) ? cRes.data : [];
-    items.push(...cRows.map((r: any) => computeAdFinancials(r, "completed_ads")));
-  }
+  const sortMetric = (ad: AdFinancialSummary) => {
+    if (opts.sort === "views") return ad.totalViews;
+    if (opts.sort === "clicks") return ad.totalCtaClicks;
+    return ad.totalBudget;
+  };
+  const merged = dedupedItems.sort((a, b) => {
+    const diff = sortMetric(b) - sortMetric(a);
+    if (diff !== 0) return diff;
+    const ta = a.createdAt ? Date.parse(a.createdAt) || 0 : 0;
+    const tb = b.createdAt ? Date.parse(b.createdAt) || 0 : 0;
+    if (tb !== ta) return tb - ta;
+    return String(b.id).localeCompare(String(a.id));
+  });
+
+  const items = merged.slice(from, from + opts.limit);
+  const totalActive = Number(aRes?.count ?? aRows.length);
+  const totalConcluded = Number(cRes?.count ?? cRows.length);
+  const total = Math.max(totalActive + totalConcluded, merged.length);
+  const hasMore = merged.length > from + opts.limit || (exceedsMergeCap && from + items.length < total);
+  const degraded = activeErrored || completedErrored || exceedsMergeCap;
 
   return {
     success: true,
-    mode: "rollup" as const,
+    mode: "indexed" as const,
+    ...(degraded ? { degraded: true } : {}),
     page: opts.page,
     limit: opts.limit,
     total,
-    hasMore: from + items.length < total,
+    hasMore,
     items,
   };
 }
@@ -409,6 +482,8 @@ export async function handleListenersView(
   return {
     success: true,
     mode: "fallback" as const,
+    degraded: true,
+    degradedReason: snapshot.degradedReason || "rollup_unavailable_bounded_sample",
     page: opts.page,
     limit: opts.limit,
     total: filtered.length,

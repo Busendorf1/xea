@@ -119,6 +119,29 @@ export default function ProfileSetupStep1({
           {fieldErrors.username && <span className={styles.fieldError}>{fieldErrors.username}</span>}
         </div>
 
+        <div className={styles.inputGroupFull}>
+          <label htmlFor="referralCode" className={styles.inputLabel}>
+            Agent Referral Code (Optional)
+          </label>
+          <input
+            type="text"
+            id="referralCode"
+            name="referralCode"
+            placeholder="e.g. PAAYH-A1B2"
+            maxLength={24}
+            autoCapitalize="characters"
+            value={formData.referralCode || ""}
+            onChange={(e) => {
+              const cleaned = e.target.value
+                .toUpperCase()
+                .replace(/[^A-Z0-9_-]/g, "")
+                .slice(0, 24);
+              setFormData((prev) => ({ ...prev, referralCode: cleaned }));
+            }}
+            className={styles.inputField}
+          />
+        </div>
+
         <div className={styles.inputGroup}>
           <label htmlFor="dob" className={styles.inputLabel}>
             Date of Birth
@@ -168,7 +191,7 @@ export default function ProfileSetupStep1({
             }}
             className={styles.inputField}
           />
-          <span style={{ fontSize: "0.74rem", color: "var(--text-muted)", marginTop: 4 }}>
+          <span className={controlStyles.phoneFormatHint}>
             {PHONE_FORMAT_HINT}
           </span>
           {fieldErrors.phone && <span className={styles.fieldError}>{fieldErrors.phone}</span>}

@@ -62,8 +62,8 @@ export default function SidebarMenu() {
         type="button"
         onClick={() => setShowMenu(!showMenu)} 
         className={styles.toggleBtn}
-        aria-label="Account Settings"
-        title="Account Menu"
+        aria-label={t("header.accountSettings", "Account Settings")}
+        title={t("nav.accountMenu", "Account Menu")}
       >
         <Settings size={20} />
       </button>
@@ -119,7 +119,7 @@ export default function SidebarMenu() {
               </div>
             )}
           </div>
-          <Link href="/user/logout" className={styles.menuButton} onClick={() => setShowMenu(false)}>{t("nav.logout")}</Link>
+          <Link href="/user/logout?scope=device&reason=signout" className={styles.menuButton} onClick={() => setShowMenu(false)}>{t("nav.logout")}</Link>
           <Link href="/logged-in?view=deactivate" className={styles.menuButtonDanger} onClick={(e) => handleMenuLinkClick(e, "deactivate")}>{t("nav.deactivate")}</Link>
         </div>
       )}

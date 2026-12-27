@@ -42,11 +42,10 @@
 .acknowledgment {
   margin-top: 1.5rem;
   background-color: var(--primary-glow);
-  border-left: 4px solid var(--primary);
   color: var(--foreground);
   padding: 1rem;
   font-weight: 600;
-  border-radius: 0 8px 8px 0;
+  border-radius: 8px;
   text-align: justify;
   text-justify: inter-word;
 }
@@ -68,8 +67,6 @@
 .heading {
   font-size: 1.4rem;
   color: var(--primary);
-  border-left: 4px solid var(--primary);
-  padding-left: 0.75rem;
   margin-bottom: 1rem;
 }
 
@@ -116,7 +113,6 @@
 .policyBanner {
   background-color: rgba(16, 185, 129, 0.08);
   border: 1px solid rgba(16, 185, 129, 0.25);
-  border-left: 4px solid var(--primary);
   border-radius: 8px;
   padding: 1.25rem;
   color: var(--foreground);

@@ -3,6 +3,7 @@
 import React, { useId } from "react";
 import { motion } from "framer-motion";
 import { Minus, TrendingDown, TrendingUp } from "lucide-react";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import styles from "./ClientAnalyticsTabs.module.css";
 import ClientAnalyticsChart from "./ClientAnalyticsChart";
 import {
@@ -37,6 +38,7 @@ export default function ClientAnalyticsMarketTab({
   loadingMarket,
   formatMoney,
 }: ClientAnalyticsMarketTabProps) {
+  const { t } = useI18n();
   const demandGradId = `ca-demand-${useId().replace(/:/g, "")}`;
   const demandScore = marketData?.demandIndex
     ? Math.min(100, Math.max(0, marketData.demandIndex.currentScore))
@@ -54,10 +56,13 @@ export default function ClientAnalyticsMarketTab({
       >
         <div className={styles.sectionHead}>
           <div>
-            <div className={styles.sectionEyebrow}>Unit Valuation</div>
-            <h2 className={styles.sectionTitle}>Attention Worth Rates</h2>
+            <div className={styles.sectionEyebrow}>{t("analytics.unitValuation", "Unit Valuation")}</div>
+            <h2 className={styles.sectionTitle}>{t("analytics.unitRatesTitle", "Attention Worth Rates")}</h2>
             <p className={styles.sectionSub}>
-              Select any attention duration unit to inspect its historical market rate.
+              {t(
+                "analytics.unitRatesSub",
+                "Select any attention duration unit to inspect its historical market rate."
+              )}
             </p>
           </div>
         </div>
@@ -134,10 +139,13 @@ export default function ClientAnalyticsMarketTab({
       >
         <div className={styles.sectionHead}>
           <div>
-            <div className={styles.sectionEyebrow}>Marketplace Intensity</div>
-            <h2 className={styles.sectionTitle}>Normalized Attention Demand Index</h2>
+            <div className={styles.sectionEyebrow}>{t("analytics.marketplaceIntensity", "Marketplace Intensity")}</div>
+            <h2 className={styles.sectionTitle}>{t("analytics.demandIndexTitle", "Normalized Attention Demand Index")}</h2>
             <p className={styles.sectionSub}>
-              Aggregated competition index on a 0 to 100 scale across active platform demand.
+              {t(
+                "analytics.demandIndexSub",
+                "Aggregated competition index on a 0 to 100 scale across active platform demand."
+              )}
             </p>
           </div>
         </div>

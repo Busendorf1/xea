@@ -502,6 +502,7 @@ describe("Become an Agent Button Fixes (Web Backend, Edge Auth, Web UI)", () => 
     expect(pgFallbackHits).toBe(2);
 
     // Case A2: Step 3 returns 200 cache miss, then /pipeline returns 400 quota exceeded -> degrades to Postgres + trips cooldown
+    delete (globalThis as Record<string, unknown>).__xeaEdgeRedisQuotaCooldownUntil;
     let upstashPipelineHits = 0;
     vi.stubGlobal(
       "fetch",
@@ -541,6 +542,7 @@ describe("Become an Agent Button Fixes (Web Backend, Edge Auth, Web UI)", () => 
     expect(upstashPipelineHits).toBe(1);
 
     // Case B: Upstash returns 500 Server Error and Postgres fallback fails -> MUST fail closed (returns null -> 401)
+    delete (globalThis as Record<string, unknown>).__xeaEdgeRedisQuotaCooldownUntil;
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) => {
@@ -837,6 +839,12 @@ describe("Become an Agent Button Fixes (Web Backend, Edge Auth, Web UI)", () => 
           return {
             checkEdgeRateLimit: async () => ({ allowed: true, remaining: 19, retryAfter: 0 }),
             delEdgeRedisKeys: async () => {},
+            upstashPipeline: async (cmds: unknown[][] = []) =>
+              cmds.map((cmd) => {
+                const op = String(cmd?.[0] || "").toUpperCase();
+                if (op === "ZRANGEBYSCORE") return { result: [] };
+                return { result: 1 };
+              }),
           };
         }
         if (id === "./agentNetwork.ts") {
@@ -858,15 +866,22 @@ describe("Become an Agent Button Fixes (Web Backend, Edge Auth, Web UI)", () => 
     };
 
     const makeSb = () => ({
+      rpc: vi.fn(async () => ({ data: 0, error: null })),
       from: (table: string) => ({
-        select: () => ({
-          eq: () => ({
+        select: () => {
+          const selChain: any = {
+            eq: () => selChain,
+            neq: () => selChain,
+            in: () => selChain,
+            limit: async () => ({ data: [], error: null }),
             maybeSingle: async () => ({
               data: { id: "u-edge-1", is_agent: dbIsAgent, referral_code: "PAEDGE1234", username: "edgeuser", agent_banned_until: null, agent_ban_reason: null },
               error: null,
             }),
-          }),
-        }),
+            then: (resolve: any) => Promise.resolve({ data: [], error: null }).then(resolve),
+          };
+          return selChain;
+        },
         update: (payload: Record<string, any>) => {
           const chain: any = {
             eq: () => chain,
@@ -1046,7 +1061,12 @@ describe("Become an Agent Button Fixes (Web Backend, Edge Auth, Web UI)", () => 
     let primaryDbIsAgent = true;
 
     const mockDb = {
-      rpc: vi.fn(async () => ({ data: { credited: 0 }, error: null })),
+      rpc: vi.fn(async (fn: string) => {
+        if (fn === "remove_agent_followers_batch") {
+          return { data: 0, error: null };
+        }
+        return { data: { credited: 0 }, error: null };
+      }),
       from: vi.fn((table: string) => {
         if (table === "users") {
           return {

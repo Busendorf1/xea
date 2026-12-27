@@ -458,6 +458,18 @@ describe("Feed UX, Poll CTAs, Admin Direct Posting & Privacy-Safe Capacity Regre
       vi.doMock("@/lib/impressionBuffer", () => ({
         recordCoalescedAdSeen: vi.fn(async () => 11),
       }));
+      vi.doMock("@/lib/monetization/recordUserClickProgress", () => ({
+        recordUserClickProgress: vi.fn(async () => ({
+          clicksCount: 11,
+          isMonetized: false,
+          atwTier: "ATW1",
+          attentionWorthScore: 0.1,
+          isExempt: false,
+          monetizationUnlocked: false,
+          atwUpgraded: false,
+          milestoneNotified: false,
+        })),
+      }));
       vi.doMock("@/lib/clickhouse", () => ({
         streamImpressionsToClickHouse: vi.fn(async () => {}),
       }));
@@ -500,12 +512,27 @@ describe("Feed UX, Poll CTAs, Admin Direct Posting & Privacy-Safe Capacity Regre
       }));
 
       const { POST } = await import("../../app/api/campaigns/poll/vote/route");
+      const crypto = await import("crypto");
+      const makeToken = (email: string, servedAt: number) =>
+        crypto
+          .createHmac("sha256", "test-secret")
+          .update(`${adId}:${email}:${servedAt}`)
+          .digest("hex");
+      const testServedAt = Date.now();
 
+      const validTelemetry = [
+        { x: 100, y: 200, t: 0, p: 0.45, mode: "tap" },
+        { x: 104, y: 203, t: 48, p: 0.58, mode: "tap" },
+        { x: 101, y: 207, t: 118, p: 0.51, mode: "tap" },
+      ];
       // 1. Valid vote executes vote_ad_poll_atomic and returns live percentages + clicks_poll
       const okRes = await POST(
         makeJsonReq("http://localhost:3000/api/campaigns/poll/vote", {
           adId,
           optionIndex: 1,
+          token: makeToken("voter@paayh.com", testServedAt),
+          servedAt: testServedAt,
+          telemetry: validTelemetry,
         })
       );
       expect(okRes.status).toBe(200);
@@ -528,6 +555,9 @@ describe("Feed UX, Poll CTAs, Admin Direct Posting & Privacy-Safe Capacity Regre
         makeJsonReq("http://localhost:3000/api/campaigns/poll/vote", {
           adId,
           optionIndex: 3,
+          token: makeToken("voter@paayh.com", testServedAt),
+          servedAt: testServedAt,
+          telemetry: validTelemetry,
         })
       );
       expect(outRangeRes.status).toBe(400);
@@ -536,6 +566,9 @@ describe("Feed UX, Poll CTAs, Admin Direct Posting & Privacy-Safe Capacity Regre
         makeJsonReq("http://localhost:3000/api/campaigns/poll/vote", {
           adId,
           optionIndex: 5,
+          token: makeToken("voter@paayh.com", testServedAt),
+          servedAt: testServedAt,
+          telemetry: validTelemetry,
         })
       );
       expect(overMaxRes.status).toBe(400);
@@ -546,6 +579,9 @@ describe("Feed UX, Poll CTAs, Admin Direct Posting & Privacy-Safe Capacity Regre
         makeJsonReq("http://localhost:3000/api/campaigns/poll/vote", {
           adId,
           optionIndex: 0,
+          token: makeToken("owner@paayh.com", testServedAt),
+          servedAt: testServedAt,
+          telemetry: validTelemetry,
         })
       );
       expect(ownerRes.status).toBe(400);

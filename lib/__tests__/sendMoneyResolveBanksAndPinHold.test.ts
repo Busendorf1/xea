@@ -69,7 +69,15 @@ vi.mock("@/lib/notifications/notificationCache", () => ({
 vi.mock("@/lib/utils/dbAdmin", () => ({
   __esModule: true,
   default: {
-    rpc: vi.fn().mockResolvedValue({ data: null, error: { message: "rpc unavailable in unit test" } }),
+    rpc: vi.fn(async (fn: string) => {
+      if (fn === "check_wallet_pin_lockout") {
+        return { data: { is_locked: false, failed_attempts: 0, remaining_seconds: 0 }, error: null };
+      }
+      if (fn === "reset_wallet_pin_atomic") {
+        return { data: null, error: { message: "rpc unavailable in unit test" } };
+      }
+      return { data: null, error: { message: "rpc unavailable in unit test" } };
+    }),
     from: (table: string) => ({
       select: () => ({
         eq: () => ({

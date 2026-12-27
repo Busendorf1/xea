@@ -370,9 +370,22 @@
   opacity: 0.85;
 }
 
-.pitchExpandBtn {
-  align-self: flex-start;
+.pitchActionsRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
   margin-top: 2px;
+}
+
+.pitchMenuSlot {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.pitchExpandBtn,
+.pitchTranslateBtn {
+  align-self: flex-start;
   padding: 0;
   border: none;
   background: transparent;
@@ -383,6 +396,20 @@
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
+}
+
+.pitchTranslateBtn {
+  color: var(--text-muted);
+}
+
+.pitchTranslateBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.pitchTranslateMeta {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
 }
 
 .pitchNoticeBar {

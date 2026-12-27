@@ -230,6 +230,7 @@ export function AdminUserOperationsSuiteModal({
 
   return (
     <>
+      {!inspectingCampaignItem && !showAgencyBanDialog && (
       <div role="presentation" className={styles.modalOverlay} onClick={() => setSelectedUser(null)}>
         <div
           className={`${styles.modalContent} ${styles.userSuiteModal}`}
@@ -372,6 +373,7 @@ export function AdminUserOperationsSuiteModal({
           </div>
         </div>
       </div>
+      )}
 
       <AdminUserSuiteCampaignInspectorModal
         inspectingCampaignItem={inspectingCampaignItem}

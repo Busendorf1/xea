@@ -28,6 +28,7 @@ export interface EightHourQuotaEdgeResult {
   count: number;
   limit: number;
   resetInSeconds: number;
+  unavailable?: boolean;
 }
 
 /**
@@ -78,12 +79,21 @@ export async function consumeEightHourWindowQuotaEdge(params: {
     const entry = evalRes?.[0];
     const rawArr = entry && !entry.error ? entry.result : null;
     if (Array.isArray(rawArr) && rawArr.length >= 2) {
-      return {
-        allowed: Number(rawArr[0]) === 1,
-        count: Number(rawArr[1] || 0),
-        limit,
-        resetInSeconds: Math.max(1, Number(rawArr[2] || EIGHT_HOUR_WINDOW_SECONDS)),
-      };
+      const rawStatus = rawArr[0];
+      const statusNum =
+        typeof rawStatus === "number"
+          ? rawStatus
+          : typeof rawStatus === "string" && rawStatus.trim() !== ""
+            ? Number(rawStatus)
+            : NaN;
+      if (statusNum === 0 || statusNum === 1) {
+        return {
+          allowed: statusNum === 1,
+          count: Number(rawArr[1] || 0),
+          limit,
+          resetInSeconds: Math.max(1, Number(rawArr[2] || EIGHT_HOUR_WINDOW_SECONDS)),
+        };
+      }
     }
   } catch {
     // Fall back to DB RPC
@@ -96,7 +106,13 @@ export async function consumeEightHourWindowQuotaEdge(params: {
       p_channel: cleanChannel,
       p_limit: limit,
     });
-    if (!error && data && typeof data === "object") {
+    if (
+      !error &&
+      data &&
+      typeof data === "object" &&
+      !Array.isArray(data) &&
+      typeof (data as Record<string, unknown>).allowed === "boolean"
+    ) {
       return {
         allowed: Boolean((data as Record<string, unknown>).allowed),
         count: Number((data as Record<string, unknown>).count || 0),
@@ -111,5 +127,5 @@ export async function consumeEightHourWindowQuotaEdge(params: {
     // Fail closed when both Redis and DB quota enforcement are unavailable
   }
 
-  return { allowed: false, count: limit, limit, resetInSeconds: 60 };
+  return { allowed: false, count: limit, limit, resetInSeconds: 60, unavailable: true };
 }

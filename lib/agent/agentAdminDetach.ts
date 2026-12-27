@@ -1,6 +1,7 @@
 import supabaseAdmin from "@/lib/utils/dbAdmin";
-import redisConnection, { isRedisReady } from "@/lib/redis";
+import { isRedisReady } from "@/lib/redis";
 import {
+  delRedisKeysClusterSafe,
   memoryReferralEdges,
   invalidateAgentCaches,
 } from "./agentCache";
@@ -32,14 +33,12 @@ export async function removeAgentFollower({
 
     memoryReferralEdges.delete(cleanReferee);
     if (isRedisReady()) {
-      await redisConnection
-        .del(
-          `agent:edge:${cleanReferee}`,
-          `agent:upline_fast:${cleanReferee}`,
-          `agent:net_cache:${cleanAgent}`,
-          `agent:net_cache:${cleanReferee}`
-        )
-        .catch(() => {});
+      await delRedisKeysClusterSafe([
+        `agent:edge:${cleanReferee}`,
+        `agent:upline_fast:${cleanReferee}`,
+        `agent:net_cache:${cleanAgent}`,
+        `agent:net_cache:${cleanReferee}`,
+      ]);
     }
     await invalidateAgentCaches([cleanAgent, cleanReferee]);
 
@@ -118,9 +117,7 @@ export async function removeAllAgentFollowers({
           `agent:upline_fast:${em}`,
           `agent:net_cache:${em}`,
         ]);
-        for (let i = 0; i < keysToDelete.length; i += 500) {
-          await redisConnection.del(...keysToDelete.slice(i, i + 500)).catch(() => {});
-        }
+        await delRedisKeysClusterSafe(keysToDelete);
       }
 
       if (sampleAffected.length < 500) {
@@ -131,9 +128,10 @@ export async function removeAllAgentFollowers({
     }
 
     if (isRedisReady()) {
-      await redisConnection
-        .del(`agent:net_cache:${cleanAgent}`, `agent:downline:${cleanAgent}`)
-        .catch(() => {});
+      await delRedisKeysClusterSafe([
+        `agent:net_cache:${cleanAgent}`,
+        `agent:downline:${cleanAgent}`,
+      ]);
     }
     await invalidateAgentCaches([cleanAgent, ...sampleAffected]);
 
@@ -187,7 +185,7 @@ export async function detachUplineAgent({
         `agent:net_cache:${cleanReferee}`,
       ];
       if (uplineEmail) keys.push(`agent:net_cache:${uplineEmail}`);
-      await redisConnection.del(...keys).catch(() => {});
+      await delRedisKeysClusterSafe(keys);
     }
     await invalidateAgentCaches([cleanReferee, uplineEmail]);
 

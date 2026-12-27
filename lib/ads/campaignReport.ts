@@ -11,14 +11,27 @@ export interface CampaignPerformanceReport {
   impressionsGoal: number;
   attentionsReached: number;
   successPercentage: number;
+  ctrPercent: number;
   rating: CampaignRating;
   bucket: CampaignOutcomeBucket;
   isSuccessful: boolean;
   isUnsuccessful: boolean;
   ctaBreakdown: CtaBreakdownItem[];
   totalChosenClicks: number;
+  bookmarkCount: number;
+  pitchRequestCount: number;
+  fraudInterceptedCount: number;
+  inquiryBoughtCount: number;
+  inquiryTalkingCount: number;
+  inquiryNotYetCount: number;
   summaryText: string;
   adviceText: string | null;
+}
+
+export interface CampaignEngagementContext {
+  totalClicks?: number;
+  attentionsReached?: number;
+  hasCtas?: boolean;
 }
 
 const SECONDARY_CTA_LABELS: Record<string, { column: string; label: string }> = {
@@ -32,16 +45,51 @@ const SECONDARY_CTA_LABELS: Record<string, { column: string; label: string }> = 
   read_more: { column: "clicks_read_more", label: "read more clicks" },
 };
 
-export function getPerformanceRating(successPercentage: number): CampaignRating {
-  if (successPercentage >= 75) return "Excellent";
-  if (successPercentage >= 50) return "Very Good";
-  if (successPercentage >= 26) return "Good";
-  return "Fair";
+export function getPerformanceRating(
+  successPercentage: number,
+  engagement?: CampaignEngagementContext
+): CampaignRating {
+  let baseRating: CampaignRating = "Fair";
+  if (successPercentage >= 75) baseRating = "Excellent";
+  else if (successPercentage >= 50) baseRating = "Very Good";
+  else if (successPercentage >= 26) baseRating = "Good";
+
+  if (!engagement?.hasCtas) {
+    return baseRating;
+  }
+
+  const views = Math.max(0, Number(engagement.attentionsReached ?? 0));
+  const clicks = Math.max(0, Number(engagement.totalClicks ?? 0));
+  if (views >= 10 && clicks === 0) {
+    return "Fair";
+  }
+  if (views >= 100) {
+    const ctrPct = (clicks / views) * 100;
+    if (ctrPct < 0.2 && (baseRating === "Excellent" || baseRating === "Very Good")) {
+      return "Good";
+    }
+    if (ctrPct < 1.0 && baseRating === "Excellent") {
+      return "Very Good";
+    }
+  }
+  return baseRating;
 }
 
-export function getOutcomeBucket(successPercentage: number): CampaignOutcomeBucket {
-  if (successPercentage >= 75) return "successful";
+export function getOutcomeBucket(
+  successPercentage: number,
+  engagement?: CampaignEngagementContext
+): CampaignOutcomeBucket {
   if (successPercentage <= 25) return "unsuccessful";
+  if (successPercentage >= 75) {
+    if (engagement?.hasCtas) {
+      const views = Math.max(0, Number(engagement.attentionsReached ?? 0));
+      const clicks = Math.max(0, Number(engagement.totalClicks ?? 0));
+      if (views >= 10 && clicks === 0) {
+        return "other";
+      }
+    }
+    return "successful";
+  }
   return "other";
 }
 
@@ -91,6 +139,13 @@ export function hydrateInsightRowWithRawFallback<T extends Record<string, any>>(
     action_android: row.action_android ?? raw.action_android ?? null,
     action_watch_now: row.action_watch_now ?? raw.action_watch_now ?? null,
     action_read_more: row.action_read_more ?? raw.action_read_more ?? null,
+    bookmark_count: row.bookmark_count ?? raw.bookmark_count ?? 0,
+    pitch_request_count: row.pitch_request_count ?? raw.pitch_request_count ?? 0,
+    pending_pitch_count: row.pending_pitch_count ?? raw.pending_pitch_count ?? 0,
+    fraud_intercepted_count: row.fraud_intercepted_count ?? raw.fraud_intercepted_count ?? 0,
+    inquiry_bought_count: row.inquiry_bought_count ?? raw.inquiry_bought_count ?? 0,
+    inquiry_talking_count: row.inquiry_talking_count ?? raw.inquiry_talking_count ?? 0,
+    inquiry_not_yet_count: row.inquiry_not_yet_count ?? raw.inquiry_not_yet_count ?? 0,
   };
 }
 
@@ -188,34 +243,81 @@ export function buildCampaignPerformanceReport(ad: Record<string, any>): Campaig
       ? Math.round((attentionsReached / impressionsGoal) * 100)
       : 0;
   const successPercentage = Math.max(0, Math.min(100, rawPct));
-  const rating = getPerformanceRating(successPercentage);
-  const bucket = getOutcomeBucket(successPercentage);
   const ctaBreakdown = extractChosenCtaBreakdown(ad);
   const totalChosenClicks = ctaBreakdown.reduce((sum, item) => sum + item.clicks, 0);
+  const ctrPercent =
+    attentionsReached > 0
+      ? Number(((totalChosenClicks / attentionsReached) * 100).toFixed(2))
+      : 0;
+  const engagementContext: CampaignEngagementContext = {
+    totalClicks: totalChosenClicks,
+    attentionsReached,
+    hasCtas: ctaBreakdown.length > 0,
+  };
+  const rating = getPerformanceRating(successPercentage, engagementContext);
+  const bucket = getOutcomeBucket(successPercentage, engagementContext);
+  const hasZeroEngagementOnHighDelivery =
+    engagementContext.hasCtas && attentionsReached >= 10 && totalChosenClicks === 0;
+
+  const src = hydrateInsightRowWithRawFallback(ad || {});
+  const raw = src.raw_payload && typeof src.raw_payload === "object" ? src.raw_payload : {};
+  const toNonNegInt = (val: unknown) => Math.max(0, Math.floor(Number(val ?? 0) || 0));
+  const bookmarkCount = toNonNegInt(src.bookmark_count ?? raw.bookmark_count);
+  const pitchRequestCount = toNonNegInt(src.pitch_request_count ?? raw.pitch_request_count);
+  const fraudInterceptedCount = toNonNegInt(
+    src.fraud_intercepted_count ?? raw.fraud_intercepted_count
+  );
+  const inquiryBoughtCount = toNonNegInt(src.inquiry_bought_count ?? raw.inquiry_bought_count);
+  const inquiryTalkingCount = toNonNegInt(src.inquiry_talking_count ?? raw.inquiry_talking_count);
+  const inquiryNotYetCount = toNonNegInt(src.inquiry_not_yet_count ?? raw.inquiry_not_yet_count);
 
   const ctaParts = ctaBreakdown.map(
     (c) => `${c.clicks.toLocaleString()} ${c.label}`
   );
+  const conversionParts: string[] = [];
+  if (bookmarkCount > 0) {
+    conversionParts.push(
+      `${bookmarkCount.toLocaleString()} ${bookmarkCount === 1 ? "bookmark" : "bookmarks"}`
+    );
+  }
+  if (pitchRequestCount > 0) {
+    conversionParts.push(
+      `${pitchRequestCount.toLocaleString()} pitch ${pitchRequestCount === 1 ? "request" : "requests"}`
+    );
+  }
+  if (fraudInterceptedCount > 0) {
+    conversionParts.push(`${fraudInterceptedCount.toLocaleString()} blocked`);
+  }
+  const conversionSuffix = conversionParts.length > 0 ? ` | ${conversionParts.join(", ")}` : "";
   const summaryText =
     ctaParts.length > 0
-      ? `Reached ${attentionsReached.toLocaleString()} attention (${successPercentage}% — ${rating})${mutualSuffix}, got ${ctaParts.join(", ")}.`
-      : `Reached ${attentionsReached.toLocaleString()} of ${impressionsGoal.toLocaleString()} attention (${successPercentage}% — ${rating})${mutualSuffix}.`;
+      ? `Reached ${attentionsReached.toLocaleString()} attention (${successPercentage}% — ${rating})${mutualSuffix}, got ${ctaParts.join(", ")}${conversionSuffix}.`
+      : `Reached ${attentionsReached.toLocaleString()} of ${impressionsGoal.toLocaleString()} attention (${successPercentage}% — ${rating})${mutualSuffix}${conversionSuffix}.`;
 
   const adviceText =
     bucket === "unsuccessful"
       ? "Campaign didn't perform as expected. Review offer, creative or ad category, or target the right people."
+      : hasZeroEngagementOnHighDelivery
+      ? "Strong delivery, but got 0 clicks or interactions. Review your offer, creative hook, CTA placement, or audience targeting."
       : null;
 
   return {
     impressionsGoal,
     attentionsReached,
     successPercentage,
+    ctrPercent,
     rating,
     bucket,
     isSuccessful: bucket === "successful",
     isUnsuccessful: bucket === "unsuccessful",
     ctaBreakdown,
     totalChosenClicks,
+    bookmarkCount,
+    pitchRequestCount,
+    fraudInterceptedCount,
+    inquiryBoughtCount,
+    inquiryTalkingCount,
+    inquiryNotYetCount,
     summaryText,
     adviceText,
   };
@@ -255,6 +357,7 @@ export function buildInsightArchivalRecord(
     clicks_phone: Math.max(0, Number(src.clicks_phone ?? raw.clicks_phone ?? 0)),
     clicks_whatsapp: Math.max(0, Number(src.clicks_whatsapp ?? raw.clicks_whatsapp ?? 0)),
     clicks_website: Math.max(0, Number(src.clicks_website ?? raw.clicks_website ?? 0)),
+    clicks_share: Math.max(0, Number(src.clicks_share ?? raw.clicks_share ?? 0)),
     clicks_email: Math.max(0, Number(src.clicks_email ?? raw.clicks_email ?? 0)),
     clicks_product_cta: Math.max(0, Number(src.clicks_product_cta ?? raw.clicks_product_cta ?? 0)),
     clicks_ios: Math.max(0, Number(src.clicks_ios ?? raw.clicks_ios ?? 0)),
@@ -262,6 +365,12 @@ export function buildInsightArchivalRecord(
     clicks_watch_now: Math.max(0, Number(src.clicks_watch_now ?? raw.clicks_watch_now ?? 0)),
     clicks_read_more: Math.max(0, Number(src.clicks_read_more ?? raw.clicks_read_more ?? 0)),
     clicks_poll: Math.max(0, Number(src.clicks_poll ?? raw.clicks_poll ?? 0)),
+    bookmark_count: Math.max(0, Math.floor(Number(src.bookmark_count ?? raw.bookmark_count ?? 0) || 0)),
+    pitch_request_count: Math.max(0, Math.floor(Number(src.pitch_request_count ?? raw.pitch_request_count ?? 0) || 0)),
+    fraud_intercepted_count: Math.max(0, Math.floor(Number(src.fraud_intercepted_count ?? raw.fraud_intercepted_count ?? 0) || 0)),
+    inquiry_bought_count: Math.max(0, Math.floor(Number(src.inquiry_bought_count ?? raw.inquiry_bought_count ?? 0) || 0)),
+    inquiry_talking_count: Math.max(0, Math.floor(Number(src.inquiry_talking_count ?? raw.inquiry_talking_count ?? 0) || 0)),
+    inquiry_not_yet_count: Math.max(0, Math.floor(Number(src.inquiry_not_yet_count ?? raw.inquiry_not_yet_count ?? 0) || 0)),
     poll_question: src.poll_question || null,
     poll_options: Array.isArray(src.poll_options) ? src.poll_options : [],
     poll_vote_counts: Array.isArray(src.poll_vote_counts) ? src.poll_vote_counts : [],
@@ -296,6 +405,7 @@ export function buildInsightArchivalRecord(
     campaign_days: Math.max(1, Number(src.campaign_days ?? raw.campaign_days ?? 1)),
     cost_per_impression: src.cost_per_impression ?? raw.cost_per_impression ?? null,
     total_cost: src.total_cost ?? raw.total_cost ?? null,
+    boosted_amount: Math.max(0, Number(src.boosted_amount ?? raw.boosted_amount ?? 0) || 0),
     user_id: src.user_id || raw.user_id || null,
     user_email: src.user_email || raw.user_email || null,
     approved_at: src.approved_at || raw.approved_at || null,

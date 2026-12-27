@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useEffect, useRef, useImperativeHandle, forwardRef, useCallback } from "react";
+import React, { useEffect, useRef, useImperativeHandle, forwardRef, useCallback, useState } from "react";
 import Hls from "hls.js";
 import mediaStyles from "./ad-card/AdCardMedia.module.css";
+import { toVercelCdnUrl } from "@/lib/utils/cdnUrl";
 
 const appendFirstFrameHint = (url: string | undefined, poster?: string): string | undefined => {
   if (!url || poster) return url;
@@ -30,6 +31,7 @@ export interface HlsVideoPlayerProps
   controls?: boolean;
   className?: string;
   poster?: string;
+  viewportGated?: boolean;
 }
 
 export const HlsVideoPlayer = forwardRef<HTMLVideoElement, HlsVideoPlayerProps>(({
@@ -42,6 +44,7 @@ export const HlsVideoPlayer = forwardRef<HTMLVideoElement, HlsVideoPlayerProps>(
   controls = false,
   className = "",
   poster,
+  viewportGated = false,
   preload: callerPreload,
   onLoadedMetadata: callerOnLoadedMetadata,
   onError: callerOnError,
@@ -50,27 +53,123 @@ export const HlsVideoPlayer = forwardRef<HTMLVideoElement, HlsVideoPlayerProps>(
   const internalVideoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const fallbackTriedRef = useRef<boolean>(false);
+  const isMountedRef = useRef<boolean>(true);
+  const unlockCleanupRef = useRef<(() => void) | null>(null);
+  const mediaSessionRef = useRef<number>(0);
+  const inFlightPlaySessionRef = useRef<number | null>(null);
+  // Start false when viewportGated so SSR and initial client hydration match and
+  // the browser pre-scanner never eagerly downloads/autoplays off-screen videos.
+  const [isInViewport, setIsInViewport] = useState<boolean>(() => !viewportGated);
+  const [hasEnteredViewport, setHasEnteredViewport] = useState<boolean>(() => !viewportGated);
 
   useImperativeHandle(ref, () => internalVideoRef.current as HTMLVideoElement);
 
-  const targetSource = hlsSrc || (src && src.includes(".m3u8") ? src : null);
-  const fallbackSource = src && !src.includes(".m3u8") ? src : undefined;
-  const autoPlayRef = useRef(autoPlay);
+  const normalizedSrc = src ? toVercelCdnUrl(src) : src;
+  const normalizedHlsSrc = hlsSrc ? toVercelCdnUrl(hlsSrc) : hlsSrc;
+  const targetSource = normalizedHlsSrc || (normalizedSrc && normalizedSrc.includes(".m3u8") ? normalizedSrc : null);
+  const fallbackSource = normalizedSrc && !normalizedSrc.includes(".m3u8") ? normalizedSrc : undefined;
+  const prevMediaIdentityRef = useRef<string>(`${targetSource || ""}||${fallbackSource || ""}`);
+  const currentMediaIdentity = `${targetSource || ""}||${fallbackSource || ""}`;
+  const mediaChanged = prevMediaIdentityRef.current !== currentMediaIdentity;
+  const effectiveHasEnteredViewport = !viewportGated || isInViewport || (hasEnteredViewport && !mediaChanged);
+  const isGatedBeforeFirstEntry = viewportGated && !effectiveHasEnteredViewport;
+  const effectiveAutoPlay = viewportGated ? autoPlay && isInViewport : autoPlay;
+  const autoPlayRef = useRef(effectiveAutoPlay);
   const effectiveMuted = isMuteLocked ? false : muted;
   const mutedRef = useRef(effectiveMuted);
   const isMuteLockedRef = useRef(isMuteLocked);
   const preloadRef = useRef(callerPreload);
   const posterRef = useRef(poster);
+  const viewportGatedRef = useRef(viewportGated);
+  const isInViewportRef = useRef(isInViewport);
+  const hasEnteredViewportRef = useRef(effectiveHasEnteredViewport);
   const hlsStartedLoadRef = useRef(false);
+  const normalizedSrcRef = useRef(normalizedSrc);
   const callerOnLoadedMetadataRef = useRef(callerOnLoadedMetadata);
   const callerOnErrorRef = useRef(callerOnError);
 
-  autoPlayRef.current = autoPlay;
+  autoPlayRef.current = effectiveAutoPlay;
   posterRef.current = poster;
+  viewportGatedRef.current = viewportGated;
+  isInViewportRef.current = isInViewport;
+  hasEnteredViewportRef.current = effectiveHasEnteredViewport;
+  normalizedSrcRef.current = normalizedSrc;
+
+  const clearUnlockListeners = useCallback(() => {
+    if (unlockCleanupRef.current) {
+      const cleanup = unlockCleanupRef.current;
+      unlockCleanupRef.current = null;
+      cleanup();
+    }
+  }, []);
+  const clearUnlockListenersRef = useRef(clearUnlockListeners);
+  clearUnlockListenersRef.current = clearUnlockListeners;
+
+  const registerUnlockListeners = useCallback(
+    (events: readonly string[], onGesture: () => void) => {
+      clearUnlockListeners();
+      if (typeof window === "undefined" || !isMountedRef.current) return;
+      const wrapped = () => {
+        clearUnlockListeners();
+        onGesture();
+      };
+      events.forEach((evt) => {
+        window.addEventListener(evt, wrapped, { once: true, passive: true });
+      });
+      unlockCleanupRef.current = () => {
+        events.forEach((evt) => {
+          window.removeEventListener(evt, wrapped);
+        });
+      };
+    },
+    [clearUnlockListeners]
+  );
 
   useEffect(() => {
-    autoPlayRef.current = autoPlay;
-  }, [autoPlay]);
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      clearUnlockListeners();
+    };
+  }, [clearUnlockListeners]);
+
+  useEffect(() => {
+    if (!viewportGated) {
+      setIsInViewport(true);
+      setHasEnteredViewport(true);
+      return;
+    }
+    if (typeof IntersectionObserver === "undefined") {
+      setIsInViewport(true);
+      setHasEnteredViewport(true);
+      return;
+    }
+    const video = internalVideoRef.current;
+    if (!video) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        const intersecting = Boolean(entry.isIntersecting);
+        setIsInViewport(intersecting);
+        if (intersecting) {
+          setHasEnteredViewport(true);
+        }
+      },
+      { rootMargin: "150px 0px", threshold: 0.01 }
+    );
+    observer.observe(video);
+    return () => observer.disconnect();
+  }, [viewportGated]);
+
+  useEffect(() => {
+    autoPlayRef.current = effectiveAutoPlay;
+    if (!effectiveAutoPlay) {
+      mediaSessionRef.current += 1;
+      clearUnlockListeners();
+    }
+  }, [effectiveAutoPlay, clearUnlockListeners]);
 
   useEffect(() => {
     mutedRef.current = effectiveMuted;
@@ -95,7 +194,8 @@ export const HlsVideoPlayer = forwardRef<HTMLVideoElement, HlsVideoPlayerProps>(
   // Safe play helper adhering to Google Web Video Autoplay Policy
   const safePlay = useCallback(() => {
     const video = internalVideoRef.current;
-    if (!video) return;
+    if (!video || !isMountedRef.current) return;
+    if (viewportGatedRef.current && !isInViewportRef.current) return;
 
     if (hlsRef.current && !hlsStartedLoadRef.current) {
       hlsStartedLoadRef.current = true;
@@ -108,51 +208,64 @@ export const HlsVideoPlayer = forwardRef<HTMLVideoElement, HlsVideoPlayerProps>(
 
     if (!video.paused) return;
 
+    const attemptSession = mediaSessionRef.current;
+    if (inFlightPlaySessionRef.current === attemptSession) return;
+    const isStaleAttempt = () =>
+      !isMountedRef.current ||
+      !autoPlayRef.current ||
+      attemptSession !== mediaSessionRef.current;
+
     const playPromise = video.play();
     if (playPromise !== undefined) {
-      playPromise.catch((err) => {
-        if (err.name === "AbortError") return; // Handled: harmless race when switching or scrubbing
-        if (err.name === "NotAllowedError") {
+      inFlightPlaySessionRef.current = attemptSession;
+      playPromise.then(() => {
+        if (inFlightPlaySessionRef.current === attemptSession) {
+          inFlightPlaySessionRef.current = null;
+        }
+        if (attemptSession !== mediaSessionRef.current) return;
+        clearUnlockListeners();
+      }).catch((err: unknown) => {
+        if (inFlightPlaySessionRef.current === attemptSession) {
+          inFlightPlaySessionRef.current = null;
+        }
+        if (isStaleAttempt()) return;
+        const errName = (err as { name?: string } | null | undefined)?.name;
+        if (errName === "AbortError") return; // Handled: harmless race when switching or scrubbing
+        if (errName === "NotAllowedError") {
           if (isMuteLockedRef.current) {
             // Keep audio unmuted when locked during countdown; retry unmuted playback on next user gesture.
-            const unlockGesture = () => {
-              if (internalVideoRef.current && autoPlayRef.current) {
+            registerUnlockListeners(["pointerdown", "touchstart", "click"], () => {
+              if (internalVideoRef.current && autoPlayRef.current && attemptSession === mediaSessionRef.current) {
                 internalVideoRef.current.muted = false;
                 internalVideoRef.current.defaultMuted = false;
                 if (internalVideoRef.current.volume === 0) internalVideoRef.current.volume = 1;
-                internalVideoRef.current.play().catch(() => {});
+                internalVideoRef.current.play?.()?.catch(() => {});
               }
-              window.removeEventListener("pointerdown", unlockGesture);
-              window.removeEventListener("touchstart", unlockGesture);
-              window.removeEventListener("click", unlockGesture);
-            };
-            window.addEventListener("pointerdown", unlockGesture, { once: true, passive: true });
-            window.addEventListener("touchstart", unlockGesture, { once: true, passive: true });
-            window.addEventListener("click", unlockGesture, { once: true, passive: true });
+            });
             return;
           }
           // Autoplay with sound prohibited: fallback to muted playback when audio is not locked.
           video.muted = true;
           video.defaultMuted = true;
-          video.play().catch(() => {
-            const unlockGesture = () => {
-              if (internalVideoRef.current && autoPlayRef.current) {
-                internalVideoRef.current.muted = true;
-                internalVideoRef.current.play().catch(() => {});
-              }
-              window.removeEventListener("touchstart", unlockGesture);
-              window.removeEventListener("click", unlockGesture);
-              window.removeEventListener("scroll", unlockGesture);
-            };
-
-            window.addEventListener("touchstart", unlockGesture, { once: true, passive: true });
-            window.addEventListener("click", unlockGesture, { once: true, passive: true });
-            window.addEventListener("scroll", unlockGesture, { once: true, passive: true });
-          });
+          const fallbackPromise = video.play();
+          if (fallbackPromise !== undefined && typeof fallbackPromise.then === "function") {
+            fallbackPromise.then(() => {
+              if (attemptSession !== mediaSessionRef.current) return;
+              clearUnlockListeners();
+            }).catch(() => {
+              if (isStaleAttempt()) return;
+              registerUnlockListeners(["touchstart", "click", "scroll"], () => {
+                if (internalVideoRef.current && autoPlayRef.current && attemptSession === mediaSessionRef.current) {
+                  internalVideoRef.current.muted = true;
+                  internalVideoRef.current.play?.()?.catch(() => {});
+                }
+              });
+            });
+          }
         }
       });
     }
-  }, []);
+  }, [clearUnlockListeners, registerUnlockListeners]);
 
   // Sync muted and playsinline property directly on DOM element
   useEffect(() => {
@@ -184,7 +297,10 @@ export const HlsVideoPlayer = forwardRef<HTMLVideoElement, HlsVideoPlayerProps>(
     if (hlsRef.current) {
       hlsRef.current.destroy();
       hlsRef.current = null;
+      hlsStartedLoadRef.current = false;
     }
+
+    if (viewportGatedRef.current && !isInViewportRef.current) return;
 
     const hintedFallback = appendFirstFrameHint(fallbackSource, posterRef.current) || fallbackSource;
     if (hintedFallback && video.src !== hintedFallback) {
@@ -219,21 +335,34 @@ export const HlsVideoPlayer = forwardRef<HTMLVideoElement, HlsVideoPlayerProps>(
     const video = internalVideoRef.current;
     if (!video) return;
 
+    const identityChanged = prevMediaIdentityRef.current !== `${targetSource || ""}||${fallbackSource || ""}`;
+    prevMediaIdentityRef.current = `${targetSource || ""}||${fallbackSource || ""}`;
+    if (identityChanged && viewportGatedRef.current && !isInViewportRef.current) {
+      setHasEnteredViewport(false);
+    }
+
+    mediaSessionRef.current += 1;
     fallbackTriedRef.current = false;
+    clearUnlockListenersRef.current();
 
     if (hlsRef.current) {
       hlsRef.current.destroy();
       hlsRef.current = null;
     }
 
+    const gatedOffscreen = viewportGatedRef.current && !isInViewportRef.current;
+
     if (targetSource) {
       if (video.canPlayType("application/vnd.apple.mpegurl")) {
-        video.src = targetSource;
-        if (autoPlayRef.current) {
-          safePlayRef.current();
+        if (!gatedOffscreen) {
+          video.src = targetSource;
+          if (autoPlayRef.current) {
+            safePlayRef.current();
+          }
         }
       } else if (Hls.isSupported()) {
-        const shouldStartImmediately = preloadRef.current !== "none" || Boolean(autoPlayRef.current);
+        const shouldStartImmediately =
+          !gatedOffscreen && (preloadRef.current !== "none" || Boolean(autoPlayRef.current));
         const hls = new Hls({
           enableWorker: true,
           lowLatencyMode: true,
@@ -263,15 +392,15 @@ export const HlsVideoPlayer = forwardRef<HTMLVideoElement, HlsVideoPlayerProps>(
             triggerFallbackRef.current();
           }
         });
-      } else if (fallbackSource) {
+      } else if (fallbackSource && !gatedOffscreen) {
         const directFallback = appendFirstFrameHint(fallbackSource, posterRef.current) || fallbackSource;
         video.src = directFallback;
         if (autoPlayRef.current) {
           safePlayRef.current();
         }
       }
-    } else if (fallbackSource || src) {
-      const baseDirectSrc = fallbackSource || src;
+    } else if ((fallbackSource || normalizedSrcRef.current) && !gatedOffscreen) {
+      const baseDirectSrc = fallbackSource || normalizedSrcRef.current;
       const directSrc = appendFirstFrameHint(baseDirectSrc, posterRef.current) || baseDirectSrc;
       const currentSrc = video.currentSrc || video.src || "";
       const currentBase = currentSrc.split("#")[0];
@@ -300,6 +429,8 @@ export const HlsVideoPlayer = forwardRef<HTMLVideoElement, HlsVideoPlayerProps>(
     }
 
     return () => {
+      mediaSessionRef.current += 1;
+      clearUnlockListenersRef.current();
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
@@ -309,15 +440,64 @@ export const HlsVideoPlayer = forwardRef<HTMLVideoElement, HlsVideoPlayerProps>(
   }, [targetSource, fallbackSource, src]);
 
   useEffect(() => {
-    if (hlsRef.current && !hlsStartedLoadRef.current && (callerPreload !== "none" || autoPlay)) {
+    const video = internalVideoRef.current;
+    if (!video) return;
+
+    if (viewportGated) {
+      if (!isInViewport) {
+        mediaSessionRef.current += 1;
+        video.preload = "none";
+        if (!video.paused) {
+          video.pause();
+        }
+        if (hlsRef.current && hlsStartedLoadRef.current) {
+          hlsStartedLoadRef.current = false;
+          if (typeof (hlsRef.current as unknown as { stopLoad?: () => void }).stopLoad === "function") {
+            hlsRef.current.stopLoad();
+          }
+        }
+        clearUnlockListeners();
+        return;
+      }
+      const nextPreload: "" | "metadata" | "none" | "auto" =
+        callerPreload === "auto" || callerPreload === "metadata" || callerPreload === ""
+          ? callerPreload
+          : autoPlay
+          ? "auto"
+          : "metadata";
+      video.preload = nextPreload;
+      if (targetSource && !hlsRef.current) {
+        const isSameUrl = (current: string, expected: string) => {
+          if (!current) return false;
+          if (current === expected) return true;
+          if (typeof window !== "undefined") {
+            try {
+              return current === new URL(expected, window.location.href).href;
+            } catch {
+              return false;
+            }
+          }
+          return false;
+        };
+        if (video.canPlayType("application/vnd.apple.mpegurl")) {
+          if (!isSameUrl(video.currentSrc || video.src || "", targetSource)) {
+            video.src = targetSource;
+          }
+        } else if (fallbackSource) {
+          const directFallback = appendFirstFrameHint(fallbackSource, posterRef.current) || fallbackSource;
+          if (!isSameUrl(video.currentSrc || video.src || "", directFallback)) {
+            video.src = directFallback;
+          }
+        }
+      }
+    }
+
+    if (hlsRef.current && !hlsStartedLoadRef.current && (callerPreload !== "none" || effectiveAutoPlay)) {
       hlsStartedLoadRef.current = true;
       hlsRef.current.startLoad();
     }
 
-    const video = internalVideoRef.current;
-    if (!video) return;
-
-    if (autoPlay) {
+    if (effectiveAutoPlay) {
       if (video.readyState >= 2 || (hlsStartedLoadRef.current && video.readyState >= 1) || (!targetSource && video.paused)) {
         safePlayRef.current();
       }
@@ -339,7 +519,7 @@ export const HlsVideoPlayer = forwardRef<HTMLVideoElement, HlsVideoPlayerProps>(
     } else if (!video.paused) {
       video.pause();
     }
-  }, [callerPreload, autoPlay, targetSource]);
+  }, [callerPreload, autoPlay, effectiveAutoPlay, targetSource, fallbackSource, viewportGated, isInViewport, clearUnlockListeners]);
 
   const handleLoadedMetadata = useCallback(
     (e: React.SyntheticEvent<HTMLVideoElement>) => {
@@ -348,25 +528,29 @@ export const HlsVideoPlayer = forwardRef<HTMLVideoElement, HlsVideoPlayerProps>(
     []
   );
 
-  const hintedDirectSrc = appendFirstFrameHint(fallbackSource || src, poster);
+  const hintedDirectSrc = appendFirstFrameHint(fallbackSource || normalizedSrc, poster);
+  const resolvedDisablePiP = passThroughProps.disablePictureInPicture ?? !controls;
+  const resolvedControlsList =
+    passThroughProps.controlsList ??
+    (controls ? undefined : "nodownload nofullscreen noremoteplayback noplaybackrate");
 
   return (
     <video
       {...passThroughProps}
       ref={internalVideoRef}
-      src={targetSource ? undefined : hintedDirectSrc}
-      autoPlay={autoPlay}
+      src={targetSource || isGatedBeforeFirstEntry ? undefined : hintedDirectSrc}
+      autoPlay={effectiveAutoPlay}
       loop={loop}
       muted={effectiveMuted}
-      controls={false}
+      controls={controls}
       playsInline
       preload={callerPreload || "metadata"}
       className={className ? `${mediaStyles.hlsVideoBase} ${className}` : mediaStyles.hlsVideoBase}
       poster={poster}
       onError={handleVideoError}
       onLoadedMetadata={handleLoadedMetadata}
-      disablePictureInPicture
-      controlsList="nodownload nofullscreen noremoteplayback noplaybackrate"
+      disablePictureInPicture={resolvedDisablePiP}
+      controlsList={resolvedControlsList}
       style={passThroughProps.style}
     />
   );

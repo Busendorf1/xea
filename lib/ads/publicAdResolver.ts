@@ -5,7 +5,25 @@ import { transformMediaUrlsToCdn } from "../utils/cdnUrl";
 import { isAdminEmail } from "../authHelper";
 import { decodeSharedAdParam } from "../utils/adShare";
 import { isEmailLikeString } from "../utils/profileDisplay";
-import { getOpaquePublisherKey } from "../feed/publisherProfiles";
+import { getOpaquePublisherKey, sanitizePublicFeedItems } from "../feed/publisherProfiles";
+import { registerL1FeedEvictionHandler } from "../utils/cache/evictionRegistry";
+import {
+  cachePublisherBlockedState,
+  checkDeactivatedUserStatus,
+  checkPublisherBlockedByEmail,
+  clearBlockedPublisherCache,
+  isAdvertiserAccountBlocked,
+  isEmailInDeactivatedUsers,
+  isMissingColumnError,
+  l1BlockedPublisherCache,
+} from "./publisherBlockStatus";
+
+export {
+  cachePublisherBlockedState,
+  checkPublisherBlockedByEmail,
+  isAdvertiserAccountBlocked,
+  isEmailInDeactivatedUsers,
+};
 
 export type PublicAdResolution =
   | { available: true; adId: string }
@@ -30,6 +48,25 @@ const l1PublicAdCache = new Map<string, { res: PublicAdResolution; expiresAt: nu
 const l1AdDetailsCache = new Map<string, { ad: Ad; expiresAt: number }>();
 const l1PublisherProfilesCache = new Map<string, { profile: AdvertiserProfile; expiresAt: number }>();
 const inFlightChecks = new Map<string, Promise<PublicAdResolution>>();
+
+export function evictPublicAdL1Caches(adId?: string): void {
+  if (adId) {
+    const cleanId = decodeSharedAdParam(adId) || String(adId).trim();
+    l1PublicAdCache.delete(adId);
+    l1AdDetailsCache.delete(adId);
+    if (cleanId && cleanId !== adId) {
+      l1PublicAdCache.delete(cleanId);
+      l1AdDetailsCache.delete(cleanId);
+    }
+    return;
+  }
+  l1PublicAdCache.clear();
+  l1AdDetailsCache.clear();
+  l1PublisherProfilesCache.clear();
+  clearBlockedPublisherCache();
+}
+
+registerL1FeedEvictionHandler(evictPublicAdL1Caches);
 
 function formatPublicPublisherProfile(row: Record<string, any>): AdvertiserProfile {
   const emailLower = String(row.email || "").toLowerCase().trim();
@@ -181,7 +218,7 @@ export async function resolvePublicAdAvailability(rawId: string): Promise<Public
       let { data, error } = await supabaseReadOnly
         .from("addsactive")
         .select(
-          "id, completed_at, is_paused, is_admin_post, cost_per_impression, impressions, impression_count, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at"
+          "id, user_email, completed_at, is_paused, is_admin_post, cost_per_impression, impressions, impression_count, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at"
         )
         .eq("id", adId)
         .maybeSingle();
@@ -190,7 +227,7 @@ export async function resolvePublicAdAvailability(rawId: string): Promise<Public
         const fbAvailability = await supabaseReadOnly
           .from("addsactive")
           .select(
-            "id, completed_at, is_paused, is_admin_post, cost_per_impression, impressions, impression_count, campaign_days, created_at, approved_at"
+            "id, user_email, completed_at, is_paused, is_admin_post, cost_per_impression, impressions, impression_count, campaign_days, created_at, approved_at"
           )
           .eq("id", adId)
           .maybeSingle();
@@ -203,9 +240,15 @@ export async function resolvePublicAdAvailability(rawId: string): Promise<Public
         return { available: false, reason: "not_found" };
       }
 
+      let isAvailable = Boolean(data && isAdRowActiveAndAvailable(data));
+      if (isAvailable && (data as any)?.user_email) {
+        const blocked = await checkPublisherBlockedByEmail(String((data as any).user_email));
+        if (blocked) isAvailable = false;
+      }
+
       const resolution: PublicAdResolution = !data
         ? { available: false, reason: "not_found" }
-        : isAdRowActiveAndAvailable(data)
+        : isAvailable
         ? { available: true, adId: String(data.id) }
         : { available: false, reason: "expired" };
 
@@ -322,54 +365,119 @@ export async function resolvePublicSharedAdDetail(
       const pubEmail = sharedAd.user_email;
       if (pubEmail) {
         const pubLower = pubEmail.toLowerCase().trim();
+        let publisherBlocked = false;
+        const cachedBlocked = l1BlockedPublisherCache.get(pubLower);
         const cachedPub = l1PublisherProfilesCache.get(pubLower);
-        if (cachedPub && Date.now() < cachedPub.expiresAt) {
+
+        if (cachedBlocked && Date.now() < cachedBlocked.expiresAt && cachedBlocked.blocked) {
+          publisherBlocked = true;
+        } else if (cachedPub && Date.now() < cachedPub.expiresAt && cachedBlocked && Date.now() < cachedBlocked.expiresAt) {
           profile = cachedPub.profile;
         } else {
-          const usersQuery: any = supabaseReadOnly
-            .from("users")
-            .select(
-              'email, username, business_name, "firstName", "lastName", "profileImage", gender, bio, location, country, created_at, monetized, is_career, is_affiliate, affiliate_role'
-            )
-            .in("email", [pubEmail, pubLower]);
-          const pubRes =
-            typeof usersQuery?.limit === "function"
-              ? await usersQuery.limit(1).maybeSingle()
-              : await usersQuery;
-          const pubRow = Array.isArray(pubRes?.data) ? pubRes.data[0] : pubRes?.data;
-          if (!pubRes?.error && pubRow?.email) {
-            profile = formatPublicPublisherProfile(pubRow);
-            setBoundedMap(l1PublisherProfilesCache, pubLower, {
-              profile,
-              expiresAt: Date.now() + 5 * 60 * 1000,
-            });
+          const deactivatedRes = await checkDeactivatedUserStatus(pubLower);
+          publisherBlocked = deactivatedRes.blocked;
+          let hadLookupError = deactivatedRes.errored;
+          if (!publisherBlocked) {
+            const baseCols =
+              'email, username, business_name, "firstName", "lastName", "profileImage", gender, bio, location, country, created_at, monetized, is_career, is_affiliate, affiliate_role';
+            let usersQuery: any = supabaseReadOnly
+              .from("users")
+              .select(`${baseCols}, ad_account_status, ad_ban_until`)
+              .in("email", [pubEmail, pubLower]);
+            let pubRes =
+              typeof usersQuery?.limit === "function"
+                ? await usersQuery.limit(1).maybeSingle()
+                : await usersQuery;
+            if (pubRes?.error && isMissingColumnError(pubRes.error)) {
+              // Pre-migration / 42703 fallback when ad_ban_until column is unavailable
+              usersQuery = supabaseReadOnly
+                .from("users")
+                .select(`${baseCols}, ad_account_status`)
+                .in("email", [pubEmail, pubLower]);
+              pubRes =
+                typeof usersQuery?.limit === "function"
+                  ? await usersQuery.limit(1).maybeSingle()
+                  : await usersQuery;
+            }
+            if (pubRes?.error && isMissingColumnError(pubRes.error)) {
+              // Pre-migration / 42703 fallback when ad_account_status column is unavailable
+              usersQuery = supabaseReadOnly
+                .from("users")
+                .select(baseCols)
+                .in("email", [pubEmail, pubLower]);
+              pubRes =
+                typeof usersQuery?.limit === "function"
+                  ? await usersQuery.limit(1).maybeSingle()
+                  : await usersQuery;
+            }
+            if (pubRes?.error) {
+              if (!isMissingColumnError(pubRes.error)) {
+                hadLookupError = true;
+              }
+            } else {
+              const pubRow = Array.isArray(pubRes?.data) ? pubRes.data[0] : pubRes?.data;
+              if (pubRow) {
+                if (isAdvertiserAccountBlocked(pubRow)) {
+                  publisherBlocked = true;
+                } else if (pubRow.email) {
+                  profile = formatPublicPublisherProfile(pubRow);
+                  setBoundedMap(l1PublisherProfilesCache, pubLower, {
+                    profile,
+                    expiresAt: Date.now() + 5 * 60 * 1000,
+                  });
+                }
+              }
+            }
           }
+          // Always cache confirmed blocked state; avoid caching blocked=false across transient DB errors
+          if (publisherBlocked || !hadLookupError) {
+            cachePublisherBlockedState(pubLower, publisherBlocked);
+          }
+        }
+
+        if (publisherBlocked) {
+          evictPublicAdL1Caches(sharedAd.id);
+          if (isRedisReady()) {
+            redisConnection.set(`ad:unavailable:${adId}`, "1", "EX", L2_TTL_SECONDS).catch(() => {});
+          }
+          return { available: false, reason: "expired" };
         }
       }
 
-      const isPlatformPost = Boolean(
-        sharedAd.is_admin_post ||
-          isAdminEmail(sharedAd.user_email || (sharedAd as any).email) ||
-          !sharedAd.cost_per_impression ||
-          Number(sharedAd.cost_per_impression) <= 0 ||
-          !sharedAd.impressions ||
-          Number(sharedAd.impressions) <= 0
-      );
+      const hasCpi =
+        sharedAd.cost_per_impression !== undefined && sharedAd.cost_per_impression !== null;
+      const hasImp =
+        sharedAd.impressions !== undefined && sharedAd.impressions !== null;
+      const isPlatformPost =
+        (sharedAd as any).is_platform_post === true ||
+        Boolean(
+          sharedAd.is_admin_post ||
+            isAdminEmail(sharedAd.user_email || (sharedAd as any).email) ||
+            ((sharedAd as any).is_platform_post !== false &&
+              ((hasCpi && Number(sharedAd.cost_per_impression) <= 0) ||
+                (hasImp && Number(sharedAd.impressions) <= 0)))
+        );
 
       const pubKey = pubEmail ? getOpaquePublisherKey(pubEmail) : undefined;
-      const clonedSharedAd: Record<string, any> = { ...sharedAd };
-      delete clonedSharedAd.user_email;
-      delete clonedSharedAd.email;
-      delete clonedSharedAd.mutual_targets;
-      const safeAd: Ad = {
-        ...(clonedSharedAd as Ad),
-        publisher_key: pubKey,
-        ad_media: transformMediaUrlsToCdn(sharedAd.ad_media, origin),
-        is_admin_post: isPlatformPost,
-        is_platform_post: isPlatformPost,
-        cost_per_impression: isPlatformPost ? 0 : Number(sharedAd.cost_per_impression || 0),
-        impressions: isPlatformPost ? 0 : Number(sharedAd.impressions || 0),
-      };
+      const profileMap =
+        pubEmail && profile
+          ? { [pubEmail.toLowerCase().trim()]: profile }
+          : pubKey && profile
+            ? { [pubKey]: profile }
+            : {};
+      const { items: sanitizedItems } = sanitizePublicFeedItems(
+        [
+          {
+            ...sharedAd,
+            publisher_key: pubKey,
+            ad_media: transformMediaUrlsToCdn(sharedAd.ad_media, origin),
+            is_admin_post: isPlatformPost,
+            is_platform_post: isPlatformPost,
+          },
+        ],
+        profileMap,
+      );
+      const safeAd = sanitizedItems[0] as Ad;
 
       return { available: true, ad: safeAd, profile };
     } finally {

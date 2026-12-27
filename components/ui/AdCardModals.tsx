@@ -43,6 +43,10 @@ export const AdMediaLightboxModal = React.memo(function AdMediaLightboxModal(
     isBookmarkView = false,
     handleDismiss,
     showToast,
+    activeTranslation,
+    isTranslating,
+    translateLanguageLabel,
+    onTranslateAd,
     lightboxIndex,
     setLightboxIndex,
     mediaUrls,
@@ -155,6 +159,7 @@ export const AdMediaLightboxModal = React.memo(function AdMediaLightboxModal(
   return createPortal(
     <div
       className={`${styles.lightboxOverlay} ${isLightboxClosing ? styles.lightboxOverlayExiting : ""}`}
+      translate="no"
       role="dialog"
       aria-modal="true"
       aria-label="Media view"
@@ -164,7 +169,7 @@ export const AdMediaLightboxModal = React.memo(function AdMediaLightboxModal(
         className={`${styles.lightboxDialog} ${isLightboxClosing ? styles.lightboxDialogExiting : ""}`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className={styles.lightboxTopBar}>
+        <div className={`${styles.lightboxTopBar} notranslate`} translate="no" lang="en" dir="ltr">
           <div className={styles.lightboxTopLeftGroup}>
             <button
               type="button"
@@ -208,6 +213,10 @@ export const AdMediaLightboxModal = React.memo(function AdMediaLightboxModal(
                 onToggleMenu={setShowLightboxMenu}
                 onDismiss={handleDismiss}
                 onShowToast={showToast}
+                onTranslate={onTranslateAd ? () => onTranslateAd({ fromLightbox: true }) : undefined}
+                isTranslated={Boolean(activeTranslation)}
+                isTranslating={isTranslating}
+                translateLanguageLabel={translateLanguageLabel}
               />
             </div>
           )}

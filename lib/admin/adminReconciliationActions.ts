@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
-import redisConnection from "@/lib/redis";
+import redisConnection, { isRedisReady } from "@/lib/redis";
 import {
   checkAdminVelocityLimit,
   createPendingAdminRequest,
@@ -10,6 +10,221 @@ import {
 export function parseSafeInt(raw: string | null, fallback: number): number {
   const n = parseInt(raw || "", 10);
   return Number.isFinite(n) ? n : fallback;
+}
+
+export interface ExtendedReconciliationAlert {
+  stream: string;
+  variance_naira: number;
+  message: string;
+  [key: string]: unknown;
+}
+
+export interface ExtendedReconciliationEvaluation {
+  hasAnomalies: boolean;
+  extendedVarianceNaira: number;
+  extendedVarianceKobo: number;
+  alerts: ExtendedReconciliationAlert[];
+  streams: Record<string, Record<string, unknown>> | null;
+  totalPendingShardsNaira: number | null;
+  windowHours: number | null;
+}
+
+function toFiniteNonNegNumber(value: unknown): number {
+  if (value === null || value === undefined || value === "") return 0;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function toFiniteAbsNumber(value: unknown): number {
+  if (value === null || value === undefined || value === "") return 0;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? Math.abs(parsed) : 0;
+}
+
+/**
+ * Evaluates extended multi-stream reconciliation metrics returned by
+ * `get_admin_reconciliation_metrics()` (MAM #4). Safe & backward-compatible
+ * when connected to a legacy pre-MAM-#4 DB returning only P2P fields.
+ */
+export function evaluateExtendedReconciliationAlerts(
+  rpcMetrics: Record<string, unknown> | null | undefined
+): ExtendedReconciliationEvaluation {
+  if (!rpcMetrics || typeof rpcMetrics !== "object") {
+    return {
+      hasAnomalies: false,
+      extendedVarianceNaira: 0,
+      extendedVarianceKobo: 0,
+      alerts: [],
+      streams: null,
+      totalPendingShardsNaira: null,
+      windowHours: null,
+    };
+  }
+
+  const rawStreams =
+    rpcMetrics.streams && typeof rpcMetrics.streams === "object" && !Array.isArray(rpcMetrics.streams)
+      ? (rpcMetrics.streams as Record<string, Record<string, unknown>>)
+      : null;
+
+  const alerts: ExtendedReconciliationAlert[] = [];
+  const seenStreams = new Set<string>();
+
+  if (Array.isArray(rpcMetrics.extended_alerts)) {
+    for (const item of rpcMetrics.extended_alerts) {
+      if (!item || typeof item !== "object") continue;
+      const alertObj = item as Record<string, unknown>;
+      const stream = String(alertObj.stream || "extended").trim() || "extended";
+      const varianceNaira = toFiniteAbsNumber(alertObj.variance_naira);
+      const message =
+        typeof alertObj.message === "string" && alertObj.message.trim()
+          ? alertObj.message.trim()
+          : `${stream} reconciliation anomaly (variance ₦${varianceNaira.toFixed(2)})`;
+      seenStreams.add(stream);
+      alerts.push({
+        ...alertObj,
+        stream,
+        variance_naira: varianceNaira,
+        message,
+      });
+    }
+  }
+
+  let maxStreamVarianceKobo = Math.round(toFiniteAbsNumber(rpcMetrics.extended_variance_naira) * 100);
+
+  if (rawStreams) {
+    const doubleEntry = rawStreams.double_entry;
+    if (doubleEntry && typeof doubleEntry === "object") {
+      const isDeferredPartial =
+        Boolean(doubleEntry.partial_timestamp_batch) && doubleEntry.status === "DEFERRED";
+      const varKobo = isDeferredPartial
+        ? 0
+        : Math.round(toFiniteAbsNumber(doubleEntry.variance_naira) * 100);
+      const unbalancedCount = isDeferredPartial
+        ? 0
+        : Math.floor(toFiniteNonNegNumber(doubleEntry.unbalanced_pair_count));
+      if (varKobo > maxStreamVarianceKobo) maxStreamVarianceKobo = varKobo;
+      if (
+        !isDeferredPartial &&
+        (varKobo > 0 || unbalancedCount > 0 || doubleEntry.status === "FLAGGED") &&
+        !seenStreams.has("double_entry")
+      ) {
+        seenStreams.add("double_entry");
+        alerts.push({
+          stream: "double_entry",
+          variance_naira: varKobo / 100,
+          unbalanced_pair_count: unbalancedCount,
+          message: `Double-entry ledger_entries imbalance detected: ${unbalancedCount} unbalanced pair(s), variance ₦${(varKobo / 100).toFixed(2)}`,
+        });
+      }
+    }
+
+    const adEarnings = rawStreams.ad_earnings;
+    if (adEarnings && typeof adEarnings === "object") {
+      const varKobo = Math.round(toFiniteAbsNumber(adEarnings.variance_naira) * 100);
+      const missingCount = Math.floor(toFiniteNonNegNumber(adEarnings.missing_ledger_count));
+      const mismatchCount = Math.floor(toFiniteNonNegNumber(adEarnings.mismatch_count));
+      const negativeCount = Math.floor(toFiniteNonNegNumber(adEarnings.negative_amount_count));
+      if (varKobo > maxStreamVarianceKobo) maxStreamVarianceKobo = varKobo;
+      if (
+        (varKobo > 0 || missingCount > 0 || mismatchCount > 0 || negativeCount > 0 || adEarnings.status === "FLAGGED") &&
+        !seenStreams.has("ad_earnings")
+      ) {
+        seenStreams.add("ad_earnings");
+        alerts.push({
+          stream: "ad_earnings",
+          variance_naira: varKobo / 100,
+          missing_ledger_count: missingCount,
+          mismatch_count: mismatchCount,
+          negative_amount_count: negativeCount,
+          message: `Ad earnings <-> ledger_entries parity mismatch: ${missingCount} missing, ${mismatchCount} mismatched, ${negativeCount} negative, variance ₦${(varKobo / 100).toFixed(2)}`,
+        });
+      }
+    }
+
+    const agentComm = rawStreams.agent_commissions;
+    if (agentComm && typeof agentComm === "object") {
+      const varKobo = Math.round(toFiniteAbsNumber(agentComm.variance_naira) * 100);
+      const missingCount = Math.floor(toFiniteNonNegNumber(agentComm.missing_ledger_count));
+      const mismatchCount = Math.floor(toFiniteNonNegNumber(agentComm.mismatch_count));
+      const negativeCount = Math.floor(toFiniteNonNegNumber(agentComm.negative_amount_count));
+      if (varKobo > maxStreamVarianceKobo) maxStreamVarianceKobo = varKobo;
+      if (
+        (varKobo > 0 || missingCount > 0 || mismatchCount > 0 || negativeCount > 0 || agentComm.status === "FLAGGED") &&
+        !seenStreams.has("agent_commissions")
+      ) {
+        seenStreams.add("agent_commissions");
+        alerts.push({
+          stream: "agent_commissions",
+          variance_naira: varKobo / 100,
+          missing_ledger_count: missingCount,
+          mismatch_count: mismatchCount,
+          negative_amount_count: negativeCount,
+          message: `Agent commission <-> ledger_entries parity mismatch: ${missingCount} missing, ${mismatchCount} mismatched, ${negativeCount} negative, variance ₦${(varKobo / 100).toFixed(2)}`,
+        });
+      }
+    }
+
+    const withdrawals = rawStreams.withdrawals;
+    if (withdrawals && typeof withdrawals === "object") {
+      const varKobo = Math.round(toFiniteAbsNumber(withdrawals.variance_naira) * 100);
+      const amountMismatchCount = Math.floor(toFiniteNonNegNumber(withdrawals.amount_mismatch_count));
+      const statusMismatchCount = Math.floor(toFiniteNonNegNumber(withdrawals.status_mismatch_count));
+      const negativeCount =
+        Math.floor(toFiniteNonNegNumber(withdrawals.payments_negative_count)) +
+        Math.floor(toFiniteNonNegNumber(withdrawals.legacy_negative_count));
+      if (varKobo > maxStreamVarianceKobo) maxStreamVarianceKobo = varKobo;
+      if (
+        (varKobo > 0 ||
+          amountMismatchCount > 0 ||
+          statusMismatchCount > 0 ||
+          negativeCount > 0 ||
+          withdrawals.status === "FLAGGED") &&
+        !seenStreams.has("withdrawals")
+      ) {
+        seenStreams.add("withdrawals");
+        alerts.push({
+          stream: "withdrawals",
+          variance_naira: varKobo / 100,
+          amount_mismatch_count: amountMismatchCount,
+          status_mismatch_count: statusMismatchCount,
+          negative_amount_count: negativeCount,
+          message: `Withdrawals parity mismatch: ${amountMismatchCount} amount mismatch(es), ${statusMismatchCount} status mismatch(es), ${negativeCount} negative, variance ₦${(varKobo / 100).toFixed(2)}`,
+        });
+      }
+    }
+  }
+
+  const flaggedFlag = Boolean(rpcMetrics.extended_has_anomalies);
+  const hasAnomalies = flaggedFlag || maxStreamVarianceKobo > 0 || alerts.length > 0;
+  if (hasAnomalies && alerts.length === 0) {
+    alerts.push({
+      stream: "extended",
+      variance_naira: maxStreamVarianceKobo / 100,
+      message: `Extended reconciliation anomaly detected (variance ₦${(maxStreamVarianceKobo / 100).toFixed(2)})`,
+    });
+  }
+
+  const rawPendingShards = rpcMetrics.total_pending_shards_naira;
+  const totalPendingShardsNaira =
+    rawPendingShards !== null && rawPendingShards !== undefined && Number.isFinite(Number(rawPendingShards))
+      ? Number(rawPendingShards)
+      : null;
+
+  const rawWindowHours = rpcMetrics.window_hours;
+  const windowHours =
+    rawWindowHours !== null && rawWindowHours !== undefined && Number.isFinite(Number(rawWindowHours))
+      ? Math.round(Number(rawWindowHours))
+      : null;
+
+  return {
+    hasAnomalies,
+    extendedVarianceNaira: maxStreamVarianceKobo / 100,
+    extendedVarianceKobo: maxStreamVarianceKobo,
+    alerts,
+    streams: rawStreams,
+    totalPendingShardsNaira,
+    windowHours,
+  };
 }
 
 export async function invalidateDualAuthAndReconciliationCaches(): Promise<void> {
@@ -38,11 +253,14 @@ export async function invalidateDualAuthAndReconciliationCaches(): Promise<void>
       "admin:overview:stats:v2",
     ];
     await Promise.all([
+      redisConnection.incr("admin:dual_auth:ver").catch(() => 0),
       ...keysToDelete.map((k) => redisConnection.del(k).catch(() => 0)),
       redisConnection.incr("admin:lists:version").catch(() => 0),
     ]);
   } catch {}
 }
+
+const STRICT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function executeDualAuthUnpauseApproval(params: {
   requestId: string;
@@ -51,6 +269,14 @@ export async function executeDualAuthUnpauseApproval(params: {
   approverEmail: string;
   req: NextRequest;
 }): Promise<NextResponse> {
+  const cleanRequestId = typeof params.requestId === "string" ? params.requestId.trim().toLowerCase() : "";
+  if (!STRICT_UUID_RE.test(cleanRequestId)) {
+    return NextResponse.json(
+      { error: "A valid UUID requestId is required." },
+      { status: 400 }
+    );
+  }
+
   const approverLower = String(params.approverEmail || "").toLowerCase().trim();
   const requesterLower = String(params.requestedBy || "").toLowerCase().trim();
 
@@ -69,26 +295,61 @@ export async function executeDualAuthUnpauseApproval(params: {
       approved_by: approverLower,
       updated_at: nowIso,
     })
-    .eq("id", params.requestId)
+    .eq("id", cleanRequestId)
     .eq("status", "PENDING")
+    .eq("action_type", "unpause_circuit_breaker")
+    .neq("requested_by", approverLower)
     .select("id")
     .maybeSingle();
 
-  if (execErr || !execRow) {
+  if (execErr) {
+    if (String((execErr as { code?: string }).code || "") === "23514") {
+      return NextResponse.json(
+        { error: "Dual authorization violation: You cannot approve your own administrative request." },
+        { status: 403 }
+      );
+    }
+    console.error("❌ Failed to claim unpause_circuit_breaker request:", execErr);
+    return NextResponse.json(
+      { error: "Failed to claim pending unpause request." },
+      { status: 500 }
+    );
+  }
+
+  if (!execRow) {
     return NextResponse.json(
       { error: "Request is no longer PENDING (already executed or rejected)." },
       { status: 409 }
     );
   }
 
-  try {
-    await redisConnection.set("system:transfers_paused", "false");
-  } catch (redisErr) {
-    console.warn("⚠️ Redis unpause set warning:", redisErr);
-  }
+  const revertPendingRequest = async (): Promise<boolean> => {
+    try {
+      const { error: revertErr } = await supabaseAdmin
+        .from("pending_admin_requests")
+        .update({
+          status: "PENDING",
+          approved_by: null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", cleanRequestId)
+        .eq("status", "EXECUTED")
+        .eq("approved_by", approverLower);
+      if (revertErr) {
+        console.error("❌ Failed to revert unpause_circuit_breaker request to PENDING:", revertErr);
+        return false;
+      }
+      return true;
+    } catch (revertEx) {
+      console.error("❌ Exception reverting unpause_circuit_breaker request to PENDING:", revertEx);
+      return false;
+    }
+  };
 
+  // 1. Update durable Postgres state FIRST and verify success before clearing Redis cache flag
+  let controlsError: unknown = null;
   try {
-    await supabaseAdmin.from("system_controls").upsert(
+    const controlsRes = await supabaseAdmin.from("system_controls").upsert(
       {
         id: "primary",
         transfers_paused: false,
@@ -99,12 +360,89 @@ export async function executeDualAuthUnpauseApproval(params: {
       },
       { onConflict: "id" }
     );
-  } catch {}
+    if (controlsRes && controlsRes.error) {
+      controlsError = controlsRes.error;
+    }
+  } catch (controlsEx) {
+    controlsError = controlsEx;
+  }
+
+  if (controlsError) {
+    console.error("❌ Failed to persist system_controls unpause state:", controlsError);
+    const reverted = await revertPendingRequest();
+    return NextResponse.json(
+      {
+        success: false,
+        transfersPaused: true,
+        reverted,
+        error: reverted
+          ? "Failed to update durable system_controls state. Pause remains active and request reverted to PENDING."
+          : "Failed to update durable system_controls state and failed to revert request. Manual intervention required.",
+      },
+      { status: 503 }
+    );
+  }
+
+  // 2. Clear Redis circuit breaker flag and verify readiness + strict "OK"; roll back durable state + request on failure
+  let redisError: unknown = null;
+  try {
+    if (!isRedisReady()) {
+      redisError = new Error("Redis is not ready to clear system:transfers_paused");
+    } else {
+      const redisRes = await redisConnection.set("system:transfers_paused", "false", "EX", 30);
+      if (redisRes !== "OK") {
+        redisError = new Error(`Unexpected Redis SET response: ${String(redisRes)}`);
+      } else if (!isRedisReady()) {
+        redisError = new Error("Redis disconnected or entered cooldown while clearing system:transfers_paused");
+      }
+    }
+  } catch (redisEx) {
+    redisError = redisEx;
+  }
+
+  if (redisError) {
+    console.error("❌ Failed to clear system:transfers_paused in Redis:", redisError);
+    let controlsRolledBack = false;
+    try {
+      const rollbackRes = await supabaseAdmin.from("system_controls").upsert(
+        {
+          id: "primary",
+          transfers_paused: true,
+          withdrawals_paused: true,
+          updated_by: approverLower,
+          reason: `Compensating rollback after Redis unpause failure (request ${cleanRequestId})`,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "id" }
+      );
+      controlsRolledBack = !rollbackRes?.error;
+      if (rollbackRes?.error) {
+        console.error("❌ Failed to roll back system_controls after Redis failure:", rollbackRes.error);
+      }
+    } catch (rollbackEx) {
+      console.error("❌ Exception rolling back system_controls after Redis failure:", rollbackEx);
+    }
+
+    const reverted = await revertPendingRequest();
+    return NextResponse.json(
+      {
+        success: false,
+        transfersPaused: true,
+        reverted,
+        controlsRolledBack,
+        error:
+          reverted && controlsRolledBack
+            ? "Failed to clear circuit breaker flag in Redis. Pause remains active and request reverted to PENDING."
+            : "Failed to clear circuit breaker flag in Redis and rollback was incomplete. Manual intervention required.",
+      },
+      { status: 503 }
+    );
+  }
 
   await recordAdminAuditTrail({
     adminEmail: approverLower,
     action: "toggle_emergency_p2p_pause",
-    targetId: params.requestId,
+    targetId: cleanRequestId,
     targetType: "pending_admin_request",
     reason: `Dual-Approved [Req by ${requesterLower}]: ${params.reason || "Emergency P2P pause lifted"}`,
     previousState: { transfers_paused: true, requested_by: requesterLower },
@@ -118,7 +456,7 @@ export async function executeDualAuthUnpauseApproval(params: {
     success: true,
     transfersPaused: false,
     approvedDualAuth: true,
-    requestId: params.requestId,
+    requestId: cleanRequestId,
     message: `Emergency P2P transfer & withdrawal pause lifted after dual authorization (co-signed by ${requesterLower} and ${approverLower}).`,
   });
 }
@@ -147,9 +485,22 @@ export async function readTransfersPausedState(): Promise<boolean> {
     isPausedRaw = null;
   }
 
+  let stalePermanentFalse = false;
+  if (isPausedRaw === "false" && typeof (redisConnection as any)?.ttl === "function") {
+    try {
+      const ttl = Number(await redisConnection.ttl("system:transfers_paused"));
+      if (Number.isFinite(ttl) && ttl < 0) {
+        stalePermanentFalse = true;
+        if (typeof (redisConnection as any)?.del === "function") {
+          await redisConnection.del("system:transfers_paused").catch(() => 0);
+        }
+      }
+    } catch {}
+  }
+
   let transfersPaused = isPausedRaw === "true" || isPausedRaw === "1";
 
-  if (isPausedRaw === null) {
+  if (isPausedRaw === null || stalePermanentFalse) {
     try {
       const { data: ctrl, error: ctrlErr } = await supabaseAdmin
         .from("system_controls")
@@ -193,14 +544,24 @@ export async function handleToggleEmergencyPause(
   // Pausing transfers & withdrawals is an immediate emergency kill switch:
   // NEVER block pausing behind admin velocity caps during an active incident!
   if (!currentState) {
+    let redisOk = false;
     try {
-      await redisConnection.set("system:transfers_paused", "true");
+      if (isRedisReady()) {
+        const redisRes = await redisConnection.set("system:transfers_paused", "true");
+        redisOk = redisRes === "OK" && isRedisReady();
+        if (!redisOk) {
+          console.warn("⚠️ Redis toggle_pause returned non-OK or disconnected:", redisRes);
+        }
+      } else {
+        console.warn("⚠️ Redis toggle_pause skipped: Redis not ready");
+      }
     } catch (redisErr) {
       console.warn("⚠️ Redis toggle_pause set warning:", redisErr);
     }
 
+    let dbOk = false;
     try {
-      await supabaseAdmin.from("system_controls").upsert(
+      const upsertRes = await supabaseAdmin.from("system_controls").upsert(
         {
           id: "primary",
           transfers_paused: true,
@@ -211,7 +572,31 @@ export async function handleToggleEmergencyPause(
         },
         { onConflict: "id" }
       );
-    } catch {}
+      if (upsertRes?.error) {
+        console.error(
+          "❌ Failed to persist emergency pause in system_controls:",
+          upsertRes.error.message || upsertRes.error
+        );
+      } else {
+        dbOk = true;
+      }
+    } catch (dbErr) {
+      console.error("❌ Exception persisting emergency pause in system_controls:", dbErr);
+    }
+
+    if (!redisOk && !dbOk) {
+      return NextResponse.json(
+        {
+          success: false,
+          transfersPaused: false,
+          redisPersisted: false,
+          dbPersisted: false,
+          error:
+            "Failed to persist emergency pause to both Redis and database. Pause was NOT activated.",
+        },
+        { status: 503 }
+      );
+    }
 
     await recordAdminAuditTrail({
       adminEmail: userEmail,
@@ -220,7 +605,12 @@ export async function handleToggleEmergencyPause(
       targetType: "circuit_breaker",
       reason: "Emergency Pause Triggered by Admin",
       previousState: { transfers_paused: false },
-      newState: { transfers_paused: true, withdrawals_paused: true },
+      newState: {
+        transfers_paused: true,
+        withdrawals_paused: true,
+        redis_persisted: redisOk,
+        db_persisted: dbOk,
+      },
       req,
     });
 
@@ -229,6 +619,15 @@ export async function handleToggleEmergencyPause(
     return NextResponse.json({
       success: true,
       transfersPaused: true,
+      redisPersisted: redisOk,
+      dbPersisted: dbOk,
+      ...(redisOk && dbOk
+        ? {}
+        : {
+            warning: !dbOk
+              ? "Pause is active in Redis only; durable system_controls write failed."
+              : "Pause is active in database only; Redis write failed.",
+          }),
       message: "P2P Transfers and Withdrawals Emergency Paused",
     });
   }
@@ -236,12 +635,18 @@ export async function handleToggleEmergencyPause(
   // Only enforce velocity limit when requesting to lift the emergency pause
   const velocity = await checkAdminVelocityLimit(userEmail, 0);
   if (!velocity.allowed) {
-    return NextResponse.json({ error: velocity.reason }, { status: 429 });
+    return NextResponse.json(
+      {
+        error: velocity.reason,
+        ...(velocity.code ? { code: velocity.code } : {}),
+      },
+      { status: velocity.statusCode || 429 }
+    );
   }
 
   // Lifting emergency pause requires second-admin approval via pending_admin_requests
   const callerEmail = String(userEmail || "").toLowerCase().trim();
-  const { data: existingPending } = await supabaseAdmin
+  const { data: existingPending, error: existingPendingErr } = await supabaseAdmin
     .from("pending_admin_requests")
     .select("id, requested_by, reason")
     .eq("action_type", "unpause_circuit_breaker")
@@ -249,6 +654,17 @@ export async function handleToggleEmergencyPause(
     .order("created_at", { ascending: false })
     .limit(1)
     .maybeSingle();
+
+  if (existingPendingErr) {
+    console.error(
+      "❌ Failed to check existing pending unpause_circuit_breaker requests:",
+      existingPendingErr.message || existingPendingErr
+    );
+    return NextResponse.json(
+      { error: "Failed to verify existing pending unpause requests. Please retry." },
+      { status: 500 }
+    );
+  }
 
   if (existingPending) {
     const requesterEmail = String(existingPending.requested_by || "").toLowerCase().trim();
@@ -295,6 +711,7 @@ export async function handleToggleEmergencyPause(
 
   try {
     await Promise.all([
+      redisConnection.incr("admin:dual_auth:ver").catch(() => 0),
       redisConnection.del("admin:dual_auth:summary").catch(() => 0),
       redisConnection.del("admin:dual_auth:page_PENDING_10").catch(() => 0),
       redisConnection.del("admin:dual_auth:page_PENDING_20").catch(() => 0),
@@ -316,23 +733,59 @@ export async function handleResolveReconciliationIssue(
   notes: unknown,
   req: NextRequest
 ): Promise<NextResponse> {
-  if (typeof logId !== "string" || !logId.trim()) {
-    return NextResponse.json({ error: "Missing logId" }, { status: 400 });
+  const cleanLogId = typeof logId === "string" ? logId.trim() : "";
+  if (!STRICT_UUID_RE.test(cleanLogId)) {
+    return NextResponse.json({ error: "A valid UUID logId is required." }, { status: 400 });
   }
-  const cleanLogId = logId.trim();
   const cleanNotes = typeof notes === "string" ? notes.trim() : "";
 
-  const { error: updateErr } = await supabaseAdmin
+  const { data: existingLog, error: existingErr } = await supabaseAdmin
+    .from("system_reconciliation_logs")
+    .select("id, status, notes")
+    .eq("id", cleanLogId)
+    .maybeSingle();
+
+  if (existingErr) {
+    console.error("❌ Failed to load reconciliation log:", existingErr);
+    return NextResponse.json({ error: "Failed to load reconciliation issue" }, { status: 500 });
+  }
+
+  if (!existingLog) {
+    return NextResponse.json({ error: "Reconciliation issue not found." }, { status: 404 });
+  }
+
+  if (existingLog.status !== "FLAGGED") {
+    return NextResponse.json(
+      { error: "Only FLAGGED reconciliation issues can be resolved." },
+      { status: 409 }
+    );
+  }
+
+  const resolutionNote = `Resolved by ${userEmail}: ${cleanNotes || "No extra notes provided"}`;
+  const existingNotes = typeof existingLog.notes === "string" ? existingLog.notes.trim() : "";
+  const combinedNotes = existingNotes ? `${existingNotes}\n---\n${resolutionNote}` : resolutionNote;
+
+  const { data: updatedRow, error: updateErr } = await supabaseAdmin
     .from("system_reconciliation_logs")
     .update({
       status: "RESOLVED",
-      notes: `Resolved by ${userEmail}: ${cleanNotes || "No extra notes provided"}`,
+      notes: combinedNotes,
     })
-    .eq("id", cleanLogId);
+    .eq("id", cleanLogId)
+    .eq("status", "FLAGGED")
+    .select("id")
+    .maybeSingle();
 
   if (updateErr) {
     console.error("❌ Failed to resolve reconciliation log:", updateErr);
     return NextResponse.json({ error: "Failed to resolve reconciliation issue" }, { status: 500 });
+  }
+
+  if (!updatedRow) {
+    return NextResponse.json(
+      { error: "Reconciliation issue is no longer FLAGGED (already resolved)." },
+      { status: 409 }
+    );
   }
 
   await recordAdminAuditTrail({
@@ -341,6 +794,7 @@ export async function handleResolveReconciliationIssue(
     targetId: cleanLogId,
     targetType: "reconciliation_log",
     reason: cleanNotes || "Discrepancy reviewed and resolved",
+    previousState: { status: "FLAGGED" },
     newState: { status: "RESOLVED" },
     req,
   });
@@ -350,230 +804,75 @@ export async function handleResolveReconciliationIssue(
   return NextResponse.json({ success: true, message: "Reconciliation issue marked as resolved" });
 }
 
-async function applyTreasuryCreditWithOCC(amountNum: number): Promise<{
-  success: boolean;
-  oldBal: number;
-  newBal: number;
-}> {
-  const MAX_RETRIES = 5;
-  for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
-    const { data: prevTreasury, error: readErr } = await supabaseAdmin
-      .from("platform_treasury")
-      .select("balance, total_forfeited_absorbed")
-      .eq("id", "primary")
-      .maybeSingle();
-
-    if (readErr) {
-      return { success: false, oldBal: 0, newBal: 0 };
-    }
-
-    const now = new Date().toISOString();
-
-    if (!prevTreasury) {
-      const initialBal = Math.round(amountNum * 100) / 100;
-      const { error: insertErr } = await supabaseAdmin
-        .from("platform_treasury")
-        .insert({
-          id: "primary",
-          balance: initialBal,
-          total_forfeited_absorbed: initialBal,
-          updated_at: now,
-        });
-
-      if (!insertErr) {
-        return { success: true, oldBal: 0, newBal: initialBal };
-      }
-      // If another writer inserted simultaneously, loop and perform OCC update
-      continue;
-    }
-
-    const oldBal = parseFloat(String(prevTreasury.balance ?? 0)) || 0;
-    const oldAbsorbed = parseFloat(String(prevTreasury.total_forfeited_absorbed ?? 0)) || 0;
-    const newBal = Math.round((oldBal + amountNum) * 100) / 100;
-    const newAbsorbed = Math.round((oldAbsorbed + amountNum) * 100) / 100;
-
-    const { data: updatedRow, error: updateErr } = await supabaseAdmin
-      .from("platform_treasury")
-      .update({
-        balance: newBal,
-        total_forfeited_absorbed: newAbsorbed,
-        updated_at: now,
-      })
-      .eq("id", "primary")
-      .eq("balance", prevTreasury.balance)
-      .select("balance")
-      .maybeSingle();
-
-    if (!updateErr && updatedRow) {
-      return { success: true, oldBal, newBal };
-    }
-  }
-
-  return { success: false, oldBal: 0, newBal: 0 };
-}
-
 export async function handleResolveForfeiture(
   userEmail: string,
   forfeitureId: unknown,
   notes: unknown,
   req: NextRequest
 ): Promise<NextResponse> {
-  if (typeof forfeitureId !== "string" || !/^[0-9a-fA-F-]{8,64}$/.test(forfeitureId.trim())) {
-    return NextResponse.json({ error: "Valid forfeitureId parameter is required" }, { status: 400 });
+  const cleanForfeitureId = typeof forfeitureId === "string" ? forfeitureId.trim() : "";
+  if (!STRICT_UUID_RE.test(cleanForfeitureId)) {
+    return NextResponse.json({ error: "Valid UUID forfeitureId parameter is required" }, { status: 400 });
   }
-  const cleanForfeitureId = forfeitureId.trim();
   const cleanNotes = typeof notes === "string" ? notes.trim() : "";
 
-  // 1. Try atomic Postgres RPC first
+  // Strictly require the atomic double-entry Postgres RPC — never fall back to
+  // non-atomic or single-sided ledger/treasury mutations.
   const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc("resolve_forfeited_balance", {
-    p_admin_email: userEmail,
+    p_admin_email: String(userEmail || "").toLowerCase().trim(),
     p_forfeiture_id: cleanForfeitureId,
     p_notes: cleanNotes || "Resolved to platform balance by admin",
   });
 
-  if (!rpcErr && rpcRes) {
-    if (rpcRes.success) {
-      await recordAdminAuditTrail({
-        adminEmail: userEmail,
-        action: "resolve_forfeited_balance",
-        targetId: cleanForfeitureId,
-        targetType: "forfeited_balance",
-        reason: cleanNotes || "Resolved deactivated account forfeited balance to platform treasury",
-        newState: rpcRes,
-        req,
-      });
-      await invalidateReconciliationCaches();
-      return NextResponse.json(rpcRes);
-    }
+  if (rpcErr) {
+    console.error("❌ resolve_forfeited_balance RPC failed (fail-closed):", rpcErr.message || rpcErr);
     return NextResponse.json(
-      { error: rpcRes.error || "Failed to resolve forfeited balance." },
-      { status: 400 }
-    );
-  }
-
-  if (
-    rpcErr &&
-    rpcErr.message &&
-    !rpcErr.message.includes("does not exist") &&
-    !rpcErr.message.includes("could not find function")
-  ) {
-    return NextResponse.json({ error: "Failed to resolve forfeited balance." }, { status: 400 });
-  }
-
-  // 2. Optimistic-concurrency fallback ONLY if RPC is not deployed
-  const { data: claimedForfeiture, error: claimErr } = await supabaseAdmin
-    .from("forfeited_balances")
-    .update({
-      status: "RESOLVED",
-      resolved_at: new Date().toISOString(),
-      resolved_by: userEmail.toLowerCase().trim(),
-      resolution_notes: cleanNotes || "Resolved to platform balance by admin",
-    })
-    .eq("id", cleanForfeitureId)
-    .eq("status", "PENDING")
-    .select("*")
-    .maybeSingle();
-
-  if (claimErr) {
-    console.error("❌ Failed to claim forfeited balance:", claimErr);
-    return NextResponse.json({ error: "Failed to claim forfeited balance record" }, { status: 500 });
-  }
-
-  if (!claimedForfeiture) {
-    return NextResponse.json(
-      { error: "Forfeited balance record not found or has already been resolved." },
-      { status: 409 }
-    );
-  }
-
-  const amountNum = parseFloat(claimedForfeiture.amount) || 0;
-  const occResult = await applyTreasuryCreditWithOCC(amountNum);
-
-  if (!occResult.success) {
-    // Roll back claimed forfeiture row cleanly on OCC failure
-    await supabaseAdmin
-      .from("forfeited_balances")
-      .update({
-        status: "PENDING",
-        resolved_at: null,
-        resolved_by: null,
-        resolution_notes: null,
-      })
-      .eq("id", cleanForfeitureId)
-      .eq("status", "RESOLVED");
-
-    return NextResponse.json(
-      { error: "Concurrent platform treasury update detected. Please retry." },
-      { status: 409 }
-    );
-  }
-
-  const { oldBal, newBal } = occResult;
-  const ref = `FORFEIT-RES-${cleanForfeitureId.slice(0, 8)}-${Date.now()}`;
-
-  try {
-    await supabaseAdmin.from("payments").insert([{
-      user_email: "platform@paayh.com",
-      amount: amountNum,
-      type: "forfeited_balance_resolution",
-      status: "success",
-      reference: ref,
-      metadata: {
-        forfeiture_id: cleanForfeitureId,
-        source_user_email: claimedForfeiture.user_email,
-        resolved_by: userEmail.toLowerCase().trim(),
-        notes: cleanNotes || "Resolved to platform balance",
+      {
+        error:
+          "Atomic resolve_forfeited_balance RPC failed or is unavailable; no treasury or ledger mutation occurred.",
       },
-    }]);
-  } catch {}
+      { status: 503 }
+    );
+  }
 
-  try {
-    await supabaseAdmin.from("ledger_entries").insert([{
-      reference: ref,
-      sender_email: claimedForfeiture.user_email,
-      recipient_email: "platform@paayh.com",
-      amount_kobo: Math.round(amountNum * 100),
-      entry_type: "CREDIT",
-      status: "POSTED",
-      metadata: {
-        forfeiture_id: cleanForfeitureId,
-        resolved_by: userEmail.toLowerCase().trim(),
-        notes: cleanNotes,
+  if (!rpcRes || typeof rpcRes !== "object") {
+    return NextResponse.json(
+      {
+        error:
+          "Atomic resolve_forfeited_balance RPC returned an empty response; no treasury or ledger mutation occurred.",
       },
-    }]);
-  } catch {}
+      { status: 503 }
+    );
+  }
 
-  await recordAdminAuditTrail({
-    adminEmail: userEmail,
-    action: "resolve_forfeited_balance",
-    targetId: cleanForfeitureId,
-    targetType: "forfeited_balance",
-    reason: cleanNotes || "Resolved deactivated account forfeited balance to platform treasury",
-    previousState: {
-      status: "PENDING",
-      amount: amountNum,
-      user_email: claimedForfeiture.user_email,
-      platform_treasury_before: oldBal,
+  const rpcPayload = rpcRes as Record<string, any>;
+  if (rpcPayload.success === true) {
+    await recordAdminAuditTrail({
+      adminEmail: userEmail,
+      action: "resolve_forfeited_balance",
+      targetId: cleanForfeitureId,
+      targetType: "forfeited_balance",
+      reason: cleanNotes || "Resolved deactivated account forfeited balance to platform treasury",
+      newState: rpcPayload,
+      req,
+    });
+    await invalidateReconciliationCaches();
+    return NextResponse.json(rpcPayload);
+  }
+
+  const code = String(rpcPayload.code || "");
+  const status =
+    code === "NOT_FOUND"
+      ? 404
+      : code === "ALREADY_RESOLVED" || code === "LOCK_TIMEOUT"
+      ? 409
+      : 400;
+
+  return NextResponse.json(
+    {
+      error: String(rpcPayload.error || "Failed to resolve forfeited balance."),
+      ...(code ? { code } : {}),
     },
-    newState: {
-      status: "RESOLVED",
-      amount: amountNum,
-      resolved_by: userEmail.toLowerCase().trim(),
-      resolved_at: new Date().toISOString(),
-      platform_treasury_after: newBal,
-      reference: ref,
-    },
-    req,
-  });
-
-  await invalidateReconciliationCaches();
-
-  return NextResponse.json({
-    success: true,
-    message: `Forfeited balance of ₦${amountNum.toLocaleString("en-NG", { minimumFractionDigits: 2 })} successfully resolved to platform balance.`,
-    forfeiture_id: cleanForfeitureId,
-    amount: amountNum,
-    platform_balance: newBal,
-    reference: ref,
-  });
+    { status }
+  );
 }

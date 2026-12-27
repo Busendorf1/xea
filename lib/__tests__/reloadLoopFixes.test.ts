@@ -150,6 +150,9 @@ describe("Reload and Redirect Loop Fixes", () => {
     vi.doMock("@/lib/auth0", () => ({ auth0: { getSession: getSessionSpy } }));
     vi.doMock("@/lib/authHelper", () => ({ isSessionRevokedByLogout: isRevokedSpy }));
     vi.doMock("next/navigation", () => ({ redirect: redirectSpy }));
+    vi.doMock("next/headers", () => ({
+      headers: vi.fn(async () => new Headers({ "x-nonce": "test-nonce" })),
+    }));
     vi.doMock("@/components/ModalLanding/page", () => ({
       default: () => React.createElement("div", { "data-testid": "landing" }, "Landing"),
     }));

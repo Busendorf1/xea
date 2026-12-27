@@ -119,4 +119,9 @@ export interface AdRatingJobData {
   adId: string;
   advertiserEmail: string;
   starRating: number;
+  lastEmail?: string | null;
+  totalUpdated?: number;
+  batchCount?: number;
+  increment?: number;
+  chunksCompleted?: boolean;
 }

@@ -1,0 +1,175 @@
+-- ==============================================================================
+-- Migration: 20261225110000_prune_duplicate_ad_impressions_indexes_rec17.sql
+-- Purpose (Recommendation #17 — P2 #2):
+--   Audit and prune remaining confirmed unused/superseded HOT-blocking index
+--   on `public.ad_impressions` to reduce WAL, VACUUM, and B-tree write
+--   amplification on the hottest table in Postgres.
+--
+-- Scope:
+--   - Strictly `public.ad_impressions` ONLY.
+--   - Does NOT modify `20261225070000_ad_daily_stats_rollups_rec9.sql`.
+--   - Does NOT start Recommendation #18 (P2 #3).
+--
+-- Supabase SQL Editor / psql deployment note:
+--   - Intentionally NOT wrapped in BEGIN;/COMMIT; and contains NO DO $$ block
+--     so PostgreSQL executes DROP INDEX CONCURRENTLY safely without blocking
+--     concurrent reads or writes on `public.ad_impressions`.
+--   - Run via `psql -f` / CI migration runner, or 1 statement per Run in the
+--     Supabase SQL Editor.
+--
+-- Exhaustive `public.ad_impressions` index inventory across ALL migrations
+-- (25 index-creation statements / 22 distinct names; 8 prior drops;
+--  15 surviving secondary indexes BEFORE Rec #17 -> 14 AFTER Rec #17):
+--
+--   Already dropped prior to Rec #17 (8 drop statements):
+--     1. idx_ad_impressions_user_email_trgm     (dropped 20261119150000; pre-repo trgm index)
+--     2. idx_ad_impressions_user_email_ad_id    (20261129060000 -> dropped 20261213140000; dup of user_ad_btree)
+--     3. idx_ad_impressions_ad_last_viewed      (20261205040000 -> dropped 20261223170000 Rec #27)
+--     4. idx_ad_impressions_ad_user             (003, re-declared 004 & 20261110210000 -> dropped 20261223170000 Rec #27)
+--     5. idx_ad_impressions_user_ad             (001 -> dropped 20261223170000 Rec #27)
+--     6. idx_ad_impressions_lower_email         (20261109120100 -> dropped 20261223170000 Rec #27)
+--     7. idx_ad_impressions_ad_focus            (20261205030000 -> dropped 20261223170000 Rec #27)
+--     8. idx_ad_impressions_user_id_null_backfill (20261223220000 -> dropped 20261225040000 Rec #30 Phase 4)
+--
+--   Dropped in THIS migration (Rec #17 — 1 confirmed unused/superseded index):
+--     1. idx_ad_impressions_lower_user_last_viewed_desc
+--        Key: (lower(user_email), last_viewed_at DESC)
+--        Created: 20261114170000:474 (no-op re-declaration in 20261114200000:186)
+--        Rationale:
+--          - Zero active SQL/TS/Edge callers filter `lower(user_email) = $1`
+--            with `ORDER BY last_viewed_at DESC` or `last_viewed_at >= ...`.
+--            All active user time-sorted queries use exact `user_email = $1`
+--            (via applyCaseInsensitiveEmailFilter / .eq("user_email", ...),
+--            served by idx_ad_impressions_user_last_viewed_desc) or UUID
+--            `user_id = $1` (served by idx_ad_impressions_user_id_last_viewed_desc).
+--          - Bare `lower(user_email) = $1` reads are already strictly better
+--            served by idx_ad_impressions_lower_user_cover (index-only scan)
+--            and idx_ad_impressions_lower_user_ad.
+--          - Indexes mutable `last_viewed_at`, blocking HOT updates on every
+--            repeat view/earn write for zero query benefit.
+--          - Not protected by any test suite or ON CONFLICT arbiter.
+--
+--   Kept after Rec #17 (14 surviving secondary indexes + pre-001/archive PK or UNIQUE index):
+--     1. idx_ad_impressions_user_email               (lower(trim(user_email)))                         — 20261110210000:32
+--        Required by deactivate_user_atomic (20261221020000:99, dynamic DELETE loop at :277: lower(trim(user_email)) = $1).
+--        Future cleanup candidate once that RPC cuts over to user_id / user_email.
+--     2. idx_ad_impressions_ad_user_lower            (ad_id, lower(user_email)) INCLUDE (view_count, today_view_count, last_viewed_at) — 20261114000000:108
+--        HOT index-only scan for get_user_feed (20261223140000:719). Protected by Rec #27 & Rec #29 tests.
+--     3. idx_ad_impressions_user_last_viewed_desc    (user_email, last_viewed_at DESC)                 — 20261114170000:471
+--        Active user_email fallback for feedCandidateResolver.ts:100-108, monetizeAnalytics.ts:124,
+--        clientAnalyticsService.ts:211, monetizationAnalytics.ts:76, impressionMetrics.ts:108,
+--        sessionHistoryService.ts:508, sessionHistory.ts:622.
+--     4. idx_ad_impressions_lower_user_ad            (LOWER(user_email), ad_id, last_viewed_at DESC)   — 20261114200000:183
+--        Rec #27 designated replacement for user_ad & lower_email. Protected by Rec #27 test.
+--        Note: archive/migration_google_perf_optimization.sql:10 & migration_master_performance_and_indexes.sql:31
+--        defined this name as 2-col ((lower(user_email)), ad_id) without last_viewed_at DESC.
+--        Future drop candidate once live idx_scan = 0 is confirmed (blocks HOT updates on last_viewed_at).
+--     5. idx_ad_impressions_user_ad_btree            (user_email, ad_id)                               — 20261119150000:296
+--        Non-unique exact lookup index (feedCandidateResolver.ts:146, feedAds.ts:1539, deactivation deletes).
+--        Protected by xeaScale & Rec #27 tests. Note: non-unique B-tree indexes cannot serve as ON CONFLICT arbiters;
+--        verify below via pg_index (indisunique) whether a pre-001/archive UNIQUE index covers (user_email, ad_id).
+--     6. idx_ad_impressions_ad_id_user_email_exact   (ad_id, user_email)                               — 20261205020000:74
+--        Non-unique exact lookup index (claim_ad_earning_atomic, flush_ad_impression_telemetry_batch, & TS/Edge exact lookups).
+--        Protected by Rec #27 & Rec #29 tests. Note: non-unique B-tree indexes cannot serve as ON CONFLICT arbiters;
+--        verify below via pg_index (indisunique) whether a live UNIQUE index already covers (ad_id, user_email).
+--     7. idx_ad_impressions_ad_focus_desc            (ad_id, total_focus_seconds DESC, view_count DESC) — 20261205040000:15
+--        Admin ad-details "time" tab. Protected by Rec #27 test.
+--     8. idx_ad_impressions_ad_earned_desc           (ad_id, total_earned DESC, total_focus_seconds DESC) WHERE total_earned > 0 — 20261205040000:18
+--        Admin ad-details "earners" tab (narrow partial). Protected by Rec #27 test.
+--     9. idx_ad_impressions_lower_user_cover         (lower(user_email)) INCLUDE (view_count, total_focus_seconds, last_viewed_at) — 20261206190000:17
+--        Index-only scan for get_client_personal_analytics_aggregates (20261206190000:108).
+--    10. idx_ad_impressions_ad_last_viewed_cover     (ad_id, last_viewed_at DESC) INCLUDE (view_count) — 20261206190000:21
+--        Unfiltered admin ad-details:407 & get_client_personal_analytics_aggregates (20261206190000:172). Protected by Rec #27 test.
+--    11. idx_ad_impressions_ad_active_retarget       (ad_id, last_viewed_at DESC, view_count) WHERE view_count > 0 — 20261220010000:25
+--        Partial retarget slot reservation index (get_user_feed:834, get_ads_reserved_slots:468, claim_ad_earning_atomic). Tested in retargetCohortLockIn.
+--    12. idx_ad_impressions_last_viewed_at           (last_viewed_at)                                  — 20261223050000:24
+--        Unfiltered recency scans in admin market-intelligence snapshot.ts:327 & timeseries impressionMetrics.ts:108.
+--    13. idx_ad_impressions_user_id_ad_id            (user_id, ad_id)                                  — 20261225010000:34
+--        Rec #30 Phase 3 permanent UUID query index. Protected by phase3 & phase4 tests.
+--    14. idx_ad_impressions_user_id_last_viewed_desc (user_id, last_viewed_at DESC)                    — 20261225010000:37
+--        Rec #30 Phase 3 permanent UUID query index. Protected by phase3 & phase4 tests.
+--
+--   Legacy `supabase/migrations/archive/*.sql` audit (11 index DDL statements / 7 distinct names):
+--     - Overlapping active names (definition drift hazard if archive ran before 001):
+--         * idx_ad_impressions_user_ad        (UNIQUE (user_email, ad_id) in archive vs non-unique (lower(user_email), ad_id) in 001; dropped in Rec #27)
+--         * idx_ad_impressions_lower_user_ad  (2-col ((lower(user_email)), ad_id) in archive vs 3-col with last_viewed_at DESC in 20261114200000)
+--         * idx_ad_impressions_lower_email    (lower(user_email); dropped in Rec #27)
+--     - Archive-only names (NOT dropped here; verify via pg_indexes in prod before dropping):
+--         * idx_ad_impressions_ad_id_email        (ad_id, lower(user_email)) — migration_chunked_ad_rating_streaming.sql:6
+--         * idx_ad_impressions_ad_rating_lookup   (ad_id, lower(user_email)) — migration_100m_indexes_and_partitioning_prep.sql:24
+--         * idx_ad_impressions_email              (user_email) — migration_feed_performance.sql:25
+--         * idx_ad_impressions_user_ad_pacing     UNIQUE (lower(user_email), ad_id, last_viewed_at, today_view_count) — migration_dynamic_spaced_frequency_pacing.sql:11
+-- ==============================================================================
+
+-- Confirmed unused & superseded HOT-blocking index (zero active callers)
+DROP INDEX CONCURRENTLY IF EXISTS public.idx_ad_impressions_lower_user_last_viewed_desc;
+
+-- ==============================================================================
+-- Operator Read-Only Verification SQL (run manually BEFORE and AFTER in prod):
+--
+-- 1. Pre-drop live scan check (confirm idx_scan = 0 or negligible on target,
+--    and inspect scan counts across ALL ad_impressions indexes):
+--
+--   SELECT
+--     s.indexrelname AS index_name,
+--     s.idx_scan,
+--     s.idx_tup_read,
+--     s.idx_tup_fetch,
+--     pg_size_pretty(pg_relation_size(s.indexrelid)) AS index_size,
+--     i.indisunique,
+--     i.indisprimary,
+--     i.indisvalid,
+--     pg_get_indexdef(s.indexrelid) AS index_def
+--   FROM pg_stat_user_indexes s
+--   JOIN pg_index i ON i.indexrelid = s.indexrelid
+--   WHERE s.schemaname = 'public'
+--     AND s.relname = 'ad_impressions'
+--   ORDER BY s.idx_scan ASC, pg_relation_size(s.indexrelid) DESC;
+--
+-- 2. Check ALL live PK / UNIQUE constraints AND standalone UNIQUE indexes
+--    (pg_constraint alone misses standalone unique indexes from archive/pre-001
+--    scripts that back ON CONFLICT (ad_id, user_email) or overlap
+--    idx_ad_impressions_user_ad_btree / idx_ad_impressions_ad_id_user_email_exact):
+--
+--   SELECT
+--     c.relname AS index_name,
+--     i.indisprimary,
+--     i.indisunique,
+--     i.indisvalid,
+--     con.conname,
+--     con.contype,
+--     pg_get_indexdef(i.indexrelid) AS index_def
+--   FROM pg_index i
+--   JOIN pg_class t ON t.oid = i.indrelid
+--   JOIN pg_class c ON c.oid = i.indexrelid
+--   JOIN pg_namespace n ON n.oid = t.relnamespace
+--   LEFT JOIN pg_constraint con ON con.conindid = i.indexrelid
+--   WHERE n.nspname = 'public'
+--     AND t.relname = 'ad_impressions'
+--     AND (i.indisprimary OR i.indisunique)
+--   ORDER BY i.indisprimary DESC, c.relname;
+--
+-- 3. Check selectivity of partial retarget index predicate (`WHERE view_count > 0`):
+--
+--   SELECT
+--     COUNT(*) AS total_rows,
+--     COUNT(*) FILTER (WHERE view_count > 0) AS active_retarget_rows,
+--     COUNT(*) FILTER (WHERE COALESCE(view_count, 0) <= 0) AS zero_or_null_rows
+--   FROM public.ad_impressions;
+--
+-- 4. Post-drop check (confirm target is absent, total index count reduced by 1,
+--    and all surviving indexes remain indisvalid = true):
+--
+--   SELECT
+--     COUNT(*) AS total_indexes,
+--     COUNT(*) FILTER (WHERE NOT i.indisvalid) AS invalid_indexes,
+--     COUNT(*) FILTER (
+--       WHERE c.relname = 'idx_ad_impressions_lower_user_last_viewed_desc'
+--     ) AS target_still_present
+--   FROM pg_index i
+--   JOIN pg_class t ON t.oid = i.indrelid
+--   JOIN pg_class c ON c.oid = i.indexrelid
+--   JOIN pg_namespace n ON n.oid = t.relnamespace
+--   WHERE n.nspname = 'public'
+--     AND t.relname = 'ad_impressions';
+-- ==============================================================================

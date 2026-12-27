@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection from "@/lib/redis";
 
@@ -5,8 +6,30 @@ export const BOOKMARK_MESSAGES_PAGE_SIZE = 50;
 export const FALLBACK_FETCH_LIMIT = 500;
 export const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const NO_STORE_HEADERS = {
-  "Cache-Control": "no-store, no-cache, must-revalidate",
+  "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
 };
+
+const SAFE_SHORT_ID_RE = /^[a-z0-9_-]{1,64}$/i;
+
+function buildBoundedSearchCacheToken(raw: string): string | null {
+  const normalized = String(raw || "").trim().toLowerCase();
+  if (!normalized) return "none";
+  if (UUID_REGEX.test(normalized)) return normalized;
+  if (normalized.length > 256) return null;
+  return `h:${crypto.createHash("sha256").update(normalized).digest("hex").slice(0, 32)}`;
+}
+
+function buildBoundedDetailCacheToken(messageId: string, adId: string): string | null {
+  const cleanMsg = String(messageId || "").trim().toLowerCase();
+  const cleanAd = String(adId || "").trim().toLowerCase();
+  const raw = cleanMsg || cleanAd;
+  if (!raw || raw.length > 256) return null;
+  const prefix = cleanMsg ? "" : "ad:";
+  if (UUID_REGEX.test(raw) || SAFE_SHORT_ID_RE.test(raw)) {
+    return `${prefix}${raw}`;
+  }
+  return `${prefix}h:${crypto.createHash("sha256").update(raw).digest("hex").slice(0, 32)}`;
+}
 
 export interface BookmarkModerationNotice {
   action: "message_deleted" | "suspended" | "perm_banned";
@@ -221,15 +244,34 @@ export async function fetchFallbackLeanBookmarkMessages(params: {
         .or(`bookmark_perm_banned.eq.true,bookmark_restricted_until.gt.${nowIso}`)
         .limit(FALLBACK_FETCH_LIMIT);
 
-      if (!rErr && Array.isArray(restrictedUsers)) {
-        preFilteredEmails = restrictedUsers
-          .map((u: any) => normalizeEmail(u.email))
-          .filter(Boolean);
-        if (preFilteredEmails.length === 0) {
-          return { items: [], hasMore: false };
-        }
+      if (rErr) {
+        console.error(
+          "❌ Error fetching restricted users for bookmark message filter (failing closed):",
+          rErr
+        );
+        return { items: [], hasMore: false };
       }
-    } catch {}
+
+      if (!Array.isArray(restrictedUsers)) {
+        console.error(
+          "❌ Unexpected non-array result for restricted users filter (failing closed)"
+        );
+        return { items: [], hasMore: false };
+      }
+
+      preFilteredEmails = restrictedUsers
+        .map((u: any) => normalizeEmail(u.email))
+        .filter(Boolean);
+      if (preFilteredEmails.length === 0) {
+        return { items: [], hasMore: false };
+      }
+    } catch (err) {
+      console.error(
+        "❌ Exception fetching restricted users for bookmark message filter (failing closed):",
+        err
+      );
+      return { items: [], hasMore: false };
+    }
   }
 
   let msgQuery = dbClient
@@ -277,8 +319,9 @@ export async function getBookmarkMessageDetailResult(params: {
     };
   }
 
-  const detailCacheKey = `admin:bookmark_messages:detail:v1:${messageId || adId}`;
-  if (!fresh) {
+  const detailToken = buildBoundedDetailCacheToken(messageId, adId);
+  const detailCacheKey = detailToken ? `admin:bookmark_messages:detail:v1:${detailToken}` : null;
+  if (!fresh && detailCacheKey) {
     try {
       const cachedDetail = await redisConnection.get(detailCacheKey);
       if (cachedDetail) {
@@ -304,9 +347,11 @@ export async function getBookmarkMessageDetailResult(params: {
   }
 
   const detailPayload = { item };
-  try {
-    await redisConnection.set(detailCacheKey, JSON.stringify(detailPayload), "EX", 15);
-  } catch {}
+  if (detailCacheKey) {
+    try {
+      await redisConnection.set(detailCacheKey, JSON.stringify(detailPayload), "EX", 15);
+    } catch {}
+  }
 
   return {
     status: 200,
@@ -323,9 +368,13 @@ export async function listBookmarkMessagesLeanResult(params: {
   fresh: boolean;
 }): Promise<BookmarkMessagesHttpResult> {
   const { dbClient, page, search, filter, fresh } = params;
-  const cacheKey = `admin:bookmark_messages:lean:v1:${page}:${filter}:${search.toLowerCase()}`;
+  const safeFilter: "all" | "restricted" = filter === "restricted" ? "restricted" : "all";
+  const searchToken = buildBoundedSearchCacheToken(search);
+  const cacheKey = searchToken
+    ? `admin:bookmark_messages:lean:v1:${page}:${safeFilter}:${searchToken}`
+    : null;
 
-  if (!fresh) {
+  if (!fresh && cacheKey) {
     try {
       const cached = await redisConnection.get(cacheKey);
       if (cached) {
@@ -372,7 +421,7 @@ export async function listBookmarkMessagesLeanResult(params: {
           p_offset: page * BOOKMARK_MESSAGES_PAGE_SIZE,
           p_search_ad_id: isUuid ? search : null,
           p_search_email: searchEmail,
-          p_restricted_only: filter === "restricted",
+          p_restricted_only: safeFilter === "restricted",
         }
       );
 
@@ -399,7 +448,7 @@ export async function listBookmarkMessagesLeanResult(params: {
       search,
       isUuid,
       searchEmail,
-      restrictedOnly: filter === "restricted",
+      restrictedOnly: safeFilter === "restricted",
     });
     items = fallback.items;
     hasMore = fallback.hasMore;
@@ -412,9 +461,11 @@ export async function listBookmarkMessagesLeanResult(params: {
     pageSize: BOOKMARK_MESSAGES_PAGE_SIZE,
   };
 
-  try {
-    await redisConnection.set(cacheKey, JSON.stringify(payload), "EX", 20);
-  } catch {}
+  if (cacheKey) {
+    try {
+      await redisConnection.set(cacheKey, JSON.stringify(payload), "EX", 20);
+    } catch {}
+  }
 
   return {
     status: 200,

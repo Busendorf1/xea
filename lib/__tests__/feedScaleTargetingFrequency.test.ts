@@ -359,7 +359,7 @@ describe("Feed Scale, Schema Resilience, Targeting & Frequency Cap (500M+)", () 
   });
 
   describe("GET /api/feed cache-hit geo+demo parity, user-scoped rate limit & truncated impressions check", () => {
-    it("preserves Stage 0 geo+demo fallback ads on Redis cache hit when strict matches < 15", async () => {
+    it("never relaxes Stage 0 psychographic targeting on Redis cache hit even when strict matches < 15 (relaxes only at Stage >= 1)", async () => {
       mocks.getAuthenticatedEmail.mockResolvedValue("viewer@example.com");
       mocks.isRedisReady.mockReturnValue(true);
 
@@ -402,7 +402,42 @@ describe("Feed Scale, Schema Resilience, Targeting & Frequency Cap (500M+)", () 
           [null, {}],                             // lastViewedHashKey
         ]),
       });
-      mocks.redisMget.mockResolvedValue([JSON.stringify(adRelaxed)]);
+      const adStage0Relaxed = {
+        ...adRelaxed,
+        broadening_stage: 0,
+      };
+      const adStage1Broadened = {
+        ...adRelaxed,
+        id: "ad-stage1-geo-demo",
+        broadening_stage: 1,
+        created_at: new Date(Date.now() - 4 * 86_400_000).toISOString(),
+      };
+      mocks.redisPipeline.mockReturnValue({
+        get: vi.fn().mockReturnThis(),
+        smembers: vi.fn().mockReturnThis(),
+        hgetall: vi.fn().mockReturnThis(),
+        set: vi.fn().mockReturnThis(),
+        del: vi.fn().mockReturnThis(),
+        sadd: vi.fn().mockReturnThis(),
+        hset: vi.fn().mockReturnThis(),
+        expire: vi.fn().mockReturnThis(),
+        exec: vi.fn().mockResolvedValue([
+          [null, JSON.stringify([adStage0Relaxed.id, adStage1Broadened.id])], // adIdsCacheKey
+          [null, JSON.stringify({})],             // profilesCacheKey
+          [null, []],                             // seenAdsSetKey
+          [null, []],                             // blockedAdsSetKey
+          [null, []],                             // blockedAdvertisersSetKey
+          [null, {}],                             // pacingHashKey
+          [null, {}],                             // todayFreq
+          [null, {}],                             // lifetimeFreq
+          [null, null],                           // viewerProfileCacheKey
+          [null, {}],                             // lastViewedHashKey
+        ]),
+      });
+      mocks.redisMget.mockResolvedValue([
+        JSON.stringify(adStage0Relaxed),
+        JSON.stringify(adStage1Broadened),
+      ]);
       mocks.redisSmembers.mockResolvedValue([]);
       mocks.redisHgetall.mockResolvedValue({});
 
@@ -444,7 +479,9 @@ describe("Feed Scale, Schema Resilience, Targeting & Frequency Cap (500M+)", () 
       const body = await res.json();
 
       expect(res.status).toBe(200);
-      expect(body.ads.map((a: any) => a.id)).toContain("ad-geo-demo-fallback");
+      const ids = body.ads.map((a: any) => a.id);
+      expect(ids).not.toContain("ad-geo-demo-fallback");
+      expect(ids).toContain("ad-stage1-geo-demo");
     });
 
     it("enforces lifetime frequency cap beyond 1000 ad_impressions rows when Redis is down via .in() check", async () => {

@@ -63,7 +63,10 @@ export default function MultimediaLightbox({
 
   return createPortal(
     <div
-      className={`${styles.lightboxOverlay} ${isClosingFullscreen ? styles.lightboxOverlayExiting : ""}`}
+      className={`${styles.lightboxOverlay} notranslate ${isClosingFullscreen ? styles.lightboxOverlayExiting : ""}`}
+      translate="no"
+      lang="en"
+      dir="ltr"
       role="dialog"
       aria-modal="true"
       aria-label="Full screen media preview"

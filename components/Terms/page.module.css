@@ -44,7 +44,6 @@
 .noticeBox {
   background-color: rgba(37, 99, 235, 0.04);
   border: 1px solid var(--card-border);
-  border-left: 3px solid var(--success);
   border-radius: var(--radius-inner, 12px);
   padding: 1rem 1.25rem;
   color: var(--foreground);
@@ -57,7 +56,6 @@
 .warningBox {
   background-color: rgba(239, 68, 68, 0.04);
   border: 1px solid rgba(239, 68, 68, 0.2);
-  border-left: 3px solid var(--danger);
   border-radius: var(--radius-inner, 12px);
   padding: 1rem 1.25rem;
   color: var(--foreground);

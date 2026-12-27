@@ -36,6 +36,7 @@ interface CampaignBoosterModalProps {
   boosterAd: Ad | null;
   onClose: () => void;
   reportsCount: number;
+  hasEscalatedReport?: boolean;
   userBalance?: number;
   userCountry?: string | null;
   isAdmin?: boolean;
@@ -47,6 +48,7 @@ export default function CampaignBoosterModal({
   boosterAd,
   onClose,
   reportsCount,
+  hasEscalatedReport = false,
   userBalance,
   userCountry,
   isAdmin = false,
@@ -69,14 +71,14 @@ export default function CampaignBoosterModal({
   const [pinError, setPinError] = useState<string | null>(null);
   const [boosting, setBoosting] = useState(false);
 
-  const pricingCountry = userCountry || boosterAd?.country || null;
+  const pricingCountry = userCountry || null;
 
   useEffect(() => {
     if (boosterAd) {
       const initialQuote = computeAdBoostQuote({
         adType: boosterAd.ad_type,
         industry: boosterAd.industry,
-        pricingCountry: userCountry || boosterAd.country || null,
+        pricingCountry: userCountry || null,
         currentImpressions: Number(boosterAd.impressions || 0),
         deliveredImpressions: Number(boosterAd.impression_count || 0),
         currentCostPerImpressionNgn: Number(boosterAd.cost_per_impression || 0),
@@ -199,6 +201,7 @@ export default function CampaignBoosterModal({
     const ok = validateBoosterInitiation({
       boosterAd,
       reportsCount,
+      hasEscalatedReport,
       totalCostNgn,
       effectiveCostLocal: boostQuote.effectiveCostLocal,
       boosterPaymentMethod,
@@ -222,6 +225,7 @@ export default function CampaignBoosterModal({
       await submitCampaignBoostRequest({
         boosterAd,
         reportsCount,
+        hasEscalatedReport,
         effectiveCostLocal: boostQuote.effectiveCostLocal,
         effectiveCostNgn: boostQuote.effectiveCostNgn,
         addImpressions: boostQuote.addImpressions,
@@ -263,6 +267,7 @@ export default function CampaignBoosterModal({
   return (
     <>
       <AnimatePresence>
+        {!showBoosterPaymentConfirmModal && (
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -549,6 +554,7 @@ export default function CampaignBoosterModal({
             </Button>
           </motion.div>
         </motion.div>
+        )}
       </AnimatePresence>
 
       <BoosterPaymentConfirmDialog

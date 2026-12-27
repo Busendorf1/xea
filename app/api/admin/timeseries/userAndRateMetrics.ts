@@ -83,7 +83,8 @@ export async function populatePaymentAndUserMetrics(
         }
         return nq;
       },
-      isSingleUser ? 1000 : 2500
+      isSingleUser ? 1000 : 2500,
+      ctx.markDegraded ? { onError: ctx.markDegraded } : undefined
     );
     const ratio15 = 0.18 / 0.82;
     for (const p of payRows) {
@@ -151,7 +152,10 @@ export async function populatePaymentAndUserMetrics(
       "created_at",
       undefined,
       "created_at",
-      windowStartIso
+      windowStartIso,
+      undefined,
+      20000,
+      ctx.markDegraded ? { onError: ctx.markDegraded } : undefined
     );
     for (const u of userRows) {
       const idx = findBucketIndexForTimestamp(spec, u.created_at);
@@ -181,6 +185,9 @@ export async function populatePaymentAndUserMetrics(
   }
 
   if (metric === "deactivations") {
+    let evFailed = false;
+    let deactFailed = false;
+    let forfeitFailed = false;
     const [evRows, deactRows, forfeitRows] = await Promise.all([
       safeBoundedQuery(
         dbClient,
@@ -188,7 +195,10 @@ export async function populatePaymentAndUserMetrics(
         "user_pseudonym, created_at",
         undefined,
         "created_at",
-        windowStartIso
+        windowStartIso,
+        undefined,
+        20000,
+        { onError: () => { evFailed = true; } }
       ),
       safeBoundedQuery(
         dbClient,
@@ -196,7 +206,10 @@ export async function populatePaymentAndUserMetrics(
         "email, deactivated_at",
         undefined,
         "deactivated_at",
-        windowStartIso
+        windowStartIso,
+        undefined,
+        20000,
+        { onError: () => { deactFailed = true; } }
       ),
       safeBoundedQuery(
         dbClient,
@@ -204,9 +217,16 @@ export async function populatePaymentAndUserMetrics(
         "user_email, created_at",
         undefined,
         "created_at",
-        windowStartIso
+        windowStartIso,
+        undefined,
+        20000,
+        { onError: () => { forfeitFailed = true; } }
       ),
     ]);
+
+    if (evFailed || (evRows.length === 0 && (deactFailed || forfeitFailed))) {
+      ctx.markDegraded?.();
+    }
 
     const seenEvents = new Set<string>();
     const addDeact = (ts: string, tag: string) => {
@@ -219,13 +239,25 @@ export async function populatePaymentAndUserMetrics(
       counts[idx] += 1;
     };
 
-    evRows.forEach((r, i) => addDeact(r.created_at, String(r.user_pseudonym || i)));
-    deactRows.forEach((r, i) => addDeact(r.deactivated_at, String(r.email || i)));
-    forfeitRows.forEach((r, i) => addDeact(r.created_at, `f:${r.user_email || i}`));
+    // Use account_deactivation_events as primary authoritative source so the same
+    // deactivation (pseudonym vs raw email across 3 tables) is never double/triple-counted.
+    if (!evFailed && evRows.length > 0) {
+      evRows.forEach((r, i) =>
+        addDeact(r.created_at, String(r.user_pseudonym || i).trim().toLowerCase())
+      );
+    } else {
+      deactRows.forEach((r, i) =>
+        addDeact(r.deactivated_at, String(r.email || `d:${i}`).trim().toLowerCase())
+      );
+      forfeitRows.forEach((r, i) =>
+        addDeact(r.created_at, String(r.user_email || `f:${i}`).trim().toLowerCase())
+      );
+    }
     return true;
   }
 
   if (metric === "invite_signups") {
+    const qErrOpt = ctx.markDegraded ? { onError: ctx.markDegraded } : undefined;
     const [refRows, referredUsers] = await Promise.all([
       safeBoundedQuery(
         dbClient,
@@ -233,7 +265,10 @@ export async function populatePaymentAndUserMetrics(
         "referee_email, created_at",
         undefined,
         "created_at",
-        windowStartIso
+        windowStartIso,
+        undefined,
+        20000,
+        qErrOpt
       ),
       safeBoundedQuery(
         dbClient,
@@ -241,7 +276,10 @@ export async function populatePaymentAndUserMetrics(
         "email, created_at, referred_by",
         undefined,
         "created_at",
-        windowStartIso
+        windowStartIso,
+        (q) => (typeof q.not === "function" ? q.not("referred_by", "is", null) : q),
+        20000,
+        qErrOpt
       ),
     ]);
     const seenRef = new Set<string>();
@@ -285,6 +323,7 @@ export async function populateMarketRateMetrics(
     let baselineRate = floorRate;
 
     if (catSlug === "highlights") {
+      const qErrOpt = ctx.markDegraded ? { onError: ctx.markDegraded } : undefined;
       const [bidHlRows, activeHlRows] = await Promise.all([
         safeBoundedQuery(
           dbClient,
@@ -294,7 +333,8 @@ export async function populateMarketRateMetrics(
           "created_at",
           null,
           undefined,
-          5000
+          5000,
+          qErrOpt
         ),
         safeBoundedQuery(
           dbClient,
@@ -304,7 +344,8 @@ export async function populateMarketRateMetrics(
           "created_at",
           null,
           undefined,
-          5000
+          5000,
+          qErrOpt
         ),
       ]);
       const seenHl = new Set<string>();
@@ -334,6 +375,7 @@ export async function populateMarketRateMetrics(
         }
       }
     } else {
+      const qErrOpt = ctx.markDegraded ? { onError: ctx.markDegraded } : undefined;
       const [bidAdRows, activeAdRows, completedAdRows] = await Promise.all([
         safeBoundedQuery(
           dbClient,
@@ -343,7 +385,8 @@ export async function populateMarketRateMetrics(
           "created_at",
           null,
           undefined,
-          5000
+          5000,
+          qErrOpt
         ),
         safeBoundedQuery(
           dbClient,
@@ -353,7 +396,8 @@ export async function populateMarketRateMetrics(
           "created_at",
           null,
           undefined,
-          5000
+          5000,
+          qErrOpt
         ),
         safeBoundedQuery(
           dbClient,
@@ -363,7 +407,8 @@ export async function populateMarketRateMetrics(
           "completed_at",
           windowStartIso,
           undefined,
-          5000
+          5000,
+          qErrOpt
         ),
       ]);
 
@@ -385,16 +430,23 @@ export async function populateMarketRateMetrics(
         }
       }
 
-      for (const adRow of [...activeAdRows, ...completedAdRows]) {
+      const taggedAds = [
+        ...activeAdRows.map((row) => ({ row, src: "addsactive" as const })),
+        ...completedAdRows.map((row) => ({ row, src: "completed_ads" as const })),
+      ];
+      for (const { row: adRow, src } of taggedAds) {
         if (adRow?.is_admin_post) continue;
         if (normalizeMarketCategorySlug(adRow?.ad_type) !== catSlug) continue;
         const adId = String(adRow?.id || "");
         if (adId && seenAdIds.has(adId)) continue;
         if (adId) seenAdIds.add(adId);
-        const fin = computeAdFinancials(adRow, "addsactive");
+        const fin = computeAdFinancials(adRow, src);
         if (!fin.isBidded && !(fin.bidPrice > 0)) continue;
         const rate = Math.max(floorRate, fin.bidPrice || fin.costPerImpression || floorRate);
-        const ts = adRow?.created_at || adRow?.completed_at;
+        const ts =
+          src === "completed_ads"
+            ? adRow?.completed_at || adRow?.created_at
+            : adRow?.created_at || adRow?.completed_at;
         const idx = findBucketIndexForTimestamp(spec, ts);
         if (idx >= 0) {
           bucketMaxRate[idx] = Math.max(bucketMaxRate[idx], rate);
@@ -442,6 +494,7 @@ export async function populateMarketRateMetrics(
     let baselineSum = 0;
     let baselineCnt = 0;
 
+    const qErrOpt = ctx.markDegraded ? { onError: ctx.markDegraded } : undefined;
     const [activeHlRows, pendingHlRows, activeBoostAdRows] = await Promise.all([
       safeBoundedQuery(
         dbClient,
@@ -451,7 +504,8 @@ export async function populateMarketRateMetrics(
         "created_at",
         null,
         undefined,
-        5000
+        5000,
+        qErrOpt
       ),
       safeBoundedQuery(
         dbClient,
@@ -461,7 +515,8 @@ export async function populateMarketRateMetrics(
         "created_at",
         windowStartIso,
         undefined,
-        2000
+        2000,
+        qErrOpt
       ),
       safeBoundedQuery(
         dbClient,
@@ -471,7 +526,8 @@ export async function populateMarketRateMetrics(
         "created_at",
         windowStartIso,
         undefined,
-        5000
+        5000,
+        qErrOpt
       ),
     ]);
 
@@ -506,7 +562,16 @@ export async function populateMarketRateMetrics(
       if (fin.boostedAmount <= 0) continue;
       const idx = findBucketIndexForTimestamp(spec, ad?.created_at);
       if (idx >= 0) {
-        bucketAdBoostSum[idx] += round2(floorRate + fin.boostedAmount);
+        let days = Number(ad?.campaign_days || 0);
+        if (!(days > 0) && ad?.completed_at && ad?.created_at) {
+          const cMs = parseTimestampUtcMs(ad.created_at);
+          const eMs = parseTimestampUtcMs(ad.completed_at);
+          if (Number.isFinite(cMs) && Number.isFinite(eMs) && eMs > cMs) {
+            days = Math.ceil((eMs - cMs) / 86_400_000);
+          }
+        }
+        const safeDays = Math.max(1, Number.isFinite(days) && days > 0 ? days : 1);
+        bucketAdBoostSum[idx] += round2(floorRate + fin.boostedAmount / safeDays);
         bucketAdBoostCnt[idx] += 1;
         counts[idx] += 1;
       }

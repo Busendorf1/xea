@@ -6,9 +6,12 @@ import { X, Check, AlertCircle, ChevronLeft, ChevronRight, CreditCard } from "lu
 import type { WithdrawalBeneficiary } from "@/lib/withdrawals/beneficiariesHelper";
 import { withdrawalSchema } from "@/lib/validationSchemas";
 import {
+  getMaxWithdrawableAmountNgn,
   getMinWithdrawalAmount,
+  getMinWithdrawableBalance,
   getPaayhPlatformFee,
   getUserCurrency,
+  MIN_WALLET_RESERVE_NGN,
   NGN_PER_USD,
 } from "@/lib/utils/currency";
 import {
@@ -22,13 +25,12 @@ import { toClientFriendlyApiError, toClientFriendlyError } from "@/lib/utils/cli
 import { UserProfile, DEFAULT_NIGERIAN_BANKS } from "./types";
 import { TransferSuccessData } from "@/components/ui/TransferSuccessModal";
 import Button from "@/components/ui/Button";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import styles from "./DashboardModals.module.css";
 
 function estimateKoraFee(_amount: number): number {
   return 53.75;
 }
-
-const UNWITHDRAWABLE_RESERVE_NGN = 100;
 
 interface WithdrawalModalProps {
   isOpen: boolean;
@@ -92,6 +94,7 @@ export default function WithdrawalModal({
   onRefreshProfile,
   onFetchNotifications,
 }: WithdrawalModalProps) {
+  const { t } = useI18n();
   const [banks, setBanks] = useState<any[]>(DEFAULT_NIGERIAN_BANKS);
   const [selectedBank, setSelectedBank] = useState("");
   const [accountNumber, setAccountNumber] = useState("");
@@ -116,10 +119,11 @@ export default function WithdrawalModal({
   const withdrawalIdempotencyRef = useRef<{ sig: string; key: string } | null>(null);
   const isUSD = getUserCurrency(user?.country) === "USD";
   const minWithdrawal = getMinWithdrawalAmount(user?.country);
+  const minBalance = getMinWithdrawableBalance(user?.country);
   const minWithdrawalNgn = minWithdrawal.amountNgn;
-  const minAvailableBalanceNgn = Number((minWithdrawalNgn + UNWITHDRAWABLE_RESERVE_NGN).toFixed(2));
+  const minAvailableBalanceNgn = minBalance.amountNgn;
   const currentBalanceNgn = Number(user.balance ?? 0);
-  const maxWithdrawableNgn = Math.max(0, Number((currentBalanceNgn - UNWITHDRAWABLE_RESERVE_NGN).toFixed(2)));
+  const maxWithdrawableNgn = getMaxWithdrawableAmountNgn(currentBalanceNgn);
   const minWithdrawalLabel = isUSD
     ? `${minWithdrawal.formatted} (₦${minWithdrawalNgn.toLocaleString("en-NG")})`
     : minWithdrawal.formatted;
@@ -358,7 +362,7 @@ export default function WithdrawalModal({
     }
 
     if (currentBalanceNgn < minAvailableBalanceNgn) {
-      setWithdrawalError("Insufficient fund");
+      setWithdrawalError(minBalance.requiredMessage);
       return;
     }
 
@@ -373,8 +377,8 @@ export default function WithdrawalModal({
       return;
     }
 
-    if (currentBalanceNgn - totalDebit < UNWITHDRAWABLE_RESERVE_NGN) {
-      setWithdrawalError("Insufficient fund");
+    if (currentBalanceNgn - totalDebit < MIN_WALLET_RESERVE_NGN) {
+      setWithdrawalError(minBalance.requiredMessage);
       return;
     }
 
@@ -508,7 +512,10 @@ export default function WithdrawalModal({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
-          className={`${styles.modalOverlay} ${keyboardOpen ? styles.modalOverlayKeyboardOpen : ""}`}
+          className={`${styles.modalOverlay} notranslate ${keyboardOpen ? styles.modalOverlayKeyboardOpen : ""}`}
+          translate="no"
+          lang="en"
+          dir="ltr"
           onClick={onClose}
         >
           <motion.div
@@ -521,12 +528,19 @@ export default function WithdrawalModal({
           >
             <div className={styles.modalHeader}>
               <div className={styles.modalTitleGroup}>
-                <h3 className={styles.modalTitle}>Request Bank Withdrawal</h3>
+                <h3 className={styles.modalTitle}>{t("withdraw.title", "Request Bank Withdrawal")}</h3>
                 <div className={styles.modalSubtitle}>
-                  Available: <span className={styles.balanceHighlight}>
+                  {t("withdraw.balance", "Balance:")}{" "}
+                  <span className={styles.balanceHighlight}>
                     {isUSD
-                      ? `₦${(user.balance ?? 0).toLocaleString("en-NG", { minimumFractionDigits: 2 })} ($${((user.balance ?? 0) / NGN_PER_USD).toFixed(2)} USD)`
-                      : `₦${(user.balance ?? 0).toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
+                      ? `₦${currentBalanceNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })} ($${(currentBalanceNgn / NGN_PER_USD).toFixed(2)} USD)`
+                      : `₦${currentBalanceNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
+                  </span>
+                  {" · "}{t("withdraw.withdrawable", "Withdrawable:")}{" "}
+                  <span className={styles.balanceHighlight}>
+                    {isUSD
+                      ? `₦${maxWithdrawableNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })} ($${(maxWithdrawableNgn / NGN_PER_USD).toFixed(2)})`
+                      : `₦${maxWithdrawableNgn.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
                   </span>
                 </div>
               </div>
@@ -546,7 +560,7 @@ export default function WithdrawalModal({
                 <div className={styles.beneficiariesSection}>
                   <div className={styles.beneficiariesHeader}>
                     <div className={styles.beneficiariesTitleRow}>
-                      <span className={styles.beneficiariesTitle}>Saved Beneficiaries</span>
+                      <span className={styles.beneficiariesTitle}>{t("withdraw.savedBeneficiaries", "Saved Beneficiaries")}</span>
                       <span className={styles.beneficiariesCountPill}>{beneficiaries.length}</span>
                     </div>
                     <div className={styles.beneficiariesNavControls}>
@@ -606,14 +620,14 @@ export default function WithdrawalModal({
               ) : null}
 
               <div className={styles.formGroup}>
-                <label className={styles.formLabel}>Select Bank</label>
+                <label className={styles.formLabel}>{t("withdraw.selectBank", "Select Bank")}</label>
                 <select
                   value={selectedBank}
                   onChange={(e) => setSelectedBank(e.target.value)}
                   required
                   className={styles.formInput}
                 >
-                  <option value="">Choose Your Bank</option>
+                  <option value="">{t("withdraw.chooseBank", "Choose Your Bank")}</option>
                   {banks.map((b, index) => (
                     <option key={`${b.code}-${index}`} value={b.code}>
                       {b.name}
@@ -623,7 +637,7 @@ export default function WithdrawalModal({
               </div>
 
               <div className={styles.formGroup}>
-                <label className={styles.formLabel}>Account Number</label>
+                <label className={styles.formLabel}>{t("withdraw.accountNumber", "Account Number")}</label>
                 <input
                   type="text"
                   inputMode="numeric"
@@ -646,7 +660,7 @@ export default function WithdrawalModal({
               </div>
 
               {resolvingAccount && (
-                <div className={styles.resolvingPill}>Verifying account details with bank...</div>
+                <div className={styles.resolvingPill}>{t("withdraw.verifyingAccount", "Verifying account details with bank...")}</div>
               )}
 
               {!resolvingAccount && resolveFailed && !resolvedAccountName && accountNumber.length === 10 && selectedBank && (
@@ -667,7 +681,7 @@ export default function WithdrawalModal({
                     marginBottom: 8,
                   }}
                 >
-                  Retry account verification
+                  {t("withdraw.retryVerify", "Retry account verification")}
                 </button>
               )}
 
@@ -682,7 +696,7 @@ export default function WithdrawalModal({
 
               <div className={styles.formGroup}>
                 <label className={styles.formLabel}>
-                  Withdrawal Amount (₦ NGN)
+                  {t("withdraw.amountLabel", "Withdrawal Amount")} (₦ NGN)
                 </label>
                 <input
                   type="number"
@@ -696,7 +710,7 @@ export default function WithdrawalModal({
                   className={styles.formInput}
                 />
                 <p className={styles.usdDisbursementHint}>
-                  Minimum withdrawal: {minWithdrawalLabel}.
+                  Min withdrawal: {minWithdrawalLabel} · Min balance: {minBalance.formatted} ({minBalance.reserveFormatted} reserve).
                 </p>
                 {isUSD && (
                   <p className={styles.usdDisbursementHint}>
@@ -706,7 +720,7 @@ export default function WithdrawalModal({
               </div>
 
               <div className={styles.formGroup}>
-                <label className={styles.formLabel}>Registered Phone</label>
+                <label className={styles.formLabel}>{t("withdraw.registeredPhone", "Registered Phone")}</label>
                 <input
                   type="tel"
                   inputMode="tel"
@@ -730,7 +744,7 @@ export default function WithdrawalModal({
               {currentBalanceNgn < minAvailableBalanceNgn && (
                 <div className={styles.balanceWarningBox}>
                   <AlertCircle size={15} />
-                  <span>Insufficient fund</span>
+                  <span>{minBalance.requiredMessage}</span>
                 </div>
               )}
 
@@ -744,13 +758,13 @@ export default function WithdrawalModal({
                 return (
                   <div className={styles.feeSummaryCard}>
                     <div className={styles.feeSummaryRow}>
-                      <span>Bank Transfer Fee (Kora):</span>
+                      <span>{t("withdraw.koraFee", "Bank Transfer Fee (Kora):")}</span>
                       <span className={styles.feeSummaryValBold}>
                         ₦{koraFee.toFixed(2)}
                       </span>
                     </div>
                     <div className={styles.feeSummaryRow}>
-                      <span>Paayh Service Fee:</span>
+                      <span>{t("withdraw.paayhFee", "Paayh Service Fee:")}</span>
                       <span className={styles.feeSummaryValBold}>
                         {isUSD
                           ? `${paayhFeeSpec.formatted} (₦${paayhFeeSpec.amountNgn.toFixed(2)})`
@@ -758,13 +772,13 @@ export default function WithdrawalModal({
                       </span>
                     </div>
                     <div className={styles.feeSummaryRow}>
-                      <span>Total Charges (deducted from amount):</span>
+                      <span>{t("withdraw.totalCharges", "Total Charges (deducted from amount):")}</span>
                       <span className={styles.feeSummaryValBold}>
                         ₦{totalFee.toFixed(2)}
                       </span>
                     </div>
                     <div className={styles.feeSummaryRow}>
-                      <span>Remaining Wallet Balance:</span>
+                      <span>{t("withdraw.remainingBalance", "Remaining Wallet Balance:")}</span>
                       <span className={styles.feeSummaryValBold}>
                         ₦{remainingBalance.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </span>
@@ -774,7 +788,7 @@ export default function WithdrawalModal({
                       <span className={styles.feeSummaryVal}>Instant / Payout Window</span>
                     </div>
                     <div className={styles.feeSummaryTotalRow}>
-                      <span className={styles.receiveLabel}>You Receive:</span>
+                      <span className={styles.receiveLabel}>{t("withdraw.youReceive", "You Receive:")}</span>
                       <span className={styles.receiveAmount}>
                         {`₦${netReceive.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
                         {isUSD && ` (~$${(netReceive / NGN_PER_USD).toFixed(2)} USD)`}
@@ -791,7 +805,7 @@ export default function WithdrawalModal({
                 const totalDebit = parsedAmt;
                 const belowMinBalance = currentBalanceNgn < minAvailableBalanceNgn;
                 const belowMinAmount = parsedAmt < minWithdrawalNgn;
-                const violatesReserve = currentBalanceNgn - totalDebit < UNWITHDRAWABLE_RESERVE_NGN;
+                const violatesReserve = currentBalanceNgn - totalDebit < MIN_WALLET_RESERVE_NGN;
                 const exceedsBalance = parsedAmt > currentBalanceNgn;
                 return (
                   <Button
@@ -810,12 +824,12 @@ export default function WithdrawalModal({
                     className={styles.brandSubmitBtn}
                   >
                     {submittingWithdrawal
-                      ? "Processing Withdrawal..."
+                      ? t("withdraw.processingBtn", "Processing Withdrawal...")
                       : belowMinBalance || exceedsBalance || (parsedAmt > 0 && violatesReserve)
-                      ? "Insufficient fund"
+                      ? t("withdraw.insufficientFund", "Insufficient fund")
                       : parsedAmt > 0 && belowMinAmount
                       ? `Min. Withdrawal is ${minWithdrawal.formatted}`
-                      : "Withdraw Funds"}
+                      : t("withdraw.submitBtn", "Withdraw Funds")}
                   </Button>
                 );
               })()}

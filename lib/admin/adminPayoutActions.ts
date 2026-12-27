@@ -5,14 +5,19 @@ import { KoraService } from "@/lib/payment/kora";
 import { settleWithdrawalByReference } from "@/lib/services/payoutSettlementService";
 import { checkAdminVelocityLimit, recordAdminAuditTrail } from "@/lib/security/adminGuard";
 import { consumeWithdrawalClearanceTicket } from "@/lib/security/withdrawalSecurityGate";
-import { sweepExpiredWithdrawalsForAutoRestore } from "@/lib/services/payoutAutoRestoreService";
+import {
+  getAutoRestoreExpiryDetails,
+  sweepExpiredWithdrawalsForAutoRestore,
+} from "@/lib/services/payoutAutoRestoreService";
 import {
   acquirePayoutLock,
   classifyPayoutDispatchError,
   getNetDisburseAmount,
   handleDisbursementFailure,
   invalidatePayoutCaches,
+  mergeFreshPaymentMetadata,
   releasePayoutLock,
+  resolveDecryptedAccountNumber,
   runPreDispatchSecurityGateForPayment,
   verifyKoraPayoutBeforeDispatch,
 } from "./adminPayoutHelpers";
@@ -38,14 +43,6 @@ export async function handleProcessAllQueuedPayouts(params: {
   req: NextRequest;
 }): Promise<NextResponse> {
   const { adminEmail, isTestMode, req } = params;
-
-  const velocity = await checkAdminVelocityLimit(adminEmail, 0);
-  if (!velocity.allowed) {
-    return NextResponse.json(
-      { error: velocity.reason || "Admin action velocity limit exceeded." },
-      { status: 429 }
-    );
-  }
 
   const batchLockKey = "lock:admin_payout_batch";
   const batchLockToken = await acquirePayoutLock(batchLockKey, 180);
@@ -133,15 +130,19 @@ export async function handleProcessAllQueuedPayouts(params: {
           } else if (check.outcome === "safe_to_dispatch") {
             if (reconRow?.metadata?.needs_reconciliation === true) {
               // Kora confirmed 404 (never dispatched) — return to queued so this batch dispatches it cleanly
+              const mergedReconMeta = await mergeFreshPaymentMetadata(
+                { id: reconRow.id, reference: reconRow.reference },
+                reconRow.metadata,
+                {
+                  needs_reconciliation: false,
+                  reconciled_404_at: new Date().toISOString(),
+                }
+              );
               await supabaseAdmin
                 .from("payments")
                 .update({
                   status: "queued",
-                  metadata: {
-                    ...(reconRow.metadata || {}),
-                    needs_reconciliation: false,
-                    reconciled_404_at: new Date().toISOString(),
-                  },
+                  metadata: mergedReconMeta,
                 })
                 .eq("id", reconRow.id)
                 .eq("status", "processing");
@@ -176,21 +177,67 @@ export async function handleProcessAllQueuedPayouts(params: {
       });
     }
 
-    const batchGrossEstimate = queuedPayments.reduce(
+    const HARD_BLOCKED_SEC_STATUSES = new Set([
+      "blocked",
+      "ledger_mismatch",
+      "expired_restored",
+    ]);
+
+    let preFilteredSkipped = 0;
+    const eligiblePayments = queuedPayments.filter((p: any) => {
+      if (p?.metadata?.admin_paused === true) {
+        preFilteredSkipped++;
+        return false;
+      }
+      const bankCode = String(p?.metadata?.bankCode || p?.metadata?.bank_code || "").trim();
+      if (!bankCode) {
+        preFilteredSkipped++;
+        return false;
+      }
+      const secStatus = String(p?.metadata?.security_status || "").toLowerCase().trim();
+      if (HARD_BLOCKED_SEC_STATUSES.has(secStatus)) {
+        blockedBySecurityCount++;
+        return false;
+      }
+      if (!isTestMode && getAutoRestoreExpiryDetails(p, 24).expired) {
+        preFilteredSkipped++;
+        return false;
+      }
+      return true;
+    });
+
+    if (eligiblePayments.length === 0) {
+      await invalidatePayoutCaches();
+      return NextResponse.json({
+        success: true,
+        reconciledCount,
+        autoRestoredCount,
+        blockedBySecurityCount,
+        heldForReviewCount,
+        skippedCount: preFilteredSkipped,
+        message:
+          "No eligible queued or pending payouts left after excluding paused, expired, missing-bank, or blocked rows.",
+      });
+    }
+
+    const batchGrossEstimate = eligiblePayments.reduce(
       (sum: number, p: any) => sum + (Number(p?.amount) || 0),
       0
     );
     const batchVelocity = await checkAdminVelocityLimit(adminEmail, batchGrossEstimate);
     if (!batchVelocity.allowed) {
       return NextResponse.json(
-        { error: batchVelocity.reason || "Admin daily payout velocity limit exceeded." },
-        { status: 429 }
+        {
+          error: batchVelocity.reason || "Admin daily payout velocity limit exceeded.",
+          ...(batchVelocity.code ? { code: batchVelocity.code } : {}),
+        },
+        { status: batchVelocity.statusCode || 429 }
       );
     }
 
     let processedCount = 0;
     let heldCount = 0;
-    let skippedCount = 0;
+    let skippedCount = preFilteredSkipped;
     let needsReconciliationCount = 0;
     let rejectedCount = 0;
     const rejectionReasons: string[] = [];
@@ -211,7 +258,7 @@ export async function handleProcessAllQueuedPayouts(params: {
       "@/lib/security/payoutApprovals"
     );
 
-    for (const payment of queuedPayments) {
+    for (const payment of eligiblePayments) {
       if (payment?.metadata?.admin_paused === true) {
         skippedCount++;
         continue;
@@ -232,29 +279,10 @@ export async function handleProcessAllQueuedPayouts(params: {
         continue;
       }
 
+      let latestMeta: Record<string, any> = { ...(payment.metadata || {}) };
       try {
-        // 1b. Enforce Maker-Checker dual approval on batch payouts before touching gateway
-        let approvalRequestId: string | undefined;
-        if (!isTestMode && cachedRoleAccess) {
-          const approvalRes = await checkOrCreatePayoutApproval({
-            reference: payment.reference,
-            requestType: "bulk_payout",
-            grossAmount: Number(payment.amount || 0),
-            netAmount: netDisburseAmount,
-            instantMaxNgn: Number(cachedCapCfg?.instantMaxNgn || 50_000),
-            riskScore: Number(payment.metadata?.risk_score || 0),
-            makerEmail: adminEmail,
-            makerRole: cachedRoleAccess.role,
-            reason: `Admin batch payout [${payment.reference}]`,
-          });
-          if (!approvalRes.readyToExecute) {
-            approvalBlockedCount++;
-            continue;
-          }
-          approvalRequestId = approvalRes.requestId;
-        }
-
-        // 2. Mandatory Pre-Dispatch Security Gate (includes 24h auto-restore, deferred verify, ledger & cap check)
+        // 1b. Mandatory Pre-Dispatch Security Gate runs BEFORE creating dual-approval requests
+        // so blocked/held/expired rows never spam payout_approval_requests.
         const gateRes = await runPreDispatchSecurityGateForPayment(
           payment,
           "admin_batch",
@@ -278,29 +306,72 @@ export async function handleProcessAllQueuedPayouts(params: {
           blockedBySecurityCount++;
           continue;
         }
-        if (gateRes.outcome === "hold_review") {
+        const canProceedViaApproval =
+          !isTestMode &&
+          gateRes.outcome === "hold_review" &&
+          gateRes.code === "ABOVE_INSTANT_MAX";
+
+        if (gateRes.outcome === "hold_review" && !canProceedViaApproval) {
           heldForReviewCount++;
           continue;
         }
 
-        const resolvedAccountNumber = gateRes.accountNumber;
-        const resolvedAccountName = gateRes.resolvedAccountName || "Paayh User";
+        // 2. Enforce Maker-Checker dual approval on cleared (or ABOVE_INSTANT_MAX-only) batch payouts
+        let approvalRequestId: string | undefined;
+        if (!isTestMode && cachedRoleAccess) {
+          const approvalRes = await checkOrCreatePayoutApproval({
+            reference: payment.reference,
+            requestType: "bulk_payout",
+            grossAmount: Number(payment.amount || 0),
+            netAmount: netDisburseAmount,
+            instantMaxNgn: Number(cachedCapCfg?.instantMaxNgn || 50_000),
+            riskScore: Number(gateRes.riskScore || payment.metadata?.risk_score || 0),
+            makerEmail: adminEmail,
+            makerRole: cachedRoleAccess.role,
+            reason: `Admin batch payout [${payment.reference}]`,
+            req,
+          });
+          if (!approvalRes.readyToExecute) {
+            approvalBlockedCount++;
+            continue;
+          }
+          if (canProceedViaApproval && !approvalRes.requestId) {
+            heldForReviewCount++;
+            continue;
+          }
+          approvalRequestId = approvalRes.requestId;
+        }
+
+        const resolvedAccountNumber =
+          gateRes.outcome === "cleared"
+            ? gateRes.accountNumber
+            : resolveDecryptedAccountNumber(payment);
+        const resolvedAccountName =
+          (gateRes.outcome === "cleared"
+            ? gateRes.resolvedAccountName
+            : String(payment.metadata?.accountName || payment.metadata?.account_name || "").trim()) ||
+          "Paayh User";
         const nowIso = new Date().toISOString();
+
+        latestMeta = await mergeFreshPaymentMetadata(
+          { id: payment.id },
+          latestMeta,
+          {
+            accountName: resolvedAccountName,
+            batch_claimed_at: nowIso,
+            batch_claimed_by: adminEmail,
+            last_dispatch_reference: payment.reference,
+            security_status: "cleared",
+            risk_score: gateRes.riskScore,
+            security_checked_at: nowIso,
+          }
+        );
 
         const { data: claimedRow } = await supabaseAdmin
           .from("payments")
           .update({
             status: "processing",
-            metadata: {
-              ...(payment.metadata || {}),
-              accountName: resolvedAccountName,
-              batch_claimed_at: nowIso,
-              batch_claimed_by: adminEmail,
-              last_dispatch_reference: payment.reference,
-              security_status: "cleared",
-              risk_score: gateRes.riskScore,
-              security_checked_at: nowIso,
-            },
+            metadata: latestMeta,
           })
           .eq("id", payment.id)
           .in("status", ["queued", "pending"])
@@ -314,7 +385,7 @@ export async function handleProcessAllQueuedPayouts(params: {
 
         if (!isTestMode) {
           const verifyRes = await verifyKoraPayoutBeforeDispatch(
-            payment,
+            { ...payment, metadata: latestMeta },
             adminEmail,
             "admin_manual_batch",
             false
@@ -328,7 +399,7 @@ export async function handleProcessAllQueuedPayouts(params: {
             continue;
           }
 
-          if (gateRes.clearanceTicket) {
+          if (gateRes.outcome === "cleared" && gateRes.clearanceTicket) {
             const consumed = await consumeWithdrawalClearanceTicket(gateRes.clearanceTicket, {
               source: "admin_batch",
               reference: payment.reference,
@@ -339,16 +410,20 @@ export async function handleProcessAllQueuedPayouts(params: {
               accountLast4: resolvedAccountNumber.slice(-4),
             });
             if (!consumed.valid) {
+              latestMeta = await mergeFreshPaymentMetadata(
+                { id: payment.id },
+                latestMeta,
+                {
+                  security_status: "blocked",
+                  security_reasons: [consumed.reason || "Clearance ticket invalid or replayed"],
+                  security_checked_at: new Date().toISOString(),
+                }
+              );
               await supabaseAdmin
                 .from("payments")
                 .update({
                   status: "queued",
-                  metadata: {
-                    ...(payment.metadata || {}),
-                    security_status: "blocked",
-                    security_reasons: [consumed.reason || "Clearance ticket invalid or replayed"],
-                    security_checked_at: new Date().toISOString(),
-                  },
+                  metadata: latestMeta,
                 })
                 .eq("id", payment.id)
                 .eq("status", "processing");
@@ -366,17 +441,21 @@ export async function handleProcessAllQueuedPayouts(params: {
           gatewayRef = `test_sim_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
         } else {
           // Persist last_dispatch_reference & dispatched_at BEFORE hitting Kora
+          latestMeta = await mergeFreshPaymentMetadata(
+            { id: payment.id },
+            latestMeta,
+            {
+              accountName: resolvedAccountName,
+              last_dispatch_reference: payment.reference,
+              dispatched_at: nowIso,
+              security_status: "cleared",
+              risk_score: gateRes.riskScore,
+            }
+          );
           await supabaseAdmin
             .from("payments")
             .update({
-              metadata: {
-                ...(payment.metadata || {}),
-                accountName: resolvedAccountName,
-                last_dispatch_reference: payment.reference,
-                dispatched_at: nowIso,
-                security_status: "cleared",
-                risk_score: gateRes.riskScore,
-              },
+              metadata: latestMeta,
             })
             .eq("id", payment.id);
 
@@ -412,24 +491,34 @@ export async function handleProcessAllQueuedPayouts(params: {
             dispatchMeta
           );
         } else {
+          latestMeta = await mergeFreshPaymentMetadata(
+            { id: payment.id },
+            latestMeta,
+            dispatchMeta
+          );
           await supabaseAdmin
             .from("payments")
             .update({
               status: pStatus,
-              metadata: { ...(payment.metadata || {}), ...dispatchMeta },
+              metadata: latestMeta,
             })
             .eq("id", payment.id);
         }
 
         if (approvalRequestId) {
-          await markPayoutApprovalExecuted(approvalRequestId, adminEmail);
+          await markPayoutApprovalExecuted(approvalRequestId, adminEmail, req);
         }
 
         runningTotal += netDisburseAmount;
         processedCount++;
       } catch (payoutErr) {
+        latestMeta = await mergeFreshPaymentMetadata(
+          { id: payment.id, reference: payment.reference },
+          latestMeta,
+          { last_dispatch_reference: payment.reference }
+        );
         const fallbackStatus = await handleDisbursementFailure(
-          payment,
+          { ...payment, metadata: latestMeta },
           payoutErr,
           "Gateway rejected disbursement pre-dispatch"
         );
@@ -464,6 +553,7 @@ export async function handleProcessAllQueuedPayouts(params: {
         heldCount,
         skippedCount,
         runningTotal,
+        amountNaira: isTestMode ? 0 : Math.round(runningTotal * 100) / 100,
         isTestMode,
       },
       req,

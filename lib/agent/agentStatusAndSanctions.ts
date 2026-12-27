@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { OptOutStatusType } from "./agentTypes";
@@ -38,7 +39,14 @@ export async function checkAgencyStatusChangeRateLimit(email: string): Promise<{
           cooldownMessage: `Rate limit reached: You can only opt out or become an agent at most twice a week (2 times per 7 days). Please wait ${timeStr} before changing your agency status again.`,
         };
       }
-    } catch {}
+      return { allowed: true };
+    } catch (err) {
+      console.error("❌ Redis error in checkAgencyStatusChangeRateLimit (failing closed):", err);
+      return {
+        allowed: false,
+        cooldownMessage: "Unable to verify agency status change limit right now. Please try again shortly.",
+      };
+    }
   } else {
     const memList = (l1AgencyToggleHistory.get(cleanEmail) || []).filter((t) => t > now - sevenDaysMs);
     l1AgencyToggleHistory.set(cleanEmail, memList);
@@ -61,7 +69,8 @@ export async function recordAgencyStatusChange(email: string): Promise<void> {
   const key = `agent:status_toggle_history:${cleanEmail}`;
   if (isRedisReady()) {
     try {
-      await redisConnection.zadd(key, now, String(now));
+      const uniqueMember = `${now}:${crypto.randomUUID()}`;
+      await redisConnection.zadd(key, now, uniqueMember);
       await redisConnection.expire(key, 7 * 24 * 60 * 60 + 3600);
     } catch {}
   }
@@ -91,7 +100,10 @@ export function resolveOptOutFromDbRow(row: any): OptOutStatusType {
   return "none";
 }
 
-export function mapOptOutToDbStatus(optOut: OptOutStatusType): string {
+export function mapOptOutToDbStatus(
+  optOut: OptOutStatusType,
+  currentStatus?: string | null
+): string {
   switch (optOut) {
     case "requested":
       return "req_unfollow";
@@ -102,17 +114,23 @@ export function mapOptOutToDbStatus(optOut: OptOutStatusType): string {
     case "accepted":
     case "forced":
       return "opted_out";
-    default:
-      return "qualified";
+    default: {
+      const cur = String(currentStatus || "").toLowerCase().trim();
+      if (cur === "pending" || cur === "qualified" || cur === "active") {
+        return cur;
+      }
+      return "pending";
+    }
   }
 }
 
 export async function updateReferralOptOutInDb(
   filter: { refereeEmail: string; referrerEmail?: string },
   optOutStatus: OptOutStatusType,
-  optOutRequestedAt: string | null
-) {
-  const dbStatus = mapOptOutToDbStatus(optOutStatus);
+  optOutRequestedAt: string | null,
+  currentStatus?: string | null
+): Promise<{ ok: boolean; error?: string }> {
+  const dbStatus = mapOptOutToDbStatus(optOutStatus, currentStatus);
   const isOptedOut = optOutStatus === "accepted" || optOutStatus === "forced";
   const cleanReferee = filter.refereeEmail.toLowerCase().trim();
   const cleanReferrer = filter.referrerEmail ? filter.referrerEmail.toLowerCase().trim() : undefined;
@@ -132,6 +150,18 @@ export async function updateReferralOptOutInDb(
     }
     const { error } = await q1;
     if (error) {
+      const errCode = String((error as any)?.code || "").toUpperCase();
+      const errMsg = String(error.message || "").toLowerCase();
+      const isMissingOptOutCol =
+        errCode === "42703" ||
+        errCode === "PGRST204" ||
+        errMsg.includes("opt_out_status") ||
+        errMsg.includes("opt_out_requested_at") ||
+        errMsg.includes("is_opted_out");
+      if (!isMissingOptOutCol) {
+        console.error("❌ updateReferralOptOutInDb failed:", error);
+        return { ok: false, error: error.message || "Failed to update referral status." };
+      }
       let q2 = supabaseAdmin
         .from("referrals")
         .update({ status: dbStatus })
@@ -139,9 +169,17 @@ export async function updateReferralOptOutInDb(
       if (cleanReferrer) {
         q2 = q2.eq("referrer_email", cleanReferrer);
       }
-      await q2;
+      const { error: fbErr } = await q2;
+      if (fbErr) {
+        console.error("❌ updateReferralOptOutInDb fallback failed:", fbErr);
+        return { ok: false, error: fbErr.message || "Failed to update referral status." };
+      }
     }
-  } catch {}
+    return { ok: true };
+  } catch (err: any) {
+    console.error("❌ updateReferralOptOutInDb exception:", err);
+    return { ok: false, error: err?.message || "Failed to update referral status." };
+  }
 }
 
 export async function setAgentBan({

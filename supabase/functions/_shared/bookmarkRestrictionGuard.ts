@@ -7,6 +7,7 @@ export interface BookmarkRestrictionStatus {
   restrictedUntil: string | null;
   reason: string | null;
   message?: string;
+  unavailable?: boolean;
 }
 
 export const BOOKMARK_RESTRICT_KEY_PREFIX = "bookmark:restrict:";
@@ -183,7 +184,14 @@ export async function getBookmarkRestrictionStatusEdge(
 
   try {
     if (!supabaseReadOnly || typeof supabaseReadOnly.from !== "function") {
-      return { ...UNRESTRICTED_STATUS };
+      return {
+        restricted: true,
+        permanent: false,
+        restrictedUntil: null,
+        unavailable: true,
+        reason: "Bookmark access temporarily unavailable while verifying account status.",
+        message: "Bookmark access temporarily unavailable. Please try again in a moment.",
+      };
     }
 
     const res = await supabaseReadOnly
@@ -193,7 +201,14 @@ export async function getBookmarkRestrictionStatusEdge(
       .maybeSingle();
 
     if (res?.error) {
-      return { ...UNRESTRICTED_STATUS };
+      return {
+        restricted: true,
+        permanent: false,
+        restrictedUntil: null,
+        unavailable: true,
+        reason: "Bookmark access temporarily unavailable while verifying account status.",
+        message: "Bookmark access temporarily unavailable. Please try again in a moment.",
+      };
     }
 
     const row = (res?.data as Record<string, unknown> | null) ?? null;
@@ -222,7 +237,14 @@ export async function getBookmarkRestrictionStatusEdge(
     }
     return status;
   } catch {
-    return { ...UNRESTRICTED_STATUS };
+    return {
+      restricted: true,
+      permanent: false,
+      restrictedUntil: null,
+      unavailable: true,
+      reason: "Bookmark access temporarily unavailable while verifying account status.",
+      message: "Bookmark access temporarily unavailable. Please try again in a moment.",
+    };
   }
 }
 

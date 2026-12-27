@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from "react";
 import { ChevronDown } from "lucide-react";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import Collapsible from "../ui/Collapsible";
 import styles from "./PersonaDrawer.module.css";
 
@@ -20,6 +21,7 @@ export default function PersonaDrawer({
   lifestyle = [],
   personality = [],
 }: PersonaDrawerProps) {
+  const { t } = useI18n();
   const [isOpen, setIsOpen] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<string>("all");
   const categories = useMemo(
@@ -27,7 +29,7 @@ export default function PersonaDrawer({
       [
         {
           id: "all",
-          label: "All",
+          label: t("common.all", "All"),
           items: Array.from(
             new Set([
               ...(interest || []),
@@ -65,9 +67,9 @@ export default function PersonaDrawer({
         }}
         title="Toggle Targeting & Persona"
       >
-        <h5 className={styles.personaTitle}>Targeting & Persona</h5>
+        <h5 className={styles.personaTitle}>{t("profile.targetingPersona", "Targeting & Persona")}</h5>
         <div className={styles.personaHeaderRight}>
-          <span className={styles.personaCount}>{categories[0]?.items.length || 0} traits</span>
+          <span className={styles.personaCount}>{categories[0]?.items.length || 0} {t("profile.traits", "traits")}</span>
           <ChevronDown
             size={18}
             strokeWidth={2}
@@ -98,7 +100,7 @@ export default function PersonaDrawer({
                 </span>
               ))
             ) : (
-              <span className={styles.emptyPersonaNote}>No targeting attributes assigned yet.</span>
+              <span className={styles.emptyPersonaNote}>{t("profile.noTraits", "No targeting attributes assigned yet.")}</span>
             )}
           </div>
         </div>

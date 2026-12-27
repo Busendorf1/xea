@@ -54,7 +54,10 @@ export default function LanguageSelectionModal({
 
   return createPortal(
     <div
-      className={styles.backdrop}
+      className={`${styles.backdrop} notranslate`}
+      translate="no"
+      lang="en"
+      dir="ltr"
       role="dialog"
       aria-modal="true"
       aria-labelledby="language-modal-title"

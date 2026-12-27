@@ -5,7 +5,8 @@
 export interface EdgeBookmarkSummary {
   unreadCount: number;
   totalBookmarks: number;
-  bookmarkedAdIds: string[];
+  version?: number;
+  updatedAt?: number;
   etag?: string;
   degraded?: boolean;
 }

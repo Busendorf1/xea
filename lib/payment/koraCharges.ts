@@ -55,7 +55,7 @@ export async function verifyKoraCharge(reference: string): Promise<{
         status: "not_found",
         reference,
         amount: 0,
-        currency: "NGN",
+        currency: "",
       };
     }
     throw new Error(result.message || "Failed to verify charge on Kora");
@@ -67,7 +67,7 @@ export async function verifyKoraCharge(reference: string): Promise<{
     status: normalizedStatus,
     reference: data.reference || reference,
     amount: parseFloat(String(data.amount ?? data.amount_paid ?? 0)),
-    currency: String(data.currency || "NGN").toUpperCase(),
+    currency: String(data.currency || "").toUpperCase().trim(),
     metadata: data.metadata,
   };
 }

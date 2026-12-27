@@ -276,6 +276,32 @@ export function useAdCardDerivedMeta({
   };
 }
 
+export const IAB_MRC_MIN_VISIBILITY_RATIO = 0.5;
+export const IAB_MRC_CONTINUOUS_DWELL_MS = 1000;
+
+export function isEntryIabMrcViewable(entry: {
+  isIntersecting?: boolean;
+  intersectionRatio?: number;
+  intersectionRect?: { height?: number } | null;
+  boundingClientRect?: { height?: number } | null;
+  rootBounds?: { height?: number } | null;
+}): boolean {
+  if (!entry?.isIntersecting) return false;
+  const ratio = Number(entry.intersectionRatio ?? 0);
+  if (ratio >= IAB_MRC_MIN_VISIBILITY_RATIO) return true;
+  // Safe tall-card fallback ONLY when the card is strictly taller than the viewport/root
+  // so oversized cards that physically cannot fit 50% of themselves can still reach viewability.
+  const cardHeight = Number(entry.boundingClientRect?.height ?? 0);
+  const visibleHeight = Number(entry.intersectionRect?.height ?? 0);
+  const rootHeight =
+    Number(entry.rootBounds?.height ?? 0) ||
+    (typeof window !== "undefined" ? Number(window.innerHeight || 0) : 0);
+  if (cardHeight > 0 && rootHeight > 0 && cardHeight > rootHeight) {
+    return visibleHeight >= rootHeight * IAB_MRC_MIN_VISIBILITY_RATIO;
+  }
+  return false;
+}
+
 export function useAdCardViewportObservers({
   cardRef,
   adId,
@@ -356,15 +382,10 @@ export function useAdCardViewportObservers({
     const obs = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          const viewable =
-            entry.isIntersecting &&
-            (entry.intersectionRatio >= 0.2 ||
-              entry.intersectionRect.height >=
-                Math.min(entry.boundingClientRect.height * 0.5, 160));
-          setIsPlatformViewable(viewable);
+          setIsPlatformViewable(isEntryIabMrcViewable(entry));
         }
       },
-      { root: isScrollable ? candidateRoot : null, threshold: [0, 0.1, 0.2, 0.45] }
+      { root: isScrollable ? candidateRoot : null, threshold: [0, 0.25, 0.5, 0.75, 1] }
     );
     obs.observe(el);
     return () => obs.disconnect();

@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import styles from "./updateStyles";
 import CustomSelect from "@/components/ui/CustomSelect";
 import { hasManualAvatar } from "@/lib/utils/avatar";
@@ -22,25 +23,26 @@ export function UpdateDemographicsStep({
   imageFile,
   setImageFile,
 }: UpdateDemographicsStepProps) {
+  const { t } = useI18n();
   return (
     <div className={styles.formSection}>
       <div className={styles.formGrid}>
         <div className={styles.formGroup}>
-          <label>Gender</label>
+          <label>{t("ad.gender", "Gender")}</label>
           <CustomSelect
             value={formData.gender || ""}
             onChange={(val) => setFormData((prev: any) => ({ ...prev, gender: val }))}
             options={[
-              { value: "male", label: "Male" },
-              { value: "female", label: "Female" },
+              { value: "male", label: t("ad.genderMale", "Male") },
+              { value: "female", label: t("ad.genderFemale", "Female") },
             ]}
-            placeholder="Select Gender"
+            placeholder={t("ad.gender", "Select Gender")}
             disabled={isFormDisabled}
           />
         </div>
 
         <div className={styles.formGroup}>
-          <label>Employment Status</label>
+          <label>{t("profile.employmentStatus", "Employment Status")}</label>
           <CustomSelect
             value={formData.employment || ""}
             onChange={(val) => setFormData((prev: any) => ({ ...prev, employment: val }))}
@@ -58,26 +60,26 @@ export function UpdateDemographicsStep({
         </div>
 
         <div className={styles.formGroup}>
-          <label>International Traveller?</label>
+          <label>{t("profile.intlTraveller", "International Traveller?")}</label>
           <CustomSelect
             value={formData.intlTravel || "no"}
             onChange={(val) => setFormData((prev: any) => ({ ...prev, intlTravel: val }))}
             options={[
-              { value: "no", label: "No" },
-              { value: "yes", label: "Yes" },
+              { value: "no", label: t("profile.no", "No") },
+              { value: "yes", label: t("profile.yes", "Yes") },
             ]}
             disabled={isFormDisabled}
           />
         </div>
 
         <div className={styles.formGroup}>
-          <label>Local Traveller by Air?</label>
+          <label>{t("profile.localTraveller", "Local Traveller by Air?")}</label>
           <CustomSelect
             value={formData.localTravel || "no"}
             onChange={(val) => setFormData((prev: any) => ({ ...prev, localTravel: val }))}
             options={[
-              { value: "no", label: "No" },
-              { value: "yes", label: "Yes" },
+              { value: "no", label: t("profile.no", "No") },
+              { value: "yes", label: t("profile.yes", "Yes") },
             ]}
             disabled={isFormDisabled}
           />
@@ -85,10 +87,10 @@ export function UpdateDemographicsStep({
 
         <div className={`${styles.formGroup} ${styles.colSpanFull}`}>
           <label>
-            Profile Picture / Brand Logo <span className={styles.optionalLabelText}>(Optional)</span>
+            {t("profile.pictureLabel", "Profile Picture / Brand Logo")} <span className={styles.optionalLabelText}>(Optional)</span>
           </label>
           <label className={`${styles.fileUpload} ${isFormDisabled ? styles.fileUploadDisabled : ""}`}>
-            {imageFile ? `Selected: ${imageFile.name}` : "Choose Profile Picture or Brand Logo (Optional)"}
+            {imageFile ? `Selected: ${imageFile.name}` : t("profile.choosePicture", "Choose Profile Picture or Brand Logo (Optional)")}
             <input
               type="file"
               accept="image/*"

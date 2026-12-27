@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import {
@@ -8,6 +9,7 @@ import {
   type PlatformFinancialSummary,
 } from "@/lib/admin/adminMarketMetrics";
 import {
+  CACHE_KEY_FULL,
   CACHE_KEY_SUMMARY,
   CACHE_TTL_SECONDS,
   ROLLUP_STALE_MS,
@@ -269,6 +271,101 @@ const ROLLUP_SUMMARY_COLS =
 const ROLLUP_CATEGORY_COLS =
   "category, label, is_highlight_row, active_ads_count, concluded_ads_count, pending_ads_count, in_circulation, being_spent_committed, being_spent_consumed, spent_so_far, total_views, total_cta_clicks, avg_cpi, total_focus_seconds";
 
+const ROLLUP_REFRESH_LOCK_KEY = "lock:admin:market_rollups:refresh:v1";
+const ROLLUP_REFRESH_LOCK_TTL_SEC = 120;
+const ROLLUP_REFRESH_TIMEOUT_LOCK_TTL_SEC = 45;
+const ROLLUP_REFRESH_TIMEOUT_MS = 15_000;
+
+const RELEASE_LOCK_LUA = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+end
+return 0
+`;
+
+/**
+ * Triggers `refresh_admin_market_rollups` behind a distributed Redis single-flight lock
+ * (`SET NX EX`) so concurrent requests or HTTP POST/cron callers can never stampede Postgres.
+ * Releases the lock via atomic Lua compare-and-delete and invalidates both summary and full caches.
+ * Never call this directly from an un-locked HTTP GET path.
+ */
+export async function triggerLockedMarketRollupsRefresh(): Promise<{
+  refreshed: boolean;
+  skipped?: boolean;
+  reason?: string;
+}> {
+  if (typeof supabaseAdmin?.rpc !== "function") {
+    return { refreshed: false, skipped: true, reason: "rpc_unavailable" };
+  }
+
+  let lockAcquired = false;
+  let timedOut = false;
+  const lockOwner = crypto.randomUUID();
+  if (isRedisReady() && typeof (redisConnection as any)?.set === "function") {
+    const res = await redisConnection
+      .set(ROLLUP_REFRESH_LOCK_KEY, lockOwner, "EX", ROLLUP_REFRESH_LOCK_TTL_SEC, "NX")
+      .catch(() => null);
+    if (res !== "OK" && res !== 1) {
+      return { refreshed: false, skipped: true, reason: "refresh_locked" };
+    }
+    lockAcquired = true;
+  } else if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
+    return { refreshed: false, skipped: true, reason: "lock_unavailable" };
+  }
+
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  try {
+    const rpcRes = (await Promise.race([
+      Promise.resolve(supabaseAdmin.rpc("refresh_admin_market_rollups")),
+      new Promise<{ error: { message: string }; timedOut: true }>((resolve) => {
+        timeoutId = setTimeout(
+          () => resolve({ error: { message: "rollup_refresh_timeout" }, timedOut: true }),
+          ROLLUP_REFRESH_TIMEOUT_MS
+        );
+      }),
+    ])) as { error?: { message?: string } | null; timedOut?: boolean } | null;
+
+    if (rpcRes?.timedOut) {
+      timedOut = true;
+      return { refreshed: false, reason: "rollup_refresh_timeout" };
+    }
+    if (rpcRes?.error) {
+      return { refreshed: false, reason: rpcRes.error.message || "rpc_error" };
+    }
+    if (isRedisReady() && typeof (redisConnection as any)?.del === "function") {
+      await Promise.allSettled([
+        redisConnection.del(CACHE_KEY_SUMMARY).catch(() => {}),
+        redisConnection.del(CACHE_KEY_FULL).catch(() => {}),
+      ]);
+    }
+    return { refreshed: true };
+  } catch (err: any) {
+    return { refreshed: false, reason: err?.message || "rpc_exception" };
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+    if (lockAcquired && isRedisReady()) {
+      if (timedOut) {
+        // Postgres statement_timeout is 45s; keep the lock alive until the in-flight RPC
+        // finishes so concurrent callers cannot stampede Postgres with overlapping rollups.
+        if (typeof (redisConnection as any)?.expire === "function") {
+          await (redisConnection as any)
+            .expire(ROLLUP_REFRESH_LOCK_KEY, ROLLUP_REFRESH_TIMEOUT_LOCK_TTL_SEC)
+            .catch(() => {});
+        }
+      } else if (typeof (redisConnection as any)?.eval === "function") {
+        await (redisConnection as any)
+          .eval(RELEASE_LOCK_LUA, 1, ROLLUP_REFRESH_LOCK_KEY, lockOwner)
+          .catch(() => {});
+      } else if (typeof (redisConnection as any)?.get === "function") {
+        const cur = await redisConnection.get(ROLLUP_REFRESH_LOCK_KEY).catch(() => null);
+        if (cur === lockOwner) {
+          await redisConnection.del(ROLLUP_REFRESH_LOCK_KEY).catch(() => {});
+        }
+      }
+    }
+  }
+}
+
 export async function handleSummaryView(dbClient: any, fresh: boolean) {
   if (!fresh && isRedisReady()) {
     try {
@@ -280,7 +377,8 @@ export async function handleSummaryView(dbClient: any, fresh: boolean) {
   }
 
   try {
-    let summaryRes = await dbClient
+    // Strictly read-only on HTTP GET: never trigger an un-locked refresh_admin_market_rollups RPC here.
+    const summaryRes = await dbClient
       .from("admin_market_summary_rollup")
       .select(ROLLUP_SUMMARY_COLS)
       .eq("id", 1)
@@ -289,36 +387,43 @@ export async function handleSummaryView(dbClient: any, fresh: boolean) {
     const updatedMs = summaryRes?.data?.updated_at ? Date.parse(String(summaryRes.data.updated_at)) : 0;
     const isStale = !Number.isFinite(updatedMs) || Date.now() - updatedMs > ROLLUP_STALE_MS;
 
-    if (!summaryRes?.error && (fresh || !summaryRes?.data || isStale)) {
-      if (typeof supabaseAdmin?.rpc === "function") {
-        await Promise.resolve(supabaseAdmin.rpc("refresh_admin_market_rollups")).catch(() => {});
-        summaryRes = await dbClient
-          .from("admin_market_summary_rollup")
-          .select(ROLLUP_SUMMARY_COLS)
-          .eq("id", 1)
-          .maybeSingle();
-      }
-    }
-
     if (!summaryRes?.error && summaryRes?.data) {
+      let summaryDegraded = false;
       const [catRes, marketRates, activeBoardAdsRows, activeBoardHlRows] = await Promise.all([
         dbClient.from("admin_category_circulation_rollup").select(ROLLUP_CATEGORY_COLS),
         getAdminCategoryMarketRates(dbClient, fresh),
         safeSelectTable(
           dbClient,
           "addsactive",
-          "id, ad_type, is_admin_post, is_bidded, bid_price, boosted_amount, total_cost, cost_per_impression, impressions, seen, created_at, completed_at",
-          "id, ad_type, is_admin_post, boosted_amount, total_cost, cost_per_impression, impressions, created_at",
-          { limit: 1000, orderCol: "created_at", ascending: false }
+          "id, ad_type, is_admin_post, is_bidded, bid_price, boosted_amount, total_cost, cost_per_impression, impressions, impression_count, created_at, completed_at",
+          "id, ad_type, is_admin_post, is_bidded, bid_price, boosted_amount, total_cost, cost_per_impression, impressions, impression_count, created_at, completed_at",
+          {
+            limit: 1000,
+            orderCol: "created_at",
+            ascending: false,
+            onError: () => {
+              summaryDegraded = true;
+            },
+          }
         ),
         safeSelectTable(
           dbClient,
           "newsactive",
           "id, is_admin_post, is_bidded, bid_price, total_cost, boosted_amount, campaign_days",
           "id, is_admin_post, bid_price, total_cost, campaign_days",
-          { limit: 500 }
+          {
+            limit: 500,
+            orderCol: "created_at",
+            ascending: false,
+            onError: () => {
+              summaryDegraded = true;
+            },
+          }
         ),
       ]);
+      if (catRes?.error || !Array.isArray(catRes?.data)) {
+        summaryDegraded = true;
+      }
       const categories = !catRes?.error && Array.isArray(catRes?.data) ? mapCategoryRollups(catRes.data) : [];
       const activeBoardAds = activeBoardAdsRows
         .filter((r) => !r?.is_admin_post && !r?.completed_at)
@@ -336,13 +441,15 @@ export async function handleSummaryView(dbClient: any, fresh: boolean) {
         success: true,
         mode: "rollup" as const,
         cached: false,
+        stale: isStale,
+        ...(summaryDegraded ? { degraded: true } : {}),
         summary: mapSummaryRollupToSummary(summaryRes.data),
         categories,
         categoryMarketBoard,
         boostHighlightPriceIndex,
         generatedAt: summaryRes.data.updated_at || new Date().toISOString(),
       };
-      if (isRedisReady()) {
+      if (!summaryDegraded && isRedisReady()) {
         redisConnection
           .set(CACHE_KEY_SUMMARY, JSON.stringify(payload), "EX", CACHE_TTL_SECONDS)
           .catch(() => {});
@@ -355,6 +462,8 @@ export async function handleSummaryView(dbClient: any, fresh: boolean) {
   return {
     success: true,
     mode: "fallback" as const,
+    degraded: true,
+    degradedReason: snapshot.degradedReason || "rollup_unavailable_bounded_sample",
     cached,
     summary: snapshot.summary,
     categories: snapshot.categories,

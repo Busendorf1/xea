@@ -1,3 +1,7 @@
+import { getPaayhPlatformFee } from "@/lib/utils/currency";
+
+export const DEFAULT_KORA_TRANSFER_FEE_NGN = 53.75;
+
 export interface PrintableReceiptRow {
   label: string;
   value: string;
@@ -17,7 +21,8 @@ export interface PrintableReceiptPayload {
 export function resolveWithdrawalCharge(
   rawAmount: number,
   meta: Record<string, any>,
-  isWithdrawal: boolean
+  isWithdrawal: boolean,
+  country?: string | null
 ): number {
   if (!isWithdrawal) return 0;
 
@@ -48,6 +53,8 @@ export function resolveWithdrawalCharge(
     }
   }
 
+  if (!Number.isFinite(rawAmount) || rawAmount <= 0) return 0;
+
   const gateway = String(meta.gateway || meta.provider || "kora").toLowerCase().trim();
   if (gateway === "paystack") {
     if (rawAmount <= 5000) return 10.75;
@@ -55,9 +62,8 @@ export function resolveWithdrawalCharge(
     return 53.75;
   }
 
-  if (rawAmount <= 5000) return 15;
-  if (rawAmount <= 50000) return 25;
-  return 35;
+  const paayhFee = parsedPaayhFee ?? getPaayhPlatformFee(meta.country || country).amountNgn;
+  return Number((DEFAULT_KORA_TRANSFER_FEE_NGN + paayhFee).toFixed(2));
 }
 
 const PRINT_STYLES = `
@@ -131,14 +137,42 @@ const PRINT_STYLES = `
   }
 `;
 
+const ALLOWED_STATUS_TONES = new Set<PrintableReceiptPayload["statusTone"]>([
+  "success",
+  "pending",
+  "failed",
+  "reversed",
+]);
+
+const LINE_BREAK_OR_TAB_RE = /[\r\n\t\u0085\u2028\u2029]+/g;
+const CONTROL_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/g;
+
+function sanitizeReceiptTitleRef(reference: unknown): string {
+  const cleaned = String(reference ?? "tx")
+    .replace(LINE_BREAK_OR_TAB_RE, " ")
+    .replace(CONTROL_CHARS_RE, "")
+    .trim();
+  return (cleaned.length > 128 ? cleaned.slice(0, 128).trim() : cleaned) || "tx";
+}
+
 export function openPrintableReceiptWindow(payload: PrintableReceiptPayload): boolean {
   const printWindow = window.open("", "_blank", "width=440,height=720");
   if (!printWindow || !printWindow.document) {
     return false;
   }
+  try {
+    printWindow.opener = null;
+  } catch {}
 
   const doc = printWindow.document;
-  doc.title = `Receipt_${payload.reference || "tx"}`;
+  if (doc.documentElement) {
+    doc.documentElement.setAttribute("lang", "en");
+    doc.documentElement.setAttribute("dir", "ltr");
+    doc.documentElement.setAttribute("translate", "no");
+    doc.documentElement.classList?.add("notranslate");
+  }
+  const safeTitle = `Receipt_${sanitizeReceiptTitleRef(payload.reference)}`;
+  doc.title = safeTitle;
 
   // Ensure clean head and body via safe DOM nodes (no document.write or innerHTML)
   while (doc.head.firstChild) doc.head.removeChild(doc.head.firstChild);
@@ -149,13 +183,17 @@ export function openPrintableReceiptWindow(payload: PrintableReceiptPayload): bo
   const metaViewport = doc.createElement("meta");
   metaViewport.setAttribute("name", "viewport");
   metaViewport.setAttribute("content", "width=device-width, initial-scale=1.0");
+  const metaGoogle = doc.createElement("meta");
+  metaGoogle.setAttribute("name", "google");
+  metaGoogle.setAttribute("content", "notranslate");
   const titleEl = doc.createElement("title");
-  titleEl.textContent = `Receipt_${payload.reference || "tx"}`;
+  titleEl.textContent = safeTitle;
   const styleEl = doc.createElement("style");
   styleEl.textContent = PRINT_STYLES;
 
   doc.head.appendChild(metaCharset);
   doc.head.appendChild(metaViewport);
+  doc.head.appendChild(metaGoogle);
   doc.head.appendChild(titleEl);
   doc.head.appendChild(styleEl);
 
@@ -206,7 +244,10 @@ export function openPrintableReceiptWindow(payload: PrintableReceiptPayload): bo
   const statusValTd = doc.createElement("td");
   statusValTd.className = "value";
   const badge = doc.createElement("span");
-  badge.className = `badge badge-${payload.statusTone}`;
+  const safeStatusTone = ALLOWED_STATUS_TONES.has(payload.statusTone)
+    ? payload.statusTone
+    : "failed";
+  badge.className = `badge badge-${safeStatusTone}`;
   badge.textContent = payload.statusText;
   statusValTd.appendChild(badge);
   statusTr.appendChild(statusLabelTd);

@@ -59,8 +59,21 @@ export async function checkEmergencyPause(): Promise<RateLimitResult> {
     };
   }
 
-  // Always verify durable Postgres `system_controls` when Redis returned null or errored
-  if (isPaused === null || redisErrored) {
+  let stalePermanentFalse = false;
+  if (isPaused === "false" && hasRedisGet && typeof (redisConnection as any)?.ttl === "function") {
+    try {
+      const ttl = Number(await redisConnection.ttl("system:transfers_paused"));
+      if (Number.isFinite(ttl) && ttl < 0) {
+        stalePermanentFalse = true;
+        if (typeof (redisConnection as any)?.del === "function") {
+          await redisConnection.del("system:transfers_paused").catch(() => 0);
+        }
+      }
+    } catch {}
+  }
+
+  // Always verify durable Postgres `system_controls` when Redis returned null, errored, or held a TTL-less "false"
+  if (isPaused === null || redisErrored || stalePermanentFalse) {
     let checkedDurableSource = false;
     try {
       const ctrlChain: any = supabaseAdmin.from("system_controls")?.select("transfers_paused, withdrawals_paused");

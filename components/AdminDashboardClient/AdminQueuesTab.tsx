@@ -22,6 +22,7 @@ interface AdminQueuesTabProps {
   handleRetryDlqAll: () => void;
   handleClearDlqAll: () => void;
   handleRetryDlqSingle: (id: string) => void;
+  adminRole?: string;
 }
 
 export default function AdminQueuesTab({
@@ -32,7 +33,9 @@ export default function AdminQueuesTab({
   handleRetryDlqAll,
   handleClearDlqAll,
   handleRetryDlqSingle,
+  adminRole,
 }: AdminQueuesTabProps) {
+  const canClearDlq = adminRole === "L4_SUPER_ADMIN";
   return (
     <>
       <div className={styles.adminCls_96}>
@@ -54,16 +57,18 @@ export default function AdminQueuesTab({
           >
             Retry All Failed Jobs ({dlqCount})
           </Button>
-          <Button
-            type="button"
-            variant="danger"
-            size="sm"
-            loading={dlqLoading}
-            disabled={dlqLoading || dlqJobs.length === 0}
-            onClick={handleClearDlqAll}
-          >
-            Clear DLQ
-          </Button>
+          {canClearDlq && (
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              loading={dlqLoading}
+              disabled={dlqLoading || dlqJobs.length === 0}
+              onClick={handleClearDlqAll}
+            >
+              Clear DLQ
+            </Button>
+          )}
         </div>
       </div>
 

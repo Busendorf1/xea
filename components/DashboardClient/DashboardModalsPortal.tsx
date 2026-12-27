@@ -52,7 +52,7 @@ export default function DashboardModalsPortal({
   if (!mounted || typeof document === "undefined") return null;
 
   return createPortal(
-    <>
+    <div className="notranslate" translate="no" lang="en" dir="ltr">
       <WithdrawalModal
         isOpen={showWithdrawModal}
         onClose={onCloseWithdraw}
@@ -85,7 +85,7 @@ export default function DashboardModalsPortal({
         onClose={onCloseTransferSuccess}
         formatCurrency={formatCurrency}
       />
-    </>,
+    </div>,
     document.body
   );
 }

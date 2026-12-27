@@ -1,6 +1,11 @@
 import type React from "react";
 import type { ViewerProfileState } from "../useViewerProfile";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
+import { patchClientSyncBalance } from "@/lib/sync/clientSyncCoordinator";
+import {
+  getMonetizeCacheKey,
+  removeLegacyMonetizeCacheKeys,
+} from "@/lib/utils/scopedClientStorage";
 import { isExemptFromBarriersAndInactivity } from "@/lib/adminHelper";
 import {
   computeEffectiveMonetizationStatus,
@@ -45,19 +50,32 @@ export function persistMonotonicMonetizeCacheHelper(
   clicksCount: number,
   isMonetized: boolean,
   atwTier?: string,
-  forceDisabled?: boolean
+  forceDisabled?: boolean,
+  adminDisabled?: boolean
 ) {
   if (typeof window === "undefined") return;
+  const normalizedEmail = userEmail ? userEmail.toLowerCase().trim() : "";
+  if (!normalizedEmail) return;
   try {
-    const existing = localStorage.getItem("paayh_monetize_cache_v2");
+    removeLegacyMonetizeCacheKeys();
+    const cacheKey = getMonetizeCacheKey(normalizedEmail);
+    const existing = localStorage.getItem(cacheKey) || sessionStorage.getItem(cacheKey);
     const parsed = existing ? JSON.parse(existing) : {};
-    const normalizedEmail = userEmail ? userEmail.toLowerCase().trim() : parsed.email;
-    const sameUser = !parsed.email || !normalizedEmail || parsed.email === normalizedEmail;
+    const sameUser = !parsed.email || String(parsed.email).toLowerCase().trim() === normalizedEmail;
     const monotonicClicks = sameUser
       ? Math.max(Number(parsed.clicksCount || 0), clicksCount)
       : clicksCount;
     const isExempt = isExemptFromBarriersAndInactivity(userEmail);
     const hasCancelled = sameUser ? Boolean(parsed.hasCancelled) : false;
+    const existingAdminDisabled = sameUser
+      ? Boolean(parsed.monetizationDisabled || parsed.monetization_disabled)
+      : false;
+    const nextAdminDisabled =
+      adminDisabled === true
+        ? true
+        : adminDisabled === false
+        ? false
+        : existingAdminDisabled;
     const details = computeAtwTierDetails(
       monotonicClicks,
       atwTier || (sameUser ? parsed.atwTier : undefined),
@@ -69,15 +87,17 @@ export function persistMonotonicMonetizeCacheHelper(
       email: normalizedEmail,
       clicksCount: monotonicClicks,
       clicksRemaining: details.clicksRemaining,
+      hasCancelled,
+      monetizationDisabled: nextAdminDisabled,
       isMonetized:
-        hasCancelled || forceDisabled
+        hasCancelled || nextAdminDisabled || forceDisabled
           ? false
           : Boolean(isMonetized || isExempt || (sameUser && parsed.isMonetized)),
       atwTier: details.tierCode,
     };
     const serialized = JSON.stringify(updatedCache);
-    localStorage.setItem("paayh_monetize_cache_v2", serialized);
-    sessionStorage.setItem("paayh_monetize_cache_v2", serialized);
+    localStorage.setItem(cacheKey, serialized);
+    sessionStorage.setItem(cacheKey, serialized);
   } catch {}
 }
 
@@ -97,6 +117,7 @@ export function syncSeenMonetizationResponse(params: {
     isCancelledMonetizationFlag(data.has_cancelled_monetization);
   const vpDisabled =
     Boolean(viewerProfile?.monetization_disabled) ||
+    Boolean(data.monetizationDisabled || data.monetization_disabled) ||
     isExplicitlyDisabledMonetized(viewerProfile?.monetized) ||
     isExplicitlyDisabledMonetized(data.monetized);
   const effectiveStatus = computeEffectiveMonetizationStatus({
@@ -122,6 +143,7 @@ export function syncSeenMonetizationResponse(params: {
         isCancelledMonetizationFlag(data.has_cancelled_monetization);
       const prevDisabled =
         Boolean(prev.monetization_disabled) ||
+        Boolean(data.monetizationDisabled || data.monetization_disabled) ||
         isExplicitlyDisabledMonetized(prev.monetized) ||
         isExplicitlyDisabledMonetized(data.monetized);
       const nextClicks = prevCancelled
@@ -154,7 +176,8 @@ export function syncSeenMonetizationResponse(params: {
     data.clicksCount,
     isNowMonetized,
     data.atwTier,
-    vpCancelled || vpDisabled || data.isMonetized === false
+    vpCancelled || vpDisabled || data.isMonetized === false,
+    vpDisabled ? true : data.monetizationDisabled === false || data.monetization_disabled === false ? false : undefined
   );
 
   if (typeof window !== "undefined") {
@@ -170,6 +193,7 @@ export function syncSeenMonetizationResponse(params: {
           totalClicks: data.clicksCount,
           isMonetized: isNowMonetized,
           atwTier: details.tierCode,
+          monetizationDisabled: vpDisabled,
         },
       })
     );
@@ -207,6 +231,10 @@ export function syncEarnSuccessResponse(params: {
 
   const authBal = resData.balance as number;
   const authClicks = typeof resData.clicks === "number" ? resData.clicks : undefined;
+  patchClientSyncBalance(userEmail || vpAny?.email, authBal, {
+    clicks: authClicks,
+    isEarn: rate > 0,
+  });
 
   if (setViewerProfile) {
     setViewerProfile((prev) => {
@@ -217,6 +245,7 @@ export function syncEarnSuccessResponse(params: {
         isCancelledMonetizationFlag(resData.has_cancelled_monetization);
       const prevDisabled =
         Boolean(prev.monetization_disabled) ||
+        Boolean(resData.monetizationDisabled || resData.monetization_disabled) ||
         isExplicitlyDisabledMonetized(prev.monetized) ||
         isExplicitlyDisabledMonetized(resData.monetized);
       const nextClicks =
@@ -254,6 +283,7 @@ export function syncEarnSuccessResponse(params: {
       const postEarnDisabled =
         monStatus.explicitlyDisabled ||
         Boolean(vpAny?.monetization_disabled) ||
+        Boolean(resData.monetizationDisabled || resData.monetization_disabled) ||
         isExplicitlyDisabledMonetized(resData.monetized);
       const postEarnStatus = computeEffectiveMonetizationStatus({
         email: userEmail || vpAny?.email,
@@ -269,7 +299,12 @@ export function syncEarnSuccessResponse(params: {
         authClicks,
         postEarnStatus.isMonetized,
         resData.atwTier,
-        postEarnCancelled || postEarnDisabled
+        postEarnCancelled || postEarnDisabled,
+        postEarnDisabled
+          ? true
+          : resData.monetizationDisabled === false || resData.monetization_disabled === false
+          ? false
+          : undefined
       );
 
       window.dispatchEvent(
@@ -279,6 +314,7 @@ export function syncEarnSuccessResponse(params: {
             totalClicks: authClicks,
             isMonetized: postEarnStatus.isMonetized,
             atwTier: details.tierCode,
+            monetizationDisabled: postEarnDisabled,
           },
         })
       );
@@ -318,6 +354,7 @@ export function syncMutualClicksResponse(params: {
     isCancelledMonetizationFlag(resData.has_cancelled_monetization);
   const vpDisabled =
     Boolean(viewerProfile?.monetization_disabled) ||
+    Boolean(resData.monetizationDisabled || resData.monetization_disabled) ||
     isExplicitlyDisabledMonetized(viewerProfile?.monetized) ||
     isExplicitlyDisabledMonetized(resData.monetized);
   const mutualStatus = computeEffectiveMonetizationStatus({
@@ -334,7 +371,12 @@ export function syncMutualClicksResponse(params: {
     authClicks,
     mutualStatus.isMonetized,
     resData.atwTier,
-    vpCancelled || vpDisabled
+    vpCancelled || vpDisabled,
+    vpDisabled
+      ? true
+      : resData.monetizationDisabled === false || resData.monetization_disabled === false
+      ? false
+      : undefined
   );
 
   window.dispatchEvent(
@@ -344,6 +386,7 @@ export function syncMutualClicksResponse(params: {
         totalClicks: authClicks,
         isMonetized: mutualStatus.isMonetized,
         atwTier: details.tierCode,
+        monetizationDisabled: vpDisabled,
       },
     })
   );

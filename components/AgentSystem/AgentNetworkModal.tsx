@@ -101,7 +101,7 @@ export default function AgentNetworkModal({
   const mutualList = Array.isArray(data.mutuals) ? data.mutuals : [];
 
   return (
-    <div className={styles.modalBackdrop} onClick={onClose} role="dialog" aria-modal="true">
+    <div className={`${styles.modalBackdrop} notranslate`} translate="no" lang="en" dir="ltr" onClick={onClose} role="dialog" aria-modal="true">
       <div className={styles.modalCard} onClick={(e) => e.stopPropagation()}>
         <AgentNetworkSummaryHeader
           data={data}

@@ -8,6 +8,9 @@ import type { Ad } from "@/components/ui/AdCard";
 import type { AdvertiserProfileData } from "@/components/ui/AdvertiserHoverCard";
 import type { BuyerPitchSummary } from "@/lib/bookmarks/pitchService";
 import { PITCH_READ_MORE_THRESHOLD } from "@/lib/bookmarks/pitchValidation";
+import { useInlineTranslation } from "@/components/ui/useInlineTranslation";
+import PitchOptionsMenu from "@/components/ui/PitchOptionsMenu";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import {
   isEmailLikeString,
   isProfileMonetizedBadgeEligible,
@@ -60,6 +63,7 @@ export function BookmarkItemFooter({
   onRequestPitch,
   onRemoveBookmark,
 }: BookmarkItemFooterProps) {
+  const { language, languageMeta, t } = useI18n();
   const [pitchExpanded, setPitchExpanded] = useState(false);
   const isPlatformPost = Boolean(
     ad.ad_type === "admin_broadcast" ||
@@ -117,19 +121,25 @@ export function BookmarkItemFooter({
   const formattedTime = formatBookmarkMessageTime(ad.bookmark_message?.created_at);
   const pitchReq = ad.pitch_request || null;
   const pitchMsg = pitchReq?.status === "pitched" && pitchReq.pitchMessage ? pitchReq.pitchMessage : "";
-  const pitchNeedsToggle = pitchMsg.length > PITCH_READ_MORE_THRESHOLD;
+  const pitchTranslation = useInlineTranslation({
+    sourceText: pitchMsg,
+    scope: "pitch_message",
+  });
+  const effectivePitchMsg = pitchTranslation.activeTranslation?.text || pitchMsg;
+  const pitchNeedsToggle = effectivePitchMsg.length > PITCH_READ_MORE_THRESHOLD;
   const displayedPitch =
     pitchNeedsToggle && !pitchExpanded
-      ? `${pitchMsg.slice(0, PITCH_READ_MORE_THRESHOLD).trimEnd()}...`
-      : pitchMsg;
+      ? `${effectivePitchMsg.slice(0, PITCH_READ_MORE_THRESHOLD).trimEnd()}...`
+      : effectivePitchMsg;
+  const pitchTextDir = pitchTranslation.activeTranslation?.dir || "auto";
   const pitchTime = formatBookmarkMessageTime(pitchReq?.pitchedAt || undefined);
   const pitchBtnLabel = isRequestingPitch
-    ? "Requesting..."
+    ? t("bookmarks.requesting", "Requesting...")
     : pitchReq?.status === "pitched"
-    ? "Pitched"
+    ? t("bookmarks.pitched", "Pitched")
     : pitchReq
-    ? "Pitch requested"
-    : "Pitch";
+    ? t("bookmarks.pitchRequested", "Pitch requested")
+    : t("bookmarks.pitch", "Pitch");
 
   return (
     <>
@@ -166,12 +176,15 @@ export function BookmarkItemFooter({
               )}
               <span className={styles.commentPinnedTag}>
                 <Pin size={10} />
-                <span>Pinned</span>
+                <span>{t("bookmarks.pinned", "Pinned")}</span>
               </span>
             </div>
             <p className={styles.commentText}>{ad.bookmark_message.message}</p>
             <p className={styles.commentHint}>
-              Use the ad action buttons above to connect with this advertiser.
+              {t(
+                "bookmarks.bookmarkHint",
+                "Use the ad action buttons above to connect with this advertiser."
+              )}
             </p>
           </div>
         </article>
@@ -205,21 +218,51 @@ export function BookmarkItemFooter({
                 </>
               )}
               <span className={styles.commentPinnedTag}>
-                <span>Pitch</span>
+                <span>{t("bookmarks.pitchTag", "Pitch")}</span>
               </span>
+              <div className={styles.pitchMenuSlot}>
+                <PitchOptionsMenu
+                  adId={String(ad.id)}
+                  allowReport={true}
+                  onTranslate={() => void pitchTranslation.toggleTranslate()}
+                  isTranslated={Boolean(pitchTranslation.activeTranslation)}
+                  isTranslating={pitchTranslation.isTranslating}
+                  translateLanguageLabel={language !== "en" ? languageMeta.name : undefined}
+                />
+              </div>
             </div>
-            <p className={styles.commentText}>{displayedPitch}</p>
-            {pitchNeedsToggle && (
-              <button
-                type="button"
-                className={styles.pitchExpandBtn}
-                onClick={() => setPitchExpanded((prev) => !prev)}
-              >
-                {pitchExpanded ? "Read less" : "Read more"}
-              </button>
+            <p className={styles.commentText} dir={pitchTextDir}>
+              {displayedPitch}
+            </p>
+            {(pitchNeedsToggle || pitchTranslation.activeTranslation || pitchTranslation.notice) && (
+              <div className={styles.pitchActionsRow}>
+                {pitchNeedsToggle && (
+                  <button
+                    type="button"
+                    className={styles.pitchExpandBtn}
+                    onClick={() => setPitchExpanded((prev) => !prev)}
+                  >
+                    {pitchExpanded
+                      ? t("common.readLess", "Read less")
+                      : t("common.readMore", "Read more")}
+                  </button>
+                )}
+                {pitchTranslation.activeTranslation && (
+                  <span className={styles.pitchTranslateMeta}>
+                    {pitchTranslation.activeTranslation.languageName}
+                    {pitchTranslation.activeTranslation.isBeta ? " (Beta)" : ""}
+                  </span>
+                )}
+                {pitchTranslation.notice && (
+                  <span className={styles.pitchTranslateMeta}>{pitchTranslation.notice}</span>
+                )}
+              </div>
             )}
             <p className={styles.commentHint}>
-              Ready? Send a WhatsApp message, call, or use any action button above.
+              {t(
+                "bookmarks.pitchHint",
+                "Ready? Send a WhatsApp message, call, or use any action button above."
+              )}
             </p>
           </div>
         </article>
@@ -243,7 +286,11 @@ export function BookmarkItemFooter({
           className={styles.removeBtn}
         >
           <BookmarkMinus size={13} />
-          <span>{isRemoving ? "Removing..." : "Remove Bookmark"}</span>
+          <span>
+            {isRemoving
+              ? t("bookmarks.removing", "Removing...")
+              : t("bookmarks.remove", "Remove Bookmark")}
+          </span>
         </button>
       </div>
     </>

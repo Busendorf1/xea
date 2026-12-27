@@ -3,6 +3,7 @@
 import React from "react";
 import dynamic from "next/dynamic";
 import { AlertCircle, CheckCircle2, Info } from "lucide-react";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import type { AdCapacityAssessment } from "@/lib/hooks/useAdCapacityCheck";
 import { computeAudienceDailyViewSummary } from "@/lib/ads/frequencyCap";
 import { isCtaButtonAllowedForCategory } from "@/lib/ads/ctaRestrictions";
@@ -48,6 +49,7 @@ export default function Step4Summary({
   setBidPrice,
   capacity,
 }: Step4SummaryProps) {
+  const { t } = useI18n();
   const effectiveTargetAttentions =
     formSelections.displayMutualButton && userProfile && userProfile.mutual_count > 0
       ? formSelections.impressions + userProfile.mutual_count
@@ -61,13 +63,13 @@ export default function Step4Summary({
   return (
     <div className={styles.summaryContainer}>
       <div className={styles.summaryHeader}>
-        <h2 className={styles.summaryTitle}>Campaign Summary</h2>
+        <h2 className={styles.summaryTitle}>{t("ad.summaryTitle", "Campaign Summary")}</h2>
       </div>
 
       <div className={styles.summaryGrid}>
         {/* Left Column: Configuration details */}
         <div className={styles.summarySection}>
-          <h3 className={styles.sectionTitle}>Targeting Details</h3>
+          <h3 className={styles.sectionTitle}>{t("ad.targetingDetails", "Targeting Details")}</h3>
           <div className={styles.detailsList}>
             <div className={styles.detailsRow}>
               <span className={styles.detailsKey}>Audience</span>
@@ -132,7 +134,7 @@ export default function Step4Summary({
             )}
           </div>
 
-          <h3 className={`${styles.sectionTitle} ${styles.sectionTitleMt}`}>Delivery Controls</h3>
+          <h3 className={`${styles.sectionTitle} ${styles.sectionTitleMt}`}>{t("ad.deliveryControls", "Delivery Controls")}</h3>
           <div className={styles.detailsList}>
             <div className={styles.detailsRow}>
               <span className={styles.detailsKey}>Duration</span>
@@ -168,7 +170,7 @@ export default function Step4Summary({
 
           {adType === "product_sales" ? (
             <>
-              <h3 className={`${styles.sectionTitle} ${styles.sectionTitleMt}`}>Product Details</h3>
+              <h3 className={`${styles.sectionTitle} ${styles.sectionTitleMt}`}>{t("ad.productDetails", "Product Details")}</h3>
               <div className={styles.detailsList}>
                 <div className={styles.detailsRow}>
                   <span className={styles.detailsKey}>Product name</span>
@@ -193,7 +195,7 @@ export default function Step4Summary({
             isCtaButtonAllowedForCategory(adType, "website") &&
             formSelections.productCtaLink && (
               <>
-                <h3 className={`${styles.sectionTitle} ${styles.sectionTitleMt}`}>Call to Action</h3>
+                <h3 className={`${styles.sectionTitle} ${styles.sectionTitleMt}`}>{t("ad.callToAction", "Call to Action")}</h3>
                 <div className={styles.detailsList}>
                   <div className={styles.detailsRow}>
                     <span className={styles.detailsKey}>Button</span>
@@ -235,7 +237,7 @@ export default function Step4Summary({
 
         {/* Right Column: Pricing breakdown (Stripe Invoice/Receipt Card) */}
         <div className={styles.costCard}>
-          <h3 className={styles.costCardTitle}>Pricing</h3>
+          <h3 className={styles.costCardTitle}>{t("ad.pricing", "Pricing")}</h3>
 
           <div className={styles.costRows}>
             <div className={styles.costRow}>

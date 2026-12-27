@@ -25,10 +25,22 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const body = await req.json();
-    const { referrerCode, refereeEmail, deviceHash } = body;
+    let body: any = null;
+    try {
+      body = await req.json();
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
+    }
+    const { referrerCode, refereeEmail, deviceHash } = body || {};
 
-    if (!referrerCode || !refereeEmail || !deviceHash) {
+    if (
+      typeof referrerCode !== "string" ||
+      typeof refereeEmail !== "string" ||
+      typeof deviceHash !== "string" ||
+      !referrerCode.trim() ||
+      !refereeEmail.trim() ||
+      !deviceHash.trim()
+    ) {
       return NextResponse.json(
         { error: "Missing required fields (referrerCode, refereeEmail, deviceHash)" },
         { status: 400 }
@@ -53,7 +65,8 @@ export async function POST(req: NextRequest) {
     });
 
     if (!result.success) {
-      return NextResponse.json({ error: result.error }, { status: 400 });
+      const status = result.unavailable ? 503 : result.statusCode || 400;
+      return NextResponse.json({ error: result.error }, { status });
     }
 
     return NextResponse.json({

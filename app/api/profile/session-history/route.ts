@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { getAuthenticatedEmail } from "@/lib/authHelper";
+import * as authHelper from "@/lib/authHelper";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
@@ -23,6 +23,25 @@ const NO_STORE_HEADERS = {
 const VALID_TABS = new Set<SessionHistoryTab>(["all", "sessions", "finance", "pin", "posts"]);
 const HB_FLUSH_INTERVAL_SEC = 300; // Flush buffered Redis heartbeat deltas to Postgres every 5 minutes
 const HB_BUFFER_TTL_SEC = 3600;
+const HB_ATOMIC_DRAIN_LUA = `
+local maxSec = tonumber(ARGV[1])
+local maxClk = tonumber(ARGV[2])
+local rawSec = tonumber(redis.call('HGET', KEYS[1], 'sec') or '0')
+local rawClk = tonumber(redis.call('HGET', KEYS[1], 'clk') or '0')
+if rawSec < 0 then rawSec = 0 end
+if rawClk < 0 then rawClk = 0 end
+local drainSec = math.min(maxSec, rawSec)
+local drainClk = math.min(maxClk, rawClk)
+local remSec = rawSec - drainSec
+local remClk = rawClk - drainClk
+if remSec <= 0 and remClk <= 0 then
+  redis.call('DEL', KEYS[1])
+else
+  if remSec <= 0 then redis.call('HDEL', KEYS[1], 'sec') else redis.call('HSET', KEYS[1], 'sec', tostring(remSec)) end
+  if remClk <= 0 then redis.call('HDEL', KEYS[1], 'clk') else redis.call('HSET', KEYS[1], 'clk', tostring(remClk)) end
+end
+return { drainSec, drainClk }
+`;
 
 const heartbeatSchema = z.object({
   secondsDelta: z.number().int().min(0).max(300).default(0),
@@ -31,7 +50,19 @@ const heartbeatSchema = z.object({
 
 export async function GET(req: NextRequest) {
   try {
-    const email = await getAuthenticatedEmail(req, { allowMobileHeader: true });
+    let email: string | null = null;
+    let tokenIatMs: number | undefined;
+    let getEmailWithBlockInfoFn: typeof authHelper.getAuthenticatedEmailWithBlockInfo | undefined;
+    try {
+      getEmailWithBlockInfoFn = authHelper.getAuthenticatedEmailWithBlockInfo;
+    } catch {}
+    if (typeof getEmailWithBlockInfoFn === "function") {
+      const authRes = await getEmailWithBlockInfoFn(req, { allowMobileHeader: true });
+      email = authRes?.email ?? null;
+      tokenIatMs = authRes?.iatMs;
+    } else {
+      email = await authHelper.getAuthenticatedEmail(req, { allowMobileHeader: true });
+    }
     if (!email) {
       return NextResponse.json(
         { error: "Please sign in again to continue." },
@@ -55,7 +86,10 @@ export async function GET(req: NextRequest) {
 
     const { rawDeviceId, deviceIdHash, needsCookie } = extractOrMintDeviceId(req);
     // Throttled touch (no forced Postgres write on every GET refresh)
-    const touch = await recordActiveDeviceSession(req, emailLower, rawDeviceId, { force: false });
+    const touch = await recordActiveDeviceSession(req, emailLower, rawDeviceId, {
+      force: false,
+      sessionEpoch: tokenIatMs ?? null,
+    });
     if (touch.revoked) {
       const code =
         touch.reason === "expired_24h"
@@ -104,7 +138,19 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const email = await getAuthenticatedEmail(req, { allowMobileHeader: true });
+    let email: string | null = null;
+    let tokenIatMs: number | undefined;
+    let getEmailWithBlockInfoFn: typeof authHelper.getAuthenticatedEmailWithBlockInfo | undefined;
+    try {
+      getEmailWithBlockInfoFn = authHelper.getAuthenticatedEmailWithBlockInfo;
+    } catch {}
+    if (typeof getEmailWithBlockInfoFn === "function") {
+      const authRes = await getEmailWithBlockInfoFn(req, { allowMobileHeader: true });
+      email = authRes?.email ?? null;
+      tokenIatMs = authRes?.iatMs;
+    } else {
+      email = await authHelper.getAuthenticatedEmail(req, { allowMobileHeader: true });
+    }
     if (!email) {
       return NextResponse.json(
         { error: "Unauthorized" },
@@ -137,7 +183,10 @@ export async function POST(req: NextRequest) {
     const { rawDeviceId, deviceIdHash, needsCookie } = extractOrMintDeviceId(req);
 
     // Check revocation/expiry via throttled helper (no DB write unless 5m elapsed)
-    const touch = await recordActiveDeviceSession(req, emailLower, rawDeviceId, { force: false });
+    const touch = await recordActiveDeviceSession(req, emailLower, rawDeviceId, {
+      force: false,
+      sessionEpoch: tokenIatMs ?? null,
+    });
     if (touch.revoked) {
       const code =
         touch.reason === "expired_24h"
@@ -186,19 +235,50 @@ export async function POST(req: NextRequest) {
             return res;
           }
 
-          const snapshot =
-            typeof (redisConnection as any).hgetall === "function"
-              ? await (redisConnection as any).hgetall(bufKey).catch(() => null)
-              : null;
-          if (snapshot && (snapshot.sec || snapshot.clk)) {
-            flushSeconds = Math.min(300, Math.max(0, Number(snapshot.sec || 0)));
-            flushClicks = Math.min(50, Math.max(0, Number(snapshot.clk || 0)));
-            const remSec = Math.max(0, Number(snapshot.sec || 0) - flushSeconds);
-            const remClk = Math.max(0, Number(snapshot.clk || 0) - flushClicks);
-            if (remSec === 0 && remClk === 0) {
-              await redisConnection.del(bufKey).catch(() => {});
-            } else if (typeof (redisConnection as any).hset === "function") {
-              await (redisConnection as any).hset(bufKey, "sec", String(remSec), "clk", String(remClk)).catch(() => {});
+          if (typeof (redisConnection as any).eval === "function") {
+            const drained = (await (redisConnection as any)
+              .eval(HB_ATOMIC_DRAIN_LUA, 1, bufKey, "300", "50")
+              .catch(() => null)) as Array<number | string> | null;
+            if (Array.isArray(drained) && drained.length >= 2) {
+              const dSec = Math.min(300, Math.max(0, Number(drained[0] || 0)));
+              const dClk = Math.min(50, Math.max(0, Number(drained[1] || 0)));
+              if (dSec === 0 && dClk === 0) {
+                const res = NextResponse.json(
+                  { success: true, buffered: true },
+                  { status: 200, headers: NO_STORE_HEADERS }
+                );
+                if (needsCookie) attachDeviceIdCookie(res, rawDeviceId);
+                return res;
+              }
+              flushSeconds = dSec;
+              flushClicks = dClk;
+            }
+          } else if (typeof (redisConnection as any).hgetall === "function") {
+            // Non-Lua fallback: subtract only the drained delta via HINCRBY and HDEL drained zero fields (never DEL/clobber concurrent increments)
+            const snapshot = await (redisConnection as any).hgetall(bufKey).catch(() => null);
+            if (snapshot && (snapshot.sec || snapshot.clk)) {
+              const rawSec = Math.max(0, Number(snapshot.sec || 0));
+              const rawClk = Math.max(0, Number(snapshot.clk || 0));
+              flushSeconds = Math.min(300, rawSec);
+              flushClicks = Math.min(50, rawClk);
+              if (typeof (redisConnection as any).hincrby === "function") {
+                const remSec =
+                  flushSeconds > 0
+                    ? Number(await (redisConnection as any).hincrby(bufKey, "sec", -flushSeconds).catch(() => 0))
+                    : rawSec;
+                const remClk =
+                  flushClicks > 0
+                    ? Number(await (redisConnection as any).hincrby(bufKey, "clk", -flushClicks).catch(() => 0))
+                    : rawClk;
+                if (typeof (redisConnection as any).hdel === "function") {
+                  const fieldsToDel: string[] = [];
+                  if (remSec <= 0) fieldsToDel.push("sec");
+                  if (remClk <= 0) fieldsToDel.push("clk");
+                  if (fieldsToDel.length > 0) {
+                    await (redisConnection as any).hdel(bufKey, ...fieldsToDel).catch(() => {});
+                  }
+                }
+              }
             }
           }
         }

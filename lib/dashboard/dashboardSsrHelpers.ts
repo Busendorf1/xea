@@ -36,13 +36,9 @@ export async function resolveDeactivatedAdOwners(parsedRawAds: any[]): Promise<S
         });
       }
     } else {
-      const { data: deactRows } = await supabaseAdmin
-        .from("deactivated_users")
-        .select("email")
-        .in("email", ownerEmails);
-      (deactRows || []).forEach((d: any) => {
-        if (d?.email) deactSet.add(String(d.email).toLowerCase().trim());
-      });
+      const { fetchActiveDeactivatedEmailSet } = await import("@/lib/security/deactivatedTombstone");
+      const { set } = await fetchActiveDeactivatedEmailSet(supabaseAdmin, ownerEmails);
+      set.forEach((em) => deactSet.add(em));
     }
   } catch {}
 

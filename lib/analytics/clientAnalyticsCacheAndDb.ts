@@ -24,7 +24,7 @@ export const DB_GRANULARITY_BY_RANGE: Record<ClientTimeframe, string> = {
 };
 
 export const AD_COLS_PRIMARY =
-  "id, user_email, is_admin_post, is_bidded, bid_price, cost_per_impression, total_cost, boosted_amount, impressions, seen, impression_count, clicks_phone, clicks_whatsapp, clicks_website, clicks_email, clicks_product_cta, clicks_ios, clicks_android, clicks_watch_now, clicks_read_more, clicks_poll, created_at, completed_at";
+  "id, user_email, is_admin_post, is_bidded, bid_price, cost_per_impression, total_cost, boosted_amount, impressions, impression_count, clicks_phone, clicks_whatsapp, clicks_website, clicks_share, clicks_email, clicks_product_cta, clicks_ios, clicks_android, clicks_watch_now, clicks_read_more, clicks_poll, created_at, completed_at";
 export const AD_COLS_FALLBACK = [
   "id, user_email, is_admin_post, cost_per_impression, total_cost, boosted_amount, impressions, impression_count, clicks_phone, clicks_whatsapp, clicks_website, clicks_email, clicks_product_cta, clicks_ios, clicks_android, clicks_watch_now, clicks_read_more, created_at, completed_at",
   "id, user_email, cost_per_impression, total_cost, impressions, impression_count, created_at, completed_at",
@@ -190,7 +190,7 @@ export async function queryImpressionsByAdIds(
 ): Promise<Array<Record<string, any>>> {
   if (adIds.length === 0) return [];
   const capped = adIds.slice(0, 2000);
-  const batchSize = 500;
+  const batchSize = 50;
   const batches: string[][] = [];
   for (let i = 0; i < capped.length; i += batchSize) {
     batches.push(capped.slice(i, i + batchSize));

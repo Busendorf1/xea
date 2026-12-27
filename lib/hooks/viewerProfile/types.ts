@@ -61,6 +61,8 @@ export interface LiveBalanceSyncEventDetail {
 export interface MonetizationStatusChangedEventDetail {
   isMonetized?: boolean;
   hasCancelled?: boolean;
+  monetizationDisabled?: boolean;
+  monetization_disabled?: boolean;
   clicksCount?: number;
   monetized?: boolean | string | null;
 }

@@ -20,6 +20,30 @@ function normalizeReportType(raw: unknown): NormalizedReportType | null {
   return null;
 }
 
+const REPORT_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const REPORT_RATE_INCR_LUA = `
+local c = redis.call('INCR', KEYS[1])
+if c == 1 or redis.call('TTL', KEYS[1]) < 0 then
+  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+end
+if c > tonumber(ARGV[2]) then
+  redis.call('DECR', KEYS[1])
+  return {0, c - 1}
+end
+return {1, c}
+`;
+
+const REPORT_RATE_ROLLBACK_LUA = `
+local c = tonumber(redis.call('GET', KEYS[1]) or '0')
+if c <= 1 then
+  redis.call('DEL', KEYS[1])
+  return 0
+end
+return redis.call('DECR', KEYS[1])
+`;
+
 function isMissingReportRpcError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
   const code = String((err as any)?.code || "");
@@ -27,7 +51,6 @@ function isMissingReportRpcError(err: unknown): boolean {
   return (
     code === "42883" ||
     code === "PGRST202" ||
-    code === "22P02" ||
     msg.includes("could not find the function") ||
     msg.includes("does not exist") ||
     msg.includes("submit_ad_report_atomic")
@@ -56,7 +79,15 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const body = await req.json();
+    let body: any;
+    try {
+      body = await req.json();
+    } catch {
+      return NextResponse.json({ error: "Malformed JSON request body" }, { status: 400 });
+    }
+    if (!body || typeof body !== "object") {
+      return NextResponse.json({ error: "Invalid parameters" }, { status: 400 });
+    }
     const { adId, reportType: rawReportType, reason } = body;
     const reportType = normalizeReportType(rawReportType);
 
@@ -65,9 +96,13 @@ export async function POST(req: NextRequest) {
     }
 
     const cleanAdId = String(adId).trim();
+    if (!REPORT_UUID_RE.test(cleanAdId)) {
+      return NextResponse.json({ error: "Invalid ad ID" }, { status: 400 });
+    }
     const cleanReason = reason ? String(reason).slice(0, 500) : null;
     const redisAvailable = isRedisReady();
     let targetAdvertiser = "";
+    let adExists = false;
 
     // Security (H-08): Derive advertiser_email from Redis ad:detail cache or Read Replica campaign row
     if (redisAvailable) {
@@ -75,8 +110,12 @@ export async function POST(req: NextRequest) {
         const cachedDetail = await redisConnection.get(`ad:detail:${cleanAdId}`);
         if (cachedDetail) {
           const parsed = JSON.parse(cachedDetail);
+          if (parsed && typeof parsed === "object" && parsed.id) {
+            adExists = true;
+          }
           if (parsed?.user_email) {
             targetAdvertiser = String(parsed.user_email).toLowerCase().trim();
+            adExists = true;
           }
         }
       } catch {}
@@ -98,23 +137,29 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    if (!targetAdvertiser) {
+    if (!adExists || !targetAdvertiser) {
       const readDb = supabaseReadOnly || supabaseAdmin;
       try {
         const [{ data: adRow }, { data: newsRow }] = await Promise.all([
-          readDb.from("addsactive").select("user_email").eq("id", cleanAdId).maybeSingle(),
-          readDb.from("newsactive").select("user_email").eq("id", cleanAdId).maybeSingle(),
+          readDb.from("addsactive").select("id, user_email").eq("id", cleanAdId).maybeSingle(),
+          readDb.from("newsactive").select("id, user_email").eq("id", cleanAdId).maybeSingle(),
         ]);
+        if (adRow || newsRow) {
+          adExists = true;
+        }
         if (adRow?.user_email) {
           targetAdvertiser = String(adRow.user_email).toLowerCase().trim();
         } else if (newsRow?.user_email) {
           targetAdvertiser = String(newsRow.user_email).toLowerCase().trim();
-        } else {
+        } else if (!adExists || !targetAdvertiser) {
           const [{ data: fallbackAd }, { data: fallbackCompleted }, { data: fallbackNews }] = await Promise.all([
-            readDb.from("adds").select("user_email").eq("id", cleanAdId).maybeSingle(),
-            readDb.from("completed_ads").select("user_email").eq("id", cleanAdId).maybeSingle(),
-            readDb.from("news").select("user_email").eq("id", cleanAdId).maybeSingle(),
+            readDb.from("adds").select("id, user_email").eq("id", cleanAdId).maybeSingle(),
+            readDb.from("completed_ads").select("id, user_email").eq("id", cleanAdId).maybeSingle(),
+            readDb.from("news").select("id, user_email").eq("id", cleanAdId).maybeSingle(),
           ]);
+          if (fallbackAd || fallbackCompleted || fallbackNews) {
+            adExists = true;
+          }
           const resolvedEmail =
             fallbackAd?.user_email || fallbackCompleted?.user_email || fallbackNews?.user_email;
           if (resolvedEmail) {
@@ -122,6 +167,10 @@ export async function POST(req: NextRequest) {
           }
         }
       } catch {}
+    }
+
+    if (!adExists) {
+      return NextResponse.json({ error: "Campaign not found." }, { status: 404 });
     }
 
     if (reportType === "advertiser" && !targetAdvertiser) {
@@ -133,27 +182,70 @@ export async function POST(req: NextRequest) {
 
     const rateLimitKey = `ratelimit:report:${reporterEmail}`;
     let redisCounterIncremented = false;
+    let fallbackIncrementedCount = 0;
     const rollbackRedisCounter = async () => {
-      if (redisCounterIncremented && redisAvailable) {
-        redisCounterIncremented = false;
-        await redisConnection.decr(rateLimitKey).catch(() => {});
-      }
+      if (!redisCounterIncremented || !redisAvailable) return;
+      redisCounterIncremented = false;
+      try {
+        if (typeof (redisConnection as any).eval === "function") {
+          await (redisConnection as any).eval(REPORT_RATE_ROLLBACK_LUA, 1, rateLimitKey);
+        } else if (fallbackIncrementedCount <= 1 && typeof (redisConnection as any).del === "function") {
+          await redisConnection.del(rateLimitKey);
+        } else {
+          await redisConnection.decr(rateLimitKey);
+        }
+      } catch {}
     };
 
     if ((reportType === "ad" || reportType === "advertiser") && redisAvailable) {
       try {
-        const newCount = await redisConnection.incr(rateLimitKey);
-        if (newCount === 1) {
-          await redisConnection.expire(rateLimitKey, 86400);
+        let handledByLua = false;
+        if (typeof (redisConnection as any).eval === "function") {
+          try {
+            const evalRes = await (redisConnection as any).eval(
+              REPORT_RATE_INCR_LUA,
+              1,
+              rateLimitKey,
+              "86400",
+              "4"
+            );
+            if (Array.isArray(evalRes) && evalRes.length >= 1) {
+              handledByLua = true;
+              const allowed = Number(evalRes[0]) === 1;
+              if (!allowed) {
+                return NextResponse.json(
+                  { error: "Limit reached, try again later." },
+                  { status: 429 }
+                );
+              }
+              redisCounterIncremented = true;
+              fallbackIncrementedCount = Number(evalRes[1] || 1);
+            }
+          } catch (evalErr: any) {
+            const msg = String(evalErr?.message || "").toLowerCase();
+            const unsupported =
+              msg.includes("unknown command") ||
+              msg.includes("not allowed") ||
+              msg.includes("noperm") ||
+              msg.includes("eval");
+            if (!unsupported) throw evalErr;
+          }
         }
-        if (newCount > 4) {
-          await redisConnection.decr(rateLimitKey).catch(() => {});
-          return NextResponse.json(
-            { error: "Limit reached, try again later." },
-            { status: 429 }
-          );
+        if (!handledByLua) {
+          const newCount = await redisConnection.incr(rateLimitKey);
+          fallbackIncrementedCount = newCount;
+          if (newCount === 1) {
+            await redisConnection.expire(rateLimitKey, 86400);
+          }
+          if (newCount > 4) {
+            await redisConnection.decr(rateLimitKey).catch(() => {});
+            return NextResponse.json(
+              { error: "Limit reached, try again later." },
+              { status: 429 }
+            );
+          }
+          redisCounterIncremented = true;
         }
-        redisCounterIncremented = true;
       } catch {
         redisCounterIncremented = false;
       }
@@ -187,15 +279,25 @@ export async function POST(req: NextRequest) {
           }
           if (resObj.success === false && !resObj.alreadyReported) {
             await rollbackRedisCounter();
+            const errCode = String(resObj.code || "");
+            const status =
+              errCode === "AD_NOT_FOUND"
+                ? 404
+                : errCode === "BUSY"
+                ? 503
+                : 500;
             return NextResponse.json(
               { error: resObj.error || "Unable to submit report right now. Please try again." },
-              { status: 500 }
+              { status }
             );
           }
           alreadyReported = Boolean(resObj.alreadyReported);
           if (alreadyReported) {
             await rollbackRedisCounter();
           }
+        } else if (rpcErr && String((rpcErr as any)?.code || "") === "22P02") {
+          await rollbackRedisCounter();
+          return NextResponse.json({ error: "Invalid ad ID" }, { status: 400 });
         } else if (rpcErr && !isMissingReportRpcError(rpcErr)) {
           if (!redisAvailable) recordBookmarkDbFailure(rpcErr);
           await rollbackRedisCounter();
@@ -275,45 +377,47 @@ export async function POST(req: NextRequest) {
       }
 
       // 2. Persist per-user block rules
-      if (reportType === "ad" || reportType === "dont_show") {
-        const blockAdRes = await supabaseAdmin
-          .from("blocked_ads")
-          .upsert(
-            {
-              reporter_email: reporterEmail,
-              ad_id: cleanAdId,
-            },
-            { onConflict: "reporter_email,ad_id" }
-          );
-        const blockAdErr = blockAdRes?.error;
-        if (blockAdErr) {
-          if (!redisAvailable) recordBookmarkDbFailure(blockAdErr);
-          console.error("❌ Failed to persist blocked_ads:", blockAdErr);
-          return NextResponse.json(
-            { error: "Failed to save ad block preference." },
-            { status: 500 }
-          );
-        }
-      } else if (reportType === "advertiser" && targetAdvertiser) {
-        const blockAdvRes = await supabaseAdmin
-          .from("blocked_advertisers")
-          .upsert(
-            {
-              reporter_email: reporterEmail,
-              advertiser_email: targetAdvertiser,
-            },
-            { onConflict: "reporter_email,advertiser_email" }
-          );
-        const blockAdvErr = blockAdvRes?.error;
-        if (blockAdvErr) {
-          if (!redisAvailable) recordBookmarkDbFailure(blockAdvErr);
-          console.error("❌ Failed to persist blocked_advertisers:", blockAdvErr);
-          return NextResponse.json(
-            { error: "Failed to save advertiser block preference." },
-            { status: 500 }
-          );
-        }
+    if (reportType === "ad" || reportType === "dont_show") {
+      const blockAdRes = await supabaseAdmin
+        .from("blocked_ads")
+        .upsert(
+          {
+            reporter_email: reporterEmail,
+            ad_id: cleanAdId,
+          },
+          { onConflict: "reporter_email,ad_id" }
+        );
+      const blockAdErr = blockAdRes?.error;
+      if (blockAdErr) {
+        if (!redisAvailable) recordBookmarkDbFailure(blockAdErr);
+        await rollbackRedisCounter();
+        console.error("❌ Failed to persist blocked_ads:", blockAdErr);
+        return NextResponse.json(
+          { error: "Failed to save ad block preference." },
+          { status: 500 }
+        );
       }
+    } else if (reportType === "advertiser" && targetAdvertiser) {
+      const blockAdvRes = await supabaseAdmin
+        .from("blocked_advertisers")
+        .upsert(
+          {
+            reporter_email: reporterEmail,
+            advertiser_email: targetAdvertiser,
+          },
+          { onConflict: "reporter_email,advertiser_email" }
+        );
+      const blockAdvErr = blockAdvRes?.error;
+      if (blockAdvErr) {
+        if (!redisAvailable) recordBookmarkDbFailure(blockAdvErr);
+        await rollbackRedisCounter();
+        console.error("❌ Failed to persist blocked_advertisers:", blockAdvErr);
+        return NextResponse.json(
+          { error: "Failed to save advertiser block preference." },
+          { status: 500 }
+        );
+      }
+    }
 
       if (!redisAvailable) recordBookmarkDbSuccess();
     }

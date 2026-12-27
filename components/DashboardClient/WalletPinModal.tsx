@@ -6,7 +6,7 @@ import { KeyRound, X, Check } from "lucide-react";
 import Button from "@/components/ui/Button";
 import styles from "./DashboardWallet.module.css";
 
-export type PinBoxMode = "closed" | "verify" | "setup" | "forgot" | "change";
+export type PinBoxMode = "closed" | "verify" | "setup" | "forgot" | "change" | "status_error";
 
 interface WalletPinModalProps {
   pinMode: PinBoxMode;
@@ -14,6 +14,7 @@ interface WalletPinModalProps {
   pinLoading: boolean;
   pinError: string;
   pinSuccessMsg: string;
+  stepUpReauthUrl?: string | null;
   viewportBounds: { top: number; height: number; keyboardOpen: boolean } | null;
   pinDigits: string[];
   setPinDigits: React.Dispatch<React.SetStateAction<string[]>>;
@@ -37,6 +38,8 @@ interface WalletPinModalProps {
   onSubmitChange: (e: React.FormEvent) => void;
   onResetInputs: () => void;
   onSetPinError: (msg: string) => void;
+  onStepUpReauth?: () => void;
+  onRetryStatus?: () => void;
 }
 
 export default function WalletPinModal({
@@ -45,6 +48,7 @@ export default function WalletPinModal({
   pinLoading,
   pinError,
   pinSuccessMsg,
+  stepUpReauthUrl,
   viewportBounds,
   pinDigits,
   setPinDigits,
@@ -68,6 +72,8 @@ export default function WalletPinModal({
   onSubmitChange,
   onResetInputs,
   onSetPinError,
+  onStepUpReauth,
+  onRetryStatus,
 }: WalletPinModalProps) {
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const isDraggingRef = useRef(false);
@@ -196,7 +202,7 @@ export default function WalletPinModal({
           autoComplete="off"
           maxLength={4}
           value={digits[idx]}
-          disabled={pinLoading}
+          disabled={pinLoading || Boolean(pinSuccessMsg)}
           onFocus={(e) => {
             try {
               e.currentTarget.scrollIntoView({ block: "nearest", behavior: "smooth" });
@@ -222,7 +228,10 @@ export default function WalletPinModal({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.16 }}
-          className={`${styles.pinModalOverlay} ${viewportBounds?.keyboardOpen ? styles.pinModalOverlayTop : ""}`}
+          className={`${styles.pinModalOverlay} notranslate ${viewportBounds?.keyboardOpen ? styles.pinModalOverlayTop : ""}`}
+          translate="no"
+          lang="en"
+          dir="ltr"
           onClick={() => {
             if (!pinLoading && !isDraggingRef.current) onClose();
           }}
@@ -276,6 +285,8 @@ export default function WalletPinModal({
                       ? "Enter 4-Digit Wallet PIN"
                       : pinMode === "forgot"
                       ? "Reset Forgotten PIN"
+                      : pinMode === "status_error"
+                      ? "Unable to Check PIN Status"
                       : "Change Wallet PIN"}
                   </span>
                 </div>
@@ -289,6 +300,35 @@ export default function WalletPinModal({
                   <X size={14} />
                 </button>
               </div>
+
+              {pinMode === "status_error" && (
+                <div className={styles.pinFormSection}>
+                  <p className={styles.pinSubText}>
+                    We could not confirm whether your account already has a Wallet PIN right now. Please try again.
+                  </p>
+                  {pinError && <p className={styles.pinErrorText}>{pinError}</p>}
+                  <div className={styles.pinFooterRow}>
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      className={styles.pinTextLink}
+                    >
+                      Close
+                    </button>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      loading={pinLoading}
+                      disabled={pinLoading}
+                      onClick={() => onRetryStatus?.()}
+                      className={styles.pinSubmitBtn}
+                    >
+                      Retry
+                    </Button>
+                  </div>
+                </div>
+              )}
 
               {pinMode === "verify" && (
                 <div className={styles.pinFormSection}>
@@ -373,6 +413,7 @@ export default function WalletPinModal({
                       autoComplete="email"
                       placeholder="Type your registered email to confirm"
                       value={resetEmail}
+                      disabled={pinLoading || Boolean(pinSuccessMsg)}
                       onChange={(e) => setResetEmail(e.target.value)}
                       className={styles.pinRecoveryInput}
                       required
@@ -386,6 +427,24 @@ export default function WalletPinModal({
                   {renderFourDigitBoxes(confirmDigits, setConfirmDigits, confirmRefs, false)}
 
                   {pinError && <p className={styles.pinErrorText}>{pinError}</p>}
+                  {pinSuccessMsg && (
+                    <p className={styles.pinSuccessText}>
+                      <Check size={13} /> {pinSuccessMsg}
+                    </p>
+                  )}
+
+                  {stepUpReauthUrl && (
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="md"
+                      disabled={pinLoading}
+                      onClick={() => onStepUpReauth?.()}
+                      className={styles.pinPrimaryFullBtn}
+                    >
+                      Sign in again to reset PIN
+                    </Button>
+                  )}
 
                   <div className={styles.pinFooterRow}>
                     <button
@@ -405,6 +464,7 @@ export default function WalletPinModal({
                       loading={pinLoading}
                       disabled={
                         pinLoading ||
+                        Boolean(pinSuccessMsg) ||
                         pinDigits.join("").length < 4 ||
                         confirmDigits.join("").length < 4
                       }
@@ -459,6 +519,7 @@ export default function WalletPinModal({
                       loading={pinLoading}
                       disabled={
                         pinLoading ||
+                        Boolean(pinSuccessMsg) ||
                         currentPinDigits.join("").length < 4 ||
                         pinDigits.join("").length < 4 ||
                         confirmDigits.join("").length < 4

@@ -5,6 +5,8 @@ import { ArrowRight, MapPin } from "lucide-react";
 import Button from "@/components/ui/Button";
 import styles from "./FeedStateViews.module.css";
 import { getLocalizedWelcomeMessage } from "@/lib/utils/welcomeMessage";
+import { setLocationSkippedForViewer } from "@/lib/utils/scopedClientStorage";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 
 interface PullIndicatorProps {
   pullDistance: number;
@@ -67,68 +69,86 @@ export const FeedPullIndicator: React.FC<PullIndicatorProps> = ({
   );
 };
 
-export const FeedErrorState: React.FC<{ onRetry: () => void }> = ({ onRetry }) => (
-  <div className={styles.errorContainer}>
-    <p className={styles.errorMessage}>Unable to load ads right now.</p>
-    <Button type="button" variant="primary" size="md" onClick={onRetry} className={styles.retryBtn}>
-      Try Again
-    </Button>
-  </div>
-);
-
-export const FeedLocationSkippedState: React.FC = () => (
-  <div className={styles.stateBox}>
-    <div className={styles.stateIcon}>
-      <MapPin size={22} strokeWidth={1.8} />
+export const FeedErrorState: React.FC<{ onRetry: () => void }> = ({ onRetry }) => {
+  const { t } = useI18n();
+  return (
+    <div className={styles.errorContainer}>
+      <p className={styles.errorMessage}>{t("feed.loadError", "Unable to load ads right now.")}</p>
+      <Button type="button" variant="primary" size="md" onClick={onRetry} className={styles.retryBtn}>
+        {t("feed.tryAgain", "Try Again")}
+      </Button>
     </div>
-    <p className={styles.stateTitle}>Enable location for your feed</p>
-    <p className={styles.stateSubtitle}>
-      Offers are matched to your area. Turn on location to start seeing campaigns.
-    </p>
-    <Button
-      type="button"
-      variant="primary"
-      size="md"
-      onClick={() => {
-        if (typeof window !== "undefined") {
-          try {
-            localStorage.removeItem("paayh_proof_of_location_active");
-            sessionStorage.removeItem("paayh_location_skipped");
-          } catch {}
-          window.dispatchEvent(new CustomEvent("paayh:open_location_modal"));
-        }
-      }}
-      className={styles.primaryActionBtn}
-    >
-      Enable Location
-    </Button>
-  </div>
-);
+  );
+};
+
+export const FeedLocationSkippedState: React.FC<{ userEmail?: string | null }> = ({ userEmail }) => {
+  const { t } = useI18n();
+  return (
+    <div className={styles.stateBox}>
+      <div className={styles.stateIcon}>
+        <MapPin size={22} strokeWidth={1.8} />
+      </div>
+      <p className={styles.stateTitle}>{t("feed.enableLocationTitle", "Enable location for your feed")}</p>
+      <p className={styles.stateSubtitle}>
+        {t(
+          "feed.enableLocationSubtitle",
+          "Offers are matched to your area. Turn on location to start seeing campaigns."
+        )}
+      </p>
+      <Button
+        type="button"
+        variant="primary"
+        size="md"
+        onClick={() => {
+          if (typeof window !== "undefined") {
+            try {
+              localStorage.removeItem("paayh_proof_of_location_active");
+              setLocationSkippedForViewer(userEmail, false);
+            } catch {}
+            window.dispatchEvent(new CustomEvent("paayh:open_location_modal"));
+          }
+        }}
+        className={styles.primaryActionBtn}
+      >
+        {t("feed.enableLocation", "Enable Location")}
+      </Button>
+    </div>
+  );
+};
 
 export const FeedSharedAdBanner: React.FC<{
   onExit: () => void;
-}> = ({ onExit }) => (
-  <div data-testid="shared-ad-banner" className={styles.sharedAdBanner}>
-    <span className={styles.sharedAdBannerTitle}>Viewing shared ad</span>
-    <Button type="button" variant="secondary" size="sm" onClick={onExit} className={styles.sharedAdBannerBtn}>
-      Browse full feed
-    </Button>
-  </div>
-);
+}> = ({ onExit }) => {
+  const { t } = useI18n();
+  return (
+    <div data-testid="shared-ad-banner" className={styles.sharedAdBanner}>
+      <span className={styles.sharedAdBannerTitle}>{t("feed.viewingSharedAd", "Viewing shared ad")}</span>
+      <Button type="button" variant="secondary" size="sm" onClick={onExit} className={styles.sharedAdBannerBtn}>
+        {t("feed.browseFullFeed", "Browse full feed")}
+      </Button>
+    </div>
+  );
+};
 
 export const FeedSharedAdUnavailableState: React.FC<{
   onBrowseFeed: () => void;
-}> = ({ onBrowseFeed }) => (
-  <div data-testid="shared-ad-unavailable" className={styles.stateBoxBordered}>
-    <p className={styles.stateTitle}>This ad is no longer available</p>
-    <p className={styles.stateSubtitleWide}>
-      This shared campaign may have expired, completed, or been paused by the advertiser.
-    </p>
-    <Button type="button" variant="primary" size="md" onClick={onBrowseFeed} className={styles.primaryActionBtn}>
-      Browse full feed
-    </Button>
-  </div>
-);
+}> = ({ onBrowseFeed }) => {
+  const { t } = useI18n();
+  return (
+    <div data-testid="shared-ad-unavailable" className={styles.stateBoxBordered}>
+      <p className={styles.stateTitle}>{t("feed.sharedAdUnavailableTitle", "This ad is no longer available")}</p>
+      <p className={styles.stateSubtitleWide}>
+        {t(
+          "feed.sharedAdUnavailableSubtitle",
+          "This shared campaign may have expired, completed, or been paused by the advertiser."
+        )}
+      </p>
+      <Button type="button" variant="primary" size="md" onClick={onBrowseFeed} className={styles.primaryActionBtn}>
+        {t("feed.browseFullFeed", "Browse full feed")}
+      </Button>
+    </div>
+  );
+};
 
 /**
  * Brandless feed-native welcome item.
@@ -154,38 +174,44 @@ export const FeedWelcomeAdItem: React.FC<{
   );
 };
 
-export const FeedEmptyInventoryState: React.FC = () => (
-  <div className={styles.stateBox}>
-    <p className={styles.stateTitle}>All caught up</p>
-    <p className={styles.stateSubtitle}>
-      New offers matched to your area will appear here.
-    </p>
-  </div>
-);
+export const FeedEmptyInventoryState: React.FC = () => {
+  const { t } = useI18n();
+  return (
+    <div className={styles.stateBox}>
+      <p className={styles.stateTitle}>{t("feed.allCaughtUp", "All caught up")}</p>
+      <p className={styles.stateSubtitle}>
+        {t("feed.allCaughtUpSubtitle", "New offers matched to your area will appear here.")}
+      </p>
+    </div>
+  );
+};
 
 export const FeedScrollTopButton: React.FC<{ visible: boolean; onClick: () => void }> = ({
   visible,
   onClick,
-}) => (
-  <button
-    type="button"
-    onClick={onClick}
-    className={`${styles.scrollTopBtn} ${visible ? styles.scrollTopBtnVisible : ""}`}
-    aria-label="Scroll to top (latest feed)"
-    title="Back to top"
-  >
-    <svg
-      width="18"
-      height="18"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
+}) => {
+  const { t } = useI18n();
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`${styles.scrollTopBtn} ${visible ? styles.scrollTopBtnVisible : ""}`}
+      aria-label={t("feed.backToTop", "Back to top")}
+      title={t("feed.backToTop", "Back to top")}
     >
-      <path d="M12 19V5" />
-      <path d="m5 12 7-7 7 7" />
-    </svg>
-  </button>
-);
+      <svg
+        width="18"
+        height="18"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M12 19V5" />
+        <path d="m5 12 7-7 7 7" />
+      </svg>
+    </button>
+  );
+};

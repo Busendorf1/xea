@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Navigation, AlertTriangle, Check, LogOut } from "lucide-react";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import Button from "./Button";
 import {
   authenticateStrictGpsLocation,
@@ -10,6 +11,11 @@ import {
   MANUAL_LOCATION_PENDING_KEY,
   recordWebGpsProofVerified,
 } from "@/lib/utils/locationHelper";
+import {
+  LOCATION_SKIPPED_LEGACY_KEY,
+  readLocationSkippedForViewer,
+  setLocationSkippedForViewer,
+} from "@/lib/utils/scopedClientStorage";
 import styles from "./ProofOfLocationModal.module.css";
 
 const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
@@ -27,7 +33,7 @@ interface ProofOfLocationModalProps {
   onVerified?: (verified: { country: string; state: string; location: string }) => void;
 }
 
-export const LOCATION_SKIPPED_KEY = "paayh_location_skipped";
+export const LOCATION_SKIPPED_KEY = LOCATION_SKIPPED_LEGACY_KEY;
 
 export default function ProofOfLocationModal({
   email,
@@ -36,6 +42,7 @@ export default function ProofOfLocationModal({
   autoCheck = true,
   onVerified,
 }: ProofOfLocationModalProps) {
+  const { t } = useI18n();
   const [visible, setVisible] = useState(false);
   const [agreed, setAgreed] = useState(false);
   const [authenticating, setAuthenticating] = useState(false);
@@ -60,7 +67,7 @@ export default function ProofOfLocationModal({
 
     try {
       // Respect "Skip for now" for the rest of this session; the feed shows an Enable Location card instead
-      if (sessionStorage.getItem(LOCATION_SKIPPED_KEY) === "true") {
+      if (readLocationSkippedForViewer(cleanEmail)) {
         setVisible(false);
         return;
       }
@@ -225,9 +232,7 @@ export default function ProofOfLocationModal({
       });
 
       localStorage.setItem("paayh_last_geo_recalibrate", String(Date.now()));
-      try {
-        sessionStorage.removeItem(LOCATION_SKIPPED_KEY);
-      } catch {}
+      setLocationSkippedForViewer(email, false);
       window.dispatchEvent(new CustomEvent("paayh:location_verified"));
 
       onVerified?.({
@@ -269,12 +274,15 @@ export default function ProofOfLocationModal({
           >
             <div className={styles.headerRow}>
               <h2 id="proof-of-location-title" className={styles.title}>
-                Proof of Location
+                {t("location.title", "Proof of Location")}
               </h2>
             </div>
 
             <p className={styles.subtitle}>
-              Verify your GPS for local reach and fair payouts. Raw coordinates are securely hashed for privacy.
+              {t(
+                "location.subtitle",
+                "Verify your GPS for local reach and fair payouts. Raw coordinates are securely hashed for privacy."
+              )}
             </p>
 
             <AnimatePresence mode="popLayout">
@@ -302,7 +310,7 @@ export default function ProofOfLocationModal({
                   transition={{ type: "spring", stiffness: 360, damping: 25 }}
                 >
                   <Check size={14} />
-                  <span>Verified: {detectedSummary}</span>
+                  <span>{t("location.verifiedPrefix", "Verified:")} {detectedSummary}</span>
                 </motion.div>
               )}
             </AnimatePresence>
@@ -343,7 +351,7 @@ export default function ProofOfLocationModal({
                   </AnimatePresence>
                 </motion.span>
                 <span className={styles.agreementText}>
-                  Verify my location with GPS
+                  {t("location.verifyCheckbox", "Verify my location with GPS")}
                 </span>
               </motion.button>
 
@@ -357,7 +365,7 @@ export default function ProofOfLocationModal({
                 onClick={handleAuthenticateWithGps}
                 icon={<Navigation size={13} className={styles.navIcon} />}
               >
-                Continue
+                {t("common.continue", "Continue")}
               </Button>
             </div>
 
@@ -366,25 +374,23 @@ export default function ProofOfLocationModal({
                 type="button"
                 onClick={() => {
                   setVisible(false);
-                  try {
-                    sessionStorage.setItem(LOCATION_SKIPPED_KEY, "true");
-                  } catch {}
+                  setLocationSkippedForViewer(email, true);
                   // Tell the feed to hide sponsored content and show the Enable Location card
                   window.dispatchEvent(new CustomEvent("paayh:location_skipped"));
                 }}
                 className={styles.skipBtn}
               >
-                Skip for now (empty feed)
+                {t("location.skipForNow", "Skip for now (empty feed)")}
               </button>
               <motion.a
-                href="/user/logout"
+                href="/user/logout?scope=device&reason=signout"
                 className={styles.logoutLink}
                 whileHover={{ scale: 1.03, x: 1 }}
                 whileTap={{ scale: 0.95 }}
                 transition={{ type: "spring", stiffness: 400, damping: 24 }}
               >
                 <LogOut size={12} className={styles.logoutIcon} />
-                <span>Sign Out</span>
+                <span>{t("common.signOut", "Sign Out")}</span>
               </motion.a>
             </div>
           </motion.div>

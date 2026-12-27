@@ -43,30 +43,9 @@ const nextConfig = {
     ];
   },
   async headers() {
-    const isProd = process.env.NODE_ENV === "production";
-    const scriptSrc = isProd
-      ? "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://cdn.auth0.com;"
-      : "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://challenges.cloudflare.com https://cdn.auth0.com;";
-
-    const cspHeader = `
-      default-src 'self';
-      ${scriptSrc}
-      style-src 'self' 'unsafe-inline';
-      img-src 'self' data: blob: https:;
-      media-src 'self' blob: data: https:;
-      font-src 'self' data:;
-      connect-src 'self' https: wss:;
-      frame-src 'self' https://challenges.cloudflare.com https://checkout.korapay.com https://test-checkout.korapay.com;
-      frame-ancestors 'none';
-      worker-src 'self' blob:;
-      object-src 'none';
-      base-uri 'self';
-      form-action 'self' https://*.auth0.com;
-      ${isProd ? "upgrade-insecure-requests;" : ""}
-    `
-      .replace(/\s{2,}/g, " ")
-      .trim();
-
+    // Note: Per-request nonce-based Content-Security-Policy (without 'unsafe-inline' in prod script-src
+    // and with restricted img-src/media-src/connect-src) is emitted dynamically in `middleware.ts`
+    // via `lib/security/csp.ts`, because static `headers()` in Next.js 15 cannot generate per-request nonces.
     const noStoreHtmlHeaders = [
       {
         key: "Cache-Control",
@@ -134,10 +113,6 @@ const nextConfig = {
       {
         source: "/:path*",
         headers: [
-          {
-            key: "Content-Security-Policy",
-            value: cspHeader,
-          },
           {
             key: "X-Frame-Options",
             value: "DENY",

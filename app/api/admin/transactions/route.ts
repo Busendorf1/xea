@@ -3,8 +3,55 @@ import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import redisConnection from "@/lib/redis";
 import { requireAdminAccess } from "@/lib/security/adminRbac";
+import { recordAdminAuditTrail } from "@/lib/security/adminGuard";
+import { checkRateLimit } from "@/lib/edgeRateLimit";
+import { maskAdminStatementRow } from "@/lib/payment/historyHelpers";
 
 export const dynamic = "force-dynamic";
+
+const ISO_CURSOR_RE =
+  /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$/;
+
+function normalizeCursorTimestamp(raw: string): string | null {
+  const m = raw.trim().match(ISO_CURSOR_RE);
+  if (!m) return null;
+  const dateTimePart = m[1];
+  const fracPart = m[2] || "";
+  const tzPart = m[3];
+
+  // Reject impossible calendar dates (e.g. 2026-02-31) that V8 Date.parse silently rolls over
+  const [yStr, moStr, dStr, hStr, miStr, sStr] = dateTimePart.split(/[-T:]/);
+  const y = Number(yStr);
+  const mo = Number(moStr);
+  const d = Number(dStr);
+  const h = Number(hStr);
+  const mi = Number(miStr);
+  const s = Number(sStr);
+  const probe = new Date(Date.UTC(y, mo - 1, d, h, mi, s));
+  if (
+    probe.getUTCFullYear() !== y ||
+    probe.getUTCMonth() !== mo - 1 ||
+    probe.getUTCDate() !== d ||
+    probe.getUTCHours() !== h ||
+    probe.getUTCMinutes() !== mi ||
+    probe.getUTCSeconds() !== s
+  ) {
+    return null;
+  }
+
+  if (tzPart !== "Z") {
+    const tzH = Number(tzPart.slice(1, 3));
+    const tzM = Number(tzPart.slice(4, 6));
+    if (tzH > 23 || tzM > 59) return null;
+  }
+
+  const parsedMs = Date.parse(`${dateTimePart}${tzPart}`);
+  if (Number.isNaN(parsedMs)) return null;
+
+  return tzPart === "Z"
+    ? `${dateTimePart}${fracPart}Z`
+    : `${new Date(parsedMs).toISOString().slice(0, 19)}${fracPart}Z`;
+}
 
 function sanitizeFilterInput(raw: string): string {
   return raw.replace(/[,()*%\\]/g, " ").replace(/\s+/g, " ").trim();
@@ -26,25 +73,7 @@ function parseOptionalMoney(raw: unknown): number | null {
 }
 
 function maskTransactionRowForAdmin(tx: any) {
-  const meta = { ...(tx?.metadata || {}) };
-  const rawAcct = String(meta.accountNumber ?? meta.account_number ?? "").trim();
-  const explicitLast4 = String(meta.account_last4 ?? "").trim();
-  const isEnc = /^enc:v[12]:/i.test(rawAcct);
-  const last4 =
-    explicitLast4.length >= 4
-      ? explicitLast4.slice(-4)
-      : !isEnc && rawAcct.length >= 4
-      ? rawAcct.slice(-4)
-      : "";
-  if (last4) {
-    meta.accountNumber = `••••${last4}`;
-    meta.account_last4 = last4;
-  } else if ("accountNumber" in meta || "account_number" in meta) {
-    meta.accountNumber = rawAcct ? "••••••••" : "";
-  }
-  delete meta.account_number_enc;
-  delete meta.account_number;
-  return { ...tx, metadata: meta };
+  return maskAdminStatementRow(tx);
 }
 
 function extractFeeColumns(tx: any): {
@@ -84,8 +113,9 @@ function extractFeeColumns(tx: any): {
 
 export async function GET(req: NextRequest) {
   try {
-    const gate = await requireAdminAccess(req, "admin:read");
+    const gate = await requireAdminAccess(req, "reconciliation:manage");
     if (gate.response) return gate.response;
+    const adminEmail = gate.admin.email.toLowerCase().trim();
 
     const { searchParams } = new URL(req.url);
     const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10) || 1);
@@ -110,12 +140,13 @@ export async function GET(req: NextRequest) {
     );
 
     const dbRead = fresh ? supabaseAdmin : (supabaseReadOnly || supabaseAdmin);
-    let query = dbRead
-      .from("payments")
-      .select(
-        "id, user_email, reference, amount, type, status, description, metadata, created_at",
-        { count: cursor || !hasNarrowFilter ? "planned" : "estimated" }
-      );
+    const selectCols =
+      "id, user_email, reference, amount, type, status, description, metadata, created_at";
+    let query = exportCsv
+      ? dbRead.from("payments").select(selectCols)
+      : dbRead.from("payments").select(selectCols, {
+          count: cursor || !hasNarrowFilter ? "planned" : "estimated",
+        });
 
     // 1. Status Filter
     if (status !== "all") {
@@ -162,31 +193,74 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // 5. Date / Year Ranges
+    // 5. Date / Year Ranges (exclusive upper bound so sub-millisecond timestamps never clip or spill)
     if (year && /^\d{4}$/.test(year)) {
       const startOfYear = `${year}-01-01T00:00:00.000Z`;
-      const endOfYear = `${year}-12-31T23:59:59.999Z`;
-      query = query.gte("created_at", startOfYear).lte("created_at", endOfYear);
+      const nextYearStart = `${Number(year) + 1}-01-01T00:00:00.000Z`;
+      query = query.gte("created_at", startOfYear).lt("created_at", nextYearStart);
     } else {
       if (startDate && !Number.isNaN(Date.parse(startDate))) {
         query = query.gte("created_at", new Date(startDate).toISOString());
       }
       if (endDate && !Number.isNaN(Date.parse(endDate))) {
         const end = new Date(endDate);
-        end.setHours(23, 59, 59, 999);
-        query = query.lte("created_at", end.toISOString());
+        const nextDayStart = new Date(
+          Date.UTC(end.getUTCFullYear(), end.getUTCMonth(), end.getUTCDate() + 1, 0, 0, 0, 0)
+        );
+        query = query.lt("created_at", nextDayStart.toISOString());
       }
     }
 
-    // Handle CSV Export Stream (keyset-bounded up to 5,000 filtered rows, CSV-injection safe)
+    // Handle CSV Export Stream (keyset-bounded up to 5,000 filtered rows, CSV-injection safe, rate-limited & audited)
     if (exportCsv) {
-      const { data: exportData, error: expErr } = await query
+      const rl = await checkRateLimit(req, {
+        limit: 5,
+        windowSeconds: 60,
+        identifierPrefix: "admin_master_csv",
+        identifier: adminEmail,
+      });
+      if (!rl.allowed) {
+        return rl.response || NextResponse.json({ error: "Rate limit exceeded for CSV exports." }, { status: 429 });
+      }
+
+      const { data: rawExportData, error: expErr } = await query
         .order("created_at", { ascending: false })
         .order("id", { ascending: false })
-        .limit(5000);
+        .limit(5001);
 
-      if (expErr || !exportData) {
+      if (expErr || !rawExportData) {
         return NextResponse.json({ error: "Failed to export transactions" }, { status: 500 });
+      }
+      const exportTruncated = rawExportData.length > 5000;
+      const exportData = exportTruncated ? rawExportData.slice(0, 5000) : rawExportData;
+
+      const auditRes = await recordAdminAuditTrail({
+        adminEmail,
+        action: "export_master_statement_csv",
+        targetId: "payments",
+        targetType: "master_statement",
+        reason: "Exported master statement CSV",
+        newState: {
+          rowCount: exportData.length,
+          filters: {
+            type,
+            status,
+            hasEmailFilter: Boolean(normalizedEmail),
+            hasReferenceFilter: Boolean(reference),
+            hasSearchFilter: Boolean(cleanSearch),
+            year: year || null,
+            hasDateRange: Boolean(startDate || endDate),
+          },
+        },
+        req,
+      });
+      const auditOk = auditRes?.ok !== false;
+      if (!auditOk) {
+        console.error("❌ Failed to record audit log for master statement CSV export (failing closed):", auditRes?.error);
+        return NextResponse.json(
+          { error: "Unable to record audit log for CSV export. Export aborted." },
+          { status: 503, headers: { "Cache-Control": "no-store, no-cache, must-revalidate" } }
+        );
       }
 
       const headers = [
@@ -237,6 +311,11 @@ export async function GET(req: NextRequest) {
         headers: {
           "Content-Type": "text/csv; charset=utf-8",
           "Content-Disposition": `attachment; filename="Paayh_Master_Statement_${new Date().toISOString().slice(0, 10)}.csv"`,
+          "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+          Pragma: "no-cache",
+          "X-Content-Type-Options": "nosniff",
+          "X-Audit-Log-Status": auditOk ? "ok" : "failed",
+          "X-Export-Truncated": exportTruncated ? "true" : "false",
         },
       });
     }
@@ -249,17 +328,28 @@ export async function GET(req: NextRequest) {
     let hasMore = false;
 
     if (cursor) {
-      const [rawCursorCreatedAt, cursorId] = cursor.split("|");
-      const parsedCursorMs = rawCursorCreatedAt ? Date.parse(rawCursorCreatedAt) : NaN;
-      if (!Number.isNaN(parsedCursorMs)) {
-        const safeCursorIso = new Date(parsedCursorMs).toISOString();
-        if (cursorId) {
-          query = query.or(
-            `created_at.lt.${safeCursorIso},and(created_at.eq.${safeCursorIso},id.lt.${sanitizeFilterInput(cursorId)})`
-          );
-        } else {
-          query = query.lt("created_at", safeCursorIso);
-        }
+      const parts = cursor.split("|");
+      const rawCursorCreatedAt = parts[0]?.trim() || "";
+      const cursorId = parts[1]?.trim() || "";
+      const safeCursorIso = normalizeCursorTimestamp(rawCursorCreatedAt);
+      const isValidCursorId =
+        parts.length === 1 ||
+        (Boolean(cursorId) &&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cursorId));
+
+      if (parts.length > 2 || !safeCursorIso || !isValidCursorId) {
+        return NextResponse.json(
+          { error: "Invalid cursor parameter." },
+          { status: 400, headers: { "Cache-Control": "no-store, no-cache, must-revalidate" } }
+        );
+      }
+
+      if (cursorId) {
+        query = query.or(
+          `created_at.lt.${safeCursorIso},and(created_at.eq.${safeCursorIso},id.lt.${cursorId})`
+        );
+      } else {
+        query = query.lt("created_at", safeCursorIso);
       }
       const res = await query
         .order("created_at", { ascending: false })
@@ -272,22 +362,24 @@ export async function GET(req: NextRequest) {
       transactions = hasMore ? rows.slice(0, limit) : rows;
       if (hasMore && transactions.length > 0) {
         const last = transactions[transactions.length - 1];
-        nextCursor = `${last.created_at}|${last.id}`;
+        const normTs = normalizeCursorTimestamp(String(last.created_at || "")) || String(last.created_at || "");
+        nextCursor = `${normTs}|${last.id}`;
       }
     } else {
       const from = (page - 1) * limit;
-      const to = from + limit - 1;
       const res = await query
         .order("created_at", { ascending: false })
         .order("id", { ascending: false })
-        .range(from, to);
-      transactions = res.data;
+        .range(from, from + limit);
       totalCount = res.count ?? 0;
       fetchErr = res.error;
-      hasMore = from + (transactions?.length || 0) < (totalCount || 0);
-      if (hasMore && transactions && transactions.length > 0) {
+      const rows = res.data || [];
+      hasMore = rows.length > limit;
+      transactions = hasMore ? rows.slice(0, limit) : rows;
+      if (hasMore && transactions.length > 0) {
         const last = transactions[transactions.length - 1];
-        nextCursor = `${last.created_at}|${last.id}`;
+        const normTs = normalizeCursorTimestamp(String(last.created_at || "")) || String(last.created_at || "");
+        nextCursor = `${normTs}|${last.id}`;
       }
     }
 
@@ -311,13 +403,18 @@ export async function GET(req: NextRequest) {
         const { data: rpcData, error: rpcErr } = await dbRead.rpc("get_master_statement_metrics");
 
         if (!rpcErr && rpcData) {
+          const isDegraded = Boolean(rpcData.metricsDegraded);
           cachedMetrics = {
             totalInflows: Number(rpcData.totalInflows || 0),
             totalOutflows: Number(rpcData.totalOutflows || 0),
             netPlatformFlow: Number(rpcData.netPlatformFlow || 0),
             totalSuccessfulCount: Number(rpcData.totalSuccessfulCount || 0),
+            ...(rpcData.source ? { source: String(rpcData.source) } : {}),
+            ...(isDegraded ? { metricsDegraded: true } : {}),
           };
-          await redisConnection.set(metricsCacheKey, JSON.stringify(cachedMetrics), "EX", 60).catch(() => {});
+          if (!isDegraded) {
+            await redisConnection.set(metricsCacheKey, JSON.stringify(cachedMetrics), "EX", 60).catch(() => {});
+          }
         } else {
           console.warn("⚠️ get_master_statement_metrics RPC unavailable:", rpcErr?.message);
           // Count-only indexed head query (never pulls 10k rows into JS)

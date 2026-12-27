@@ -7,6 +7,7 @@ import LocationSelector from "../LocationSelector";
 import PaymentConfirmationModal from "@/components/ui/PaymentConfirmationModal";
 import { isWalletPinErrorResponse, formatWalletPinErrorMessage } from "@/components/ui/WalletPinField";
 import { Ad } from "./types";
+import { getBoostUnavailableReason } from "./adUtils";
 import styles from "./CampaignBoosterModal.module.css";
 
 export function isConcreteBoostVal(val: unknown): boolean {
@@ -35,37 +36,18 @@ export function isConcreteBoostVal(val: unknown): boolean {
     .some((tok) => tok.length > 0 && !wildcards.has(tok));
 }
 
-export function getBoosterUnavailableReason(ad: Ad, reports: number): string | null {
-  if (
-    ad.payment_status === "unpaid" ||
-    ad.status === "pending_review" ||
-    ad.status === "approved_pending_publish"
-  ) {
-    return "Boosting is only available after your campaign has been approved, paid for, and published live to the feed.";
-  }
-  if (reports > 0) {
-    return "This campaign has been reported by viewers and is currently under content safety review. Please wait for the moderation review to complete.";
-  }
-  const isPausedByAdmin = Boolean(
-    ad.admin_statement &&
-      typeof ad.admin_statement === "string" &&
-      ad.admin_statement.trim() !== "" &&
-      !ad.admin_statement.startsWith("APPROVED:") &&
-      !ad.admin_statement.toLowerCase().startsWith("status:") &&
-      !ad.admin_statement.startsWith("REJECTED:")
-  );
-  if (isPausedByAdmin) {
-    return `This campaign was paused by an administrator. Reason: "${ad.admin_statement}". Please resolve the notice or wait for admin review.`;
-  }
-  if (ad.is_paused) {
-    return "This campaign is currently paused. Please resume the campaign first to boost it.";
-  }
-  return null;
+export function getBoosterUnavailableReason(
+  ad: Ad,
+  reports: number,
+  hasEscalatedReport = false
+): string | null {
+  return getBoostUnavailableReason(ad, reports, hasEscalatedReport);
 }
 
 export async function submitCampaignBoostRequest(params: {
   boosterAd: Ad;
   reportsCount: number;
+  hasEscalatedReport?: boolean;
   effectiveCostLocal: number;
   effectiveCostNgn: number;
   addImpressions: number;
@@ -92,6 +74,7 @@ export async function submitCampaignBoostRequest(params: {
   const {
     boosterAd,
     reportsCount,
+    hasEscalatedReport = false,
     effectiveCostLocal,
     effectiveCostNgn,
     addImpressions,
@@ -116,7 +99,7 @@ export async function submitCampaignBoostRequest(params: {
     onShowNotice,
   } = params;
 
-  const reason = getBoosterUnavailableReason(boosterAd, reportsCount);
+  const reason = getBoosterUnavailableReason(boosterAd, reportsCount, hasEscalatedReport);
   if (reason) {
     onShowNotice("Boosting Unavailable", reason, boosterAd.id);
     onCloseModal();
@@ -168,6 +151,7 @@ export async function submitCampaignBoostRequest(params: {
       additionalDays: effectiveAddDays,
       newCostPerImpression: effectiveCostNgn,
       newBidPrice: effectiveCostNgn,
+      currency: "NGN",
       userFrequencyCap: normalizedBoostFreqCap,
       gender: boosterGender,
       country: boosterCountry,
@@ -451,6 +435,7 @@ export function BoosterPaymentConfirmDialog({
 export function validateBoosterInitiation(params: {
   boosterAd: Ad;
   reportsCount: number;
+  hasEscalatedReport?: boolean;
   totalCostNgn: number;
   effectiveCostLocal: number;
   boosterPaymentMethod: "wallet" | "card";
@@ -462,6 +447,7 @@ export function validateBoosterInitiation(params: {
   const {
     boosterAd,
     reportsCount,
+    hasEscalatedReport = false,
     totalCostNgn,
     effectiveCostLocal,
     boosterPaymentMethod,
@@ -471,7 +457,7 @@ export function validateBoosterInitiation(params: {
     onShowNotice,
   } = params;
 
-  const reason = getBoosterUnavailableReason(boosterAd, reportsCount);
+  const reason = getBoosterUnavailableReason(boosterAd, reportsCount, hasEscalatedReport);
   if (reason) {
     onShowNotice("Boosting Unavailable", reason, boosterAd.id);
     onClose();

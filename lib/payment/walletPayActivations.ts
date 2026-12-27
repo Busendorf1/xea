@@ -3,6 +3,7 @@ import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady, scanDeletePattern } from "@/lib/redis";
 import { syncBiddedAdActivation } from "@/lib/ads/biddedAdsSync";
 import { assessAdDeliveryCapacity } from "@/lib/ads/capacityEstimator";
+import { invalidateAdBudgetCache } from "@/lib/impressions/budgetReservation";
 import {
   convertUsdToNgn,
   getCanonicalHighlightFloorRateNgn,
@@ -16,6 +17,12 @@ import {
   isApprovalValidWithin72Hours,
   type WalletActivationParams,
 } from "./walletPayHighlightActivations";
+import { resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
+import {
+  ACTIVE_AD_PRESERVED_SELECT_COLS,
+  isMissingColumnSelectError,
+  mergeActiveAdEditCounters,
+} from "@/lib/ads/activeEditMerge";
 
 export { isApprovalValidWithin72Hours, type WalletActivationParams };
 
@@ -25,6 +32,7 @@ export function evaluateHighlightWalletCost(params: {
   dailyRetargetCap?: number | null;
   isBidded: boolean;
   bidPrice: unknown;
+  currency?: unknown;
   amountNum: number;
   userCountry?: string | null;
   isAdmin: boolean;
@@ -33,6 +41,8 @@ export function evaluateHighlightWalletCost(params: {
     String(params.highlightType || "").trim().toLowerCase() === "feed" ? "feed" : "status";
   const baseFloorNgn = getCanonicalHighlightFloorRateNgn(params.userCountry, hlType);
   const isUsdUser = getUserCurrency(params.userCountry) === "USD";
+  const explicitCurrency = String(params.currency ?? "").trim().toUpperCase();
+  const isExplicitUsdInput = explicitCurrency === "USD";
   let floorRateNgn = baseFloorNgn;
   if (hlType === "feed") {
     const cap = Math.max(1, Math.min(3, Math.floor(Number(params.dailyRetargetCap || 1))));
@@ -40,19 +50,19 @@ export function evaluateHighlightWalletCost(params: {
       floorRateNgn = Number((floorRateNgn * 2.75).toFixed(2));
     }
   }
-  const usdThreshold = hlType === "feed" ? 2000 : 500;
   const rawBid = params.bidPrice ? parseFloat(String(params.bidPrice)) : 0;
   const bidNgn =
     rawBid > 0
-      ? isUsdUser && rawBid < usdThreshold
+      ? isExplicitUsdInput
         ? convertUsdToNgn(rawBid)
         : rawBid
       : floorRateNgn;
   const dailyRateNgn = params.isBidded ? Math.max(floorRateNgn, bidNgn) : floorRateNgn;
   const expectedCost = Math.round(dailyRateNgn * params.campaignDays);
   const matchesDirect = Math.abs(params.amountNum - expectedCost) <= 1;
+  // Tightened from 750 NGN ($0.50) to 16 NGN (~$0.0107 rounding) matching pricingEnforcement.ts
   const matchesFromUsd =
-    isUsdUser && Math.abs(convertUsdToNgn(params.amountNum) - expectedCost) <= 750;
+    isUsdUser && Math.abs(convertUsdToNgn(params.amountNum) - expectedCost) <= 16;
   if (!params.isAdmin && (expectedCost <= 0 || (!matchesDirect && !matchesFromUsd))) {
     return { ok: false, error: "Cost validation mismatch for highlight campaign." };
   }
@@ -148,7 +158,7 @@ export async function executeWalletActivation(
       ...cleanAd
     } = adToPublish;
 
-    const isFreeAdminAd = isAdmin || Boolean(adToPublish.is_admin_post) || amountNum <= 0;
+    const isFreeAdminAd = Boolean(adToPublish.is_admin_post) || (isAdmin && amountNum <= 0);
     const isContinue = type === "continue_campaign";
     let resolvedMutualTargets = normalizeMutualTargets(
       cleanAd.mutual_targets,
@@ -183,7 +193,7 @@ export async function executeWalletActivation(
         }
       } catch {}
     }
-    const activeAd = {
+    const activeAd: Record<string, any> = {
       ...cleanAd,
       mutual_targets: cleanAd.display_mutual_button !== false ? resolvedMutualTargets : [],
       approved_at: adToPublish.approved_at || new Date().toISOString(),
@@ -223,10 +233,67 @@ export async function executeWalletActivation(
         : {}),
     };
 
-    const { data: insertedRows, error: insertErr } = await supabaseAdmin
-      .from("addsactive")
-      .upsert([activeAd])
-      .select("*");
+    const ownerUserId = await resolveUserIdByEmail(emailLower);
+    const targetActiveAdId =
+      !isContinue && adToPublish.editing_id ? String(adToPublish.editing_id).trim() : String(adId);
+    let existingActiveAd: Record<string, any> | null = null;
+    if (!isContinue && targetActiveAdId) {
+      let { data: activeLookup, error: activeLookupErr } = await supabaseAdmin
+        .from("addsactive")
+        .select(ACTIVE_AD_PRESERVED_SELECT_COLS)
+        .eq("id", targetActiveAdId)
+        .maybeSingle();
+      if (activeLookupErr && isMissingColumnSelectError(activeLookupErr)) {
+        const fbLookup = await supabaseAdmin
+          .from("addsactive")
+          .select("*")
+          .eq("id", targetActiveAdId)
+          .maybeSingle();
+        activeLookup = fbLookup.data;
+        activeLookupErr = fbLookup.error;
+      }
+      if (activeLookupErr) {
+        console.error("❌ Error checking existing active ad before publish:", activeLookupErr);
+        await rollbackWallet("publish_ad_active_lookup_failed");
+        return NextResponse.json(
+          { error: "Failed to verify existing live campaign. Balance has been restored." },
+          { status: 500 }
+        );
+      }
+      if (activeLookup && (activeLookup as any).id) {
+        const existingOwner = String((activeLookup as any).user_email || "").toLowerCase().trim();
+        if (existingOwner && existingOwner !== emailLower && !isAdmin) {
+          await rollbackWallet("publish_ad_owner_mismatch");
+          return NextResponse.json(
+            { error: "Cannot edit another user's active campaign." },
+            { status: 403 }
+          );
+        }
+        existingActiveAd = activeLookup as Record<string, any>;
+      }
+    }
+
+    const activeRowForWrite: Record<string, any> = existingActiveAd
+      ? mergeActiveAdEditCounters(activeAd, existingActiveAd, {
+          targetId: targetActiveAdId,
+          isFreeAdmin: isFreeAdminAd,
+          ownerUserId,
+        })
+      : {
+          ...activeAd,
+          ...(ownerUserId ? { user_id: ownerUserId } : {}),
+        };
+
+    const { data: insertedRows, error: insertErr } = existingActiveAd
+      ? await supabaseAdmin
+          .from("addsactive")
+          .update(activeRowForWrite)
+          .eq("id", targetActiveAdId)
+          .select("*")
+      : await supabaseAdmin
+          .from("addsactive")
+          .upsert([activeRowForWrite])
+          .select("*");
 
     if (insertErr) {
       console.error("❌ Error activating ad in addsactive:", insertErr);
@@ -237,12 +304,48 @@ export async function executeWalletActivation(
       );
     }
 
-    await Promise.all([
-      supabaseAdmin.from("adds").delete().eq("id", adId).eq("user_email", emailLower),
+    const [addsDelSettled, completedDelSettled] = await Promise.allSettled([
+      Promise.resolve().then(() =>
+        supabaseAdmin.from("adds").delete().eq("id", adId).eq("user_email", emailLower)
+      ),
       isContinue
-        ? supabaseAdmin.from("completed_ads").delete().eq("id", adId).eq("user_email", emailLower)
-        : Promise.resolve(),
+        ? Promise.resolve().then(() =>
+            supabaseAdmin.from("completed_ads").delete().eq("id", adId).eq("user_email", emailLower)
+          )
+        : Promise.resolve({ error: null }),
     ]);
+    const addsDelErr =
+      addsDelSettled.status === "rejected"
+        ? addsDelSettled.reason
+        : addsDelSettled.value?.error;
+    if (addsDelErr) {
+      console.error(
+        JSON.stringify({
+          level: "error",
+          event: "wallet_publish_ad_draft_delete_failed",
+          adId,
+          table: "adds",
+          error: addsDelErr?.message || String(addsDelErr),
+          timestamp: new Date().toISOString(),
+        })
+      );
+    }
+    const completedDelErr =
+      completedDelSettled.status === "rejected"
+        ? completedDelSettled.reason
+        : completedDelSettled.value?.error;
+    if (completedDelErr) {
+      console.error(
+        JSON.stringify({
+          level: "error",
+          event: "wallet_continue_campaign_archive_delete_failed",
+          adId,
+          table: "completed_ads",
+          error: completedDelErr?.message || String(completedDelErr),
+          timestamp: new Date().toISOString(),
+        })
+      );
+    }
     if (isContinue && isRedisReady()) {
       try {
         const { data: bmRecipients } = await supabaseAdmin
@@ -254,7 +357,7 @@ export async function executeWalletActivation(
           const bmKeys = bmRecipients
             .map((r: any) => String(r?.user_email || "").toLowerCase().trim())
             .filter(Boolean)
-            .map((em: string) => `bookmark:summary:${em}`);
+            .flatMap((em: string) => [`bookmark:summary:${em}`, `bookmark:ids:${em}`]);
           if (bmKeys.length > 0) {
             await redisConnection.del(...bmKeys).catch(() => {});
           }
@@ -264,10 +367,11 @@ export async function executeWalletActivation(
     markDeductionCompleted();
 
     const publishedAd = insertedRows?.[0] || activeAd;
+    const effectiveAdId = String(publishedAd?.id || targetActiveAdId || adId);
     await syncBiddedAdActivation(
       supabaseAdmin,
       {
-        adId: String(adId),
+        adId: effectiveAdId,
         userEmail: emailLower,
         adType: publishedAd.ad_type,
         industry: publishedAd.industry,
@@ -286,6 +390,7 @@ export async function executeWalletActivation(
 
     const notifRow = {
       user_email: emailLower,
+      ...(ownerUserId ? { user_id: ownerUserId } : {}),
       title: "Ad Live",
       message: "Payment confirmed! Your ad is now live in the feed.",
     };
@@ -304,11 +409,30 @@ export async function executeWalletActivation(
       redisConnection
         .del(`statement:payments:${emailLower}`, `statement:all:${emailLower}`)
         .catch(() => {}),
+      isRedisReady() ? invalidateAdBudgetCache(effectiveAdId) : Promise.resolve(),
+      isRedisReady()
+        ? redisConnection
+            .del(
+              `ad:detail:${effectiveAdId}`,
+              `ad:public:status:${effectiveAdId}`,
+              ...(effectiveAdId !== String(adId)
+                ? [`ad:detail:${adId}`, `ad:public:status:${adId}`]
+                : []),
+              "campaigns:shared_pool:v1"
+            )
+            .catch(() => {})
+        : Promise.resolve(),
+      isRedisReady() && typeof (redisConnection as any).incr === "function"
+        ? redisConnection.incr("admin:campaigns:version").catch(() => {})
+        : Promise.resolve(),
       isRedisReady() ? scanDeletePattern("feed:ads:*").catch(() => {}) : Promise.resolve(),
       isRedisReady() ? scanDeletePattern("feed:ad_ids:*").catch(() => {}) : Promise.resolve(),
     ]);
     if (typeof (cacheMod as any).evictAdFromL1FeedCaches === "function") {
-      (cacheMod as any).evictAdFromL1FeedCaches(String(adId));
+      (cacheMod as any).evictAdFromL1FeedCaches(effectiveAdId);
+      if (effectiveAdId !== String(adId)) {
+        (cacheMod as any).evictAdFromL1FeedCaches(String(adId));
+      }
       // Full L1 shared pool + user feed clear so newly published ads appear immediately
       (cacheMod as any).evictAdFromL1FeedCaches();
     }
@@ -524,8 +648,10 @@ export async function executeWalletActivation(
       { redis: redisConnection }
     );
 
+    const submitUserId = await resolveUserIdByEmail(emailLower);
     await supabaseAdmin.from("notifications").insert({
       user_email: emailLower,
+      ...(submitUserId ? { user_id: submitUserId } : {}),
       title: isBidded ? "Priority Ad Campaign Created" : "Ad Campaign Created",
       message: isBidded
         ? `Your priority bidded campaign with ${adData.impressions} attentions was paid using your wallet balance and submitted for priority delivery!`

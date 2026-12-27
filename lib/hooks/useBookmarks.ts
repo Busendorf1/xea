@@ -14,6 +14,7 @@ let globalUnreadCount = 0;
 let globalTotalBookmarks = 0;
 let globalSummaryLoaded = false;
 let mutationVersion = 0;
+let unreadClearedVersion = 0;
 let inFlightSummaryPromise: Promise<void> | null = null;
 let inFlightSummaryVersion = -1;
 let lastSummaryEtag: string | null = null;
@@ -99,7 +100,10 @@ export function resolveIsAdBookmarked(adId: string, serverIsBookmarked?: boolean
   return Boolean(serverIsBookmarked);
 }
 
-export async function refreshBookmarkSummaryShared(force = false): Promise<{
+export async function refreshBookmarkSummaryShared(
+  force = false,
+  candidateAdIds?: string[]
+): Promise<{
   bookmarkedIds: Set<string>;
   unreadCount: number;
   totalBookmarks: number;
@@ -111,14 +115,22 @@ export async function refreshBookmarkSummaryShared(force = false): Promise<{
       totalBookmarks: globalTotalBookmarks,
     };
   }
-  if (!force && Date.now() < nextAllowedPollAtMs) {
+  const scopedIds = Array.isArray(candidateAdIds)
+    ? Array.from(new Set(candidateAdIds.map((id) => String(id || "").trim()).filter(Boolean))).slice(
+        0,
+        200
+      )
+    : [];
+  const hasScopedIds = scopedIds.length > 0;
+
+  if (!force && !hasScopedIds && Date.now() < nextAllowedPollAtMs) {
     return {
       bookmarkedIds: globalBookmarkedIds,
       unreadCount: globalUnreadCount,
       totalBookmarks: globalTotalBookmarks,
     };
   }
-  if (!force && inFlightSummaryPromise && inFlightSummaryVersion === mutationVersion) {
+  if (!force && !hasScopedIds && inFlightSummaryPromise && inFlightSummaryVersion === mutationVersion) {
     await inFlightSummaryPromise;
     return {
       bookmarkedIds: globalBookmarkedIds,
@@ -126,7 +138,7 @@ export async function refreshBookmarkSummaryShared(force = false): Promise<{
       totalBookmarks: globalTotalBookmarks,
     };
   }
-  if (!force && globalSummaryLoaded && inFlightSummaryPromise === null) {
+  if (!force && !hasScopedIds && globalSummaryLoaded && inFlightSummaryPromise === null) {
     return {
       bookmarkedIds: globalBookmarkedIds,
       unreadCount: globalUnreadCount,
@@ -135,23 +147,31 @@ export async function refreshBookmarkSummaryShared(force = false): Promise<{
   }
 
   const startVersion = mutationVersion;
-  inFlightSummaryVersion = startVersion;
+  const startUnreadClearedVersion = unreadClearedVersion;
+  if (!hasScopedIds) {
+    inFlightSummaryVersion = startVersion;
+  }
   const runPromise = (async () => {
     try {
       const headers: Record<string, string> = {};
-      if (lastSummaryEtag) {
+      if (!hasScopedIds && lastSummaryEtag) {
         headers["If-None-Match"] = lastSummaryEtag;
       }
-      const res = await fetch("/api/bookmarks?mode=summary", {
+      const queryUrl = hasScopedIds
+        ? `/api/bookmarks?mode=summary&adIds=${encodeURIComponent(scopedIds.join(","))}`
+        : "/api/bookmarks?mode=summary";
+      const res = await fetch(queryUrl, {
         cache: "no-store",
         credentials: "same-origin",
         headers,
       });
       if (res.status === 304) {
         resetSummaryPollBackoff();
-        const nextEtag = res.headers.get("etag");
-        if (nextEtag) lastSummaryEtag = nextEtag;
-        globalSummaryLoaded = true;
+        if (!hasScopedIds) {
+          const nextEtag = res.headers.get("etag");
+          if (nextEtag) lastSummaryEtag = nextEtag;
+          globalSummaryLoaded = true;
+        }
         return;
       }
       if (res.status === 429 || res.status === 503 || res.status >= 500) {
@@ -166,15 +186,44 @@ export async function refreshBookmarkSummaryShared(force = false): Promise<{
       }
       if (data && data.success !== false) {
         resetSummaryPollBackoff();
-        const nextEtag = res.headers.get("etag");
-        if (nextEtag) lastSummaryEtag = nextEtag;
+        if (!hasScopedIds) {
+          const nextEtag = res.headers.get("etag") || (typeof data.etag === "string" ? data.etag : null);
+          if (nextEtag) lastSummaryEtag = nextEtag;
+        }
         if (startVersion === mutationVersion) {
-          const ids = Array.isArray(data.bookmarkedAdIds)
-            ? data.bookmarkedAdIds.map((id: unknown) => String(id))
-            : [];
-          globalBookmarkedIds = new Set(ids);
-          globalUnreadCount = Math.max(0, Number(data.unreadCount || 0));
-          globalTotalBookmarks = Math.max(0, Number(data.totalBookmarks ?? ids.length));
+          const nextTotal =
+            data.totalBookmarks !== undefined && data.totalBookmarks !== null
+              ? Math.max(0, Number(data.totalBookmarks || 0))
+              : globalTotalBookmarks;
+          if (data.membershipSkipped === true) {
+            // Preserve existing bookmark icons when server skipped membership lookup
+          } else if (data.bookmarkedMap && typeof data.bookmarkedMap === "object") {
+            const nextSet = new Set(globalBookmarkedIds);
+            for (const [id, flag] of Object.entries(data.bookmarkedMap)) {
+              const clean = String(id || "").trim();
+              if (!clean) continue;
+              if (flag === true) nextSet.add(clean);
+              else nextSet.delete(clean);
+            }
+            globalBookmarkedIds = nextSet;
+          } else if (hasScopedIds && Array.isArray(data.bookmarkedAdIds)) {
+            const hitSet = new Set(data.bookmarkedAdIds.map((id: unknown) => String(id)));
+            const nextSet = new Set(globalBookmarkedIds);
+            for (const id of scopedIds) {
+              if (hitSet.has(id)) nextSet.add(id);
+              else nextSet.delete(id);
+            }
+            globalBookmarkedIds = nextSet;
+          } else if (nextTotal === 0) {
+            globalBookmarkedIds = new Set<string>();
+          } else if (Array.isArray(data.bookmarkedAdIds) && data.bookmarkedAdIds.length > 0) {
+            globalBookmarkedIds = new Set(data.bookmarkedAdIds.map((id: unknown) => String(id)));
+          }
+          globalUnreadCount =
+            unreadClearedVersion > startUnreadClearedVersion
+              ? 0
+              : Math.max(0, Number(data.unreadCount || 0));
+          globalTotalBookmarks = nextTotal;
           globalSummaryLoaded = true;
           broadcastBookmarkState();
         }
@@ -183,12 +232,15 @@ export async function refreshBookmarkSummaryShared(force = false): Promise<{
       applySummaryPollBackoff(null);
     }
   })();
-  inFlightSummaryPromise = runPromise;
+
+  if (!hasScopedIds) {
+    inFlightSummaryPromise = runPromise;
+  }
 
   try {
     await runPromise;
   } finally {
-    if (inFlightSummaryPromise === runPromise) {
+    if (!hasScopedIds && inFlightSummaryPromise === runPromise) {
       inFlightSummaryPromise = null;
     }
   }
@@ -201,6 +253,7 @@ export async function refreshBookmarkSummaryShared(force = false): Promise<{
 
 export function clearWebBookmarkClientCache(): void {
   mutationVersion += 1;
+  unreadClearedVersion = 0;
   globalBookmarkedIds = new Set<string>();
   globalUnreadCount = 0;
   globalTotalBookmarks = 0;
@@ -214,7 +267,9 @@ export function clearWebBookmarkClientCache(): void {
 }
 
 export function clearGlobalBookmarkUnreadBadge(): void {
-  mutationVersion += 1;
+  // Track local badge clear WITHOUT bumping mutationVersion so an in-flight
+  // summary response can still deliver the authoritative totalBookmarks count.
+  unreadClearedVersion += 1;
   globalUnreadCount = 0;
   broadcastBookmarkState();
   if (typeof window !== "undefined") {
@@ -235,10 +290,54 @@ export function setGlobalBookmarkSummary(
   broadcastBookmarkState();
 }
 
+export function applyCompactBookmarkSummaryFromSync(
+  unreadCount: number,
+  totalBookmarks: number
+): void {
+  const nextUnread = Math.max(0, Number(unreadCount || 0));
+  const nextTotal = Math.max(0, Number(totalBookmarks || 0));
+  if (nextUnread === globalUnreadCount && nextTotal === globalTotalBookmarks && globalSummaryLoaded) {
+    return;
+  }
+  globalUnreadCount = nextUnread;
+  globalTotalBookmarks = nextTotal;
+  if (nextTotal === 0) {
+    globalBookmarkedIds = new Set<string>();
+  }
+  globalSummaryLoaded = true;
+  broadcastBookmarkState();
+}
+
+export function mergeGlobalBookmarkSummary(
+  bookmarkedAdIds: string[],
+  unreadCount: number,
+  totalBookmarks?: number
+): void {
+  const nextSet = new Set(globalBookmarkedIds);
+  for (const id of bookmarkedAdIds) {
+    const clean = String(id || "").trim();
+    if (clean) nextSet.add(clean);
+  }
+  globalBookmarkedIds = nextSet;
+  if (unreadCount === 0) {
+    unreadClearedVersion += 1;
+    globalUnreadCount = 0;
+  } else {
+    globalUnreadCount = Math.max(0, Number(unreadCount || 0));
+  }
+  if (typeof totalBookmarks === "number" && Number.isFinite(totalBookmarks)) {
+    // Only bump mutationVersion when caller provides an authoritative totalBookmarks
+    mutationVersion += 1;
+    globalTotalBookmarks = Math.max(0, Number(totalBookmarks));
+    globalSummaryLoaded = true;
+  }
+  broadcastBookmarkState();
+}
+
 export async function toggleAdBookmarkShared(
   adId: string,
   action: "toggle" | "add" | "remove" = "toggle"
-): Promise<{ success: boolean; bookmarked: boolean; error?: string }> {
+): Promise<{ success: boolean; bookmarked: boolean; totalBookmarks?: number; error?: string }> {
   const cleanId = String(adId || "").trim();
   if (!cleanId) return { success: false, bookmarked: false, error: "Invalid ad" };
 
@@ -314,7 +413,9 @@ export async function toggleAdBookmarkShared(
     setBookmarkOverride(cleanId, isNowBookmarked);
     if (typeof data.totalBookmarks === "number" && Number.isFinite(data.totalBookmarks)) {
       globalTotalBookmarks = Math.max(0, Number(data.totalBookmarks));
-    } else if (isNowBookmarked !== wasBookmarked) {
+    } else if (data.changed === true) {
+      globalTotalBookmarks = Math.max(0, globalTotalBookmarks + (isNowBookmarked ? 1 : -1));
+    } else if (data.changed !== false && isNowBookmarked !== wasBookmarked) {
       globalTotalBookmarks = Math.max(0, globalTotalBookmarks + (isNowBookmarked ? 1 : -1));
     }
     globalSummaryLoaded = true;
@@ -334,7 +435,13 @@ export async function toggleAdBookmarkShared(
         })
       );
     }
-    return { success: true, bookmarked: isNowBookmarked };
+    return {
+      success: true,
+      bookmarked: isNowBookmarked,
+      ...(typeof data.totalBookmarks === "number" && Number.isFinite(data.totalBookmarks)
+        ? { totalBookmarks: Math.max(0, Number(data.totalBookmarks)) }
+        : {}),
+    };
   } catch {
     mutationVersion += 1;
     if (wasBookmarked) {

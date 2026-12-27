@@ -202,7 +202,8 @@ function matchesSingleSegment(
     case "advertisers_top":
       return Boolean(snap?.isAdvertiser && (snap?.advertiserTotalSpend ?? 0) >= 10000);
     default:
-      return true;
+      // Fail closed on unknown segment identifiers so future restricted cohorts never leak
+      return false;
   }
 }
 

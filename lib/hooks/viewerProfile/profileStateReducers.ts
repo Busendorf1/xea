@@ -208,7 +208,9 @@ export function mergeFetchedProfileIntoState(
   const currentBalance = prev?.balance ?? 0;
   const currentMutualCount = prev?.mutual_count ?? 0;
   const nextHasCancelled = isCancelledMonetizationFlag(data.has_cancelled_monetization);
-  const nextDisabled = isExplicitlyDisabledMonetized(data.monetized);
+  const nextDisabled =
+    Boolean(data.monetization_disabled || data.monetizationDisabled) ||
+    isExplicitlyDisabledMonetized(data.monetized);
   const serverClicks =
     typeof data.monetization_clicks !== "undefined" && !isNaN(Number(data.monetization_clicks))
       ? Number(data.monetization_clicks)
@@ -311,19 +313,6 @@ export function applyRealtimeUserRowUpdate(
     affiliate_role: nextAffiliateRole,
   });
 
-  // If balance increased from an external device, dispatch a visual live event
-  if (typeof window !== "undefined" && updatedBalance > prevBalance) {
-    window.dispatchEvent(
-      new CustomEvent("xea:live-balance-earned", {
-        detail: {
-          previousBalance: prevBalance,
-          newBalance: updatedBalance,
-          delta: Math.round((updatedBalance - prevBalance) * 100) / 100,
-        },
-      })
-    );
-  }
-
   return {
     ...prev,
     email: newRow.email ?? prev.email ?? userEmail,
@@ -337,7 +326,12 @@ export function applyRealtimeUserRowUpdate(
     is_career: Boolean(nextCareer),
     is_affiliate: Boolean(nextAffiliate),
     affiliate_role: nextAffiliateRole ?? null,
-    suspended_until: newRow.suspended_until || prev.suspended_until,
+    suspended_until:
+      newRow.suspended_until !== undefined ? newRow.suspended_until : prev.suspended_until,
+    cooldown_until:
+      newRow.cooldown_until !== undefined ? newRow.cooldown_until : prev.cooldown_until,
+    cooldown_type:
+      newRow.cooldown_type !== undefined ? newRow.cooldown_type : prev.cooldown_type,
   };
 }
 
@@ -392,7 +386,10 @@ export function applyMonetizationStatusChangedToState(
       : typeof detail.isMonetized === "boolean"
       ? detail.isMonetized
       : prev.monetized;
-  const nextDisabled = isExplicitlyDisabledMonetized(rawMon);
+  const nextDisabled =
+    Boolean(
+      (detail.monetizationDisabled ?? detail.monetization_disabled) === true
+    ) || isExplicitlyDisabledMonetized(rawMon);
   const nextClicks =
     typeof detail.clicksCount === "number" && Number.isFinite(detail.clicksCount)
       ? Math.max(0, detail.clicksCount)

@@ -9,15 +9,44 @@ export async function ensureActiveAdvertiser(
   supabase: any,
   cleanEmail: string,
 ): Promise<{ ok: boolean; status?: number; error?: string }> {
+  const fetchActiveTomb = async () => {
+    const res = await supabase
+      .from("deactivated_users")
+      .select("email, reason, rejoined_at")
+      .eq("email", cleanEmail)
+      .maybeSingle();
+    if (
+      res?.error &&
+      (String(res.error.code || "") === "42703" ||
+        String(res.error.code || "") === "PGRST204" ||
+        String(res.error.message || "").toLowerCase().includes("rejoined_at"))
+    ) {
+      return await supabase
+        .from("deactivated_users")
+        .select("email, reason")
+        .eq("email", cleanEmail)
+        .maybeSingle();
+    }
+    return res;
+  };
   const [{ data: tomb }, { data: user }] = await Promise.all([
-    supabase.from("deactivated_users").select("email").eq("email", cleanEmail).maybeSingle(),
+    fetchActiveTomb(),
     supabase
       .from("users")
       .select("ad_account_status, suspended_until")
       .eq("email", cleanEmail)
       .maybeSingle(),
   ]);
-  if (tomb || user?.ad_account_status === "deactivated") {
+  const tombReason = String(tomb?.reason || "").toLowerCase().trim();
+  const tombActive =
+    Boolean(tomb) &&
+    (tombReason === "admin_perm_banned" ||
+      tombReason === "perm_banned" ||
+      tombReason === "banned" ||
+      tomb.rejoined_at === null ||
+      tomb.rejoined_at === undefined ||
+      tomb.rejoined_at === "");
+  if (tombActive || user?.ad_account_status === "deactivated") {
     return { ok: false, status: 403, error: "This account is deactivated." };
   }
   if (user?.ad_account_status === "banned" || user?.ad_account_status === "perm_banned") {

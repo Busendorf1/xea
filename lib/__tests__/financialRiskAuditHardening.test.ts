@@ -87,8 +87,10 @@ describe("Financial Risk Audit Hardening — Web, Edge, UI & SQL", () => {
     const adminPage = readRepoFile("app/admin/page.tsx");
 
     expect(webAuth).toContain("function isGenuineAppleRelay");
-    expect(webAuth).toContain("payload.email_verified !== true");
-    expect(webAuth).toContain("userInfo.email_verified !== true");
+    expect(webAuth).toContain("tokenEmailVerified = payload.email_verified === true;");
+    expect(webAuth).toContain("if (!isAppleJwt && !tokenEmailVerified)");
+    expect(webAuth).toContain("tokenEmailVerified = userInfo.email_verified === true;");
+    expect(webAuth).toContain("if (!isAppleUserInfo && !tokenEmailVerified)");
     expect(edgeAuth).toContain("function isGenuineAppleRelayEdge");
     expect(edgeAuth).toContain("claims.email_verified !== true");
     expect(edgeAuth).toContain("userInfo?.email_verified !== true");
@@ -200,7 +202,7 @@ describe("Financial Risk Audit Hardening — Web, Edge, UI & SQL", () => {
     expect(monetize).not.toContain('.digest("hex").slice(0, 32)');
     expect(monetize).toContain("REPLAY_GUARD_UNAVAILABLE".replace("REPLAY_GUARD_UNAVAILABLE", "Replay protection service temporarily unavailable"));
     expect(edgeTok).toContain("REPLAY_GUARD_UNAVAILABLE");
-    expect(edgeGuard).toContain('"buffer:ad_impressions"');
+    expect(edgeGuard).toContain('"buffer:{ad_impressions}"');
   });
 
   it("12. Frontend SendMoneyModal & WithdrawalModal enforce synchronous double-submit mutex and persistent per-intent idempotency keys, and WalletPinModal removes email pre-fill", () => {
@@ -255,7 +257,7 @@ describe("Financial Risk Audit Hardening — Web, Edge, UI & SQL", () => {
     expect(edgeUserIdx).toContain('action === "lock"');
     expect(edgePin).toContain('pinAction === "lock"');
     expect(edgePin).toContain("wallet_unlock_revoked_before:");
-    expect(edgeDeact).toContain("verifyTransactionPinEdge(supabase, cleanEmail, rawPin, null)");
+    expect(edgeDeact).toContain("verifyTransactionPinEdge(supabase, cleanEmail, rawPin, null,");
     expect(webDeactUi).toContain("deactivate-wallet-pin");
     expect(auditor).toContain('from("system_controls").upsert');
   });

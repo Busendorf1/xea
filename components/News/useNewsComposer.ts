@@ -9,7 +9,7 @@ import {
   computeFeedRetargetDailyCost,
   getHighlightDailyFloorRateNgn,
 } from "@/lib/highlights/highlightLifecycle";
-import { convertUsdToNgn, getUserCurrency } from "@/lib/utils/currency";
+import { convertUsdToNgn } from "@/lib/utils/currency";
 import { globalFormatCurrency } from "./newsCurrencyHelper";
 import { NoticeModalData } from "@/components/MyAds/NoticeModal";
 import { NewsSession } from "./newsUtils";
@@ -69,6 +69,17 @@ export function useNewsComposer(session: NewsSession, initialProfile?: ProfileDi
 
   const isSubmittingRef = useRef(false);
   const preservedBidInterestRef = useRef<string | null>(null);
+  const editPricingBaselineRef = useRef<{
+    isAdminPost: boolean;
+    hlBaseCost: number;
+    hlBoostCost: number;
+    origCost: number;
+    loadedDays: number;
+    loadedType: "status" | "feed";
+    loadedCap: 1 | 2 | 3;
+    isBidded: boolean;
+    normalizedBidNgn: number;
+  } | null>(null);
 
   const scrollSmoothToTop = useCallback(() => {
     if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
@@ -92,7 +103,7 @@ export function useNewsComposer(session: NewsSession, initialProfile?: ProfileDi
 
   const { pendingLimitReached, setPendingLimitReached } = usePendingHighlightLimit(editingId);
   const { userProfile, adAccountRestriction } = useNewsProfileStatus(effectiveEmail, initialProfile);
-  const billingCountry = userProfile?.country || country;
+  const billingCountry = userProfile?.country || null;
   const userProfileCountryRef = useRef<string | null | undefined>(userProfile?.country);
   userProfileCountryRef.current = userProfile?.country;
   const highestBid = useHighestBidSync(
@@ -114,28 +125,44 @@ export function useNewsComposer(session: NewsSession, initialProfile?: ProfileDi
         await fetchHighlightDetailsForEdit(targetId);
       const loadedType = String((hl as any).highlight_type || "").toLowerCase() === "feed" ? "feed" : "status";
       const loadedCap = loadedType === "feed" ? clampDailyRetargetCap((hl as any).daily_retarget_cap) : 1;
-      const effectiveBillingCountry = userProfileCountryRef.current || hl.country || "Nigeria";
+      const effectiveBillingCountry = userProfileCountryRef.current || null;
       const baseFloorNgn = getHighlightDailyFloorRateNgn(loadedType, effectiveBillingCountry);
       const tierFloorNgn =
         loadedType === "feed" ? computeFeedRetargetDailyCost(loadedCap, baseFloorNgn) : baseFloorNgn;
-      const isUsdUser = getUserCurrency(effectiveBillingCountry) === "USD";
-      const usdThreshold = loadedType === "feed" ? 2000 : 500;
+      const explicitHlCurrency = String((hl as any).currency ?? (hl as any).bid_currency ?? "")
+        .trim()
+        .toUpperCase();
       const rawBidNum = Number(hl.bid_price || 0);
       const normalizedBidNgn =
         rawBidNum > 0
-          ? isUsdUser && rawBidNum < usdThreshold
+          ? explicitHlCurrency === "USD"
             ? convertUsdToNgn(rawBidNum)
             : rawBidNum
           : tierFloorNgn;
       const loadedDays = Math.max(1, Math.min(90, Number(hl.campaign_days || 1)));
-      const resolvedOrigCost =
-        Number((hl as any).total_cost || 0) > 0
-          ? Number((hl as any).total_cost)
-          : Math.max(
-              origCost,
-              loadedDays * (hl.is_bidded ? Math.max(tierFloorNgn, normalizedBidNgn) : tierFloorNgn)
-            );
+      const hlBaseCost = Math.max(0, Number((hl as any).total_cost || 0) || 0);
+      const hlBoostCost = Math.max(0, Number((hl as any).boosted_amount || 0) || 0);
+      const computedFloorCost =
+        loadedDays * (hl.is_bidded ? Math.max(tierFloorNgn, normalizedBidNgn) : tierFloorNgn);
+      const resolvedOrigCost = hl.is_admin_post
+        ? 0
+        : hlBaseCost > 0 || hlBoostCost > 0
+        ? Number((hlBaseCost + hlBoostCost).toFixed(2))
+        : effectiveBillingCountry
+        ? computedFloorCost
+        : Math.max(origCost, computedFloorCost);
 
+      editPricingBaselineRef.current = {
+        isAdminPost: Boolean(hl.is_admin_post),
+        hlBaseCost,
+        hlBoostCost,
+        origCost,
+        loadedDays,
+        loadedType,
+        loadedCap,
+        isBidded: Boolean(hl.is_bidded),
+        normalizedBidNgn,
+      };
       setIsDeliveringActive(active);
       setOriginalTotalCost(resolvedOrigCost);
       setTitle(hl.title || "");
@@ -175,6 +202,24 @@ export function useNewsComposer(session: NewsSession, initialProfile?: ProfileDi
       setIsLoadingEdit(false);
     }
   }, []);
+
+  useEffect(() => {
+    const baseline = editPricingBaselineRef.current;
+    if (!editingId || !baseline || baseline.isAdminPost) return;
+    if (baseline.hlBaseCost > 0 || baseline.hlBoostCost > 0) return;
+    const baseFloorNgn = getHighlightDailyFloorRateNgn(baseline.loadedType, billingCountry);
+    const tierFloorNgn =
+      baseline.loadedType === "feed"
+        ? computeFeedRetargetDailyCost(baseline.loadedCap, baseFloorNgn)
+        : baseFloorNgn;
+    const computedFloorCost =
+      baseline.loadedDays *
+      (baseline.isBidded ? Math.max(tierFloorNgn, baseline.normalizedBidNgn) : tierFloorNgn);
+    const recomputed = billingCountry
+      ? computedFloorCost
+      : Math.max(baseline.origCost, computedFloorCost);
+    setOriginalTotalCost(recomputed);
+  }, [billingCountry, editingId]);
 
   useEffect(() => {
     const storedEditId = typeof window !== "undefined" ? sessionStorage.getItem("paayh_edit_news_id") : null;
@@ -220,6 +265,7 @@ export function useNewsComposer(session: NewsSession, initialProfile?: ProfileDi
   }, []);
 
   const resetFormFields = useCallback(() => {
+    editPricingBaselineRef.current = null;
     setEditingId(null);
     setIsDeliveringActive(false);
     setOriginalTotalCost(0);
@@ -528,6 +574,7 @@ export function useNewsComposer(session: NewsSession, initialProfile?: ProfileDi
     pendingLimitReached,
     adAccountRestriction,
     userProfile,
+    billingCountry,
     handleMediaChange,
     handleInitiateSubmit,
     canNavigateToStep,

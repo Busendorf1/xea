@@ -96,6 +96,8 @@ function mapAdToNudgeItem(
 export function useBookmarkFeedNudge(userEmail: string, disabled = false) {
   const { bookmarkedIds, totalBookmarks } = useBookmarkSummary();
   const [nudgeItem, setNudgeItem] = useState<BookmarkNudgeItem | null>(null);
+  const nudgeItemRef = useRef<BookmarkNudgeItem | null>(null);
+  nudgeItemRef.current = nudgeItem;
   const resolvedOnceRef = useRef(false);
   const persistedShownRef = useRef<string | null>(null);
 
@@ -111,7 +113,10 @@ export function useBookmarkFeedNudge(userEmail: string, disabled = false) {
 
     const run = async () => {
       const nowMs = Date.now();
-      let state = pruneBookmarkNudgeState(readNudgeState(storageKey), bookmarkedIds, nowMs);
+      // Only prune cached nudge items when bookmarkedIds is a complete set (never against a partial page-scoped set)
+      const completeActiveIds =
+        bookmarkedIds.size > 0 && bookmarkedIds.size >= totalBookmarks ? bookmarkedIds : null;
+      let state = pruneBookmarkNudgeState(readNudgeState(storageKey), completeActiveIds, nowMs);
       const countHint = Math.max(bookmarkedIds.size, totalBookmarks, state.cachedItems.length);
 
       // Zero extra DB round trip: check schedule first using cached items.
@@ -121,7 +126,7 @@ export function useBookmarkFeedNudge(userEmail: string, disabled = false) {
 
       if (!candidate && cacheStale && (bookmarkedIds.size > 0 || totalBookmarks > 0)) {
         try {
-          const res = await fetch("/api/bookmarks?limit=20", {
+          const res = await fetch("/api/bookmarks?limit=20&peek=1", {
             credentials: "same-origin",
             cache: "no-store",
           });
@@ -135,7 +140,7 @@ export function useBookmarkFeedNudge(userEmail: string, disabled = false) {
               .filter((item: BookmarkNudgeItem | null): item is BookmarkNudgeItem => Boolean(item));
             state = pruneBookmarkNudgeState(
               { ...state, cachedItems: mapped, cachedAtMs: nowMs },
-              bookmarkedIds.size > 0 ? bookmarkedIds : null,
+              completeActiveIds,
               nowMs
             );
             writeNudgeState(storageKey, state);
@@ -150,12 +155,7 @@ export function useBookmarkFeedNudge(userEmail: string, disabled = false) {
       }
 
       if (cancelled || !candidate) return;
-
-      if (persistedShownRef.current !== candidate.id) {
-        persistedShownRef.current = candidate.id;
-        state = markBookmarkNudgeShown(state, candidate.id, nowMs);
-        writeNudgeState(storageKey, state);
-      }
+      // Do NOT mark as shown on mount/selection; only mark shown once actually viewed in viewport.
       setNudgeItem(candidate);
     };
 
@@ -165,9 +165,22 @@ export function useBookmarkFeedNudge(userEmail: string, disabled = false) {
     };
   }, [bookmarkedIds, disabled, storageKey, totalBookmarks]);
 
+  const markNudgeViewed = useCallback(
+    (adId?: string) => {
+      if (disabled || !storageKey) return;
+      const targetId = String(adId || nudgeItemRef.current?.id || "").trim();
+      if (!targetId || persistedShownRef.current === targetId) return;
+      persistedShownRef.current = targetId;
+      const currentState = readNudgeState(storageKey);
+      const nextState = markBookmarkNudgeShown(currentState, targetId, Date.now());
+      writeNudgeState(storageKey, nextState);
+    },
+    [disabled, storageKey]
+  );
+
   const dismissNudge = useCallback(() => {
     setNudgeItem(null);
   }, []);
 
-  return { nudgeItem, dismissNudge };
+  return { nudgeItem, dismissNudge, markNudgeViewed };
 }

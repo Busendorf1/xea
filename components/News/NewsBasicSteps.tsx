@@ -3,6 +3,7 @@
 import React from "react";
 import { motion } from "framer-motion";
 import { AlertCircle } from "lucide-react";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import Button from "@/components/ui/Button";
 import styles from "./page.module.css";
 import basicStyles from "./NewsBasicSteps.module.css";
@@ -18,7 +19,7 @@ export function RestrictedAccountCard({ restriction }: { restriction: AdAccountR
   };
 
   return (
-    <div className={basicStyles.disabledAccountCard}>
+    <div translate="no" lang="en" dir="ltr" className={`${basicStyles.disabledAccountCard} notranslate`}>
       <div className={basicStyles.disabledAccountIcon}>
         
       </div>
@@ -57,12 +58,13 @@ export function RestrictedAccountCard({ restriction }: { restriction: AdAccountR
 }
 
 export function PendingLimitBanner() {
+  const { t } = useI18n();
   return (
     <div className={basicStyles.pendingLimitBanner}>
       <div className={basicStyles.pendingLimitContent}>
         <AlertCircle size={18} className={basicStyles.pendingLimitIcon} />
         <div>
-          <strong className={basicStyles.pendingLimitTitle}>Submission Queue Limit Reached</strong>
+          <strong className={basicStyles.pendingLimitTitle}>{t("ad.queueLimitTitle", "Submission Queue Limit Reached")}</strong>
           <p className={basicStyles.pendingLimitText}>
             Max 3 highlights in review and max 2 approved unpaid highlights. Pay or delete one in My
             Ads to submit another.
@@ -89,6 +91,7 @@ export function NewsStepMedia({
   onClearMedia: () => void;
   onNext: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <motion.div
       key="step-0"
@@ -102,7 +105,7 @@ export function NewsStepMedia({
         <strong className={basicStyles.infoCalloutStrong}>What are Highlights?</strong> High-impact
         visual spotlights for product drops, offers, or urgent announcements.
       </div>
-      <label className={styles.fieldLabel}>Cover Image (Required)</label>
+      <label className={styles.fieldLabel}>{t("highlight.coverImage", "Cover Image (Required)")}</label>
       {mediaPreview ? (
         <div className={basicStyles.mediaPreviewContainer}>
           <img
@@ -113,18 +116,18 @@ export function NewsStepMedia({
           />
           <div className={basicStyles.removeBtnContainer}>
             <button type="button" onClick={onClearMedia} className={basicStyles.removeBtn}>
-              Remove Image
+              {t("highlight.removeImage", "Remove Image")}
             </button>
           </div>
         </div>
       ) : (
         <label className={basicStyles.uploadZone}>
           <input type="file" accept="image/*" onChange={onMediaChange} hidden />
-          <p className={basicStyles.uploadTitle}>Upload cover image</p>
+          <p className={basicStyles.uploadTitle}>{t("highlight.uploadCover", "Upload cover image")}</p>
           <p className={basicStyles.uploadSubtext}>
             PNG, JPG, or WEBP up to 8MB (1080p recommended)
           </p>
-          <span className={basicStyles.uploadBrowseBtn}>Choose File</span>
+          <span className={basicStyles.uploadBrowseBtn}>{t("highlight.chooseFile", "Choose File")}</span>
         </label>
       )}
       <div className={styles.stepActionsEnd}>
@@ -136,7 +139,7 @@ export function NewsStepMedia({
           onClick={onNext}
           className={styles.primaryNavBtn}
         >
-          Continue to Title
+          {t("highlight.continueTitle", "Continue to Title")}
         </Button>
       </div>
     </motion.div>
@@ -154,6 +157,7 @@ export function NewsStepTitle({
   onBack: () => void;
   onNext: () => void;
 }) {
+  const { t } = useI18n();
   const titleCounterClass =
     title.length >= 80
       ? `${basicStyles.charCounter} ${basicStyles.charCounterLimit}`
@@ -171,14 +175,14 @@ export function NewsStepTitle({
       className={styles.formGroup}
     >
       <div className={basicStyles.fieldLabelRow}>
-        <label className={styles.fieldLabel}>Highlight Title</label>
+        <label className={styles.fieldLabel}>{t("highlight.titleLabel", "Highlight Title")}</label>
         <span className={titleCounterClass}>{title.length} / 80</span>
       </div>
       <input
         type="text"
         value={title}
         onChange={(e) => setTitle(e.target.value)}
-        placeholder="Title"
+        placeholder={t("highlight.titleLabel", "Title")}
         className={styles.inputBox}
         maxLength={80}
       />
@@ -189,7 +193,7 @@ export function NewsStepTitle({
           onClick={onBack}
           className={styles.secondaryNavBtn}
         >
-          Back
+          {t("common.back", "Back")}
         </motion.button>
         <motion.button
           type="button"
@@ -199,7 +203,7 @@ export function NewsStepTitle({
           onClick={onNext}
           className={styles.primaryNavBtn}
         >
-          Continue to Content
+          {t("highlight.continueContent", "Continue to Content")}
         </motion.button>
       </div>
     </motion.div>
@@ -221,6 +225,7 @@ export function NewsStepContent({
   onBack: () => void;
   onNext: () => void;
 }) {
+  const { t } = useI18n();
   const words = countWords(content);
   const wordCounterClass =
     words >= HIGHLIGHT_MAX_WORDS
@@ -239,7 +244,7 @@ export function NewsStepContent({
       className={styles.formGroup}
     >
       <div className={basicStyles.fieldLabelRow}>
-        <label className={styles.fieldLabel}>Highlight Details &amp; Story</label>
+        <label className={styles.fieldLabel}>{t("highlight.detailsLabel", "Highlight Details & Story")}</label>
         <span className={wordCounterClass}>
           {words} / {HIGHLIGHT_MAX_WORDS} words
         </span>
@@ -266,7 +271,7 @@ export function NewsStepContent({
           onClick={onBack}
           className={styles.secondaryNavBtn}
         >
-          Back
+          {t("common.back", "Back")}
         </motion.button>
         <motion.button
           type="button"
@@ -283,7 +288,7 @@ export function NewsStepContent({
           }}
           className={styles.primaryNavBtn}
         >
-          Continue to Targeting
+          {t("highlight.continueTargeting", "Continue to Targeting")}
         </motion.button>
       </div>
     </motion.div>

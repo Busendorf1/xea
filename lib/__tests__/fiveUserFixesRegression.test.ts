@@ -283,9 +283,14 @@ describe("Five User Fixes Regression Suite", () => {
 
     const allHeaders = await nextConfig.headers();
     const rootRule = allHeaders.find((r: { source: string }) => r.source === "/:path*");
-    const cspHeader = rootRule?.headers?.find((h: { key: string }) => h.key === "Content-Security-Policy")?.value || "";
+    // Per-request nonce CSP moved from static next.config.ts headers() into middleware.ts (lib/security/csp.ts)
+    expect(rootRule?.headers?.find((h: { key: string }) => h.key === "Content-Security-Policy")).toBeUndefined();
+    expect(rootRule?.headers?.find((h: { key: string }) => h.key === "X-Frame-Options")?.value).toBe("DENY");
+    const { buildContentSecurityPolicy } = await import("../security/csp");
+    const cspHeader = buildContentSecurityPolicy("test-nonce-kora", { isProd: true });
     expect(cspHeader).toContain("https://checkout.korapay.com");
     expect(cspHeader).toContain("https://test-checkout.korapay.com");
+    expect(cspHeader).not.toMatch(/script-src[^;]*'unsafe-inline'/);
 
     const { isConfiguredNextImageSrc } = await import("../utils/nextImageSafety");
     expect(isConfiguredNextImageSrc("https://paayh.com/cdn/storage/news/1794217634038_IMG_7282.png")).toBe(true);

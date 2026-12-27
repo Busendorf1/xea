@@ -1,6 +1,16 @@
 import { errorResponse, jsonResponse } from "../_shared/cors.ts";
 import { upstashPipeline } from "../_shared/rateLimit.ts";
+import { primeUserIdCacheEdge, resolveUserIdByEmailEdge } from "../_shared/userIdResolver.ts";
 import { extractDeviceIdEdge, hashDeviceIdEdge } from "./sessions.ts";
+
+const USER_ID_INDEXED_TABLES = new Set([
+  "payments",
+  "ad_bookmarks",
+  "addsactive",
+  "ad_impressions",
+  "ad_cta_clicks",
+  "notifications",
+]);
 
 export type EdgeSessionHistoryTab = "all" | "sessions" | "finance" | "pin" | "posts";
 
@@ -11,6 +21,25 @@ const MAX_LIMIT = 50;
 const HISTORY_CACHE_TTL_SEC = 60;
 const HB_FLUSH_INTERVAL_SEC = 300;
 const HB_BUFFER_TTL_SEC = 3600;
+const HB_ATOMIC_DRAIN_LUA = `
+local maxSec = tonumber(ARGV[1])
+local maxClk = tonumber(ARGV[2])
+local rawSec = tonumber(redis.call('HGET', KEYS[1], 'sec') or '0')
+local rawClk = tonumber(redis.call('HGET', KEYS[1], 'clk') or '0')
+if rawSec < 0 then rawSec = 0 end
+if rawClk < 0 then rawClk = 0 end
+local drainSec = math.min(maxSec, rawSec)
+local drainClk = math.min(maxClk, rawClk)
+local remSec = rawSec - drainSec
+local remClk = rawClk - drainClk
+if remSec <= 0 and remClk <= 0 then
+  redis.call('DEL', KEYS[1])
+else
+  if remSec <= 0 then redis.call('HDEL', KEYS[1], 'sec') else redis.call('HSET', KEYS[1], 'sec', tostring(remSec)) end
+  if remClk <= 0 then redis.call('HDEL', KEYS[1], 'clk') else redis.call('HSET', KEYS[1], 'clk', tostring(remClk)) end
+end
+return { drainSec, drainClk }
+`;
 
 function toMs(raw: unknown): number {
   if (!raw) return NaN;
@@ -102,11 +131,14 @@ async function fetchUserMonetizedEdge(
   const userRows = await safeQueryEdge(
     supabase
       .from("users")
-      .select("email, monetized, monetization_clicks, has_cancelled_monetization, is_career, is_affiliate")
+      .select("id, email, monetized, monetization_clicks, has_cancelled_monetization, is_career, is_affiliate")
       .eq("email", cleanEmail)
       .limit(1),
   );
   const uRow = userRows[0] || null;
+  if (uRow?.id) {
+    primeUserIdCacheEdge(cleanEmail, String(uRow.id));
+  }
   const hasCancelled = isMonetizedFlagEdge(uRow?.has_cancelled_monetization);
   const clicksCountU = Math.max(0, Number(uRow?.monetization_clicks || 0));
   const isExempt = Boolean(uRow?.is_career || uRow?.is_affiliate);
@@ -286,27 +318,49 @@ export async function handleSessionHeartbeatEdge(
       if (lockResult !== "OK") {
         return jsonResponse({ success: true, buffered: true });
       }
-      const getRes = await upstashPipeline([["HGETALL", bufKey]], 2000).catch(() => null);
-      const flat = getRes?.[0]?.result;
-      if (Array.isArray(flat) && flat.length >= 2) {
-        let rawSec = 0;
-        let rawClk = 0;
-        for (let i = 0; i < flat.length - 1; i += 2) {
-          if (flat[i] === "sec") rawSec = Number(flat[i + 1] || 0);
-          else if (flat[i] === "clk") rawClk = Number(flat[i + 1] || 0);
+      const drainRes = await upstashPipeline(
+        [["EVAL", HB_ATOMIC_DRAIN_LUA, 1, bufKey, "300", "50"]],
+        2000,
+      ).catch(() => null);
+      const drained = drainRes?.[0]?.result;
+      if (Array.isArray(drained) && drained.length >= 2) {
+        const dSec = Math.min(300, Math.max(0, Number(drained[0] || 0)));
+        const dClk = Math.min(50, Math.max(0, Number(drained[1] || 0)));
+        if (dSec === 0 && dClk === 0) {
+          return jsonResponse({ success: true, buffered: true });
         }
-        if (rawSec > 0 || rawClk > 0) {
-          flushSeconds = Math.min(300, Math.max(0, rawSec));
-          flushClicks = Math.min(50, Math.max(0, rawClk));
-          const remSec = Math.max(0, rawSec - flushSeconds);
-          const remClk = Math.max(0, rawClk - flushClicks);
-          if (remSec === 0 && remClk === 0) {
-            await upstashPipeline([["DEL", bufKey]], 1500).catch(() => null);
-          } else {
-            await upstashPipeline(
-              [["HSET", bufKey, "sec", String(remSec), "clk", String(remClk)]],
-              1500,
-            ).catch(() => null);
+        flushSeconds = dSec;
+        flushClicks = dClk;
+      } else {
+        // Non-Lua fallback: subtract only drained deltas via HINCRBY and HDEL zeroed fields
+        const getRes = await upstashPipeline([["HGETALL", bufKey]], 2000).catch(() => null);
+        const flat = getRes?.[0]?.result;
+        if (Array.isArray(flat) && flat.length >= 2) {
+          let rawSec = 0;
+          let rawClk = 0;
+          for (let i = 0; i < flat.length - 1; i += 2) {
+            if (flat[i] === "sec") rawSec = Math.max(0, Number(flat[i + 1] || 0));
+            else if (flat[i] === "clk") rawClk = Math.max(0, Number(flat[i + 1] || 0));
+          }
+          if (rawSec > 0 || rawClk > 0) {
+            flushSeconds = Math.min(300, rawSec);
+            flushClicks = Math.min(50, rawClk);
+            const decCmds: Array<Array<string | number>> = [];
+            if (flushSeconds > 0) decCmds.push(["HINCRBY", bufKey, "sec", -flushSeconds]);
+            if (flushClicks > 0) decCmds.push(["HINCRBY", bufKey, "clk", -flushClicks]);
+            const decRes = await upstashPipeline(decCmds, 1500).catch(() => null);
+            const fieldsToDel: string[] = [];
+            let idx = 0;
+            if (flushSeconds > 0) {
+              if (Number(decRes?.[idx]?.result ?? 0) <= 0) fieldsToDel.push("sec");
+              idx += 1;
+            }
+            if (flushClicks > 0) {
+              if (Number(decRes?.[idx]?.result ?? 0) <= 0) fieldsToDel.push("clk");
+            }
+            if (fieldsToDel.length > 0) {
+              await upstashPipeline([["HDEL", bufKey, ...fieldsToDel]], 1500).catch(() => null);
+            }
           }
         }
       }
@@ -371,11 +425,16 @@ export async function handleGetSessionHistoryEdge(
   // deno-lint-ignore no-explicit-any
   let payload: Record<string, any>;
 
+  const needUserId = tab === "finance" || tab === "posts" || tab === "all";
+  const resolvedUserId = needUserId
+    ? await resolveUserIdByEmailEdge(supabase, cleanEmail)
+    : null;
+
   if (tab === "finance") {
     let q = supabase
       .from("payments")
-      .select("id, reference, amount, status, type, description, created_at")
-      .eq("user_email", cleanEmail);
+      .select("id, reference, amount, status, type, description, created_at");
+    q = resolvedUserId ? q.eq("user_id", resolvedUserId) : q.eq("user_email", cleanEmail);
     if (cursorIso) q = q.lt("created_at", cursorIso);
     const [isMonetized, paymentRows] = await Promise.all([
       fetchUserMonetizedEdge(supabase, cleanEmail),
@@ -449,7 +508,11 @@ export async function handleGetSessionHistoryEdge(
     };
   } else if (tab === "posts") {
     const withCursor = (table: string, cols: string) => {
-      let q = supabase.from(table).select(cols).eq("user_email", cleanEmail);
+      let q = supabase.from(table).select(cols);
+      q =
+        resolvedUserId && USER_ID_INDEXED_TABLES.has(table)
+          ? q.eq("user_id", resolvedUserId)
+          : q.eq("user_email", cleanEmail);
       if (cursorIso) q = q.lt("created_at", cursorIso);
       return safeQueryEdge(q.order("created_at", { ascending: false }).limit(limit));
     };
@@ -567,7 +630,11 @@ export async function handleGetSessionHistoryEdge(
         : null;
 
     const bounded = (table: string, cols: string, dateCol: string, maxRows: number) => {
-      let q = supabase.from(table).select(cols).eq("user_email", cleanEmail);
+      let q = supabase.from(table).select(cols);
+      q =
+        resolvedUserId && USER_ID_INDEXED_TABLES.has(table)
+          ? q.eq("user_id", resolvedUserId)
+          : q.eq("user_email", cleanEmail);
       if (windowStartIso) q = q.gte(dateCol, windowStartIso);
       return safeQueryEdge(q.order(dateCol, { ascending: false }).limit(maxRows));
     };
@@ -614,8 +681,8 @@ export async function handleGetSessionHistoryEdge(
     if (includeFullHistory || secEventRows.length === 0) {
       let nq = supabase
         .from("notifications")
-        .select("id, title, created_at")
-        .eq("user_email", cleanEmail);
+        .select("id, title, created_at");
+      nq = resolvedUserId ? nq.eq("user_id", resolvedUserId) : nq.eq("user_email", cleanEmail);
       if (windowStartIso) nq = nq.gte("created_at", windowStartIso);
       pinNotifRows = await safeQueryEdge(nq.order("created_at", { ascending: false }).limit(30));
     }

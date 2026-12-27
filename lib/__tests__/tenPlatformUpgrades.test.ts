@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -341,6 +342,7 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
           viewToken: signAdViewStartToken(adId, email, viewStartedAt, servedAt),
           telemetry: humanSwipe.map((pt) => ({ ...pt, x: pt.x + idx * 3 })),
           bonusSecondsInput: bonusTarget,
+          adDetail: { poll_options: [] },
         });
         expect(res.errorResponse).toBeUndefined();
         expect(res.bonusSeconds).toBe(bonusTarget);
@@ -702,7 +704,7 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
       const modalSrc = readRepoFile("components/DashboardClient/WithdrawalModal.tsx");
       const walletSrc = readRepoFile("components/DashboardClient/DashboardWalletCard.tsx");
       expect(modalSrc).toContain("getMinWithdrawalAmount");
-      expect(walletSrc).toContain("getMinWithdrawalAmount");
+      expect(walletSrc).toContain("getMinWithdrawableBalance");
       expect(modalSrc).not.toMatch(/amount\s*<\s*10000/);
       expect(walletSrc).not.toMatch(/balance\s*<\s*10000/);
     });
@@ -1058,13 +1060,18 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
       );
       expect(okRes.status).toBe(200);
       expect(rpcCalls).toHaveLength(1);
+      const expectedTransferRef = `trf_${crypto
+        .createHash("sha256")
+        .update("alice@paayh.com:idem_key_123456")
+        .digest("hex")
+        .slice(0, 24)}`;
       expect(rpcCalls[0]).toEqual({
         fn: "execute_p2p_transfer_atomic",
         params: {
           p_sender_email: "alice@paayh.com",
           p_recipient_email: "bob@paayh.com",
           p_amount_kobo: 100000,
-          p_idempotency_key: "trf_idem_key_123456",
+          p_idempotency_key: expectedTransferRef,
           p_sender_username: "alice_handle",
           p_recipient_username: "bob_handle",
         },
@@ -1121,11 +1128,19 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
       ]);
       expect(humanTap.isHuman).toBe(true);
 
-      // Accessibility single trusted tap
-      const a11ySingleTap = evaluateKinematics([
-        { x: 0, y: 0, t: 0, p: 0.5, mode: "tap", isTrusted: true },
+      // Accessibility 2-sample tap (focus/keydown -> click with real elapsed duration)
+      const a11yTwoSampleTap = evaluateKinematics([
+        { x: 100, y: 200, t: 0, p: 0.5, mode: "tap", isTrusted: true },
+        { x: 100, y: 200, t: 45, p: 0.5, mode: "tap", isTrusted: true },
       ]);
-      expect(a11ySingleTap.isHuman).toBe(true);
+      expect(a11yTwoSampleTap.isHuman).toBe(true);
+
+      // Bot 0: Trivial 1-point tap MUST be rejected even with client-supplied isTrusted: true
+      expect(
+        evaluateKinematics([
+          { x: 0, y: 0, t: 0, p: 0.5, mode: "tap", isTrusted: true },
+        ]).isHuman
+      ).toBe(false);
 
       // Bot 1: Empty telemetry (direct API bypass)
       expect(evaluateKinematics([]).isHuman).toBe(false);
@@ -1306,6 +1321,7 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
         viewToken: viewToken2,
         telemetry: humanTelemetry,
         bonusSecondsInput: 4,
+        adDetail: { poll_options: [] },
       });
       expect(ad2RetrySuccess.errorResponse).toBeUndefined();
       expect(ad2RetrySuccess.attentionSharePercent).toBeGreaterThanOrEqual(0.492);

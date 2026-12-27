@@ -120,6 +120,7 @@ export async function submitHighlightRequest(params: {
         scheduledStartAt: params.scheduledStartAt || null,
         isBidded: params.isBiddingEnabled,
         bidPrice: params.isBiddingEnabled ? params.bidPrice : null,
+        currency: "NGN",
         customSponsorName: params.customSponsorName || null,
         customSponsorHandle: params.customSponsorHandle || null,
         isAiContent: params.isAiContent,

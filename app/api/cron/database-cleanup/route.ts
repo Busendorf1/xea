@@ -114,6 +114,17 @@ async function handleCron(req: NextRequest) {
     // Flush buffered impressions/clicks, ATW deltas, bookmark buffers, agent commission shards & affiliate yield shards
     await flushRealtimeBuffersAndShards();
 
+    // Safety-net retry for any pending ClickHouse GDPR erasures (non-fatal, zero ClickHouse calls when empty)
+    try {
+      const ch = (await import("@/lib/clickhouse")) as Record<string, any>;
+      if (
+        typeof ch.processPendingClickHouseErasures === "function" &&
+        !(typeof ch.isClickHouseCircuitOpen === "function" && ch.isClickHouseCircuitOpen())
+      ) {
+        await ch.processPendingClickHouseErasures();
+      }
+    } catch {}
+
     // Refresh O(1) ad capacity rollup stats (advisory-locked + TABLESAMPLE at scale, non-fatal)
     try {
       await supabaseAdmin.rpc("refresh_ad_capacity_stats");
@@ -170,6 +181,14 @@ async function handleCron(req: NextRequest) {
 
     // 11c. Prune ephemeral operational tables (8h windows >48h, bm dedup >95d, webhooks >60d, completed CTA >90d)
     await pruneEphemeralOperationalTablesTask();
+
+    // 11c2. Drain queued mega-agent deactivation downlines (has_more_downlines > 5,000) in bounded batches
+    try {
+      await supabaseAdmin.rpc("drain_deactivated_downlines_batch", {
+        p_batch_size: 1000,
+        p_max_jobs: 5,
+      });
+    } catch {}
 
     // 11d. O(1) DB growth snapshot alert & monthly partition pre-provisioning (for partitioned tables)
     await logDbGrowthSnapshotTask();

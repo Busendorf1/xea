@@ -43,6 +43,7 @@ export class KoraService {
   private static readonly L1_BANKS_TTL_MS = 60 * 60 * 1000;
   private static readonly L1_BANKS_FALLBACK_TTL_MS = 30 * 1000;
   private static readonly L1_FLOAT_TTL_MS = 15 * 1000;
+  private static readonly L1_FLOAT_AUTH_FAIL_TTL_MS = 5 * 60 * 1000;
   private static l1ResolveCache = new Map<string, { expiresAt: number; value: KoraResolveAccountResponse }>();
   private static l1ResolveNegCache = new Map<string, { expiresAt: number; status: number; message: string }>();
   private static inFlightResolveMap = new Map<string, Promise<KoraResolveAccountResponse>>();
@@ -50,6 +51,7 @@ export class KoraService {
   private static l1BanksFallbackUntil = 0;
   private static inFlightBanksPromise: Promise<{ banks: KoraBank[]; isFallback: boolean }> | null = null;
   private static l1FloatCache: { expiresAt: number; value: number } | null = null;
+  private static l1FloatAuthFail: { expiresAt: number; status: number; message: string } | null = null;
 
   static hasLiveKey(): boolean {
     return hasLiveKoraKey();
@@ -478,18 +480,27 @@ export class KoraService {
    */
   static async invalidateBalanceCache(): Promise<void> {
     this.l1FloatCache = null;
+    this.l1FloatAuthFail = null;
     try {
       await redisConnection.del(this.FLOAT_CACHE_KEY);
     } catch {}
   }
 
   /**
-   * Helper to get NGN available balance specifically (L1 15s + Redis 30s)
+   * Helper to get NGN available balance specifically (L1 15s + Redis 30s; 5m auth backoff on 401/403)
    */
   static async getNairaBalance(bypassCache = false): Promise<number> {
     if (!bypassCache) {
       if (this.l1FloatCache && this.l1FloatCache.expiresAt > Date.now()) {
         return this.l1FloatCache.value;
+      }
+      if (this.l1FloatAuthFail && this.l1FloatAuthFail.expiresAt > Date.now()) {
+        const cachedErr: Error & { status?: number; isAuthBackoff?: boolean } = new Error(
+          this.l1FloatAuthFail.message
+        );
+        cachedErr.status = this.l1FloatAuthFail.status;
+        cachedErr.isAuthBackoff = true;
+        throw cachedErr;
       }
       try {
         const cached = await redisConnection.get(this.FLOAT_CACHE_KEY);
@@ -501,7 +512,22 @@ export class KoraService {
       } catch {}
     }
 
-    const balances = await this.getBalances();
+    let balances: KoraBalanceItem[];
+    try {
+      balances = await this.getBalances();
+    } catch (err: any) {
+      const status = Number(err?.status || 0);
+      if (status === 401 || status === 403) {
+        this.l1FloatAuthFail = {
+          expiresAt: Date.now() + this.L1_FLOAT_AUTH_FAIL_TTL_MS,
+          status,
+          message: String(err?.message || "Kora balance endpoint unauthorized"),
+        };
+      }
+      throw err;
+    }
+
+    this.l1FloatAuthFail = null;
     const ngn = balances.find((b) => b.currency?.toUpperCase() === "NGN");
     const balance = ngn ? ngn.available_balance : 0;
 

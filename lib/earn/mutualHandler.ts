@@ -3,18 +3,27 @@ import redisConnection, { isRedisReady } from "@/lib/redis";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { isExemptFromBarriersAndInactivity } from "../adminHelper";
 import { incrementCachedMutualCount, invalidateCachedProfile } from "@/lib/utils/cache";
-import { bufferAdImpression } from "@/lib/impressionBuffer";
+import { bufferAdMutualImpression } from "@/lib/impressionBuffer";
+import { REDIS_KEY_MUTUAL_ADDS, resolveBufferShardKey } from "@/lib/impressions/constants";
 import { dispatchEarningWebhook } from "@/lib/webhookDispatcher";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
 import { computeCampaignBroadeningPlan } from "@/lib/targetingEngine";
 import { checkAndNotifyClickAndAtwMilestones } from "@/lib/notifications/milestoneNotifications";
+import { isEmailInMutualTargets } from "@/lib/ads/mutualTargets";
+import { resolveClickHouseCountry, resolveClickHouseDeviceType } from "@/lib/utils/deviceType";
+import { isExplicitlyDisabledMonetized } from "@/lib/utils/monetizationStatus";
 
 export interface MutualClaimInput {
+  request?: Pick<Request, "headers"> | null;
   adId: string;
   emailKey: string;
   deviceId?: string | null;
+  deviceType?: string;
+  country?: string;
   cachedProf?: Record<string, any> | null;
   adDetail?: Record<string, any> | null;
+  progressAlreadyCounted?: boolean;
+  tokenHash?: string;
 }
 
 export interface MutualClaimOutput {
@@ -27,10 +36,26 @@ export interface MutualClaimOutput {
   milestoneNotified?: boolean;
   monetizationUnlocked?: boolean;
   atwUpgraded?: boolean;
+  pacingSynced?: boolean;
+}
+
+function isMissingRecordMutualClickRpcError(err: unknown): boolean {
+  const errCode = String((err as { code?: unknown } | null)?.code || "");
+  const errMsg = String((err as { message?: unknown } | null)?.message || "").trim();
+  return (
+    /^(42883|PGRST202)$/i.test(errCode) ||
+    /(?:could not find the function\b[^\n]*record_mutual_click_atomic\b|function\s+(?:public\.)?record_mutual_click_atomic\b[^\n]*does not exist|undefined function|^(?:function )?(?:does not exist|missing)$)/i.test(
+      errMsg
+    )
+  );
 }
 
 export async function processMutualClaim(input: MutualClaimInput): Promise<MutualClaimOutput> {
   const { adId, emailKey, deviceId, adDetail } = input;
+  const deviceType = input.deviceType || resolveClickHouseDeviceType(input.request);
+  const geoCountry = input.country || resolveClickHouseCountry(input.request);
+  const progressAlreadyCounted = Boolean(input.progressAlreadyCounted);
+  const mutualTokenHash = String(input.tokenHash || "").trim();
   let updatedBalance: number | null = null;
   let liveClicks = 0;
   let attentionWorthScore: number | null | undefined;
@@ -45,6 +70,14 @@ export async function processMutualClaim(input: MutualClaimInput): Promise<Mutua
   let atomicCap = 1;
   let maxCap = 3;
   let handledByRpc = false;
+  let isMutualTargetViewer = isEmailInMutualTargets(adDetail?.mutual_targets, emailKey);
+  let rpcMilestonePayload: {
+    prevClicks: number;
+    prevMonetized: boolean;
+    prevAtwTier: unknown;
+    nextMonetized: boolean;
+    nextAtwTier: unknown;
+  } | null = null;
 
   if (adDetail) {
     try {
@@ -57,22 +90,69 @@ export async function processMutualClaim(input: MutualClaimInput): Promise<Mutua
   try {
     const redisReady = isRedisReady();
 
+    let isMissingAtomicMutualRpc = false;
     try {
-      const { data: rpcData, error: rpcErr } = await supabaseAdmin.rpc(
-        "record_mutual_click_atomic",
-        {
+      let { data: rpcData, error: rpcErr } = progressAlreadyCounted
+        ? await supabaseAdmin.rpc("record_mutual_click_atomic", {
+            p_ad_id: adId,
+            p_user_email: emailKey,
+            p_skip_ad_impression: true,
+            p_skip_progress_counter: true,
+          })
+        : await supabaseAdmin.rpc("record_mutual_click_atomic", {
+            p_ad_id: adId,
+            p_user_email: emailKey,
+            p_skip_ad_impression: redisReady,
+          });
+
+      // Pre-P0#3 3-arg fallback if p_skip_progress_counter is not yet deployed in Postgres
+      if (rpcErr && progressAlreadyCounted && isMissingRecordMutualClickRpcError(rpcErr)) {
+        const retry3 = await supabaseAdmin.rpc("record_mutual_click_atomic", {
           p_ad_id: adId,
           p_user_email: emailKey,
-          p_skip_ad_impression: redisReady,
-        }
-      );
+          p_skip_ad_impression: true,
+        });
+        rpcData = retry3.data;
+        rpcErr = retry3.error;
+      }
 
-      if (!rpcErr && rpcData && typeof rpcData === "object") {
-        if ((rpcData as any).success === false) {
-          const errCode = String((rpcData as any).code || "");
+      if (rpcErr) {
+        const errCode = String((rpcErr as { code?: unknown })?.code || "");
+        const errMsg = String((rpcErr as { message?: unknown })?.message || "").trim();
+        isMissingAtomicMutualRpc = isMissingRecordMutualClickRpcError(rpcErr);
+        if (!isMissingAtomicMutualRpc) {
+          console.error("❌ record_mutual_click_atomic failed (refusing unsafe legacy fallback):", {
+            adId,
+            email: emailKey,
+            code: errCode,
+            error: errMsg,
+          });
+          return {
+            errorResponse: NextResponse.json(
+              {
+                success: false,
+                code: "MUTUAL_RPC_UNAVAILABLE",
+                error: "Unable to add mutual right now. Please try again shortly.",
+              },
+              { status: 503 }
+            ),
+            updatedBalance: null,
+            liveClicks: 0,
+          };
+        }
+      } else if (rpcData && typeof rpcData === "object") {
+        const rpcObj = rpcData as any;
+        const isAlreadyMutualRes =
+          rpcObj.code === "ALREADY_MUTUAL" ||
+          rpcObj.already_mutual === true ||
+          rpcObj.alreadyMutual === true;
+        if (rpcObj.success === false || isAlreadyMutualRes) {
+          const errCode = isAlreadyMutualRes ? "ALREADY_MUTUAL" : String(rpcObj.code || "");
           const statusCode =
             errCode === "CAMPAIGN_NOT_FOUND" || errCode === "USER_NOT_FOUND"
               ? 404
+              : errCode === "ALREADY_MUTUAL"
+              ? 409
               : errCode === "USER_SUSPENDED" || errCode === "ACCOUNT_DEACTIVATED"
               ? 403
               : 400;
@@ -81,13 +161,19 @@ export async function processMutualClaim(input: MutualClaimInput): Promise<Mutua
               {
                 success: false,
                 ...(errCode ? { code: errCode } : {}),
-                error: String((rpcData as any).error || "Unable to record mutual."),
+                ...(errCode === "ALREADY_MUTUAL" ? { alreadyMutual: true } : {}),
+                error: String(
+                  rpcObj.error ||
+                    (errCode === "ALREADY_MUTUAL"
+                      ? "You are already mutual with this advertiser."
+                      : "Unable to record mutual.")
+                ),
               },
               { status: statusCode }
             ),
             updatedBalance:
-              (rpcData as any).balance !== undefined ? Number((rpcData as any).balance) : null,
-            liveClicks: Number((rpcData as any).clicks ?? 0),
+              rpcObj.balance !== undefined ? Number(rpcObj.balance) : null,
+            liveClicks: Number(rpcObj.clicks ?? 0),
           };
         }
 
@@ -106,59 +192,114 @@ export async function processMutualClaim(input: MutualClaimInput): Promise<Mutua
           attentionWorthScore = (rpcData as any).attention_worth_score;
           hasCancelledResolved = Boolean((rpcData as any).has_cancelled_monetization);
           isExemptResolved = Boolean((rpcData as any).is_exempt);
+          if (typeof (rpcData as any).is_mutual_target === "boolean") {
+            isMutualTargetViewer = Boolean((rpcData as any).is_mutual_target);
+          }
           if ((rpcData as any).user_frequency_cap) {
             const rpcCap = Math.max(1, Number((rpcData as any).user_frequency_cap));
             atomicCap = Math.max(atomicCap, rpcCap);
             maxCap = Math.max(maxCap, atomicCap);
           }
 
-          if (redisReady) {
-            bufferAdImpression(adId).catch(() => {});
-          }
-
-          const [milestoneRes] = await Promise.all([
-            checkAndNotifyClickAndAtwMilestones({
-              email: emailKey,
-              prevClicks: Number((rpcData as any).prev_clicks ?? Math.max(0, liveClicks - 1)),
-              prevMonetized: Boolean((rpcData as any).prev_monetized),
-              prevAtwTier: (rpcData as any).prev_atw_tier,
-              nextClicks: liveClicks,
-              nextMonetized: Boolean((rpcData as any).monetized),
-              nextAtwTier: (rpcData as any).atw_tier,
-              attentionWorthScore,
-              isExempt: Boolean((rpcData as any).is_exempt),
-              hasCancelled: Boolean((rpcData as any).has_cancelled_monetization),
-            }).catch(() => null),
-            import("@/lib/clickhouse")
-              .then(({ streamImpressionsToClickHouse }) =>
-                streamImpressionsToClickHouse([
-                  {
-                    ad_id: adId,
-                    user_email: emailKey,
-                    cost_per_impression: 0,
-                    interaction_type: "mutual",
-                  },
-                ])
-              )
-              .catch(() => {}),
-          ]);
-
-          if (milestoneRes) {
-            monetizationUnlocked = Boolean(milestoneRes.monetizationNotified);
-            atwUpgraded = Boolean(milestoneRes.atwNotified);
-            milestoneNotified = monetizationUnlocked || atwUpgraded;
-          }
+          rpcMilestonePayload = {
+            prevClicks: Number((rpcData as any).prev_clicks ?? Math.max(0, liveClicks - 1)),
+            prevMonetized: Boolean((rpcData as any).prev_monetized),
+            prevAtwTier: (rpcData as any).prev_atw_tier,
+            nextMonetized: Boolean((rpcData as any).monetized),
+            nextAtwTier: (rpcData as any).atw_tier,
+          };
+          // Defer Redis buffer, milestone notifications, and ClickHouse streaming
+          // until outside the RPC try/catch so a post-commit side-effect error can
+          // NEVER falsely return 503 MUTUAL_RPC_UNAVAILABLE.
         }
       }
-    } catch {
-      // Fall through to clean direct fallback below
+    } catch (atomicErr) {
+      const errMsg = String((atomicErr as { message?: unknown })?.message || "").trim();
+      isMissingAtomicMutualRpc = isMissingRecordMutualClickRpcError(atomicErr);
+      if (!isMissingAtomicMutualRpc) {
+        console.error("❌ record_mutual_click_atomic threw (refusing unsafe legacy fallback):", {
+          adId,
+          email: emailKey,
+          error: errMsg,
+        });
+        return {
+          errorResponse: NextResponse.json(
+            {
+              success: false,
+              code: "MUTUAL_RPC_UNAVAILABLE",
+              error: "Unable to add mutual right now. Please try again shortly.",
+            },
+            { status: 503 }
+          ),
+          updatedBalance: null,
+          liveClicks: 0,
+        };
+      }
     }
 
-    if (!handledByRpc) {
+    if (handledByRpc) {
+      // Mutual+ views are FREE/SEPARATE from paid impressions: NEVER increment paid
+      // buffer:{ad_impressions} or touch paid ad:budget_rem. Only increment
+      // mutual_impression_count (and ClickHouse "mutual_view") when the viewer is
+      // actually in mutual_targets AND used:feed_progress was not already burned,
+      // so non-mutual Mutual+ clicks never inflate the advertiser's mutual reach metric.
+      const recordMutualImpression = !progressAlreadyCounted && isMutualTargetViewer;
+      if (redisReady && recordMutualImpression) {
+        Promise.resolve()
+          .then(() => bufferAdMutualImpression(adId))
+          .catch(() => {});
+      }
+
+      const clickHouseEventId = mutualTokenHash
+        ? `${recordMutualImpression ? "mutual_view" : "mutual"}_${adId}_${mutualTokenHash.slice(0, 32)}`
+        : undefined;
+      const [milestoneRes] = await Promise.all([
+        !progressAlreadyCounted && rpcMilestonePayload
+          ? checkAndNotifyClickAndAtwMilestones({
+              email: emailKey,
+              prevClicks: rpcMilestonePayload.prevClicks,
+              prevMonetized: rpcMilestonePayload.prevMonetized,
+              prevAtwTier: rpcMilestonePayload.prevAtwTier as string | null | undefined,
+              nextClicks: liveClicks,
+              nextMonetized: rpcMilestonePayload.nextMonetized,
+              nextAtwTier: rpcMilestonePayload.nextAtwTier as string | null | undefined,
+              attentionWorthScore,
+              isExempt: isExemptResolved,
+              hasCancelled: hasCancelledResolved,
+            }).catch(() => null)
+          : Promise.resolve(null),
+        import("@/lib/clickhouse")
+          .then(({ streamImpressionsToClickHouse }) =>
+            streamImpressionsToClickHouse([
+              {
+                ...(clickHouseEventId ? { event_id: clickHouseEventId } : {}),
+                ad_id: adId,
+                user_email: emailKey,
+                cost_per_impression: 0,
+                interaction_type: recordMutualImpression ? "mutual_view" : "mutual",
+                device_type: deviceType,
+                country: geoCountry,
+              },
+            ])
+          )
+          .catch(() => {}),
+      ]);
+
+      if (milestoneRes) {
+        monetizationUnlocked = Boolean(milestoneRes.monetizationNotified);
+        atwUpgraded = Boolean(milestoneRes.atwNotified);
+        milestoneNotified = monetizationUnlocked || atwUpgraded;
+      }
+    }
+
+    // DEPRECATED (pre-MAM-#2 rollout fallback only):
+    // Reached strictly when `public.record_mutual_click_atomic` does not exist on the target DB.
+    // Remove this block once all environments have applied MAM #2+.
+    if (!handledByRpc && isMissingAtomicMutualRpc) {
       const [{ data: adRow }, { data: dbUserBefore }] = await Promise.all([
         supabaseAdmin
           .from("addsactive")
-          .select("id, user_email, impression_count, mutual_adds_count, user_frequency_cap, impressions, cost_per_impression, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at, is_admin_post, is_paused, completed_at")
+          .select("id, user_email, impression_count, mutual_adds_count, mutual_targets, user_frequency_cap, impressions, cost_per_impression, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at, is_admin_post, is_paused, completed_at")
           .eq("id", adId)
           .maybeSingle(),
         supabaseAdmin
@@ -193,7 +334,7 @@ export async function processMutualClaim(input: MutualClaimInput): Promise<Mutua
         };
       }
 
-      // Security (C-16): Enforce 50-mutual cap before mutating mutuals
+      // Security (C-16): Normalize existing mutuals before checking ALREADY_MUTUAL / 50-mutual cap
       const existingMutualsBefore = Array.isArray(dbUserBefore?.mutuals)
         ? dbUserBefore.mutuals.map((m: any) => String(m).toLowerCase().trim()).filter(Boolean)
         : [];
@@ -201,6 +342,25 @@ export async function processMutualClaim(input: MutualClaimInput): Promise<Mutua
         Number(dbUserBefore?.mutual_count || 0),
         existingMutualsBefore.length
       );
+
+      // Stop ALREADY_MUTUAL click farming on fallback path too
+      if (publisherEmail && existingMutualsBefore.includes(publisherEmail)) {
+        return {
+          errorResponse: NextResponse.json(
+            {
+              success: false,
+              code: "ALREADY_MUTUAL",
+              alreadyMutual: true,
+              error: "You are already mutual with this advertiser.",
+            },
+            { status: 409 }
+          ),
+          updatedBalance: Number(dbUserBefore?.balance ?? 0),
+          liveClicks: Number(dbUserBefore?.monetization_clicks ?? 0),
+        };
+      }
+
+      // Security (C-16): Enforce 50-mutual cap before mutating mutuals
       if (
         publisherEmail &&
         !existingMutualsBefore.includes(publisherEmail) &&
@@ -216,12 +376,52 @@ export async function processMutualClaim(input: MutualClaimInput): Promise<Mutua
         };
       }
 
-      await Promise.resolve(
-        supabaseAdmin.rpc("handle_mutual_click", {
+      let legacyRpcSucceeded = false;
+      try {
+        console.warn(
+          "[processMutualClaim] DEPRECATED legacy handle_mutual_click fallback invoked (record_mutual_click_atomic missing)",
+          { adId, email: emailKey }
+        );
+        const legacyRes = await supabaseAdmin.rpc("handle_mutual_click", {
           p_ad_id: adId,
           p_user_email: emailKey,
-        })
-      ).catch(() => {});
+        });
+        const legacyData = legacyRes?.data;
+        if (!legacyRes?.error && (legacyData === -1 || legacyData === -2)) {
+          return {
+            errorResponse: NextResponse.json(
+              {
+                success: false,
+                code: "USER_SUSPENDED",
+                error: "Account is currently suspended.",
+              },
+              { status: 403 }
+            ),
+            updatedBalance: Number(dbUserBefore?.balance ?? 0),
+            liveClicks: Number(dbUserBefore?.monetization_clicks ?? 0),
+          };
+        }
+        if (!legacyRes?.error && legacyData === -3) {
+          return {
+            errorResponse: NextResponse.json(
+              {
+                success: false,
+                code: "CAMPAIGN_CAP_REACHED",
+                error: "Ad view limit reached or frequency capped.",
+              },
+              { status: 400 }
+            ),
+            updatedBalance: Number(dbUserBefore?.balance ?? 0),
+            liveClicks: Number(dbUserBefore?.monetization_clicks ?? 0),
+          };
+        }
+        legacyRpcSucceeded = Boolean(
+          !legacyRes?.error &&
+            (legacyData === true || (typeof legacyData === "number" && legacyData > 0))
+        );
+      } catch {
+        legacyRpcSucceeded = false;
+      }
 
       const { data: dbUserAfter } = await supabaseAdmin
         .from("users")
@@ -235,7 +435,14 @@ export async function processMutualClaim(input: MutualClaimInput): Promise<Mutua
       if (userRow) {
         const prevClicks = Number(dbUserBefore?.monetization_clicks || 0);
         const afterClicks = Number(userRow.monetization_clicks || 0);
-        const nextClicks = afterClicks > prevClicks ? afterClicks : prevClicks + 1;
+        const isExemptMut = isExemptFromBarriersAndInactivity(emailKey, userRow as any);
+        const hasCancelledMut = Boolean((userRow as any).has_cancelled_monetization);
+        const isDisabledMut = isExplicitlyDisabledMonetized(userRow.monetized);
+        const nextClicks = hasCancelledMut || progressAlreadyCounted
+          ? prevClicks
+          : afterClicks > prevClicks
+          ? afterClicks
+          : prevClicks + 1;
         const rawMutuals = Array.isArray(userRow.mutuals)
           ? userRow.mutuals.map((m: any) => String(m).toLowerCase().trim()).filter(Boolean)
           : [];
@@ -243,8 +450,6 @@ export async function processMutualClaim(input: MutualClaimInput): Promise<Mutua
           rawMutuals.push(publisherEmail);
         }
         const nextMutualCount = Math.min(50, Math.max(Number(userRow.mutual_count || 0), rawMutuals.length));
-        const isExemptMut = isExemptFromBarriersAndInactivity(emailKey, userRow as any);
-        const hasCancelledMut = Boolean((userRow as any).has_cancelled_monetization);
         isExemptResolved = isExemptMut;
         hasCancelledResolved = hasCancelledMut;
         attentionWorthScore = (userRow as any).attention_worth_score;
@@ -256,6 +461,7 @@ export async function processMutualClaim(input: MutualClaimInput): Promise<Mutua
         );
         const nextMonetized =
           !hasCancelledMut &&
+          !isDisabledMut &&
           (isExemptMut ||
             userRow.monetized === true ||
             userRow.monetized === "true" ||
@@ -267,6 +473,7 @@ export async function processMutualClaim(input: MutualClaimInput): Promise<Mutua
         const prevMonetized = Boolean(
           dbUserBefore &&
             !hasCancelledMut &&
+            !isExplicitlyDisabledMonetized(dbUserBefore.monetized) &&
             (dbUserBefore.monetized === true ||
               dbUserBefore.monetized === "true" ||
               dbUserBefore.monetized === "yes" ||
@@ -274,31 +481,48 @@ export async function processMutualClaim(input: MutualClaimInput): Promise<Mutua
               dbUserBefore.monetized === "t")
         );
 
-        await supabaseAdmin
+        const mutUpdatePayload: Record<string, unknown> = {
+          mutuals: rawMutuals,
+          mutual_count: nextMutualCount,
+          ...(hasCancelledMut
+            ? isDisabledMut
+              ? {}
+              : { monetized: "false" }
+            : progressAlreadyCounted
+            ? {}
+            : {
+                monetization_clicks: nextClicks,
+                atw_tier: mutTier.tierCode,
+                ...(!isDisabledMut && nextMonetized ? { monetized: "true" } : {}),
+                ...(!isDisabledMut && nextMonetized && !prevMonetized
+                  ? { monetized_at: new Date().toISOString() }
+                  : {}),
+              }),
+          last_active_at: new Date().toISOString(),
+        };
+        let mutUpdateQuery: any = supabaseAdmin
           .from("users")
-          .update({
-            mutuals: rawMutuals,
-            mutual_count: nextMutualCount,
-            monetization_clicks: nextClicks,
-            atw_tier: mutTier.tierCode,
-            ...(nextMonetized ? { monetized: "true" } : {}),
-            ...(nextMonetized && !prevMonetized ? { monetized_at: new Date().toISOString() } : {}),
-            last_active_at: new Date().toISOString(),
-          })
+          .update(mutUpdatePayload)
           .eq("id", userRow.id);
+        if (mutUpdatePayload.monetized !== undefined && typeof mutUpdateQuery?.or === "function") {
+          mutUpdateQuery = mutUpdateQuery.or("monetized.is.null,monetized.neq.no");
+        }
+        await mutUpdateQuery;
 
-        const milestoneRes = await checkAndNotifyClickAndAtwMilestones({
-          email: emailKey,
-          prevClicks,
-          prevMonetized,
-          prevAtwTier: (dbUserBefore as any)?.atw_tier,
-          nextClicks,
-          nextMonetized,
-          nextAtwTier: mutTier.tierCode,
-          attentionWorthScore,
-          isExempt: isExemptMut,
-          hasCancelled: hasCancelledMut,
-        }).catch(() => null);
+        const milestoneRes = !progressAlreadyCounted
+          ? await checkAndNotifyClickAndAtwMilestones({
+              email: emailKey,
+              prevClicks,
+              prevMonetized,
+              prevAtwTier: (dbUserBefore as any)?.atw_tier,
+              nextClicks,
+              nextMonetized,
+              nextAtwTier: mutTier.tierCode,
+              attentionWorthScore,
+              isExempt: isExemptMut,
+              hasCancelled: hasCancelledMut,
+            }).catch(() => null)
+          : null;
 
         if (milestoneRes) {
           monetizationUnlocked = Boolean(milestoneRes.monetizationNotified);
@@ -312,6 +536,7 @@ export async function processMutualClaim(input: MutualClaimInput): Promise<Mutua
       }
 
       if (adRow) {
+        isMutualTargetViewer = isEmailInMutualTargets((adRow as any).mutual_targets, emailKey);
         try {
           const plan = computeCampaignBroadeningPlan(adRow as any);
           atomicCap = plan.effectiveUserCap;
@@ -320,46 +545,65 @@ export async function processMutualClaim(input: MutualClaimInput): Promise<Mutua
           atomicCap = Math.max(1, Number((adRow as any).user_frequency_cap || 1));
           maxCap = atomicCap;
         }
-        const nextImp = Number(adRow.impression_count || 0) + 1;
         const nextMutAdds = Number(adRow.mutual_adds_count || 0) + 1;
-        updatedImpressionCount = nextImp;
-        if (redisReady) {
-          bufferAdImpression(adId).catch(() => {});
-          if (typeof (redisConnection as any).hincrby === "function") {
-            redisConnection.hincrby("buffer:ad_mutual_adds", adId, 1).catch(() => {});
+        updatedImpressionCount = Number(adRow.impression_count || 0);
+        // Only increment mutual_impression_count when the viewer is in mutual_targets and
+        // progress was not already counted. Only increment mutual_adds_count if legacy
+        // handle_mutual_click did not already increment it. NEVER increment paid impression_count.
+        const recordFallbackMutualImpression = !progressAlreadyCounted && isMutualTargetViewer;
+        if (!legacyRpcSucceeded) {
+          if (redisReady) {
+            if (recordFallbackMutualImpression) {
+              bufferAdMutualImpression(adId).catch(() => {});
+            }
+            if (typeof (redisConnection as any).hincrby === "function") {
+              redisConnection
+                .hincrby(resolveBufferShardKey(REDIS_KEY_MUTUAL_ADDS, adId), adId, 1)
+                .catch(() => {});
+            } else {
+              supabaseAdmin
+                .from("addsactive")
+                .update({ mutual_adds_count: nextMutAdds })
+                .eq("id", adId)
+                .then(() => {}, () => {});
+              supabaseAdmin
+                .from("adds")
+                .update({ mutual_adds_count: nextMutAdds })
+                .eq("id", adId)
+                .then(() => {}, () => {});
+            }
           } else {
-            supabaseAdmin
-              .from("addsactive")
-              .update({ mutual_adds_count: nextMutAdds })
-              .eq("id", adId)
-              .then(() => {}, () => {});
-            supabaseAdmin
-              .from("adds")
-              .update({ mutual_adds_count: nextMutAdds })
-              .eq("id", adId)
-              .then(() => {}, () => {});
+            if (recordFallbackMutualImpression) {
+              bufferAdMutualImpression(adId).catch(() => {});
+            }
+            await Promise.all([
+              supabaseAdmin
+                .from("addsactive")
+                .update({ mutual_adds_count: nextMutAdds })
+                .eq("id", adId),
+              supabaseAdmin
+                .from("adds")
+                .update({ mutual_adds_count: nextMutAdds })
+                .eq("id", adId),
+            ]);
           }
-        } else {
-          await Promise.all([
-            supabaseAdmin
-              .from("addsactive")
-              .update({ impression_count: nextImp, mutual_adds_count: nextMutAdds })
-              .eq("id", adId),
-            supabaseAdmin
-              .from("adds")
-              .update({ impression_count: nextImp, mutual_adds_count: nextMutAdds })
-              .eq("id", adId),
-          ]);
         }
       }
 
+      const emitFallbackMutualView = !progressAlreadyCounted && isMutualTargetViewer;
+      const fallbackChEventId = mutualTokenHash
+        ? `${emitFallbackMutualView ? "mutual_view" : "mutual"}_${adId}_${mutualTokenHash.slice(0, 32)}`
+        : undefined;
       const { streamImpressionsToClickHouse } = await import("@/lib/clickhouse");
       streamImpressionsToClickHouse([
         {
+          ...(fallbackChEventId ? { event_id: fallbackChEventId } : {}),
           ad_id: adId,
           user_email: emailKey,
           cost_per_impression: 0,
-          interaction_type: "mutual",
+          interaction_type: emitFallbackMutualView ? "mutual_view" : "mutual",
+          device_type: deviceType,
+          country: geoCountry,
         },
       ]).catch(() => {});
     }
@@ -367,16 +611,34 @@ export async function processMutualClaim(input: MutualClaimInput): Promise<Mutua
     console.error("❌ DB mutual error in /api/earn:", mErr);
   }
 
+  const shouldTrackMutualViewFreq = !progressAlreadyCounted && isMutualTargetViewer;
   if (isRedisReady()) {
+    const mutualNowIso = new Date().toISOString();
+    const mutualToday = mutualNowIso.slice(0, 10);
     try {
       const pipe =
         typeof (redisConnection as any).pipeline === "function"
           ? redisConnection.pipeline()
           : null;
       if (pipe && typeof (pipe as any).set === "function" && typeof (pipe as any).del === "function") {
-        pipe.set(`user:live_clicks:v2:${emailKey}`, String(liveClicks), "EX", 86400 * 30);
-        if (handledByRpc && typeof (pipe as any).hincrby === "function") {
-          pipe.hincrby("buffer:ad_mutual_adds", adId, 1);
+        // Never bump user:live_clicks:v2 for cancelled users or when progress was already counted.
+        if (!hasCancelledResolved && !progressAlreadyCounted) {
+          pipe.set(`user:live_clicks:v2:${emailKey}`, String(liveClicks), "EX", 86400 * 30);
+        }
+        // NOTE: record_mutual_click_atomic already increments mutual_adds_count by +1
+        // atomically in Postgres regardless of p_skip_ad_impression — do NOT also HINCRBY
+        // buffer:{ad_mutual_adds} here (prevents +2 double-counting).
+        // Only bump user:freq* / user:last_viewed for mutual target views so non-mutual
+        // Mutual+ clicks never frequency-cap a subsequent paid /api/seen or Earn+ impression.
+        if (shouldTrackMutualViewFreq && typeof (pipe as any).hincrby === "function") {
+          pipe.hincrby(`user:freq:${emailKey}:${mutualToday}`, adId, 1);
+          pipe.expire(`user:freq:${emailKey}:${mutualToday}`, 86400 * 2);
+          pipe.hincrby(`user:freq_lifetime:${emailKey}`, adId, 1);
+          pipe.expire(`user:freq_lifetime:${emailKey}`, 86400 * 60);
+        }
+        if (shouldTrackMutualViewFreq && typeof (pipe as any).hset === "function") {
+          pipe.hset(`user:last_viewed:${emailKey}`, adId, mutualNowIso);
+          pipe.expire(`user:last_viewed:${emailKey}`, 86400 * 60);
         }
         pipe.del(
           `monetize:status:v2:${emailKey}`,
@@ -391,10 +653,27 @@ export async function processMutualClaim(input: MutualClaimInput): Promise<Mutua
       } else {
         await Promise.all([
           incrementCachedMutualCount(emailKey),
-          handledByRpc && typeof (redisConnection as any).hincrby === "function"
-            ? redisConnection.hincrby("buffer:ad_mutual_adds", adId, 1).catch(() => {})
+          !hasCancelledResolved && !progressAlreadyCounted
+            ? redisConnection.set(`user:live_clicks:v2:${emailKey}`, String(liveClicks), "EX", 86400 * 30).catch(() => {})
             : Promise.resolve(),
-          redisConnection.set(`user:live_clicks:v2:${emailKey}`, String(liveClicks), "EX", 86400 * 30).catch(() => {}),
+          shouldTrackMutualViewFreq && typeof (redisConnection as any).hincrby === "function"
+            ? redisConnection.hincrby(`user:freq:${emailKey}:${mutualToday}`, adId, 1).catch(() => {})
+            : Promise.resolve(),
+          shouldTrackMutualViewFreq && typeof (redisConnection as any).expire === "function"
+            ? redisConnection.expire(`user:freq:${emailKey}:${mutualToday}`, 86400 * 2).catch(() => {})
+            : Promise.resolve(),
+          shouldTrackMutualViewFreq && typeof (redisConnection as any).hincrby === "function"
+            ? redisConnection.hincrby(`user:freq_lifetime:${emailKey}`, adId, 1).catch(() => {})
+            : Promise.resolve(),
+          shouldTrackMutualViewFreq && typeof (redisConnection as any).expire === "function"
+            ? redisConnection.expire(`user:freq_lifetime:${emailKey}`, 86400 * 60).catch(() => {})
+            : Promise.resolve(),
+          shouldTrackMutualViewFreq && typeof (redisConnection as any).hset === "function"
+            ? redisConnection.hset(`user:last_viewed:${emailKey}`, adId, mutualNowIso).catch(() => {})
+            : Promise.resolve(),
+          shouldTrackMutualViewFreq && typeof (redisConnection as any).expire === "function"
+            ? redisConnection.expire(`user:last_viewed:${emailKey}`, 86400 * 60).catch(() => {})
+            : Promise.resolve(),
           redisConnection.del(`monetize:status:v2:${emailKey}`).catch(() => {}),
           redisConnection.del(`monetize:status:${emailKey}`).catch(() => {}),
           redisConnection.del(`user:profile:${emailKey}`).catch(() => {}),
@@ -429,5 +708,7 @@ export async function processMutualClaim(input: MutualClaimInput): Promise<Mutua
     milestoneNotified,
     monetizationUnlocked,
     atwUpgraded,
+    // Skip syncPacingAndSeenSet unless this Mutual+ call actually recorded a mutual target view.
+    pacingSynced: !shouldTrackMutualViewFreq,
   };
 }

@@ -7,6 +7,7 @@ import {
 } from "@/lib/authHelper";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { revokeAuth0SessionsByEmail } from "@/lib/security/auth0Management";
+import { revokeWalletUnlockTokens } from "@/lib/security/walletPinHelper";
 
 export const dynamic = "force-dynamic";
 
@@ -77,8 +78,79 @@ function isAuthorizedLogoutOrigin(req: NextRequest, baseUrl: string): boolean {
   return true;
 }
 
-async function revokeSessionAndCaches(req: NextRequest): Promise<void> {
+export type LogoutScope = "device" | "global";
+export type LogoutEndReason = "signout" | "expired_24h" | "inactive_1h" | "revoked";
+
+function normalizeLogoutScope(raw: unknown): LogoutScope {
+  return String(raw || "").toLowerCase().trim() === "device" ? "device" : "global";
+}
+
+function normalizeLogoutReason(raw: unknown): LogoutEndReason {
+  const clean = String(raw || "").toLowerCase().trim();
+  if (clean === "expired_24h" || clean === "expired") return "expired_24h";
+  if (clean === "inactive_1h" || clean === "inactive") return "inactive_1h";
+  if (clean === "revoked") return "revoked";
+  return "signout";
+}
+
+async function resolveLogoutOptions(req: NextRequest): Promise<{
+  scope: LogoutScope;
+  reason: LogoutEndReason;
+  returnTo: string | null;
+}> {
+  const qpScope = req.nextUrl?.searchParams?.get("scope");
+  const qpReason = req.nextUrl?.searchParams?.get("reason");
+  const qpReturnTo = req.nextUrl?.searchParams?.get("returnTo");
+  let bodyScope: unknown;
+  let bodyReason: unknown;
+  let bodyReturnTo: unknown;
+
+  if (req.method.toUpperCase() === "POST") {
+    const contentType = (req.headers.get("content-type") || "").toLowerCase();
+    const shouldParseJsonBody =
+      !contentType ||
+      contentType.includes("application/json") ||
+      contentType.includes("text/plain");
+    if (shouldParseJsonBody) {
+      try {
+        const rawText = await req.text();
+        const trimmed = rawText.trim();
+        if (trimmed.startsWith("{")) {
+          const parsed = JSON.parse(trimmed);
+          if (parsed && typeof parsed === "object") {
+            bodyScope = (parsed as Record<string, unknown>).scope;
+            bodyReason = (parsed as Record<string, unknown>).reason;
+            bodyReturnTo = (parsed as Record<string, unknown>).returnTo;
+          }
+        }
+      } catch {
+        // Ignore malformed/empty bodies; default safely
+      }
+    }
+  }
+
+  const rawReturnTo =
+    qpReturnTo !== null && qpReturnTo !== undefined
+      ? qpReturnTo
+      : typeof bodyReturnTo === "string"
+      ? bodyReturnTo
+      : null;
+
+  return {
+    scope: normalizeLogoutScope(qpScope || bodyScope),
+    reason: normalizeLogoutReason(qpReason || bodyReason),
+    returnTo: rawReturnTo,
+  };
+}
+
+async function revokeSessionAndCaches(
+  req: NextRequest,
+  options?: { scope?: LogoutScope; reason?: LogoutEndReason }
+): Promise<void> {
   try {
+    const scope: LogoutScope = options?.scope === "device" ? "device" : "global";
+    const reason: LogoutEndReason = options?.reason || "signout";
+
     const email = await getAuthenticatedEmail(req, { allowMobileHeader: false }).catch(() => null);
     const authHeader = req.headers.get("Authorization") || "";
     const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.substring(7).trim() : "";
@@ -102,41 +174,59 @@ async function revokeSessionAndCaches(req: NextRequest): Promise<void> {
       const emailLower = email.toLowerCase().trim();
       revokeUserTokensLocally(emailLower);
 
-      // 0. Close the active device session row with end_reason = 'signout' so next login creates a new session
+      // 0. Close active device session row(s) with end_reason so next login creates a new session.
+      // Global scope passes null so end_current_user_session_atomic closes ALL active device rows.
+      // CRITICAL: In device scope, NEVER pass null/empty rawDeviceId to endCurrentDeviceSession because
+      // end_current_user_session_atomic treats NULL p_device_id as "end ALL active sessions for this user".
       tasks.push(
         import("@/lib/security/deviceSessions")
-          .then(({ endCurrentDeviceSession, getRawDeviceIdFromRequest }) =>
-            endCurrentDeviceSession(emailLower, getRawDeviceIdFromRequest(req), "signout")
-          )
+          .then(({ endCurrentDeviceSession, getRawDeviceIdFromRequest }) => {
+            const rawDeviceId = getRawDeviceIdFromRequest(req);
+            if (scope === "device" && !rawDeviceId) {
+              return;
+            }
+            return endCurrentDeviceSession(
+              emailLower,
+              scope === "global" ? null : rawDeviceId,
+              reason,
+              revokedCutoffMs
+            );
+          })
           .catch(() => {})
       );
 
-      // 1. Durable global revocation epoch in Postgres (`public.users.sessions_revoked_at`)
-      tasks.push(
-        (async () => {
-          try {
-            const { error } = await supabaseAdmin
-              .from("users")
-              .update({ sessions_revoked_at: revokedIso })
-              .eq("email", emailLower);
-            if (error && error.code !== "42703" && !String(error.message || "").includes("sessions_revoked_at")) {
-              console.warn("⚠️ Failed to persist sessions_revoked_at on logout:", error.message);
-            }
-          } catch {}
-        })()
-      );
+      // Always revoke wallet unlock tokens locally & in Redis (P0-3), even if Redis is offline or device ID is absent.
+      tasks.push(revokeWalletUnlockTokens(emailLower, revokedCutoffMs).catch(() => {}));
 
-      // 2. Redis multi-device revocation cutoff (30-day window) + wallet unlock revocation
-      if (isRedisReady()) {
+      if (scope === "global") {
+        // 1. Durable global revocation epoch in Postgres (`public.users.sessions_revoked_at`)
         tasks.push(
-          redisConnection.set(`revoked_before:${emailLower}`, String(revokedCutoffMs), "EX", 2592000),
-          redisConnection.set(`wallet_unlock_revoked_before:${emailLower}`, String(revokedCutoffMs), "EX", 600),
-          redisConnection.del(`auth:status:${emailLower}`)
+          (async () => {
+            try {
+              const { error } = await supabaseAdmin
+                .from("users")
+                .update({ sessions_revoked_at: revokedIso })
+                .eq("email", emailLower);
+              if (error && error.code !== "42703" && !String(error.message || "").includes("sessions_revoked_at")) {
+                console.warn("⚠️ Failed to persist sessions_revoked_at on logout:", error.message);
+              }
+            } catch {}
+          })()
         );
-      }
 
-      // 3. Revoke Auth0 refresh tokens & sessions if Management API credentials are configured
-      tasks.push(revokeAuth0SessionsByEmail(emailLower).catch(() => false));
+        // 2. Redis multi-device revocation cutoff (30-day window)
+        if (isRedisReady()) {
+          tasks.push(
+            redisConnection.set(`revoked_before:${emailLower}`, String(revokedCutoffMs), "EX", 2592000),
+            redisConnection.del(`auth:status:${emailLower}`)
+          );
+        }
+
+        // 3. Revoke Auth0 refresh tokens & sessions globally if Management API credentials are configured
+        tasks.push(revokeAuth0SessionsByEmail(emailLower).catch(() => false));
+      } else if (isRedisReady()) {
+        tasks.push(redisConnection.del(`auth:status:${emailLower}`));
+      }
 
       // 4. Purge L1/L2 auth status and profile caches
       tasks.push(invalidateAuthStatusCache(emailLower).catch(() => {}));
@@ -179,8 +269,16 @@ function resolveSafeAbsoluteBaseUrl(req: NextRequest): string {
   return "http://localhost:3000";
 }
 
-function resolveSafeReturnTo(req: NextRequest, baseUrl: string): string {
-  const rawReturnTo = req.nextUrl?.searchParams?.get("returnTo")?.trim();
+function resolveSafeReturnTo(
+  req: NextRequest,
+  baseUrl: string,
+  explicitReturnTo?: string | null
+): string {
+  const rawReturnTo = (
+    explicitReturnTo !== undefined && explicitReturnTo !== null
+      ? explicitReturnTo
+      : req.nextUrl?.searchParams?.get("returnTo")
+  )?.trim();
   if (!rawReturnTo || rawReturnTo === "/") {
     return baseUrl;
   }
@@ -200,6 +298,18 @@ function resolveSafeReturnTo(req: NextRequest, baseUrl: string): string {
     // Fall back to baseUrl below
   }
   return baseUrl;
+}
+
+function buildAuth0LogoutUrl(returnToUrl: string): string {
+  const rawDomain =
+    process.env.AUTH0_DOMAIN ||
+    process.env.AUTH0_ISSUER_BASE_URL ||
+    "auth.paayh.com";
+  const cleanDomain = rawDomain.replace(/^https?:\/\//, "").replace(/\/$/, "");
+  const clientId = process.env.AUTH0_CLIENT_ID || "";
+  return clientId && clientId !== "placeholder-client-id"
+    ? `https://${cleanDomain}/v2/logout?client_id=${encodeURIComponent(clientId)}&returnTo=${encodeURIComponent(returnToUrl)}`
+    : returnToUrl;
 }
 
 function applyClearedSessionCookies(response: NextResponse, req: NextRequest): NextResponse {
@@ -246,12 +356,6 @@ function applyClearedSessionCookies(response: NextResponse, req: NextRequest): N
 }
 
 export async function GET(req: NextRequest) {
-  const rawDomain =
-    process.env.AUTH0_DOMAIN ||
-    process.env.AUTH0_ISSUER_BASE_URL ||
-    "auth.paayh.com";
-  const cleanDomain = rawDomain.replace(/^https?:\/\//, "").replace(/\/$/, "");
-  const clientId = process.env.AUTH0_CLIENT_ID || "";
   const baseUrl = resolveSafeAbsoluteBaseUrl(req);
   const returnToUrl = resolveSafeReturnTo(req, baseUrl);
 
@@ -260,13 +364,11 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "Cross-origin logout request rejected" }, { status: 403 });
   }
 
-  await revokeSessionAndCaches(req);
+  const options = await resolveLogoutOptions(req);
+  await revokeSessionAndCaches(req, options);
 
   // Build direct Auth0 v2 logout URL with a guaranteed absolute http(s) returnTo URL
-  const auth0LogoutUrl =
-    clientId && clientId !== "placeholder-client-id"
-      ? `https://${cleanDomain}/v2/logout?client_id=${encodeURIComponent(clientId)}&returnTo=${encodeURIComponent(returnToUrl)}`
-      : returnToUrl;
+  const auth0LogoutUrl = buildAuth0LogoutUrl(returnToUrl);
 
   const response = NextResponse.redirect(auth0LogoutUrl);
   return applyClearedSessionCookies(response, req);
@@ -274,13 +376,25 @@ export async function GET(req: NextRequest) {
 
 /**
  * POST /auth/logout — Server-side session & Bearer token revocation endpoint for Mobile & Web clients.
+ * Defaults to scope "global" for backwards compatibility; pass scope: "device" to end only the calling device.
+ * When `returnTo` is supplied, also returns `logoutUrl` so Web clients can complete Auth0 sign-out in one round-trip.
  */
 export async function POST(req: NextRequest) {
   const baseUrl = resolveSafeAbsoluteBaseUrl(req);
   if (!isAuthorizedLogoutOrigin(req, baseUrl)) {
     return NextResponse.json({ error: "Cross-origin logout request rejected" }, { status: 403 });
   }
-  await revokeSessionAndCaches(req);
-  const response = NextResponse.json({ success: true });
+  const options = await resolveLogoutOptions(req);
+  await revokeSessionAndCaches(req, options);
+  const payload: { success: true; scope: LogoutScope; reason: LogoutEndReason; logoutUrl?: string } = {
+    success: true,
+    scope: options.scope,
+    reason: options.reason,
+  };
+  if (options.returnTo !== null) {
+    const returnToUrl = resolveSafeReturnTo(req, baseUrl, options.returnTo);
+    payload.logoutUrl = buildAuth0LogoutUrl(returnToUrl);
+  }
+  const response = NextResponse.json(payload);
   return applyClearedSessionCookies(response, req);
 }

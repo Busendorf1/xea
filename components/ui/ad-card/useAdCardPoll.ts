@@ -2,30 +2,15 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Ad } from "../AdCard";
+import type { KinematicVector } from "@/lib/security/kinematicsEvaluator";
+import { mergeMonotonicMonetizeCacheEntry } from "@/components/Monetize/monetizeCache";
 
 function syncMonetizeClicksCache(userEmail: string, data: any) {
-  try {
-    const existing = localStorage.getItem("paayh_monetize_cache_v2");
-    const parsed = existing ? JSON.parse(existing) : {};
-    const normalizedEmail = userEmail ? userEmail.toLowerCase().trim() : parsed.email;
-    const sameUser = !parsed.email || !normalizedEmail || parsed.email === normalizedEmail;
-    const monotonicClicks = sameUser
-      ? Math.max(Number(parsed.clicksCount || 0), data.clicksCount)
-      : data.clicksCount;
-    const updated = {
-      ...(sameUser ? parsed : {}),
-      email: normalizedEmail,
-      clicksCount: monotonicClicks,
-      isMonetized:
-        sameUser && parsed.hasCancelled
-          ? false
-          : Boolean(data.isMonetized || (sameUser && parsed.isMonetized)),
-      atwTier: data.atwTier || (sameUser ? parsed.atwTier : undefined),
-    };
-    const serialized = JSON.stringify(updated);
-    localStorage.setItem("paayh_monetize_cache_v2", serialized);
-    sessionStorage.setItem("paayh_monetize_cache_v2", serialized);
-  } catch {}
+  mergeMonotonicMonetizeCacheEntry(userEmail, {
+    clicksCount: data.clicksCount,
+    isMonetized: data.isMonetized,
+    atwTier: data.atwTier,
+  });
 }
 
 interface UseAdCardPollParams {
@@ -137,7 +122,7 @@ export function useAdCardPoll({
   const hasVotedPoll = localUserVote !== null && localUserVote >= 0;
 
   const handlePollVote = useCallback(
-    async (optionIndex: number) => {
+    async (optionIndex: number, telemetry?: KinematicVector[], isTrusted?: boolean) => {
       if (
         votingInFlightRef.current ||
         isVotingPoll ||
@@ -203,11 +188,39 @@ export function useAdCardPoll({
             servedAt: ad.served_at || (ad as any)._served_at,
             source: isBookmarkView ? "bookmark" : "feed",
             isBookmarkView,
+            ...(Array.isArray(telemetry) && telemetry.length > 0 ? { telemetry } : {}),
+            ...(typeof isTrusted === "boolean" ? { isTrusted } : {}),
           }),
         });
 
         const data = await res.json().catch(() => null);
         if (!res.ok || !data || data.success === false) {
+          if (data?.voteRecorded === true) {
+            const savedVote =
+              typeof data.optionIndex === "number"
+                ? data.optionIndex
+                : typeof data.user_poll_vote === "number"
+                ? data.user_poll_vote
+                : optionIndex;
+            const savedCounts = Array.isArray(data.counts)
+              ? parseIncomingCounts(data.counts, pollOptions.length)
+              : Array.isArray(data.poll_vote_counts)
+              ? parseIncomingCounts(data.poll_vote_counts, pollOptions.length)
+              : optimisticCounts;
+            const savedTotal = Math.max(
+              savedCounts.reduce((acc, v) => acc + v, 0),
+              typeof data.totalVotes === "number"
+                ? data.totalVotes
+                : typeof data.poll_total_votes === "number"
+                ? data.poll_total_votes
+                : optimisticTotal
+            );
+            setLocalUserVote(savedVote);
+            setLocalPollCounts(savedCounts);
+            setLocalPollTotal(savedTotal);
+            showToast("Your vote was saved, but progress tracking is temporarily unavailable.");
+            return;
+          }
           setLocalUserVote(prevVote);
           setLocalPollCounts(prevCounts);
           setLocalPollTotal(prevTotal);

@@ -20,6 +20,38 @@
   overflow-wrap: anywhere;
 }
 
+.highlightTranslateRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 8px 0;
+}
+
+.highlightTranslateBtn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold, 600);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.highlightTranslateBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.highlightTranslateMeta,
+.highlightTranslateNotice {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+}
+
 .mediaBox {
   --single-max-h: 440px;
   --single-media-ratio: 1;
@@ -60,6 +92,11 @@
   -webkit-user-drag: none;
   pointer-events: auto;
   cursor: pointer;
+  background-color: transparent;
+}
+
+.mediaBox .adVideoElement {
+  object-fit: contain;
   background-color: transparent;
 }
 

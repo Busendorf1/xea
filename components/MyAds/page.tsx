@@ -20,6 +20,7 @@ import BookmarkReminderModal from "./BookmarkReminderModal";
 import NoticeModal from "./NoticeModal";
 import RevealOnScrollCard from "./RevealOnScrollCard";
 import { useMyAdsDashboard, ADS_PER_PAGE } from "./useMyAdsDashboard";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import styles from "./page.module.css";
 
 type MyAdsProps = {
@@ -27,6 +28,7 @@ type MyAdsProps = {
 };
 
 export default function MyAdsDashboard({ session }: MyAdsProps) {
+  const { t } = useI18n();
   const {
     reviewAds,
     activeAds,
@@ -49,6 +51,7 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
     sortBy,
     setSortBy,
     reportsMap,
+    escalatedReportsMap,
     dismissalsMap,
     advertiserBlockCount,
     bookmarkRestriction,
@@ -115,8 +118,10 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
     <div className={styles.feedContainer}>
       <div className={styles.headerBar}>
         <div className={styles.headerTitleGroup}>
-          <h2 className={styles.headerTitle}>Campaigns</h2>
-          <p className={styles.headerSubtitle}>Delivery metrics, targeting specs, and bidding controls.</p>
+          <h2 className={styles.headerTitle}>{t("campaigns.title", "Campaigns")}</h2>
+          <p className={styles.headerSubtitle}>
+            {t("campaigns.subtitle", "Delivery metrics, targeting specs, and bidding controls.")}
+          </p>
         </div>
 
         <div className={styles.headerActionsGroup}>
@@ -134,7 +139,11 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
             >
               <RotateCw size={13} />
             </motion.span>
-            <span>{refreshing ? "Refreshing..." : "Refresh"}</span>
+            <span>
+              {refreshing
+                ? t("common.refreshing", "Refreshing...")
+                : t("common.refresh", "Refresh")}
+            </span>
           </button>
 
           <Link
@@ -146,7 +155,7 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
             }}
           >
             <Plus size={14} />
-            <span>New Campaign</span>
+            <span>{t("campaigns.newCampaign", "New Campaign")}</span>
           </Link>
         </div>
       </div>
@@ -165,14 +174,14 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
             series={analyticsSeries}
             summary={analyticsSummary}
             totalFraudIntercepted={totalFraudIntercepted}
-            currencyCountry={activeAds[0]?.country || reviewAds[0]?.country || "Nigeria"}
+            currencyCountry={userCountry || "Nigeria"}
             autoRefreshEnabled={autoRefreshEnabled}
           />
           <div className={styles.protectionNoticeBanner}>
             <strong className={styles.protectionNoticeTitle}>Bookmarks &amp; 8h Attention Protection:</strong>{" "}
             Bookmark views do not record seen views or rewards — bookmark actions count up to 2x per 8h by default
-            and 2x of the X number of frequency cap available for the content. Normal feed views and counts continue
-            without the 8h rule.
+            and 2x of the X number of frequency cap available for the content. Normal feed views and CTA clicks
+            follow the standard 8h protection cap.
           </div>
         </>
       )}
@@ -249,6 +258,7 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
                         ad={ad}
                         status="review"
                         reportsCount={reportsMap[ad.id] || 0}
+                        hasEscalatedReport={Boolean(escalatedReportsMap[ad.id])}
                         dismissalsCount={dismissalsMap[ad.id] || 0}
                         advertiserBlockCount={advertiserBlockCount}
                         bookmarkRestriction={bookmarkRestriction}
@@ -265,6 +275,7 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
                         onExportCsv={(a) => exportCampaignToCsv(a, timeNow)}
                         onShowNotice={(title, message, adId) => setNoticeModal({ title, message, adId })}
                         actionLoading={actionLoadingId === ad.id}
+                        userCountry={userCountry}
                         ratedAdIds={ratedAdIds}
                         timeNow={timeNow}
                       />
@@ -335,6 +346,7 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
                         ad={ad}
                         status="active"
                         reportsCount={reportsMap[ad.id] || 0}
+                        hasEscalatedReport={Boolean(escalatedReportsMap[ad.id])}
                         dismissalsCount={dismissalsMap[ad.id] || 0}
                         advertiserBlockCount={advertiserBlockCount}
                         bookmarkRestriction={bookmarkRestriction}
@@ -352,6 +364,7 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
                         onExportCsv={(a) => exportCampaignToCsv(a, timeNow)}
                         onShowNotice={(title, message, adId) => setNoticeModal({ title, message, adId })}
                         actionLoading={actionLoadingId === ad.id}
+                        userCountry={userCountry}
                         ratedAdIds={ratedAdIds}
                         timeNow={timeNow}
                       />
@@ -381,6 +394,7 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
         onClose={() => setPublishingAd(null)}
         ad={publishingAd}
         userBalance={userWalletBalance}
+        userCountry={userCountry}
         isAdmin={Boolean((session?.user as any)?.isAdmin || isAdminEmail(session?.user?.email))}
         onSuccess={(_publishedAd) => {
           setPublishingAd(null);
@@ -398,6 +412,7 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
         boosterAd={boosterAd}
         onClose={() => setBoosterAd(null)}
         reportsCount={boosterAd ? reportsMap[boosterAd.id] || 0 : 0}
+        hasEscalatedReport={boosterAd ? Boolean(escalatedReportsMap[boosterAd.id]) : false}
         userBalance={userWalletBalance}
         userCountry={userCountry}
         isAdmin={Boolean((session?.user as any)?.isAdmin || isAdminEmail(session?.user?.email))}

@@ -11,7 +11,8 @@ const redisConnection = redisMod.default ?? redisMod.redisConnection;
  * - Every suspicious event (forged tokens, admin probing, webhook forgery, PIN brute force, ...)
  *   increments Redis rolling counters (5-minute buckets for the last hour, hourly buckets for 24h),
  *   tracks the top offending IPs, and keeps a short list of the most recent events.
- * - Presence is a Redis sorted set (member = email, score = last authenticated request ms).
+ * - Presence is tracked across 16 sharded hash-tagged Redis sorted sets (`presence:online:v2:{s0}`..`{s15}`)
+ *   with keyed HMAC-SHA-256 pseudonym members (no raw emails) and score = last authenticated request ms.
  *
  * All writers are fire-and-forget and NEVER throw: telemetry must not break request handling.
  */
@@ -350,11 +351,15 @@ const RECENT_EVENTS_KEY = `${KEY_PREFIX}:recent`;
 const RECENT_EVENTS_MAX = 100;
 const RECENT_EVENT_DEDUP_MS = 15_000;
 
-export const PRESENCE_KEY = "presence:online:v1";
+export const PRESENCE_KEY_PREFIX = "presence:online:v2";
+export const PRESENCE_SHARD_COUNT = 16;
+/** @deprecated Use `PRESENCE_KEY_PREFIX` and `getPresenceShardKey(member)` for sharded v2 presence. */
+export const PRESENCE_KEY = PRESENCE_KEY_PREFIX;
 export const ONLINE_WINDOW_MS = 5 * 60 * 1000;
 export const ACTIVE_WINDOW_MS = 15 * 60 * 1000;
 const PRESENCE_WRITE_THROTTLE_MS = 60_000;
 const PRESENCE_L1_MAX = 50_000;
+const PRESENCE_KEY_TTL_SECONDS = 3600;
 
 const ADMIN_FINGERPRINT_TTL_SECONDS = 90 * 24 * 60 * 60;
 const ADMIN_FINGERPRINT_MAX_MEMBERS = 200;
@@ -419,7 +424,22 @@ const recentDedup = new Map<string, number>();
 function shouldPushRecent(dedupKey: string, now: number): boolean {
   const last = recentDedup.get(dedupKey);
   if (last && now - last < RECENT_EVENT_DEDUP_MS) return false;
-  if (recentDedup.size > 5_000) recentDedup.clear();
+  if (recentDedup.size >= 5_000) {
+    for (const [k, ts] of recentDedup) {
+      if (now - ts >= RECENT_EVENT_DEDUP_MS) {
+        recentDedup.delete(k);
+      }
+    }
+    if (recentDedup.size >= 5_000) {
+      const toEvict = recentDedup.size - 4_000;
+      let removed = 0;
+      for (const k of recentDedup.keys()) {
+        recentDedup.delete(k);
+        removed++;
+        if (removed >= toEvict) break;
+      }
+    }
+  }
   recentDedup.set(dedupKey, now);
   return true;
 }
@@ -729,6 +749,55 @@ export async function trackAdminFingerprint(email: string, req: NextRequest): Pr
 // ---------------------------------------------------------------------------
 
 const presenceL1 = new Map<string, number>();
+let ephemeralPresenceHmacKey: string | null = null;
+
+function getPresenceHmacKey(): string {
+  const configured = (
+    process.env.PRESENCE_HMAC_SECRET ||
+    process.env.PII_ENCRYPTION_KEY ||
+    process.env.EARN_TOKEN_SECRET ||
+    process.env.AUTH0_SECRET ||
+    ""
+  ).trim();
+  if (configured) return configured;
+  if (!ephemeralPresenceHmacKey) {
+    ephemeralPresenceHmacKey = crypto.randomBytes(32).toString("hex");
+  }
+  return ephemeralPresenceHmacKey;
+}
+
+/** Deterministic keyed HMAC-SHA-256 pseudonym for presence ZSETs and heap maps (zero raw emails). */
+export function presenceMemberForEmail(email: string | null | undefined): string {
+  const cleanEmail = String(email || "").toLowerCase().trim();
+  const atIdx = cleanEmail.indexOf("@");
+  if (
+    atIdx <= 0 ||
+    atIdx === cleanEmail.length - 1 ||
+    cleanEmail.indexOf("@", atIdx + 1) !== -1 ||
+    /\s/.test(cleanEmail)
+  ) {
+    return "";
+  }
+  return crypto
+    .createHmac("sha256", getPresenceHmacKey())
+    .update(`presence:online:v2:${cleanEmail}`)
+    .digest("hex")
+    .slice(0, 32);
+}
+
+/** Maps a presence member pseudonym deterministically to one of 16 hash-tagged Redis Cluster shards. */
+export function getPresenceShardKey(member: string): string {
+  const clean = String(member || "").trim();
+  const shardIdx = /^[0-9a-f]{2,}/i.test(clean)
+    ? parseInt(clean.slice(0, 2), 16) % PRESENCE_SHARD_COUNT
+    : crypto.createHash("sha256").update(clean).digest()[0] % PRESENCE_SHARD_COUNT;
+  return `${PRESENCE_KEY_PREFIX}:{s${shardIdx}}`;
+}
+
+/** Returns all 16 hash-tagged Redis Cluster shard keys (`presence:online:v2:{s0}`..`{s15}`). */
+export function getAllPresenceShardKeys(): string[] {
+  return Array.from({ length: PRESENCE_SHARD_COUNT }, (_, i) => `${PRESENCE_KEY_PREFIX}:{s${i}}`);
+}
 
 function pruneMemPresence(now: number): Map<string, { lastSeen: number; syncedToRedis: boolean }> {
   const mem = getMemStore().presence;
@@ -740,26 +809,27 @@ function pruneMemPresence(now: number): Map<string, { lastSeen: number; syncedTo
   return mem;
 }
 
-/** Marks an authenticated user as online. Throttled to 1 Redis write / user / minute / process. */
+/** Marks an authenticated user as online using a sharded HMAC pseudonym. Throttled to 1 Redis write / user / minute / process. */
 export function markUserOnline(email: string | null | undefined): void {
   try {
     if (!email) return;
-    const cleanEmail = String(email).toLowerCase().trim();
-    if (!cleanEmail.includes("@")) return;
+    const member = presenceMemberForEmail(email);
+    if (!member) return;
+    const shardKey = getPresenceShardKey(member);
     const now = Date.now();
     const mem = pruneMemPresence(now);
-    const prevMem = mem.get(cleanEmail);
+    const prevMem = mem.get(member);
 
-    const last = presenceL1.get(cleanEmail);
+    const last = presenceL1.get(member);
     if (last && now - last < PRESENCE_WRITE_THROTTLE_MS) {
       if (!prevMem || now - prevMem.lastSeen >= PRESENCE_WRITE_THROTTLE_MS) {
-        mem.set(cleanEmail, { lastSeen: now, syncedToRedis: Boolean(prevMem?.syncedToRedis) });
+        mem.set(member, { lastSeen: now, syncedToRedis: Boolean(prevMem?.syncedToRedis) });
       }
       return;
     }
 
     if (!redisReadySafe() || typeof (redisConnection as any)?.zadd !== "function") {
-      mem.set(cleanEmail, { lastSeen: now, syncedToRedis: false });
+      mem.set(member, { lastSeen: now, syncedToRedis: false });
       kickoffRedisConnect();
       return;
     }
@@ -770,17 +840,20 @@ export function markUserOnline(email: string | null | undefined): void {
       }
       if (presenceL1.size >= PRESENCE_L1_MAX) presenceL1.clear();
     }
-    presenceL1.set(cleanEmail, now);
-    mem.set(cleanEmail, { lastSeen: now, syncedToRedis: true });
-    Promise.resolve(redisConnection.zadd(PRESENCE_KEY, now, cleanEmail))
+    presenceL1.set(member, now);
+    mem.set(member, { lastSeen: now, syncedToRedis: true });
+    Promise.resolve(redisConnection.zadd(shardKey, now, member))
       .then(() => {
         if (typeof (redisConnection as any)?.expire === "function") {
-          return redisConnection.expire(PRESENCE_KEY, 3600);
+          return redisConnection.expire(shardKey, PRESENCE_KEY_TTL_SECONDS);
         }
       })
       .catch(() => {
-        presenceL1.delete(cleanEmail);
-        mem.set(cleanEmail, { lastSeen: now, syncedToRedis: false });
+        if (presenceL1.get(member) === now) presenceL1.delete(member);
+        const cur = mem.get(member);
+        if (!cur || cur.lastSeen <= now) {
+          mem.set(member, { lastSeen: now, syncedToRedis: false });
+        }
       });
   } catch {
     // Non-fatal
@@ -842,26 +915,104 @@ export function ipv4Subnet24(ip: string): string | null {
   return `${parts[0]}.${parts[1]}.${parts[2]}.0/24`;
 }
 
+function parseIpv6Groups(ip: string): number[] | null {
+  if (!ip.includes(":") || ip.includes("%")) return null;
+  const dblIdx = ip.indexOf("::");
+  if (dblIdx !== -1 && ip.indexOf("::", dblIdx + 1) !== -1) return null;
+
+  const parseSide = (side: string): number[] | null => {
+    if (!side) return [];
+    const tokens = side.split(":");
+    const out: number[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const t = tokens[i];
+      if (!t) return null;
+      if (t.includes(".")) {
+        if (i !== tokens.length - 1) return null;
+        const octets = t.split(".");
+        if (octets.length !== 4 || octets.some((o) => !/^\d{1,3}$/.test(o) || Number(o) > 255)) {
+          return null;
+        }
+        const [a, b, c, d] = octets.map(Number);
+        out.push((a << 8) | b, (c << 8) | d);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/i.test(t)) return null;
+        out.push(parseInt(t, 16));
+      }
+    }
+    return out;
+  };
+
+  if (dblIdx === -1) {
+    const parsed = parseSide(ip);
+    return parsed && parsed.length === 8 ? parsed : null;
+  }
+  const left = parseSide(ip.slice(0, dblIdx));
+  const right = parseSide(ip.slice(dblIdx + 2));
+  if (!left || !right) return null;
+  const missing = 8 - left.length - right.length;
+  if (missing < 1) return null;
+  return [...left, ...new Array<number>(missing).fill(0), ...right];
+}
+
+function isPrivateOrReservedIpv4Octets(octets: number[]): boolean {
+  const [a, b] = octets;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  return false;
+}
+
 export function isLoopbackOrInvalidIp(rawIp: string | null | undefined): boolean {
   const clean = canonicalizeIp(rawIp);
-  if (!clean || clean === "-" || clean === "unknown") return true;
-  if (clean === "127.0.0.1" || clean === "::1" || clean === "localhost" || clean === "0.0.0.0") {
-    return true;
-  }
-  // Allow explicit IPv4 /24 subnet blocks while rejecting private/loopback ranges
+  if (!clean || clean === "-" || clean === "unknown" || clean === "localhost") return true;
+
+  // Allow explicit public IPv4 /24 subnet blocks while rejecting private/loopback/link-local ranges
   if (clean.endsWith("/24")) {
     const base = clean.slice(0, -3);
     if (!/^(\d{1,3}\.){3}0$/.test(base)) return true;
     const octets = base.split(".").map(Number);
     if (octets.some((o) => o > 255)) return true;
-    if (octets[0] === 127 || octets[0] === 10 || octets[0] === 0) return true;
-    if (octets[0] === 192 && octets[1] === 168) return true;
-    if (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) return true;
-    return false;
+    return isPrivateOrReservedIpv4Octets(octets);
   }
-  const isV4 = /^(\d{1,3}\.){3}\d{1,3}$/.test(clean) && clean.split(".").every((o) => Number(o) <= 255);
-  const isV6 = clean.includes(":") && /^[0-9a-f:.]+$/i.test(clean);
-  return !isV4 && !isV6;
+
+  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(clean)) {
+    const octets = clean.split(".").map(Number);
+    if (octets.some((o) => o > 255)) return true;
+    return isPrivateOrReservedIpv4Octets(octets);
+  }
+
+  const v6 = parseIpv6Groups(clean);
+  if (!v6) return true;
+
+  // Unspecified :: (all zeros)
+  const isAllZero = v6.every((g) => g === 0);
+  if (isAllZero) return true;
+
+  // Loopback ::1 (expanded 0:0:0:0:0:0:0:1)
+  const isLoopback = v6.slice(0, 7).every((g) => g === 0) && v6[7] === 1;
+  if (isLoopback) return true;
+
+  // IPv4-mapped IPv6 (e.g. ::ffff:7f00:1 or 0:0:0:0:0:ffff:10.0.0.1)
+  const isV4Mapped = v6.slice(0, 5).every((g) => g === 0) && v6[5] === 0xffff;
+  if (isV4Mapped) {
+    const octets = [
+      (v6[6] >>> 8) & 0xff,
+      v6[6] & 0xff,
+      (v6[7] >>> 8) & 0xff,
+      v6[7] & 0xff,
+    ];
+    return isPrivateOrReservedIpv4Octets(octets);
+  }
+
+  // Link-local fe80::/10
+  if (v6[0] >= 0xfe80 && v6[0] <= 0xfebf) return true;
+
+  // Unique Local Address (ULA) fc00::/7 (covers fc00::/8 and fd00::/8)
+  if (v6[0] >= 0xfc00 && v6[0] <= 0xfdff) return true;
+
+  return false;
 }
 
 export async function blockIpAddress(params: {
@@ -1100,9 +1251,10 @@ export async function acknowledgeSecuritySignal(type: SecuritySignalType): Promi
   }
 
   if (redisReadySafe() && typeof (redisConnection as any)?.del === "function") {
-    try {
-      await redisConnection.del(...keysToDelete);
-    } catch {}
+    // Delete keys individually to stay safe across Redis Cluster hash slots (no multi-key CROSSSLOT)
+    await Promise.allSettled(
+      keysToDelete.map((k) => Promise.resolve().then(() => redisConnection.del(k)))
+    );
   }
   snapshotCache = null;
   return true;
@@ -1192,10 +1344,10 @@ function getMemOnlineCounts(now: number, activeLast24hDb: number | null): Online
   const mem = getMemStore().presence;
   let onlineNow = 0;
   let activeLast15m = 0;
-  for (const [email, entry] of mem) {
+  for (const [member, entry] of mem) {
     const age = now - entry.lastSeen;
     if (age > ACTIVE_WINDOW_MS) {
-      mem.delete(email);
+      mem.delete(member);
       continue;
     }
     activeLast15m++;
@@ -1223,47 +1375,143 @@ export async function getOnlineUserCounts(opts?: { fresh?: boolean }): Promise<O
   if (!redisReadySafe()) return getMemOnlineCounts(now, activeLast24hDb);
 
   try {
+    const shardKeys = getAllPresenceShardKeys();
     // Flush any presence heartbeats recorded while Redis was connecting/offline.
     const mem = getMemStore().presence;
     const pending: Array<[string, number]> = [];
-    for (const [email, entry] of mem) {
+    for (const [member, entry] of mem) {
       if (now - entry.lastSeen > ACTIVE_WINDOW_MS) {
-        mem.delete(email);
+        mem.delete(member);
         continue;
       }
       if (!entry.syncedToRedis) {
-        pending.push([email, entry.lastSeen]);
+        pending.push([member, entry.lastSeen]);
       }
     }
     if (pending.length > 0 && typeof (redisConnection as any)?.zadd === "function") {
-      await Promise.all(
-        pending.slice(0, 200).map(async ([email, ts]) => {
-          try {
-            await redisConnection.zadd(PRESENCE_KEY, ts, email);
-            const cur = mem.get(email);
-            if (cur) cur.syncedToRedis = true;
-          } catch {}
-        })
-      );
-      if (typeof (redisConnection as any)?.expire === "function") {
-        await redisConnection.expire(PRESENCE_KEY, 3600).catch(() => {});
+      const batch = pending.slice(0, 200);
+      const touchedShards = new Set<string>();
+      if (hasPipeline()) {
+        const flushPipe = (redisConnection as any).pipeline();
+        const shardList: string[] = [];
+        for (const [member, ts] of batch) {
+          const shardKey = getPresenceShardKey(member);
+          flushPipe.zadd(shardKey, ts, member);
+          if (!touchedShards.has(shardKey)) {
+            touchedShards.add(shardKey);
+            shardList.push(shardKey);
+          }
+        }
+        if (typeof (redisConnection as any)?.expire === "function") {
+          for (const shardKey of shardList) {
+            flushPipe.expire(shardKey, PRESENCE_KEY_TTL_SECONDS);
+          }
+        }
+        const flushRes = await Promise.resolve(flushPipe.exec()).catch(() => null);
+        if (Array.isArray(flushRes)) {
+          for (let i = 0; i < batch.length; i++) {
+            const entry = flushRes[i];
+            if (Array.isArray(entry) && !entry[0]) {
+              const [member, ts] = batch[i];
+              const cur = mem.get(member);
+              if (cur && cur.lastSeen === ts) cur.syncedToRedis = true;
+            }
+          }
+        }
+      } else {
+        await Promise.all(
+          batch.map(async ([member, ts]) => {
+            try {
+              const shardKey = getPresenceShardKey(member);
+              await redisConnection.zadd(shardKey, ts, member);
+              touchedShards.add(shardKey);
+              const cur = mem.get(member);
+              if (cur && cur.lastSeen === ts) cur.syncedToRedis = true;
+            } catch {}
+          })
+        );
+        if (typeof (redisConnection as any)?.expire === "function") {
+          await Promise.all(
+            Array.from(touchedShards).map((shardKey) =>
+              redisConnection.expire(shardKey, PRESENCE_KEY_TTL_SECONDS).catch(() => {})
+            )
+          );
+        }
       }
     }
 
-    // Throttle ZREMRANGEBYSCORE to avoid O(M) write churn when many admin tabs poll concurrently
+    // Throttle ZREMRANGEBYSCORE across all 16 shards to avoid write churn when many admin tabs poll concurrently
     if (now - lastPresencePruneMs >= PRESENCE_PRUNE_THROTTLE_MS) {
       lastPresencePruneMs = now;
-      await redisConnection.zremrangebyscore(PRESENCE_KEY, "-inf", now - ACTIVE_WINDOW_MS).catch(() => 0);
+      if (hasPipeline()) {
+        const prunePipe = (redisConnection as any).pipeline();
+        for (const key of shardKeys) {
+          prunePipe.zremrangebyscore(key, "-inf", now - ACTIVE_WINDOW_MS);
+        }
+        await Promise.resolve(prunePipe.exec()).catch(() => null);
+      } else {
+        await Promise.all(
+          shardKeys.map((key) =>
+            redisConnection.zremrangebyscore(key, "-inf", now - ACTIVE_WINDOW_MS).catch(() => 0)
+          )
+        );
+      }
     }
-    const [onlineNow, active15] = await Promise.all([
-      redisConnection.zcount(PRESENCE_KEY, now - ONLINE_WINDOW_MS, "+inf"),
-      redisConnection.zcount(PRESENCE_KEY, now - ACTIVE_WINDOW_MS, "+inf"),
-    ]);
+
+    let onlineNow = 0;
+    let active15 = 0;
+    if (hasPipeline()) {
+      const countPipe = (redisConnection as any).pipeline();
+      for (const key of shardKeys) {
+        countPipe.zcount(key, now - ONLINE_WINDOW_MS, "+inf");
+      }
+      for (const key of shardKeys) {
+        countPipe.zcount(key, now - ACTIVE_WINDOW_MS, "+inf");
+      }
+      const res = await countPipe.exec();
+      if (!Array.isArray(res) || res.length < shardKeys.length * 2) {
+        throw new Error("Presence zcount pipeline returned incomplete response");
+      }
+      for (let i = 0; i < shardKeys.length; i++) {
+        const onlineEntry = res[i];
+        const activeEntry = res[shardKeys.length + i];
+        if (!Array.isArray(onlineEntry) || onlineEntry[0]) {
+          throw onlineEntry?.[0] || new Error("Presence zcount pipeline returned malformed online entry");
+        }
+        if (!Array.isArray(activeEntry) || activeEntry[0]) {
+          throw activeEntry?.[0] || new Error("Presence zcount pipeline returned malformed active entry");
+        }
+        const oVal = Number(onlineEntry[1]);
+        const aVal = Number(activeEntry[1]);
+        if (!Number.isFinite(oVal) || !Number.isFinite(aVal)) {
+          throw new Error("Presence zcount pipeline returned non-finite count");
+        }
+        onlineNow += Math.max(0, oVal);
+        active15 += Math.max(0, aVal);
+      }
+    } else {
+      const [onlineParts, activeParts] = await Promise.all([
+        Promise.all(shardKeys.map((key) => redisConnection.zcount(key, now - ONLINE_WINDOW_MS, "+inf"))),
+        Promise.all(shardKeys.map((key) => redisConnection.zcount(key, now - ACTIVE_WINDOW_MS, "+inf"))),
+      ]);
+      for (const v of onlineParts) {
+        const n = Number(v);
+        if (!Number.isFinite(n)) throw new Error("Presence zcount returned non-finite online count");
+        onlineNow += Math.max(0, n);
+      }
+      for (const v of activeParts) {
+        const n = Number(v);
+        if (!Number.isFinite(n)) throw new Error("Presence zcount returned non-finite active count");
+        active15 += Math.max(0, n);
+      }
+    }
+    if (active15 < onlineNow) active15 = onlineNow;
+
     const result: OnlineUserCounts = {
       available: true,
       storageMode: "redis",
-      onlineNow: Math.max(0, Number(onlineNow) || 0),
-      activeLast15m: Math.max(0, Number(active15) || 0),
+      onlineNow,
+      activeLast15m: active15,
       activeLast24hDb,
       windowMinutes: ONLINE_WINDOW_MS / 60000,
     };
@@ -1426,6 +1674,7 @@ export async function getSecuritySignalsSnapshot(opts?: {
       for (let i = 0; i < 24; i++) keys.push(hourKey(type, hourIdx - i));
     }
     let values: Array<string | null> = [];
+    let valuesLoaded = false;
     let recentRawList: string[] | null = null;
     if (hasPipeline()) {
       const pipe = (redisConnection as any).pipeline();
@@ -1433,11 +1682,61 @@ export async function getSecuritySignalsSnapshot(opts?: {
       pipe.lrange(RECENT_EVENTS_KEY, 0, 49);
       const res = await pipe.exec().catch(() => null);
       if (Array.isArray(res)) {
-        values = (res[0]?.[1] as Array<string | null>) || [];
-        recentRawList = (res[1]?.[1] as string[]) || [];
+        const mgetTuple = res[0];
+        if (
+          Array.isArray(mgetTuple) &&
+          !mgetTuple[0] &&
+          Array.isArray(mgetTuple[1]) &&
+          mgetTuple[1].length >= keys.length
+        ) {
+          values = mgetTuple[1] as Array<string | null>;
+          valuesLoaded = true;
+        }
+        const lrangeTuple = res[1];
+        if (Array.isArray(lrangeTuple) && !lrangeTuple[0] && Array.isArray(lrangeTuple[1])) {
+          recentRawList = lrangeTuple[1] as string[];
+        }
       }
     } else {
-      values = (await redisConnection.mget(...keys)) || [];
+      try {
+        const mgetRes = await redisConnection.mget(...keys);
+        if (Array.isArray(mgetRes) && mgetRes.length >= keys.length) {
+          values = mgetRes;
+          valuesLoaded = true;
+        }
+      } catch {}
+    }
+
+    // Redis Cluster CROSSSLOT / mget error fallback: retry with single-key GETs before
+    // falling back to in-memory snapshot. Never return/cache storageMode: "redis" zeros.
+    if (!valuesLoaded && typeof (redisConnection as any)?.get === "function") {
+      try {
+        if (hasPipeline()) {
+          const getPipe = (redisConnection as any).pipeline();
+          for (const key of keys) {
+            getPipe.get(key);
+          }
+          const getRes = await getPipe.exec().catch(() => null);
+          if (
+            Array.isArray(getRes) &&
+            getRes.length === keys.length &&
+            getRes.every((entry) => Array.isArray(entry) && !entry[0])
+          ) {
+            values = getRes.map((entry) => (entry[1] ?? null) as string | null);
+            valuesLoaded = true;
+          }
+        } else {
+          const getVals = await Promise.all(keys.map((k) => redisConnection.get(k)));
+          if (Array.isArray(getVals) && getVals.length === keys.length) {
+            values = getVals;
+            valuesLoaded = true;
+          }
+        }
+      } catch {}
+    }
+
+    if (!valuesLoaded) {
+      return buildMemSnapshot();
     }
     const memCounts = buildCountsFromMemory();
 

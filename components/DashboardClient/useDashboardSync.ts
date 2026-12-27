@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import supabase from "@/lib/utils/db";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
 import {
   computeEffectiveMonetizationStatus,
@@ -10,20 +9,23 @@ import {
   isMonetizedFlag,
 } from "@/lib/utils/monetizationStatus";
 import {
-  getNextBookmarkPollDelayMs,
-  refreshBookmarkSummaryShared,
   useBookmarkSummary,
+  applyCompactBookmarkSummaryFromSync,
 } from "@/lib/hooks/useBookmarks";
+import { subscribeUserBroadcast } from "@/lib/realtime/userBroadcastHub";
+import { patchClientSyncBalance, subscribeAppSync } from "@/lib/sync/clientSyncCoordinator";
+import {
+  getMonetizeCacheKey,
+  removeLegacyMonetizeCacheKeys,
+} from "@/lib/utils/scopedClientStorage";
 import type { UserProfile } from "./types";
-
-const DASHBOARD_LIVE_POLL_MS = 25_000;
-const BOOKMARK_SUMMARY_POLL_MS = 60_000;
 
 /**
  * Manages live profile, balance, monetization cache, and notification synchronization
- * for DashboardClient using ETag/304 conditional polling (25s visible, 0s hidden),
- * visibilitychange/focus immediate refetch, custom wallet/notification events, and
- * lightweight broadcast notifications (ZERO Supabase WAL postgres_changes).
+ * for DashboardClient via the single consolidated jittered ETag `/api/sync` coordinator,
+ * `If-None-Match` conditional `/api/notifications` fetches (only when version changes),
+ * custom wallet/notification events, and lightweight broadcast notifications
+ * (ZERO Supabase WAL postgres_changes, ZERO uncoordinated per-hook setInterval polls).
  */
 export function useDashboardSync(initialUser: UserProfile, email: string) {
   const [user, setUser] = useState<UserProfile>(initialUser);
@@ -35,6 +37,7 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
   const earnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mutualTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const notificationsEtagRef = useRef<string | null>(null);
+  const lastNotifSyncVersionRef = useRef<string | null>(null);
 
   useEffect(() => {
     setUser(initialUser);
@@ -59,68 +62,72 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
     mutualTimerRef.current = setTimeout(() => setShowMutualFeedback(false), 2500);
   }, []);
 
+  const mergeCompactProfileIntoUser = useCallback((data: Record<string, any>) => {
+    if (!data || data.error || !data.email) return;
+    const liveClicks = Number(data.monetization_clicks ?? 0);
+    setUser((prev) => {
+      const prevClicks = Number(prev.monetization_clicks || 0);
+      const nextCancelled = isCancelledMonetizationFlag(data.has_cancelled_monetization);
+      const nextDisabled = isExplicitlyDisabledMonetized(data.monetized);
+      const prevCancelled = isCancelledMonetizationFlag(prev.has_cancelled_monetization);
+      const prevStatus = computeEffectiveMonetizationStatus({
+        email: prev.email,
+        monetized: prev.monetized,
+        monetization_clicks: prevClicks,
+        has_cancelled_monetization: prev.has_cancelled_monetization,
+        is_career: prev.is_career,
+        is_affiliate: prev.is_affiliate,
+        affiliate_role: prev.affiliate_role,
+      });
+      const isAuthoritativeReset =
+        nextCancelled ||
+        nextDisabled ||
+        (prevStatus.isMonetized &&
+          data.monetized !== undefined &&
+          !isMonetizedFlag(data.monetized) &&
+          liveClicks < prevClicks) ||
+        (prevCancelled && !nextCancelled && liveClicks < prevClicks) ||
+        (liveClicks === 0 && prevClicks > 0);
+      const resolvedClicks = isAuthoritativeReset
+        ? Math.max(0, liveClicks)
+        : Math.max(prevClicks, liveClicks);
+      const nextStatus = computeEffectiveMonetizationStatus({
+        email: data.email || prev.email,
+        monetized: data.monetized ?? prev.monetized,
+        monetization_clicks: resolvedClicks,
+        has_cancelled_monetization: nextCancelled,
+        is_career: data.is_career ?? prev.is_career,
+        is_affiliate: data.is_affiliate ?? prev.is_affiliate,
+        affiliate_role:
+          data.affiliate_role !== undefined ? data.affiliate_role : prev.affiliate_role,
+      });
+      return {
+        ...prev,
+        ...data,
+        lastUpdated: data.lastUpdated ?? prev.lastUpdated,
+        has_cancelled_monetization: nextCancelled,
+        monetization_clicks: resolvedClicks,
+        mutual_count: Math.max(prev.mutual_count || 0, Number(data.mutual_count) || 0),
+        monetized: nextDisabled ? "no" : nextStatus.isMonetized,
+        balance:
+          typeof data.balance !== "undefined" && Number.isFinite(Number(data.balance))
+            ? Number(data.balance)
+            : prev.balance || 0,
+      };
+    });
+  }, []);
+
   const refreshProfileQuietly = useCallback(async () => {
     try {
       const pRes = await fetch("/api/profile");
       if (pRes.ok) {
         const data = await pRes.json();
-        const liveClicks = Number(data.monetization_clicks ?? 0);
-        if (data && !data.error && data.email) {
-          setUser((prev) => {
-            const prevClicks = Number(prev.monetization_clicks || 0);
-            const nextCancelled = isCancelledMonetizationFlag(data.has_cancelled_monetization);
-            const nextDisabled = isExplicitlyDisabledMonetized(data.monetized);
-            const prevCancelled = isCancelledMonetizationFlag(prev.has_cancelled_monetization);
-            const prevStatus = computeEffectiveMonetizationStatus({
-              email: prev.email,
-              monetized: prev.monetized,
-              monetization_clicks: prevClicks,
-              has_cancelled_monetization: prev.has_cancelled_monetization,
-              is_career: prev.is_career,
-              is_affiliate: prev.is_affiliate,
-              affiliate_role: prev.affiliate_role,
-            });
-            const isAuthoritativeReset =
-              nextCancelled ||
-              nextDisabled ||
-              (prevStatus.isMonetized &&
-                data.monetized !== undefined &&
-                !isMonetizedFlag(data.monetized) &&
-                liveClicks < prevClicks) ||
-              (prevCancelled && !nextCancelled && liveClicks < prevClicks) ||
-              (liveClicks === 0 && prevClicks > 0);
-            const resolvedClicks = isAuthoritativeReset
-              ? Math.max(0, liveClicks)
-              : Math.max(prevClicks, liveClicks);
-            const nextStatus = computeEffectiveMonetizationStatus({
-              email: data.email || prev.email,
-              monetized: data.monetized ?? prev.monetized,
-              monetization_clicks: resolvedClicks,
-              has_cancelled_monetization: nextCancelled,
-              is_career: data.is_career ?? prev.is_career,
-              is_affiliate: data.is_affiliate ?? prev.is_affiliate,
-              affiliate_role:
-                data.affiliate_role !== undefined ? data.affiliate_role : prev.affiliate_role,
-            });
-            return {
-              ...prev,
-              ...data,
-              has_cancelled_monetization: nextCancelled,
-              monetization_clicks: resolvedClicks,
-              mutual_count: Math.max(prev.mutual_count || 0, Number(data.mutual_count) || 0),
-              monetized: nextDisabled ? "no" : nextStatus.isMonetized,
-              balance:
-                typeof data.balance !== "undefined" && Number.isFinite(Number(data.balance))
-                  ? Number(data.balance)
-                  : prev.balance || 0,
-            };
-          });
-        }
+        mergeCompactProfileIntoUser(data);
       }
     } catch {
       // Quiet background error catch
     }
-  }, []);
+  }, [mergeCompactProfileIntoUser]);
 
   const fetchNotifications = useCallback(
     async (forceBypassEtag = false) => {
@@ -213,80 +220,47 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
     triggerMutualFeedback();
   }, [triggerMutualFeedback]);
 
-  // Initial fetch + visibility-gated 25s conditional ETag polling (stopped when hidden)
-  // plus decoupled 60s+jitter visibility-gated bookmark summary polling with backoff awareness
+  // Initial notifications fetch + single consolidated jittered ETag /api/sync subscription
+  // (replaces the previous competing 25s dashboard poll + 60s bookmark summary poll).
   useEffect(() => {
+    lastNotifSyncVersionRef.current = null;
+    notificationsEtagRef.current = null;
     fetchNotifications();
 
-    const initialQuietTimeout = setTimeout(() => {
-      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
-      refreshProfileQuietly();
-    }, 3000);
+    if (!email) return;
 
-    let interval: ReturnType<typeof setInterval> | null = null;
-    let bookmarkPollTimer: ReturnType<typeof setTimeout> | null = null;
-    let isDisposed = false;
+    const unsubscribeSync = subscribeAppSync(email, (snapshot, meta) => {
+      if (meta.status !== 200 || !snapshot) return;
 
-    const startPolling = () => {
-      if (interval) clearInterval(interval);
-      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
-      interval = setInterval(() => {
-        if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
-        fetchNotifications();
-        refreshProfileQuietly();
-      }, DASHBOARD_LIVE_POLL_MS);
-    };
-
-    const scheduleNextBookmarkPoll = () => {
-      if (isDisposed) return;
-      if (bookmarkPollTimer) {
-        clearTimeout(bookmarkPollTimer);
-        bookmarkPollTimer = null;
+      if (snapshot.profile) {
+        mergeCompactProfileIntoUser(snapshot.profile);
       }
-      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
-      const jitterMs = Math.floor(Math.random() * 15_000);
-      const backoffMs = getNextBookmarkPollDelayMs();
-      const delayMs = Math.max(BOOKMARK_SUMMARY_POLL_MS + jitterMs, backoffMs);
-      bookmarkPollTimer = setTimeout(async () => {
-        if (isDisposed) return;
-        if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
-        await refreshBookmarkSummaryShared(getNextBookmarkPollDelayMs() <= 0);
-        scheduleNextBookmarkPoll();
-      }, delayMs);
-    };
 
-    startPolling();
-    scheduleNextBookmarkPoll();
-
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        fetchNotifications();
-        refreshProfileQuietly();
-        void refreshBookmarkSummaryShared(getNextBookmarkPollDelayMs() <= 0);
-        startPolling();
-        scheduleNextBookmarkPoll();
-      } else {
-        if (interval) {
-          clearInterval(interval);
-          interval = null;
-        }
-        if (bookmarkPollTimer) {
-          clearTimeout(bookmarkPollTimer);
-          bookmarkPollTimer = null;
+      if (snapshot.bookmarks && !snapshot.bookmarks.degraded) {
+        if (typeof applyCompactBookmarkSummaryFromSync === "function") {
+          applyCompactBookmarkSummaryFromSync(
+            snapshot.bookmarks.unreadCount,
+            snapshot.bookmarks.totalBookmarks
+          );
         }
       }
-    };
 
-    document.addEventListener("visibilitychange", onVisibilityChange);
+      if (snapshot.notifications) {
+        const nextVersionKey = `${snapshot.notifications.version}:${snapshot.notifications.unreadCount}`;
+        if (
+          lastNotifSyncVersionRef.current !== null &&
+          lastNotifSyncVersionRef.current !== nextVersionKey
+        ) {
+          fetchNotifications();
+        }
+        lastNotifSyncVersionRef.current = nextVersionKey;
+      }
+    });
 
     return () => {
-      isDisposed = true;
-      clearTimeout(initialQuietTimeout);
-      if (interval) clearInterval(interval);
-      if (bookmarkPollTimer) clearTimeout(bookmarkPollTimer);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
+      unsubscribeSync();
     };
-  }, [fetchNotifications, refreshProfileQuietly]);
+  }, [email, fetchNotifications, mergeCompactProfileIntoUser]);
 
   // Synchronize monetization status to client storage so /monetize opens instantly with 0ms flicker
   useEffect(() => {
@@ -305,8 +279,10 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
         const tierDetails = computeAtwTierDetails(clicks, user.atw_tier, status.isExempt);
         const hasCancelled = status.hasCancelled;
         const isMon = status.isMonetized;
+        removeLegacyMonetizeCacheKeys();
+        const cacheKey = getMonetizeCacheKey(user.email);
         const cachePayload = JSON.stringify({
-          email: user.email.toLowerCase(),
+          email: user.email.toLowerCase().trim(),
           isMonetized: isMon,
           hasCancelled,
           clicksCount: clicks,
@@ -314,57 +290,44 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
           atwTier: tierDetails.tierCode,
           daysInactive: 0,
         });
-        localStorage.setItem("paayh_monetize_cache_v2", cachePayload);
-        sessionStorage.setItem("paayh_monetize_cache_v2", cachePayload);
+        localStorage.setItem(cacheKey, cachePayload);
+        sessionStorage.setItem(cacheKey, cachePayload);
       } catch {}
     }
   }, [user.monetized, user.has_cancelled_monetization, user.monetization_clicks, user.atw_tier, user.email, user.is_career, user.is_affiliate, user.affiliate_role]);
 
-  // Lightweight per-user broadcast channel only (ZERO Postgres WAL postgres_changes)
+  // Lightweight per-user "broadcast" channel shared via ref-counted hub (ZERO Postgres WAL postgres_changes)
   useEffect(() => {
     if (!email) return;
 
     const emailLower = email.toLowerCase().trim();
-    const userBroadcastTopic = `realtime:user:${emailLower.replace(/[^a-zA-Z0-9]/g, "_")}`;
-    const notifChannel = supabase
-      .channel(userBroadcastTopic)
-      .on("broadcast", { event: "notification" }, (msg: any) => {
-        const incoming = msg?.payload;
-        if (incoming && (incoming.title || incoming.message)) {
-          setNotifications((prev) => {
-            const incomingId = String(incoming.id || `rt_${Date.now()}`);
-            if (prev.some((n) => String(n.id) === incomingId)) return prev;
-            return [
-              {
-                id: incomingId,
-                user_email: emailLower,
-                title: incoming.title || "Notification",
-                message: incoming.message || "",
-                read: false,
-                created_at: incoming.created_at || new Date().toISOString(),
-                is_global: false,
-              },
-              ...prev,
-            ];
-          });
-        }
-        fetchNotifications(true);
-      })
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(notifChannel);
-    };
+    return subscribeUserBroadcast(emailLower, "notification", (msg) => {
+      const incoming = msg?.payload as Record<string, any> | undefined;
+      if (incoming && (incoming.title || incoming.message)) {
+        setNotifications((prev) => {
+          const incomingId = String(incoming.id || `rt_${Date.now()}`);
+          if (prev.some((n) => String(n.id) === incomingId)) return prev;
+          return [
+            {
+              id: incomingId,
+              user_email: emailLower,
+              title: incoming.title || "Notification",
+              message: incoming.message || "",
+              read: false,
+              created_at: incoming.created_at || new Date().toISOString(),
+              is_global: false,
+            },
+            ...prev,
+          ];
+        });
+      }
+      fetchNotifications(true);
+    });
   }, [email, fetchNotifications]);
 
-  // Window focus & live balance / notification custom events
+  // Live balance, monetization, notification, and wallet custom events
+  // (Window focus / visibility wake polling is consolidated inside clientSyncCoordinator.)
   useEffect(() => {
-    const onFocus = () => {
-      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
-      refreshProfileQuietly();
-      fetchNotifications();
-    };
-
     const handleClickIncrement = (e: Event) => {
       const customEvent = e as CustomEvent;
       const totalClicks = customEvent.detail?.totalClicks;
@@ -489,6 +452,7 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
     const handleWalletUpdated = (e: Event) => {
       const detail = (e as CustomEvent)?.detail;
       if (typeof detail?.newBalance === "number" && Number.isFinite(detail.newBalance)) {
+        patchClientSyncBalance(email, detail.newBalance, { isEarn: false });
         setUser((prev) => ({
           ...prev,
           balance: detail.newBalance,
@@ -520,7 +484,6 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
       });
     };
 
-    window.addEventListener("focus", onFocus);
     window.addEventListener("xea:click-increment", handleClickIncrement);
     window.addEventListener("xea:live-balance-sync", handleLiveBalanceSync);
     window.addEventListener("xea:live-balance-earned", handleLiveBalanceSync);
@@ -534,7 +497,6 @@ export function useDashboardSync(initialUser: UserProfile, email: string) {
     window.addEventListener("paayh:agent_network_loaded", handleAgentNetworkLoaded);
 
     return () => {
-      window.removeEventListener("focus", onFocus);
       window.removeEventListener("xea:click-increment", handleClickIncrement);
       window.removeEventListener("xea:live-balance-sync", handleLiveBalanceSync);
       window.removeEventListener("xea:live-balance-earned", handleLiveBalanceSync);

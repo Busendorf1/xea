@@ -1,15 +1,45 @@
 import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { getAuthenticatedEmail, isAdminEmail } from "@/lib/authHelper";
+import { checkRateLimit } from "@/lib/edgeRateLimit";
+import {
+  validateTrustedMediaUrl,
+  validateTrustedMediaUrlList,
+} from "@/lib/security/mediaUrlValidation";
 import { assessAdDeliveryCapacity } from "../../../lib/ads/capacityEstimator";
 import { validateAndComputeAdPricing } from "../../../lib/ads/pricingEnforcement";
 import { validateAdCtasForCategory } from "../../../lib/ads/ctaRestrictions";
 
 export async function POST(request: NextRequest) {
+  // Generous pre-auth IP DDoS shield (CGNAT-safe; per-user 15/min limit enforces below)
+  const ipGuard = await checkRateLimit(request, {
+    limit: 300,
+    windowSeconds: 60,
+    identifierPrefix: "adsubmit_ip_guard",
+  });
+  if (!ipGuard.allowed && ipGuard.response) {
+    return ipGuard.response;
+  }
+
   try {
     const email = await getAuthenticatedEmail(request);
     if (!email) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const emailLower = email.toLowerCase().trim();
+    if (!emailLower) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const rateLimit = await checkRateLimit(request, {
+      limit: 15,
+      windowSeconds: 60,
+      identifierPrefix: "adsubmit",
+      identifier: emailLower,
+    });
+    if (!rateLimit.allowed && rateLimit.response) {
+      return rateLimit.response;
     }
 
     const body = await request.json();
@@ -41,7 +71,21 @@ export async function POST(request: NextRequest) {
       title
     } = body;
 
-    const emailLower = email.toLowerCase().trim();
+    const mediaCheck = validateTrustedMediaUrlList(adMedia ?? body?.ad_media);
+    if (!mediaCheck.valid) {
+      return NextResponse.json(
+        { error: mediaCheck.error || "Invalid ad media URL." },
+        { status: 400 }
+      );
+    }
+    const hlsCheck = validateTrustedMediaUrl(hlsUrl ?? body?.hls_url);
+    if (!hlsCheck.valid) {
+      return NextResponse.json(
+        { error: hlsCheck.error || "Invalid HLS stream URL." },
+        { status: 400 }
+      );
+    }
+
     const isAdmin = isAdminEmail(emailLower);
 
     // Verify advertiser account status and pricing country before allowing ad creation
@@ -111,12 +155,14 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: ctaValidation.error }, { status: ctaValidation.status });
     }
 
+    const legacyTargetingAll = Boolean(body?.targetingAll ?? body?.targeting_all);
+
     if (!pricing.isAdminFreePost) {
       const capacity = await assessAdDeliveryCapacity(supabaseAdmin, {
         requestedImpressions: pricing.impressionsCount,
         userFrequencyCap: body?.userFrequencyCap ?? body?.user_frequency_cap ?? 1,
         campaignDays: body?.campaignDays ?? body?.campaign_days ?? 1,
-        targetingAll: Boolean(body?.targetingAll),
+        targetingAll: legacyTargetingAll,
         country: country || null,
         state: state || null,
         province: province || null,
@@ -172,8 +218,6 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const legacyTargetingAll = Boolean(body?.targetingAll ?? body?.targeting_all);
-
     const { data, error } = await supabaseAdmin.from("adds").insert([
       {
         user_email: emailLower,
@@ -194,13 +238,18 @@ export async function POST(request: NextRequest) {
         gender,
         employment_status: employmentStatus,
         cost_per_impression: pricing.canonicalRateNgn,
-        cost: pricing.canonicalTotalCostNgn,
+        total_cost: pricing.canonicalTotalCostNgn,
         is_bidded: pricing.isBidded,
         bid_price: pricing.isBidded ? pricing.canonicalRateNgn : null,
         ad_content: adContent || "",
-        ad_media: adMedia || null,
-        hls_url: hlsUrl || null,
+        ad_media: mediaCheck.sanitized,
+        hls_url: hlsCheck.sanitized,
         title: title || null,
+        admin_statement: "Status: Pending review",
+        status: "pending_review",
+        payment_status: "unpaid",
+        is_paused: false,
+        is_admin_post: Boolean(pricing.isAdminFreePost),
         allow_bookmark: (body?.allow_bookmark ?? body?.allowBookmark) !== false,
         created_at: new Date().toISOString()
       },
@@ -212,7 +261,10 @@ export async function POST(request: NextRequest) {
     }
 
     console.log("✅ Ad inserted successfully for user:", emailLower);
-    return NextResponse.json({ message: "Ad inserted successfully", data }, { status: 200 });
+    return NextResponse.json(
+      { message: "Ad inserted successfully", data },
+      { status: 200, headers: { Deprecation: "true" } }
+    );
   } catch (error: any) {
     console.error("❌ Unexpected error in POST /api/adsubmit:", error);
     return NextResponse.json({ error: "Try again later" }, { status: 500 });

@@ -105,7 +105,7 @@ export default function LanguageSelectionPage({ onBackToFeed }: LanguageSelectio
         {onBackToFeed && (
           <button type="button" className={styles.backBtn} onClick={onBackToFeed}>
             <ArrowLeft size={14} />
-            <span>Back to Feed</span>
+            <span>{t("common.backToFeed", "Back to Feed")}</span>
           </button>
         )}
       </header>

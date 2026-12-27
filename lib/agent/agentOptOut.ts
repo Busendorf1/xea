@@ -39,7 +39,14 @@ export async function handleAgentOptOut({
     | "referee_reject"
     | "force";
   targetRefereeEmail?: string;
-}): Promise<{ success: boolean; message: string; error?: string; statusCode?: number }> {
+}): Promise<{
+  success: boolean;
+  message: string;
+  error?: string;
+  statusCode?: number;
+  removedCount?: number;
+  hasMore?: boolean;
+}> {
   const cleanActor = actorEmail.toLowerCase().trim();
   const nowIso = new Date().toISOString();
 
@@ -60,7 +67,15 @@ export async function handleAgentOptOut({
     const nextOptStatus: OptOutStatusType = action === "request" ? "requested" : "none";
     const nextOptTime = action === "request" ? nowIso : null;
 
-    await updateReferralOptOutInDb({ refereeEmail: cleanActor }, nextOptStatus, nextOptTime);
+    const updRes = await updateReferralOptOutInDb(
+      { refereeEmail: cleanActor },
+      nextOptStatus,
+      nextOptTime,
+      upRow?.status
+    );
+    if (!updRes.ok) {
+      return { success: false, statusCode: 500, message: "", error: "Something went wrong, please try again." };
+    }
 
     const edge: StoredReferralEdge = {
       referrerEmail: agentEmail,
@@ -105,11 +120,15 @@ export async function handleAgentOptOut({
     const nextOptStatus: OptOutStatusType = action === "agent_request" ? "agent_requested" : "none";
     const nextOptTime = action === "agent_request" ? nowIso : null;
 
-    await updateReferralOptOutInDb(
+    const updRes = await updateReferralOptOutInDb(
       { refereeEmail: cleanReferee, referrerEmail: cleanActor },
       nextOptStatus,
-      nextOptTime
+      nextOptTime,
+      edgeRow?.status
     );
+    if (!updRes.ok) {
+      return { success: false, statusCode: 500, message: "", error: "Something went wrong, please try again." };
+    }
 
     const edge: StoredReferralEdge = {
       referrerEmail: cleanActor,
@@ -157,10 +176,13 @@ export async function handleAgentOptOut({
     }
 
     if (action === "referee_accept") {
-      await Promise.all([
-        updateReferralOptOutInDb({ refereeEmail: cleanActor }, "accepted", nowIso),
+      const [optRes] = await Promise.all([
+        updateReferralOptOutInDb({ refereeEmail: cleanActor }, "accepted", nowIso, upRow?.status),
         supabaseAdmin.from("users").update({ referred_by: null }).eq("email", cleanActor),
       ]);
+      if (!optRes.ok) {
+        return { success: false, statusCode: 500, message: "", error: "Something went wrong, please try again." };
+      }
 
       const acceptedEdge: StoredReferralEdge = {
         referrerEmail: agentEmail,
@@ -181,7 +203,15 @@ export async function handleAgentOptOut({
       await invalidateAgentCaches([cleanActor, agentEmail]);
       return { success: true, message: "Unfollowed." };
     } else {
-      await updateReferralOptOutInDb({ refereeEmail: cleanActor }, "none", null);
+      const optRes = await updateReferralOptOutInDb(
+        { refereeEmail: cleanActor },
+        "none",
+        null,
+        upRow?.qualified_at ? "qualified" : upRow?.status
+      );
+      if (!optRes.ok) {
+        return { success: false, statusCode: 500, message: "", error: "Something went wrong, please try again." };
+      }
 
       const resetEdge: StoredReferralEdge = {
         referrerEmail: agentEmail,
@@ -231,14 +261,18 @@ export async function handleAgentOptOut({
     }
 
     if (action === "accept") {
-      await Promise.all([
+      const [optRes] = await Promise.all([
         updateReferralOptOutInDb(
           { refereeEmail: cleanReferee, referrerEmail: cleanActor },
           "accepted",
-          nowIso
+          nowIso,
+          edgeRow?.status
         ),
         supabaseAdmin.from("users").update({ referred_by: null }).eq("email", cleanReferee),
       ]);
+      if (!optRes.ok) {
+        return { success: false, statusCode: 500, message: "", error: "Something went wrong, please try again." };
+      }
 
       const acceptedEdge: StoredReferralEdge = {
         referrerEmail: cleanActor,
@@ -260,11 +294,15 @@ export async function handleAgentOptOut({
       await invalidateAgentCaches([cleanActor, cleanReferee]);
       return { success: true, message: "Unfollow accepted." };
     } else {
-      await updateReferralOptOutInDb(
+      const optRes = await updateReferralOptOutInDb(
         { refereeEmail: cleanReferee, referrerEmail: cleanActor },
         "rejected",
-        edgeRow?.opt_out_requested_at || memEdge?.optOutRequestedAt || null
+        edgeRow?.opt_out_requested_at || memEdge?.optOutRequestedAt || null,
+        edgeRow?.status
       );
+      if (!optRes.ok) {
+        return { success: false, statusCode: 500, message: "", error: "Something went wrong, please try again." };
+      }
 
       const rejectedEdge: StoredReferralEdge = {
         referrerEmail: cleanActor,
@@ -291,11 +329,23 @@ export async function handleAgentOptOut({
   if (action === "force") {
     const affectedEmails: (string | null)[] = [cleanActor];
 
-    const { data: upRow } = await supabaseAdmin
+    const { data: upRow, error: upRowErr } = await supabaseAdmin
       .from("referrals")
       .select("*")
       .eq("referee_email", cleanActor)
       .maybeSingle();
+    if (upRowErr) {
+      console.error(
+        "❌ Failed to load upline referral during force opt-out:",
+        upRowErr.message || upRowErr
+      );
+      return {
+        success: false,
+        statusCode: 500,
+        message: "",
+        error: "Something went wrong, please try again.",
+      };
+    }
     const uplineEmail = (upRow?.referrer_email || memoryReferralEdges.get(cleanActor)?.referrerEmail || "")
       .toLowerCase()
       .trim();
@@ -307,7 +357,12 @@ export async function handleAgentOptOut({
     const [upRefSettled, userOptOutSettled] = await Promise.allSettled([
       supabaseAdmin
         .from("referrals")
-        .update({ status: "opted_out", opt_out_status: "forced", is_opted_out: true })
+        .update({
+          status: "opted_out",
+          opt_out_status: "forced",
+          is_opted_out: true,
+          opt_out_requested_at: nowIso,
+        })
         .eq("referee_email", cleanActor),
       supabaseAdmin
         .from("users")
@@ -321,6 +376,7 @@ export async function handleAgentOptOut({
         "❌ Database exception during force opt-out:",
         dbEx instanceof Error ? dbEx.message : dbEx
       );
+      await invalidateAgentCaches(affectedEmails);
       return {
         success: false,
         statusCode: 500,
@@ -335,6 +391,7 @@ export async function handleAgentOptOut({
         "❌ Failed to persist force opt-out in database:",
         userOptOutRes.error.message || userOptOutRes.error
       );
+      await invalidateAgentCaches(affectedEmails);
       return {
         success: false,
         statusCode: 500,
@@ -346,95 +403,117 @@ export async function handleAgentOptOut({
     const upRefRes =
       upRefSettled.status === "fulfilled" ? upRefSettled.value : { error: upRefSettled.reason };
 
-    // Bounded chunked SQL updates (safe at 500M+ scale without giant locks)
+    // Bounded chunked SQL updates via remove_agent_followers_batch (safe at 500M+ scale without giant locks or unbounded UPDATE fallbacks)
     const clearedDownlineEmails: string[] = [];
-    try {
-      const BATCH_SIZE = 1000;
-      const MAX_CHUNKS = 500;
+    const BATCH_SIZE = 1000;
+    const MAX_BATCHES = 10;
+    let removedCount = 0;
+    let referralsHasMore = false;
+    let followersHasMore = false;
+    let hadDownlineError = false;
 
+    try {
       if (upRefRes?.error) {
-        await supabaseAdmin
-          .from("referrals")
-          .update({ status: "opted_out" })
-          .eq("referee_email", cleanActor);
+        console.error(
+          "❌ Failed to persist upline force opt-out in database:",
+          upRefRes.error?.message || upRefRes.error
+        );
+        hadDownlineError = true;
       }
 
-      for (let chunk = 0; chunk < MAX_CHUNKS; chunk++) {
-        const { data: refBatch, error: refSelErr } = await supabaseAdmin
-          .from("referrals")
-          .select("referee_email")
-          .eq("referrer_email", cleanActor)
-          .neq("status", "opted_out")
-          .limit(BATCH_SIZE);
-
-        if (refSelErr || refBatch === null) {
-          const { error: downErr } = await supabaseAdmin
+      if (!hadDownlineError) {
+        for (let chunk = 0; chunk < MAX_BATCHES; chunk++) {
+          const { data: refBatch, error: refSelErr } = await supabaseAdmin
             .from("referrals")
-            .update({ status: "opted_out", opt_out_status: "forced", is_opted_out: true })
+            .select("referee_email")
             .eq("referrer_email", cleanActor)
-            .neq("status", "opted_out");
-          if (downErr) {
-            await supabaseAdmin
-              .from("referrals")
-              .update({ status: "opted_out" })
-              .eq("referrer_email", cleanActor)
-              .neq("status", "opted_out");
+            .neq("status", "opted_out")
+            .limit(BATCH_SIZE);
+
+          if (refSelErr) {
+            console.error(
+              "❌ Bounded downline referrals lookup failed during force opt-out:",
+              refSelErr.message || refSelErr
+            );
+            hadDownlineError = true;
+            break;
           }
-          break;
-        }
-        if (refBatch.length === 0) break;
+          if (!Array.isArray(refBatch) || refBatch.length === 0) break;
 
-        const batchEmails = refBatch
-          .map((r: any) => String(r?.referee_email || "").toLowerCase().trim())
-          .filter(Boolean);
-        if (batchEmails.length === 0) break;
-        if (clearedDownlineEmails.length < 5000) {
-          clearedDownlineEmails.push(...batchEmails.slice(0, 5000 - clearedDownlineEmails.length));
-        }
+          const batchEmails = refBatch
+            .map((r: any) => String(r?.referee_email || "").toLowerCase().trim())
+            .filter(Boolean);
+          if (batchEmails.length === 0) break;
+          if (clearedDownlineEmails.length < 5000) {
+            clearedDownlineEmails.push(...batchEmails.slice(0, 5000 - clearedDownlineEmails.length));
+          }
 
-        const { error: updErr } = await supabaseAdmin
-          .from("referrals")
-          .update({ status: "opted_out", opt_out_status: "forced", is_opted_out: true })
-          .eq("referrer_email", cleanActor)
-          .in("referee_email", batchEmails);
-        if (updErr) {
-          await supabaseAdmin
+          const { error: updErr } = await supabaseAdmin
             .from("referrals")
-            .update({ status: "opted_out" })
+            .update({
+              status: "opted_out",
+              opt_out_status: "forced",
+              is_opted_out: true,
+              opt_out_requested_at: nowIso,
+            })
             .eq("referrer_email", cleanActor)
             .in("referee_email", batchEmails);
+          if (updErr) {
+            console.error(
+              "❌ Bounded downline referrals update failed during force opt-out:",
+              updErr.message || updErr
+            );
+            hadDownlineError = true;
+            break;
+          }
+          if (refBatch.length < BATCH_SIZE) break;
+          if (chunk === MAX_BATCHES - 1) referralsHasMore = true;
         }
-        if (refBatch.length < BATCH_SIZE) break;
       }
 
-      for (let chunk = 0; chunk < MAX_CHUNKS; chunk++) {
-        const { data: userBatch, error: userSelErr } = await supabaseAdmin
-          .from("users")
-          .select("email")
-          .eq("referred_by", cleanActor)
-          .limit(BATCH_SIZE);
+      if (!hadDownlineError) {
+        for (let chunk = 0; chunk < MAX_BATCHES; chunk++) {
+          const { data: batchCleared, error: rpcErr } = await supabaseAdmin.rpc(
+            "remove_agent_followers_batch",
+            { p_agent_email: cleanActor, p_limit: BATCH_SIZE }
+          );
 
-        if (userSelErr || userBatch === null) {
-          await supabaseAdmin
-            .from("users")
-            .update({ referred_by: null })
-            .eq("referred_by", cleanActor);
-          break;
+          if (rpcErr) {
+            console.error(
+              "❌ remove_agent_followers_batch RPC failed during force opt-out:",
+              rpcErr.message || rpcErr
+            );
+            hadDownlineError = true;
+            break;
+          }
+
+          const isInvalidRaw =
+            batchCleared === null ||
+            batchCleared === undefined ||
+            typeof batchCleared === "boolean" ||
+            (typeof batchCleared === "string" && batchCleared.trim() === "");
+          const clearedNum = isInvalidRaw ? NaN : Number(batchCleared);
+          if (!Number.isFinite(clearedNum) || clearedNum < 0) {
+            console.error(
+              "❌ remove_agent_followers_batch returned invalid count during force opt-out:",
+              batchCleared
+            );
+            hadDownlineError = true;
+            break;
+          }
+
+          removedCount += Math.floor(clearedNum);
+          if (clearedNum < BATCH_SIZE) break;
+          if (chunk === MAX_BATCHES - 1) followersHasMore = true;
         }
-        if (userBatch.length === 0) break;
-
-        const batchEmails = userBatch
-          .map((u: any) => String(u?.email || "").trim())
-          .filter(Boolean);
-        if (batchEmails.length === 0) break;
-
-        await supabaseAdmin
-          .from("users")
-          .update({ referred_by: null })
-          .in("email", batchEmails);
-        if (userBatch.length < BATCH_SIZE) break;
       }
-    } catch {}
+    } catch (downlineEx) {
+      console.error(
+        "❌ Exception during bounded force opt-out downline cleanup:",
+        downlineEx instanceof Error ? downlineEx.message : downlineEx
+      );
+      hadDownlineError = true;
+    }
 
     // Clear in-memory & Redis downline/upline state ONLY after primary users.update succeeded
     for (const refEmail of clearedDownlineEmails) {
@@ -464,12 +543,12 @@ export async function handleAgentOptOut({
     if (isRedisReady()) {
       try {
         if (clearedDownlineEmails.length > 0) {
-          if (clearedDownlineEmails.length <= 500) {
-            affectedEmails.push(...clearedDownlineEmails);
-          }
+          affectedEmails.push(...clearedDownlineEmails.slice(0, 500));
           const edgeKeys = clearedDownlineEmails.map((m) => `agent:edge:${m}`);
-          for (let i = 0; i < edgeKeys.length; i += 500) {
-            await redisConnection.del(...edgeKeys.slice(i, i + 500)).catch(() => {});
+          for (let i = 0; i < edgeKeys.length; i += 250) {
+            await Promise.all(
+              edgeKeys.slice(i, i + 250).map((k) => redisConnection.del(k).catch(() => {}))
+            );
           }
         }
         const redisOps: Promise<unknown>[] = [
@@ -493,9 +572,24 @@ export async function handleAgentOptOut({
     await invalidateAgentCaches(affectedEmails);
     await invalidateCachedProfile(cleanActor).catch(() => {});
 
+    const hasMore = referralsHasMore || followersHasMore;
+    // Note: full background drain cron worker for hasMore (has_more_downlines) is scheduled for Step 10.
+    if (hadDownlineError) {
+      return {
+        success: false,
+        statusCode: 500,
+        message: "",
+        error: "Something went wrong, please try again.",
+        removedCount,
+        hasMore,
+      };
+    }
+
     return {
       success: true,
       message: "Opted out.",
+      removedCount,
+      hasMore,
     };
   }
 

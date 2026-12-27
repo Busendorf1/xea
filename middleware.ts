@@ -4,6 +4,9 @@ import { auth0 } from "./lib/auth0";
 import { isSessionRevokedEdge } from "./lib/edgeRejoinHelper";
 import { extractSharedAdIdFromSearchParams } from "./lib/utils/adShare";
 import { recordEdgeTrafficNonBlocking } from "./lib/analytics/trafficTelemetry";
+import { getTrustedClientIpFromHeaders } from "./lib/security/clientIp";
+import { buildContentSecurityPolicy, generateCspNonce } from "./lib/security/csp";
+import { getEdgeBlocklistDecision } from "./lib/security/edgeBlocklistSnapshot";
 
 function clearSessionCookies(response: NextResponse, request?: NextRequest) {
   const cookiesToClear = new Set([
@@ -112,147 +115,136 @@ function attachRequestId(request: NextRequest, response: NextResponse): NextResp
   return response;
 }
 
-function finalizeResponse(request: NextRequest, response: NextResponse): NextResponse {
-  return attachRequestId(request, hideServerFingerprintHeaders(response));
-}
-
-function canonicalizeEdgeIp(request: NextRequest): string {
-  const raw =
-    request.headers.get("cf-connecting-ip") ||
-    request.headers.get("x-real-ip") ||
-    (request.headers.get("x-vercel-forwarded-for") || "").split(",").pop()?.trim() ||
-    (request.headers.get("x-forwarded-for") || "").split(",").pop()?.trim() ||
-    "";
-  let clean = raw.trim().toLowerCase();
-  if (clean.startsWith("::ffff:")) {
-    const mapped = clean.slice(7);
-    if (/^(\d{1,3}\.){3}\d{1,3}$/.test(mapped)) clean = mapped;
+function attachCspHeader(response: NextResponse, cspHeader?: string): NextResponse {
+  if (cspHeader && !response.headers.has("Content-Security-Policy")) {
+    response.headers.set("Content-Security-Policy", cspHeader);
   }
-  return clean;
+  return response;
 }
 
-const EDGE_BLOCK_L1_MAX = 5000;
-const EDGE_BLOCK_L1_TTL_MS = 10_000;
-const edgeBlockL1 = new Map<string, { blocked: boolean; expiresAt: number }>();
-let edgeLockdownL1: { active: boolean; expiresAt: number } | null = null;
+function finalizeResponse(
+  request: NextRequest,
+  response: NextResponse,
+  cspHeader?: string
+): NextResponse {
+  return attachRequestId(
+    request,
+    attachCspHeader(hideServerFingerprintHeaders(response), cspHeader)
+  );
+}
+
+function mergePassThroughWithNonce(
+  authRes: NextResponse,
+  baseRequestHeaders: Headers
+): NextResponse {
+  if (authRes.headers.get("x-middleware-next") !== "1") {
+    return authRes;
+  }
+
+  const mergedReqHeaders = new Headers(baseRequestHeaders);
+  const existingOverrides = authRes.headers.get("x-middleware-override-headers");
+  if (existingOverrides) {
+    for (const rawKey of existingOverrides.split(",")) {
+      const key = rawKey.trim().toLowerCase();
+      if (!key || key === "x-nonce" || key === "content-security-policy") continue;
+      const val = authRes.headers.get(`x-middleware-request-${key}`);
+      if (val !== null) {
+        mergedReqHeaders.set(key, val);
+      }
+    }
+  }
+
+  const out = NextResponse.next({ request: { headers: mergedReqHeaders } });
+  const getSetCookie = (authRes.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie;
+  const hasGetSetCookie = typeof getSetCookie === "function";
+  const setCookies = hasGetSetCookie ? getSetCookie.call(authRes.headers) : [];
+
+  authRes.headers.forEach((value, key) => {
+    const lower = key.toLowerCase();
+    if (
+      lower === "x-middleware-override-headers" ||
+      lower.startsWith("x-middleware-request-") ||
+      lower === "x-middleware-next" ||
+      (hasGetSetCookie && lower === "set-cookie")
+    ) {
+      return;
+    }
+    if (lower === "set-cookie") {
+      out.headers.append("set-cookie", value);
+      return;
+    }
+    out.headers.set(key, value);
+  });
+
+  if (hasGetSetCookie) {
+    for (const cookie of setCookies) {
+      out.headers.append("set-cookie", cookie);
+    }
+  }
+
+  return out;
+}
+
 const EDGE_STATIC_RE = /\.(?:js|css|map|png|jpg|jpeg|gif|webp|avif|svg|ico|woff2?|ttf|otf)$/i;
 
-function edgeIpv4Subnet24(ip: string): string | null {
-  if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(ip)) return null;
-  const parts = ip.split(".");
-  if (!parts.every((o) => Number(o) <= 255)) return null;
-  return `${parts[0]}.${parts[1]}.${parts[2]}.0/24`;
-}
-
-async function checkEdgeSecurityGate(request: NextRequest): Promise<{ ipBlocked: boolean; readonlyLockdown: boolean }> {
+async function checkEdgeSecurityGate(request: NextRequest): Promise<{
+  ipBlocked: boolean;
+  userBlocked: boolean;
+  readonlyLockdown: boolean;
+}> {
   const { pathname } = request.nextUrl;
-  if (EDGE_STATIC_RE.test(pathname)) return { ipBlocked: false, readonlyLockdown: false };
-
-  const ip = canonicalizeEdgeIp(request);
-  const checkIp = Boolean(
-    ip && ip !== "127.0.0.1" && ip !== "::1" && ip !== "localhost" && ip !== "0.0.0.0"
-  );
-  const now = Date.now();
-  const cachedIp = checkIp ? edgeBlockL1.get(ip) : null;
-  const needIpFetch = checkIp && (!cachedIp || cachedIp.expiresAt <= now);
-  const needLockdownFetch = !edgeLockdownL1 || edgeLockdownL1.expiresAt <= now;
-
-  if (!needIpFetch && !needLockdownFetch) {
-    return {
-      ipBlocked: Boolean(cachedIp?.blocked),
-      readonlyLockdown: Boolean(edgeLockdownL1?.active),
-    };
+  if (EDGE_STATIC_RE.test(pathname)) {
+    return { ipBlocked: false, userBlocked: false, readonlyLockdown: false };
   }
 
-  const url = (process.env.UPSTASH_REDIS_REST_URL || "").trim();
-  const token = (process.env.UPSTASH_REDIS_REST_TOKEN || "").trim();
-  if (!url || !token) {
-    return {
-      ipBlocked: Boolean(cachedIp?.blocked),
-      readonlyLockdown: Boolean(edgeLockdownL1?.active),
-    };
-  }
-
-  const subnet24 = needIpFetch ? edgeIpv4Subnet24(ip) : null;
-  const cmds: Array<Array<string>> = [];
-  let exactIdx = -1;
-  let subnetIdx = -1;
-  let lockdownIdx = -1;
-  if (needIpFetch) {
-    exactIdx = cmds.length;
-    cmds.push(["GET", `secsig:v1:blocked_ip:${ip}`]);
-    if (subnet24) {
-      subnetIdx = cmds.length;
-      cmds.push(["GET", `secsig:v1:blocked_ip:${subnet24}`]);
-    }
-  }
-  if (needLockdownFetch) {
-    lockdownIdx = cmds.length;
-    cmds.push(["GET", "system:readonly_lockdown"]);
-  }
-
-  try {
-    const res = await fetch(`${url.replace(/\/+$/, "")}/pipeline`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(cmds),
-      signal: AbortSignal.timeout(800),
-    });
-    if (!res.ok) {
-      return {
-        ipBlocked: Boolean(cachedIp?.blocked),
-        readonlyLockdown: Boolean(edgeLockdownL1?.active),
-      };
-    }
-    const json = (await res.json()) as Array<{ result?: string | null }>;
-    let ipBlocked = Boolean(cachedIp?.blocked);
-    if (needIpFetch) {
-      ipBlocked =
-        Boolean(json?.[exactIdx]?.result) ||
-        Boolean(subnetIdx >= 0 && json?.[subnetIdx]?.result);
-      if (edgeBlockL1.size >= EDGE_BLOCK_L1_MAX) edgeBlockL1.clear();
-      edgeBlockL1.set(ip, { blocked: ipBlocked, expiresAt: now + EDGE_BLOCK_L1_TTL_MS });
-    }
-    let readonlyLockdown = Boolean(edgeLockdownL1?.active);
-    if (needLockdownFetch) {
-      const val = String(json?.[lockdownIdx]?.result || "");
-      readonlyLockdown = val === "1" || val === "true";
-      edgeLockdownL1 = { active: readonlyLockdown, expiresAt: now + EDGE_BLOCK_L1_TTL_MS };
-    }
-    return { ipBlocked, readonlyLockdown };
-  } catch {
-    return {
-      ipBlocked: Boolean(cachedIp?.blocked),
-      readonlyLockdown: Boolean(edgeLockdownL1?.active),
-    };
-  }
+  const ip = getTrustedClientIpFromHeaders(request.headers);
+  const decision = await getEdgeBlocklistDecision(ip);
+  return {
+    ipBlocked: decision.ipBlocked,
+    userBlocked: decision.userBlocked,
+    readonlyLockdown: decision.readonlyLockdown,
+  };
 }
 
 export async function middleware(request: NextRequest, event?: NextFetchEvent) {
   const { pathname, search, hostname } = request.nextUrl;
+  const nonce = generateCspNonce();
+  const cspHeader = buildContentSecurityPolicy(nonce, {
+    isProd: process.env.NODE_ENV === "production",
+  });
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set("x-nonce", nonce);
+  requestHeaders.set("Content-Security-Policy", cspHeader);
+  const nextWithNonce = () =>
+    NextResponse.next({
+      request: {
+        headers: requestHeaders,
+      },
+    });
 
   // Canonicalize www.paayh.com -> paayh.com so Auth0 __txn_ state cookies are never split across subdomains
   if (hostname === "www.paayh.com") {
     const canonicalUrl = new URL(`https://paayh.com${pathname}${search}`);
-    return finalizeResponse(request, NextResponse.redirect(canonicalUrl, 308));
+    return finalizeResponse(request, NextResponse.redirect(canonicalUrl, 308), cspHeader);
   }
 
-  // Enforce Admin IP / /24 subnet blocks and Global Read-Only Lockdown in one batched Edge call
+  // Enforce Admin IP / /24 subnet blocks, revoked user tokens, and Global Read-Only Lockdown
+  // via the O(1) warm in-isolate snapshot cache (0 Upstash REST calls on the hot path).
   const edgeGate = await checkEdgeSecurityGate(request);
-  if (edgeGate.ipBlocked) {
+  if (edgeGate.ipBlocked || edgeGate.userBlocked) {
+    const apiMsg = edgeGate.ipBlocked
+      ? "Access denied. This IP address is temporarily blocked for security reasons."
+      : "Access denied. This session is temporarily blocked for security reasons.";
+    const textMsg = edgeGate.ipBlocked
+      ? "Access denied. This IP address is temporarily blocked."
+      : "Access denied. This session is temporarily blocked.";
     const denied = pathname.startsWith("/api/")
-      ? NextResponse.json(
-          { error: "Access denied. This IP address is temporarily blocked for security reasons." },
-          { status: 403 }
-        )
-      : new NextResponse("Access denied. This IP address is temporarily blocked.", {
+      ? NextResponse.json({ error: apiMsg }, { status: 403 })
+      : new NextResponse(textMsg, {
           status: 403,
           headers: { "Content-Type": "text/plain; charset=utf-8" },
         });
-    return finalizeResponse(request, denied);
+    return finalizeResponse(request, denied, cspHeader);
   }
   const isMutationMethod = !["GET", "HEAD", "OPTIONS"].includes(request.method);
   if (
@@ -268,7 +260,8 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
       NextResponse.json(
         { error: "Paayh is temporarily in read-only security lockdown. Please try again shortly." },
         { status: 503 }
-      )
+      ),
+      cspHeader
     );
   }
 
@@ -285,7 +278,7 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
     // Never auto-redirect error states on /login back into /logged-in (prevents redirect loops)
     if (pathname === "/login" && request.nextUrl.searchParams.has("error")) {
       scheduleTrafficTelemetry();
-      return finalizeResponse(request, NextResponse.next());
+      return finalizeResponse(request, nextWithNonce(), cspHeader);
     }
 
     const hasSessionCookie = hasAuthSessionCookie(request);
@@ -302,7 +295,7 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
           // so undefined/false email_verified sessions never ping-pong between / and /logged-in.
           if (userObj?.email_verified !== true && !isAppleRelay) {
             scheduleTrafficTelemetry();
-            return finalizeResponse(request, NextResponse.next());
+            return finalizeResponse(request, nextWithNonce(), cspHeader);
           }
           // Check global revocation BEFORE redirecting to /logged-in (eliminates / <-> /logged-in <-> /login ping-pong)
           const loginAtRaw = userObj?.loginAt;
@@ -311,7 +304,7 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
           const revoked = await isSessionRevokedEdge(emailLower, loginAtMs);
           if (revoked) {
             scheduleTrafficTelemetry();
-            return finalizeResponse(request, clearSessionCookies(NextResponse.next(), request));
+            return finalizeResponse(request, clearSessionCookies(nextWithNonce(), request), cspHeader);
           }
           const forward = new URLSearchParams({ view: "feed" });
           const sharedAdId = extractSharedAdIdFromSearchParams(request.nextUrl.searchParams);
@@ -324,7 +317,7 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
           response.headers.set("Cache-Control", "no-store, no-cache, must-revalidate, private");
           response.headers.set("Pragma", "no-cache");
           // Do NOT record telemetry here — the redirected /logged-in request records the single page view.
-          return finalizeResponse(request, response);
+          return finalizeResponse(request, response, cspHeader);
         }
       } catch {
         // Fall through to normal public page rendering
@@ -332,7 +325,7 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
     }
 
     scheduleTrafficTelemetry();
-    return finalizeResponse(request, NextResponse.next());
+    return finalizeResponse(request, nextWithNonce(), cspHeader);
   }
 
   scheduleTrafficTelemetry();
@@ -387,19 +380,22 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
       if (secFetchSite === "cross-site") {
         return finalizeResponse(
           request,
-          NextResponse.json({ error: "Cross-site request blocked (CSRF protection)." }, { status: 403 })
+          NextResponse.json({ error: "Cross-site request blocked (CSRF protection)." }, { status: 403 }),
+          cspHeader
         );
       }
       if (originHdr && !hasValidOrigin) {
         return finalizeResponse(
           request,
-          NextResponse.json({ error: "Cross-origin request blocked (CSRF protection)." }, { status: 403 })
+          NextResponse.json({ error: "Cross-origin request blocked (CSRF protection)." }, { status: 403 }),
+          cspHeader
         );
       }
       if (!originHdr && refererHdr && !hasValidReferer) {
         return finalizeResponse(
           request,
-          NextResponse.json({ error: "Cross-origin referer blocked (CSRF protection)." }, { status: 403 })
+          NextResponse.json({ error: "Cross-origin referer blocked (CSRF protection)." }, { status: 403 }),
+          cspHeader
         );
       }
       if (!hasValidOrigin && !hasValidReferer && !isSameOriginFetch) {
@@ -408,7 +404,8 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
           NextResponse.json(
             { error: "Missing same-origin verification headers (CSRF protection)." },
             { status: 403 }
-          )
+          ),
+          cspHeader
         );
       }
     }
@@ -451,7 +448,7 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
     pathname.startsWith("/api/cron");
 
   if (isPublicPage) {
-    return finalizeResponse(request, NextResponse.next());
+    return finalizeResponse(request, nextWithNonce(), cspHeader);
   }
 
   // Bypass auth0.middleware on /auth/logout so app/auth/logout/route.ts runs directly.
@@ -486,32 +483,39 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
         (originHdr && !isAllowedOriginUrl(originHdr)) ||
         (!originHdr && refererHdr && !isAllowedOriginUrl(refererHdr))
       ) {
-        return hideServerFingerprintHeaders(
-          NextResponse.json({ error: "Cross-origin logout request rejected" }, { status: 403 })
+        return attachCspHeader(
+          hideServerFingerprintHeaders(
+            NextResponse.json({ error: "Cross-origin logout request rejected" }, { status: 403 })
+          ),
+          cspHeader
         );
       }
     }
-    return hideServerFingerprintHeaders(clearSessionCookies(NextResponse.next(), request));
+    return attachCspHeader(
+      hideServerFingerprintHeaders(clearSessionCookies(nextWithNonce(), request)),
+      cspHeader
+    );
   }
 
   // Bypass auth0.middleware on /auth/clear-revoked so the Node route handler can verify revocation
   // server-side via Redis before clearing stale cookies (never clears active sessions, no discovery hang).
   if (pathname === "/auth/clear-revoked") {
-    return hideServerFingerprintHeaders(NextResponse.next());
+    return attachCspHeader(hideServerFingerprintHeaders(nextWithNonce()), cspHeader);
   }
 
   try {
     const res = await auth0.middleware(request);
     if (res instanceof NextResponse) {
+      const merged = mergePassThroughWithNonce(res, requestHeaders);
       if (pathname.includes("/logout")) {
-        res.cookies.delete("paayh_statement_cache");
-        res.cookies.delete("xea_session");
-        res.cookies.delete("auth0.is.authenticated");
-        applyNoStoreHtmlHeaders(res);
+        merged.cookies.delete("paayh_statement_cache");
+        merged.cookies.delete("xea_session");
+        merged.cookies.delete("auth0.is.authenticated");
+        applyNoStoreHtmlHeaders(merged);
       } else if (isAuthenticatedHtmlPath(pathname)) {
-        applyNoStoreHtmlHeaders(res);
+        applyNoStoreHtmlHeaders(merged);
       }
-      return hideServerFingerprintHeaders(res);
+      return attachCspHeader(hideServerFingerprintHeaders(merged), cspHeader);
     }
     return res;
   } catch (error: any) {
@@ -520,15 +524,21 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
     // For logout requests during Auth0 discovery outages, cleanly clear cookies and redirect home
     if (pathname.includes("/logout")) {
       const response = NextResponse.redirect(new URL("/", request.url));
-      return hideServerFingerprintHeaders(clearSessionCookies(response, request));
+      return attachCspHeader(
+        hideServerFingerprintHeaders(clearSessionCookies(response, request)),
+        cspHeader
+      );
     }
 
     if (pathname.startsWith("/auth/callback")) {
-      return hideServerFingerprintHeaders(
-        new NextResponse(
-          "Authentication callback error. Please start a fresh login from /auth/login.",
-          { status: 500, headers: { "Content-Type": "text/plain; charset=utf-8" } }
-        )
+      return attachCspHeader(
+        hideServerFingerprintHeaders(
+          new NextResponse(
+            "Authentication callback error. Please start a fresh login from /auth/login.",
+            { status: 500, headers: { "Content-Type": "text/plain; charset=utf-8" } }
+          )
+        ),
+        cspHeader
       );
     }
 
@@ -549,12 +559,15 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
 
     if (isProtectedUiRoute) {
       // Pass ?error=auth_unavailable so /login does not bounce back to /logged-in in a 307 loop
-      return hideServerFingerprintHeaders(
-        NextResponse.redirect(new URL("/login?error=auth_unavailable", request.url))
+      return attachCspHeader(
+        hideServerFingerprintHeaders(
+          NextResponse.redirect(new URL("/login?error=auth_unavailable", request.url))
+        ),
+        cspHeader
       );
     }
 
-    return hideServerFingerprintHeaders(NextResponse.next());
+    return attachCspHeader(hideServerFingerprintHeaders(nextWithNonce()), cspHeader);
   }
 }
 

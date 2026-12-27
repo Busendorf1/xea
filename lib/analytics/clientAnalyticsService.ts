@@ -263,7 +263,7 @@ export async function getClientPersonalAnalytics(
         for (const imp of listenerImpRows) {
           if (!matchesEmail(imp.user_email, emailLower)) continue;
           const vCount = Math.max(1, Number(imp.view_count || 1));
-          const focusSecs = Math.max(vCount * 16, Number(imp.total_focus_seconds || 0));
+          const focusSecs = Math.max(vCount * 20, Number(imp.total_focus_seconds || 0));
           verifiedViews += vCount;
           verifiedAttentionSeconds += focusSecs;
         }
@@ -544,9 +544,12 @@ export async function getClientPersonalAnalytics(
           isMaxTier: tierDetails.isMaxTier,
           payoutMultiplierPct,
           payoutShareRangePct: {
-            base16s: 51,
-            bonus24s: 68,
-            max32s: 85,
+            base16s: 49.2,
+            bonus24s: 65.6,
+            max32s: 82,
+            base20s: 49.2,
+            bonus30s: 65.6,
+            max40s: 82,
           },
           verifiedAttentionSeconds,
           verifiedViews,

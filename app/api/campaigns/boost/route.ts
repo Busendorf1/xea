@@ -18,6 +18,7 @@ import {
   computeBoostPricingAndPayload,
   resolveBoostTargetAndContext,
 } from "../../../../lib/ads/boostHelpers";
+import { getModerationFreezeMessage } from "../../../../lib/ads/moderationConstants";
 import {
   executeBoostCardCheckout,
   executeBoostWalletPayment,
@@ -62,8 +63,11 @@ export async function POST(req: NextRequest) {
       newBidPrice,
       dailyRetargetCap,
       customPriorityBid,
+      currency,
       paymentMethod = "wallet", // "wallet" | "card"
       callbackUrl: clientCallbackUrl,
+      idempotencyKey: bodyIdempotencyKey,
+      idempotency_key: bodyIdempotencyKeySnake,
       userFrequencyCap,
       gender,
       country,
@@ -73,7 +77,27 @@ export async function POST(req: NextRequest) {
       interest,
       pin,
       walletPin,
+      transactionPin,
+      walletUnlockToken,
     } = await req.json();
+
+    const headerIdemKey = (req.headers.get("x-idempotency-key") || "").trim();
+    const bodyIdemKey =
+      bodyIdempotencyKey !== undefined && bodyIdempotencyKey !== null
+        ? String(bodyIdempotencyKey).trim()
+        : bodyIdempotencyKeySnake !== undefined && bodyIdempotencyKeySnake !== null
+          ? String(bodyIdempotencyKeySnake).trim()
+          : "";
+    const rawIdemKey = headerIdemKey || bodyIdemKey;
+    if (
+      rawIdemKey &&
+      (rawIdemKey.length < 8 || rawIdemKey.length > 128 || !/^[a-zA-Z0-9._:-]+$/.test(rawIdemKey))
+    ) {
+      return NextResponse.json(
+        { error: "Invalid 'x-idempotency-key'. Must be 8-128 characters using letters, numbers, '.', '_', ':', or '-'." },
+        { status: 400 }
+      );
+    }
 
     const adId = rawAdId || highlightId;
     if (!adId) {
@@ -87,13 +111,29 @@ export async function POST(req: NextRequest) {
         const setRes = await redisConnection.set(lockKey, lockOwnerToken, "EX", 60, "NX");
         if (setRes === "OK") {
           acquiredLock = true;
-        } else if (setRes === null && isRedisReady()) {
+        } else if (isRedisReady()) {
           return NextResponse.json(
             { error: "A boost update for this campaign is already in progress. Please wait a moment." },
             { status: 409 }
           );
+        } else {
+          return NextResponse.json(
+            { error: "Boost lock service temporarily unavailable. Please try again shortly." },
+            { status: 503 }
+          );
         }
-      } catch {}
+      } catch (lockErr) {
+        console.error("❌ Redis boost lock error in /api/campaigns/boost:", lockErr);
+        return NextResponse.json(
+          { error: "Boost lock service temporarily unavailable. Please try again shortly." },
+          { status: 503 }
+        );
+      }
+    } else if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
+      return NextResponse.json(
+        { error: "Boost lock service temporarily unavailable. Please try again shortly." },
+        { status: 503 }
+      );
     }
 
     const addImpressionsNum = Number(additionalImpressions || 0);
@@ -117,8 +157,18 @@ export async function POST(req: NextRequest) {
     const isAdmin = isAdminEmail(emailLower);
 
     // 1. Parallelized 5-table campaign lookup + single users query + moderation report check
-    const { ad, sourceTable, isHighlight, userRow, userFetchError, hasActiveReports } =
-      await resolveBoostTargetAndContext(String(adId), emailLower);
+    const {
+      ad,
+      sourceTable,
+      isHighlight,
+      userRow,
+      userHasLockCols,
+      userHasHoldCol,
+      userFetchError,
+      hasActiveReports,
+      hasEscalatedReport,
+      distinctPendingReporters,
+    } = await resolveBoostTargetAndContext(String(adId), emailLower);
 
     if (!ad) {
       return NextResponse.json({ error: "Campaign not found" }, { status: 404 });
@@ -132,8 +182,10 @@ export async function POST(req: NextRequest) {
     if (hasActiveReports) {
       return NextResponse.json(
         {
-          error:
-            "Boosting Unavailable: This campaign has been reported by viewers and is currently under content safety review. Please wait for the moderation review to complete.",
+          error: `Boosting Unavailable: ${getModerationFreezeMessage(
+            distinctPendingReporters ?? 0,
+            Boolean(hasEscalatedReport)
+          )}`,
         },
         { status: 400 }
       );
@@ -188,7 +240,11 @@ export async function POST(req: NextRequest) {
     }
 
     // 3. Enforce 24h security hold (PIN reset / phone change) on all boost & live targeting mutations
-    const securityHold = await checkAccountSecurityHold(emailLower, userRow?.security_hold_until);
+    const securityHold = await checkAccountSecurityHold(
+      emailLower,
+      userRow?.security_hold_until,
+      userHasHoldCol
+    );
     if (securityHold.active) {
       return NextResponse.json(
         {
@@ -215,6 +271,7 @@ export async function POST(req: NextRequest) {
       ad,
       isHighlight,
       userCountry: userRow?.country || null,
+      currency,
       isAdmin,
       addImpressionsNum,
       addDaysNum,
@@ -235,7 +292,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: pricing.error }, { status: 400 });
     }
 
-    const { adFloorRate, currentCost, effectiveCost, customPriorityBidNgn, totalCost, updatePayload } = pricing;
+    const {
+      adFloorRate,
+      highlightFloorNgn,
+      currentCost,
+      effectiveCost,
+      customPriorityBidNgn,
+      totalCost,
+      updatePayload,
+    } = pricing;
 
     // 5. Capacity enforcement for ads when adding impressions, lowering frequency cap, or narrowing targeting
     const existingFreqCap = Math.max(1, Math.min(5_000_000, Math.floor(Number(ad.user_frequency_cap || 1))));
@@ -305,10 +370,37 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      if (
+        walletUnlockToken !== undefined &&
+        walletUnlockToken !== null &&
+        (typeof walletUnlockToken !== "string" || walletUnlockToken.length > 256)
+      ) {
+        return NextResponse.json(
+          { error: "Invalid wallet unlock token." },
+          { status: 400 }
+        );
+      }
+
+      const providedPin = [pin, walletPin, transactionPin].find(
+        (v) => v !== undefined && v !== null && !(typeof v === "string" && v.trim() === "")
+      );
+
+      const storedPinHash = resolveStoredWalletPinHash(userRow);
+      const directPinHash =
+        typeof userRow?.wallet_pin_hash === "string" ? userRow.wallet_pin_hash.trim() : "";
       const pinCheck = await verifyTransactionPin({
         email: emailLower,
-        pin: pin ?? walletPin,
-        storedPinHash: resolveStoredWalletPinHash(userRow),
+        pin: typeof providedPin === "string" ? providedPin : undefined,
+        walletUnlockToken: typeof walletUnlockToken === "string" ? walletUnlockToken : undefined,
+        storedPinHash,
+        usePassphraseFallback: Boolean(storedPinHash && !directPinHash),
+        userId: userRow?.id ? String(userRow.id) : null,
+        dbLockState: userHasLockCols
+          ? {
+              wallet_pin_failed_attempts: userRow?.wallet_pin_failed_attempts,
+              wallet_pin_locked_until: userRow?.wallet_pin_locked_until,
+            }
+          : undefined,
       });
 
       if (!pinCheck.valid) {
@@ -347,6 +439,26 @@ export async function POST(req: NextRequest) {
         updatePayload,
         effectiveCost,
         adFloorRate,
+        hlFloorNgn: highlightFloorNgn,
+        addImpressionsNum,
+        addDaysNum,
+        boostAmount: 0,
+        dailyRetargetCap:
+          dailyRetargetCap !== undefined
+            ? Number(dailyRetargetCap)
+            : updatePayload.daily_retarget_cap,
+        isAdmin,
+        patch: {
+          ...(normalizedUserFrequencyCap !== undefined
+            ? { user_frequency_cap: normalizedUserFrequencyCap }
+            : {}),
+          ...(gender ? { gender } : {}),
+          ...(country !== undefined ? { country } : {}),
+          ...(state !== undefined ? { state } : {}),
+          ...(province !== undefined ? { province } : {}),
+          ...(industry ? { industry: Array.isArray(industry) ? industry : [industry] } : {}),
+          ...(interest ? { interest: Array.isArray(interest) ? interest : [interest] } : {}),
+        },
       });
       await invalidateCachedUserCampaigns(emailLower).catch(() => {});
       return NextResponse.json({
@@ -365,6 +477,7 @@ export async function POST(req: NextRequest) {
       updatePayload,
       effectiveCost,
       adFloorRate,
+      hlFloorNgn: highlightFloorNgn,
       totalCost,
       addImpressionsNum,
       addDaysNum,
@@ -373,6 +486,7 @@ export async function POST(req: NextRequest) {
       customPriorityBid: customPriorityBidNgn,
       customPriorityBidNgn,
       clientCallbackUrl,
+      idempotencyKey: rawIdemKey || undefined,
       gender,
       country,
       state,

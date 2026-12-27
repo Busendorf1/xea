@@ -212,7 +212,7 @@ describe("3x Feed Highlight Tier (₦189,062.50), Draggable Wallet PIN Modal & N
     it("hashes Wallet PINs with CNSA 2.0 pin:v2: (PBKDF2-HMAC-SHA-512, 210k, 384-bit) while verifying legacy pin:v1: & hash:v1:", async () => {
       const email = "cnsa2@paayh.com";
       const pinV2 = await hashWalletPinAsync("4829", email);
-      expect(pinV2).toMatch(/^pin:v2:[0-9a-f]{32}:[0-9a-f]{96}$/);
+      expect(pinV2).toMatch(/^pin:v2:k_[0-9a-f]{8}:[0-9a-f]{32}:[0-9a-f]{96}$/);
       expect(await verifyWalletPinAsync("4829", email, pinV2)).toBe(true);
       expect(await verifyWalletPinAsync("4820", email, pinV2)).toBe(false);
       expect(await verifyWalletPinAsync("4829", "other@paayh.com", pinV2)).toBe(false);
@@ -292,7 +292,15 @@ describe("3x Feed Highlight Tier (₦189,062.50), Draggable Wallet PIN Modal & N
         .createHmac("sha256", secret)
         .update(`${pohPayload.adId}:${pohPayload.email}:${pohPayload.servedAt}:${pohPayload.completedAt}:${pohPayload.telemetryDigest}`)
         .digest("hex");
-      expect(verifyInteractionProof(pohPayload, legacyPoh, secret)).toBe(true);
+      // Default-off: unprefixed legacy HMAC-SHA-256 PoH proofs are rejected unless explicitly opted in
+      delete process.env.ALLOW_LEGACY_POH_SHA256;
+      expect(verifyInteractionProof(pohPayload, legacyPoh, secret)).toBe(false);
+      process.env.ALLOW_LEGACY_POH_SHA256 = "true";
+      try {
+        expect(verifyInteractionProof(pohPayload, legacyPoh, secret)).toBe(true);
+      } finally {
+        delete process.env.ALLOW_LEGACY_POH_SHA256;
+      }
     });
 
     it("exposes live runtime CNSA 2.0 / FIPS 203 & 204 posture and updates SQL trigger for v2 prefixes", () => {

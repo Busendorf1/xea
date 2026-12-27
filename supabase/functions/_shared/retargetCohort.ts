@@ -140,29 +140,46 @@ export function evaluateFreshCohortEnrollmentEdge(
   };
 }
 
+function buildFailClosedReservedMap(adIds: string[]): Record<string, number> {
+  const map: Record<string, number> = {};
+  for (const id of adIds) {
+    map[id] = Number.MAX_SAFE_INTEGER;
+  }
+  return map;
+}
+
 export async function loadReservedSlotsByAdIdsEdge(
   adIds: string[],
   // deno-lint-ignore no-explicit-any
   supabase: any,
 ): Promise<Record<string, number>> {
   const uniqueIds = Array.from(new Set((adIds || []).map((id) => String(id || "").trim()).filter(Boolean)));
-  if (uniqueIds.length === 0 || !supabase || typeof supabase.rpc !== "function") {
+  if (uniqueIds.length === 0) {
     return {};
+  }
+  if (!supabase || typeof supabase.rpc !== "function") {
+    return buildFailClosedReservedMap(uniqueIds);
   }
 
   try {
-    const { data, error } = await supabase.rpc("get_ads_reserved_slots", {
-      p_ad_ids: uniqueIds.slice(0, 400),
-    });
-    if (error || !Array.isArray(data)) return {};
     const map: Record<string, number> = {};
-    for (const row of data) {
-      const id = String(row?.ad_id || "").trim();
-      const reserved = Math.max(0, Math.floor(Number(row?.reserved_slots || 0)));
-      if (id) map[id] = reserved;
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+      const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+      const { data, error } = await supabase.rpc("get_ads_reserved_slots", {
+        p_ad_ids: chunk,
+      });
+      if (error || !Array.isArray(data)) {
+        return buildFailClosedReservedMap(uniqueIds);
+      }
+      for (const row of data) {
+        const id = String(row?.ad_id || "").trim();
+        const reserved = Math.max(0, Math.floor(Number(row?.reserved_slots || 0)));
+        if (id) map[id] = reserved;
+      }
     }
     return map;
   } catch {
-    return {};
+    return buildFailClosedReservedMap(uniqueIds);
   }
 }

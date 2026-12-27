@@ -19,11 +19,15 @@ import {
   handleDisbursementFailure,
   inspectPaymentDestinationDetails,
   invalidatePayoutCaches,
+  mergeFreshPaymentMetadata,
   releasePayoutLock,
   resolveDecryptedAccountNumber,
   runPreDispatchSecurityGateForPayment,
   verifyKoraPayoutBeforeDispatch,
 } from "./adminPayoutHelpers";
+
+const MAX_BULK_RETRY_REFS = 50;
+const VALID_PAYOUT_REF_RE = /^[A-Za-z0-9._:-]{3,128}$/;
 
 export async function handleRetrySinglePayout(params: {
   adminEmail: string;
@@ -34,14 +38,6 @@ export async function handleRetrySinglePayout(params: {
   const { adminEmail, reference, isTestMode, req } = params;
   if (!reference) {
     return NextResponse.json({ error: "Transaction reference is required." }, { status: 400 });
-  }
-
-  const velocity = await checkAdminVelocityLimit(adminEmail, 0);
-  if (!velocity.allowed) {
-    return NextResponse.json(
-      { error: velocity.reason || "Admin action velocity limit exceeded." },
-      { status: 429 }
-    );
   }
 
   const refLockKey = `lock:admin_payout:${reference}`;
@@ -123,6 +119,7 @@ export async function handleRetrySinglePayout(params: {
           });
         }
         if (restored.outcome === "kept_processing") {
+          await invalidatePayoutCaches();
           return NextResponse.json(
             {
               error: restored.reason,
@@ -199,7 +196,23 @@ export async function handleRetrySinglePayout(params: {
     const netDisburseAmount = getNetDisburseAmount(payment);
     const userEmail = payment.user_email.toLowerCase().trim();
 
-    // Enforce real NGN admin velocity cap & Maker-Checker dual approval for >= instantMaxNgn (default ₦50,000)
+    const dest = inspectPaymentDestinationDetails(payment);
+    if (!dest.ok) {
+      return NextResponse.json(
+        {
+          error:
+            dest.diagnostic ||
+            "Missing or undecryptable destination bank details in payment record.",
+          code: dest.status.toUpperCase(),
+        },
+        { status: 400 }
+      );
+    }
+    const bankCode = dest.bankCode;
+    const decryptedAccountNumber = dest.accountNumber;
+
+    // Enforce Maker-Checker dual approval for >= instantMaxNgn (default ₦50,000)
+    // AFTER destination validation so broken records never spam approval requests.
     let singleApprovalRequestId: string | undefined;
     if (!isTestMode) {
       const { getWithdrawalCapConfig } = await import("@/lib/security/withdrawalSecurityGate");
@@ -218,6 +231,7 @@ export async function handleRetrySinglePayout(params: {
         makerEmail: adminEmail,
         makerRole: roleAccess.role,
         reason: `Admin retry single payout [${reference}]`,
+        req,
       });
       if (!approvalRes.readyToExecute) {
         return NextResponse.json(
@@ -232,28 +246,7 @@ export async function handleRetrySinglePayout(params: {
         );
       }
       singleApprovalRequestId = approvalRes.requestId;
-      const amtVelocity = await checkAdminVelocityLimit(adminEmail, withdrawAmount);
-      if (!amtVelocity.allowed) {
-        return NextResponse.json(
-          { error: amtVelocity.reason || "Admin daily velocity limit exceeded." },
-          { status: 429 }
-        );
-      }
     }
-    const dest = inspectPaymentDestinationDetails(payment);
-    if (!dest.ok) {
-      return NextResponse.json(
-        {
-          error:
-            dest.diagnostic ||
-            "Missing or undecryptable destination bank details in payment record.",
-          code: dest.status.toUpperCase(),
-        },
-        { status: 400 }
-      );
-    }
-    const bankCode = dest.bankCode;
-    const decryptedAccountNumber = dest.accountNumber;
 
     // 2. Security gate BEFORE pre-verify / wallet deduction (for 'failed' rows, checks standing/bans/holds/caps BEFORE deducting!)
     const gateRes = await runPreDispatchSecurityGateForPayment(
@@ -289,7 +282,12 @@ export async function handleRetrySinglePayout(params: {
         { status: 403 }
       );
     }
-    if (gateRes.outcome === "hold_review") {
+    const canBypassInstantMaxHold =
+      Boolean(singleApprovalRequestId) &&
+      gateRes.outcome === "hold_review" &&
+      gateRes.code === "ABOVE_INSTANT_MAX";
+
+    if (gateRes.outcome === "hold_review" && !canBypassInstantMaxHold) {
       await invalidatePayoutCaches();
       return NextResponse.json(
         {
@@ -303,11 +301,28 @@ export async function handleRetrySinglePayout(params: {
       );
     }
 
-    const resolvedAccountName = gateRes.resolvedAccountName || "Paayh User";
-    const resolvedAccountNumber = gateRes.accountNumber || decryptedAccountNumber;
+    const resolvedAccountName =
+      (gateRes.outcome === "cleared"
+        ? gateRes.resolvedAccountName
+        : String(payment.metadata?.accountName || payment.metadata?.account_name || "").trim()) ||
+      "Paayh User";
+    const resolvedAccountNumber =
+      (gateRes.outcome === "cleared" ? gateRes.accountNumber : "") || decryptedAccountNumber;
+
+    let latestMeta: Record<string, any> = { ...(payment.metadata || {}) };
 
     if (!isTestMode && currentStatus !== "processing") {
-      const preVerify = await verifyKoraPayoutBeforeDispatch(payment, adminEmail, "admin_single_retry_precheck", false);
+      latestMeta = await mergeFreshPaymentMetadata(
+        { id: payment.id, reference },
+        latestMeta,
+        {}
+      );
+      const preVerify = await verifyKoraPayoutBeforeDispatch(
+        { ...payment, metadata: latestMeta },
+        adminEmail,
+        "admin_single_retry_precheck",
+        false
+      );
       if (preVerify.outcome === "already_settled") {
         await invalidatePayoutCaches();
         return NextResponse.json({
@@ -331,8 +346,21 @@ export async function handleRetrySinglePayout(params: {
       }
     }
 
+    // Enforce admin hourly/daily velocity cap ONLY after dual approval & security gate pass
+    // so rejected/held/pending-approval retries never burn 1 of the 8 hourly admin actions.
+    const amtVelocity = await checkAdminVelocityLimit(adminEmail, isTestMode ? 0 : withdrawAmount);
+    if (!amtVelocity.allowed) {
+      return NextResponse.json(
+        {
+          error: amtVelocity.reason || "Admin daily velocity limit exceeded.",
+          ...(amtVelocity.code ? { code: amtVelocity.code } : {}),
+        },
+        { status: amtVelocity.statusCode || 429 }
+      );
+    }
+
     // Consume single-use clearanceTicket immediately before wallet debit / dispatch
-    if (!isTestMode && gateRes.clearanceTicket) {
+    if (!isTestMode && gateRes.outcome === "cleared" && gateRes.clearanceTicket) {
       const consumed = await consumeWithdrawalClearanceTicket(gateRes.clearanceTicket, {
         source: "admin_single",
         reference,
@@ -370,21 +398,26 @@ export async function handleRetrySinglePayout(params: {
         );
       }
 
+      latestMeta = await mergeFreshPaymentMetadata(
+        { id: payment.id },
+        latestMeta,
+        {
+          accountName: resolvedAccountName,
+          retry_deduct_reference: retryDeductRef,
+          last_dispatch_reference: dispatchRef,
+          retried_from_failed_at: nowIso,
+          dispatched_at: nowIso,
+          claimed_by: adminEmail,
+          security_status: "cleared",
+          risk_score: gateRes.riskScore,
+        }
+      );
+
       const { data: transitioned, error: transErr } = await supabaseAdmin
         .from("payments")
         .update({
           status: "processing",
-          metadata: {
-            ...(payment.metadata || {}),
-            accountName: resolvedAccountName,
-            retry_deduct_reference: retryDeductRef,
-            last_dispatch_reference: dispatchRef,
-            retried_from_failed_at: nowIso,
-            dispatched_at: nowIso,
-            claimed_by: adminEmail,
-            security_status: "cleared",
-            risk_score: gateRes.riskScore,
-          },
+          metadata: latestMeta,
         })
         .eq("id", payment.id)
         .eq("status", "failed")
@@ -406,20 +439,25 @@ export async function handleRetrySinglePayout(params: {
 
       await invalidateCachedProfile(userEmail);
     } else if (currentStatus !== "processing") {
+      latestMeta = await mergeFreshPaymentMetadata(
+        { id: payment.id },
+        latestMeta,
+        {
+          accountName: resolvedAccountName,
+          last_dispatch_reference: dispatchRef,
+          claimed_at: nowIso,
+          dispatched_at: nowIso,
+          claimed_by: adminEmail,
+          security_status: "cleared",
+          risk_score: gateRes.riskScore,
+        }
+      );
+
       const { data: claimedRow } = await supabaseAdmin
         .from("payments")
         .update({
           status: "processing",
-          metadata: {
-            ...(payment.metadata || {}),
-            accountName: resolvedAccountName,
-            last_dispatch_reference: dispatchRef,
-            claimed_at: nowIso,
-            dispatched_at: nowIso,
-            claimed_by: adminEmail,
-            security_status: "cleared",
-            risk_score: gateRes.riskScore,
-          },
+          metadata: latestMeta,
         })
         .eq("id", payment.id)
         .in("status", ["queued", "pending"])
@@ -434,17 +472,21 @@ export async function handleRetrySinglePayout(params: {
       }
     } else {
       // Reconciliation 404 row already in processing: persist last_dispatch_reference before calling Kora
+      latestMeta = await mergeFreshPaymentMetadata(
+        { id: payment.id },
+        latestMeta,
+        {
+          accountName: resolvedAccountName,
+          last_dispatch_reference: dispatchRef,
+          dispatched_at: nowIso,
+          security_status: "cleared",
+          risk_score: gateRes.riskScore,
+        }
+      );
       await supabaseAdmin
         .from("payments")
         .update({
-          metadata: {
-            ...(payment.metadata || {}),
-            accountName: resolvedAccountName,
-            last_dispatch_reference: dispatchRef,
-            dispatched_at: nowIso,
-            security_status: "cleared",
-            risk_score: gateRes.riskScore,
-          },
+          metadata: latestMeta,
         })
         .eq("id", payment.id);
     }
@@ -484,18 +526,23 @@ export async function handleRetrySinglePayout(params: {
       if (newStatus === "success") {
         await settleWithdrawalByReference(reference, "success", "admin_single_retry_dispatched", retryMeta);
       } else {
+        latestMeta = await mergeFreshPaymentMetadata(
+          { reference },
+          latestMeta,
+          retryMeta
+        );
         await supabaseAdmin
           .from("payments")
           .update({
             status: newStatus,
-            metadata: { ...(payment.metadata || {}), ...retryMeta },
+            metadata: latestMeta,
           })
           .eq("reference", reference);
       }
 
       if (singleApprovalRequestId) {
         const { markPayoutApprovalExecuted } = await import("@/lib/security/payoutApprovals");
-        await markPayoutApprovalExecuted(singleApprovalRequestId, adminEmail);
+        await markPayoutApprovalExecuted(singleApprovalRequestId, adminEmail, req);
       }
 
       await invalidatePayoutCaches();
@@ -506,7 +553,13 @@ export async function handleRetrySinglePayout(params: {
         targetType: "withdrawal",
         reason: `Admin single payout retry (${currentStatus} -> ${newStatus})`,
         previousState: { status: currentStatus, amount: withdrawAmount },
-        newState: { status: newStatus, netDisburseAmount, dispatchRef, isTestMode },
+        newState: {
+        status: newStatus,
+        netDisburseAmount,
+        amountNaira: isTestMode ? 0 : Math.round(withdrawAmount * 100) / 100,
+        dispatchRef,
+        isTestMode,
+      },
         req,
       });
 
@@ -520,8 +573,13 @@ export async function handleRetrySinglePayout(params: {
         isTestMode,
       });
     } catch (payoutErr) {
+      latestMeta = await mergeFreshPaymentMetadata(
+        { id: payment.id, reference },
+        latestMeta,
+        { last_dispatch_reference: dispatchRef }
+      );
       const nextStatus = await handleDisbursementFailure(
-        { ...payment, metadata: { ...(payment.metadata || {}), last_dispatch_reference: dispatchRef } },
+        { ...payment, metadata: latestMeta },
         payoutErr,
         "Retry rejected pre-dispatch"
       );
@@ -560,12 +618,48 @@ export async function handleRetryBulkPayouts(params: {
 }): Promise<NextResponse> {
   const { adminEmail, references, isTestMode, req } = params;
 
-  const velocity = await checkAdminVelocityLimit(adminEmail, 0);
-  if (!velocity.allowed) {
-    return NextResponse.json(
-      { error: velocity.reason || "Admin action velocity limit exceeded." },
-      { status: 429 }
-    );
+  const targetRefs: string[] = [];
+  if (references !== undefined && references !== null) {
+    if (!Array.isArray(references)) {
+      return NextResponse.json(
+        { error: "references must be an array of transaction reference strings." },
+        { status: 400 }
+      );
+    }
+    if (references.length === 0) {
+      return NextResponse.json(
+        { error: "references array cannot be empty." },
+        { status: 400 }
+      );
+    }
+    if (references.length > MAX_BULK_RETRY_REFS) {
+      return NextResponse.json(
+        {
+          error: `Too many references requested (${references.length}). Maximum ${MAX_BULK_RETRY_REFS} references per bulk retry.`,
+        },
+        { status: 400 }
+      );
+    }
+    const seen = new Set<string>();
+    for (const rawRef of references) {
+      if (typeof rawRef !== "string") {
+        return NextResponse.json(
+          { error: "Each reference in references must be a valid string." },
+          { status: 400 }
+        );
+      }
+      const trimmed = rawRef.trim();
+      if (!VALID_PAYOUT_REF_RE.test(trimmed)) {
+        return NextResponse.json(
+          { error: `Invalid transaction reference format: "${trimmed.slice(0, 40)}".` },
+          { status: 400 }
+        );
+      }
+      if (!seen.has(trimmed)) {
+        seen.add(trimmed);
+        targetRefs.push(trimmed);
+      }
+    }
   }
 
   // Acquire global batch mutex matching handleProcessAllQueuedPayouts
@@ -593,8 +687,6 @@ export async function handleRetryBulkPayouts(params: {
       autoRestoredCount += sweep.restoredCount;
       reconciledCount += sweep.settledSuccessCount;
     }
-
-    const targetRefs: string[] = Array.isArray(references) && references.length > 0 ? references : [];
 
     let query = supabaseAdmin
       .from("payments")
@@ -629,9 +721,63 @@ export async function handleRetryBulkPayouts(params: {
       });
     }
 
+    const HARD_BLOCKED_SEC_STATUSES = new Set([
+      "blocked",
+      "ledger_mismatch",
+      "expired_restored",
+    ]);
+    let preFilteredSkipped = 0;
+    const eligibleTargets = targets.filter((t: any) => {
+      const bankCode = String(t?.metadata?.bankCode || t?.metadata?.bank_code || "").trim();
+      if (!bankCode) {
+        preFilteredSkipped++;
+        return false;
+      }
+      const secStatus = String(t?.metadata?.security_status || "").toLowerCase().trim();
+      if (HARD_BLOCKED_SEC_STATUSES.has(secStatus)) {
+        blockedBySecurityCount++;
+        return false;
+      }
+      if (!isTestMode && getAutoRestoreExpiryDetails(t, 24).expired) {
+        preFilteredSkipped++;
+        return false;
+      }
+      return true;
+    });
+
+    if (eligibleTargets.length === 0) {
+      await invalidatePayoutCaches();
+      return NextResponse.json({
+        success: true,
+        autoRestoredCount,
+        reconciledCount,
+        blockedBySecurityCount,
+        heldForReviewCount,
+        skippedCount: preFilteredSkipped,
+        message:
+          "No eligible queued or pending payouts left after excluding expired, missing-bank, or blocked rows.",
+      });
+    }
+
+    const batchGrossEstimate = eligibleTargets.reduce(
+      (sum: number, t: any) => sum + (Number(t?.amount) || 0),
+      0
+    );
+    const velocity = await checkAdminVelocityLimit(adminEmail, isTestMode ? 0 : batchGrossEstimate);
+    if (!velocity.allowed) {
+      return NextResponse.json(
+        {
+          error: velocity.reason || "Admin action velocity limit exceeded.",
+          ...(velocity.code ? { code: velocity.code } : {}),
+        },
+        { status: velocity.statusCode || 429 }
+      );
+    }
+
     let successCount = 0;
+    let runningTotal = 0;
     let queuedCount = 0;
-    let skippedCount = 0;
+    let skippedCount = preFilteredSkipped;
     let approvalBlockedCount = 0;
     let needsReconciliationCount = 0;
     const rejectionReasons: string[] = [];
@@ -650,7 +796,7 @@ export async function handleRetryBulkPayouts(params: {
       "@/lib/security/payoutApprovals"
     );
 
-    for (const t of targets) {
+    for (const t of eligibleTargets) {
       const st = String(t.status || "").toLowerCase();
       const isReconcileProcessing = !isTestMode && st === "processing" && Boolean(t.metadata?.needs_reconciliation);
       if (!["queued", "pending"].includes(st) && !isReconcileProcessing) {
@@ -669,29 +815,10 @@ export async function handleRetryBulkPayouts(params: {
         continue;
       }
 
+      let latestMeta: Record<string, any> = { ...(t.metadata || {}) };
       try {
-        // Enforce Maker-Checker dual approval on bulk retry payouts before dispatch
-        let bulkApprovalRequestId: string | undefined;
-        if (!isTestMode && bulkRoleAccess) {
-          const approvalRes = await checkOrCreatePayoutApproval({
-            reference: t.reference,
-            requestType: "bulk_payout",
-            grossAmount: Number(t.amount || 0),
-            netAmount: netDisburseAmount,
-            instantMaxNgn: Number(bulkCapCfg?.instantMaxNgn || 50_000),
-            riskScore: Number(t.metadata?.risk_score || 0),
-            makerEmail: adminEmail,
-            makerRole: bulkRoleAccess.role,
-            reason: `Admin bulk retry payout [${t.reference}]`,
-          });
-          if (!approvalRes.readyToExecute) {
-            approvalBlockedCount++;
-            continue;
-          }
-          bulkApprovalRequestId = approvalRes.requestId;
-        }
-
-        // 24h auto-restore & security gate check on every row
+        // 1. Mandatory Pre-Dispatch Security Gate runs BEFORE creating dual-approval requests
+        // so blocked/held/expired/ledger-mismatch rows never spam payout_approval_requests.
         const gateRes = await runPreDispatchSecurityGateForPayment(
           t,
           "admin_bulk",
@@ -715,29 +842,71 @@ export async function handleRetryBulkPayouts(params: {
           blockedBySecurityCount++;
           continue;
         }
-        if (gateRes.outcome === "hold_review") {
+        const canProceedViaApproval =
+          !isTestMode &&
+          gateRes.outcome === "hold_review" &&
+          gateRes.code === "ABOVE_INSTANT_MAX";
+
+        if (gateRes.outcome === "hold_review" && !canProceedViaApproval) {
           heldForReviewCount++;
           continue;
         }
 
-        const resolvedAccountNumber = gateRes.accountNumber || resolveDecryptedAccountNumber(t);
-        const resolvedAccountName = gateRes.resolvedAccountName || "Paayh User";
+        // 2. Enforce Maker-Checker dual approval on cleared (or ABOVE_INSTANT_MAX-only) bulk retry payouts
+        let bulkApprovalRequestId: string | undefined;
+        if (!isTestMode && bulkRoleAccess) {
+          const approvalRes = await checkOrCreatePayoutApproval({
+            reference: t.reference,
+            requestType: "bulk_payout",
+            grossAmount: Number(t.amount || 0),
+            netAmount: netDisburseAmount,
+            instantMaxNgn: Number(bulkCapCfg?.instantMaxNgn || 50_000),
+            riskScore: Number(gateRes.riskScore || t.metadata?.risk_score || 0),
+            makerEmail: adminEmail,
+            makerRole: bulkRoleAccess.role,
+            reason: `Admin bulk retry payout [${t.reference}]`,
+            req,
+          });
+          if (!approvalRes.readyToExecute) {
+            approvalBlockedCount++;
+            continue;
+          }
+          if (canProceedViaApproval && !approvalRes.requestId) {
+            heldForReviewCount++;
+            continue;
+          }
+          bulkApprovalRequestId = approvalRes.requestId;
+        }
+
+        const resolvedAccountNumber =
+          gateRes.outcome === "cleared"
+            ? gateRes.accountNumber
+            : resolveDecryptedAccountNumber(t);
+        const resolvedAccountName =
+          (gateRes.outcome === "cleared"
+            ? gateRes.resolvedAccountName
+            : String(t.metadata?.accountName || t.metadata?.account_name || "").trim()) ||
+          "Paayh User";
         const nowIso = new Date().toISOString();
 
         if (!isReconcileProcessing) {
+          latestMeta = await mergeFreshPaymentMetadata(
+            { id: t.id },
+            latestMeta,
+            {
+              accountName: resolvedAccountName,
+              bulk_claimed_at: nowIso,
+              bulk_claimed_by: adminEmail,
+              last_dispatch_reference: t.reference,
+              security_status: "cleared",
+              risk_score: gateRes.riskScore,
+            }
+          );
           const { data: claimedRow } = await supabaseAdmin
             .from("payments")
             .update({
               status: "processing",
-              metadata: {
-                ...(t.metadata || {}),
-                accountName: resolvedAccountName,
-                bulk_claimed_at: nowIso,
-                bulk_claimed_by: adminEmail,
-                last_dispatch_reference: t.reference,
-                security_status: "cleared",
-                risk_score: gateRes.riskScore,
-              },
+              metadata: latestMeta,
             })
             .eq("id", t.id)
             .in("status", ["queued", "pending"])
@@ -752,7 +921,7 @@ export async function handleRetryBulkPayouts(params: {
 
         if (!isTestMode) {
           const preVerify = await verifyKoraPayoutBeforeDispatch(
-            t,
+            { ...t, metadata: latestMeta },
             adminEmail,
             isReconcileProcessing ? "admin_bulk_reconcile" : "admin_bulk_retry",
             isReconcileProcessing
@@ -766,7 +935,7 @@ export async function handleRetryBulkPayouts(params: {
             continue;
           }
 
-          if (gateRes.clearanceTicket) {
+          if (gateRes.outcome === "cleared" && gateRes.clearanceTicket) {
             const consumed = await consumeWithdrawalClearanceTicket(gateRes.clearanceTicket, {
               source: "admin_bulk",
               reference: t.reference,
@@ -777,16 +946,20 @@ export async function handleRetryBulkPayouts(params: {
               accountLast4: resolvedAccountNumber.slice(-4),
             });
             if (!consumed.valid) {
+              latestMeta = await mergeFreshPaymentMetadata(
+                { id: t.id },
+                latestMeta,
+                {
+                  security_status: "blocked",
+                  security_reasons: [consumed.reason || "Clearance ticket invalid or replayed"],
+                  security_checked_at: new Date().toISOString(),
+                }
+              );
               await supabaseAdmin
                 .from("payments")
                 .update({
                   status: "queued",
-                  metadata: {
-                    ...(t.metadata || {}),
-                    security_status: "blocked",
-                    security_reasons: [consumed.reason || "Clearance ticket invalid or replayed"],
-                    security_checked_at: new Date().toISOString(),
-                  },
+                  metadata: latestMeta,
                 })
                 .eq("id", t.id)
                 .eq("status", "processing");
@@ -804,17 +977,21 @@ export async function handleRetryBulkPayouts(params: {
           gRef = `test_sim_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
         } else {
           // Persist last_dispatch_reference & dispatched_at BEFORE hitting Kora
+          latestMeta = await mergeFreshPaymentMetadata(
+            { id: t.id },
+            latestMeta,
+            {
+              accountName: resolvedAccountName,
+              last_dispatch_reference: t.reference,
+              dispatched_at: nowIso,
+              security_status: "cleared",
+              risk_score: gateRes.riskScore,
+            }
+          );
           await supabaseAdmin
             .from("payments")
             .update({
-              metadata: {
-                ...(t.metadata || {}),
-                accountName: resolvedAccountName,
-                last_dispatch_reference: t.reference,
-                dispatched_at: nowIso,
-                security_status: "cleared",
-                risk_score: gateRes.riskScore,
-              },
+              metadata: latestMeta,
             })
             .eq("id", t.id);
 
@@ -845,22 +1022,37 @@ export async function handleRetryBulkPayouts(params: {
         if (pStatus === "success") {
           await settleWithdrawalByReference(t.reference, "success", "admin_bulk_retry_dispatched", bulkMeta);
         } else {
+          latestMeta = await mergeFreshPaymentMetadata(
+            { id: t.id },
+            latestMeta,
+            bulkMeta
+          );
           await supabaseAdmin
             .from("payments")
             .update({
               status: pStatus,
-              metadata: { ...(t.metadata || {}), ...bulkMeta },
+              metadata: latestMeta,
             })
             .eq("id", t.id);
         }
 
         if (bulkApprovalRequestId) {
-          await markPayoutApprovalExecuted(bulkApprovalRequestId, adminEmail);
+          await markPayoutApprovalExecuted(bulkApprovalRequestId, adminEmail, req);
         }
 
+        runningTotal += netDisburseAmount;
         successCount++;
       } catch (payoutErr) {
-        const nextStatus = await handleDisbursementFailure(t, payoutErr, "Bulk retry rejected pre-dispatch");
+        latestMeta = await mergeFreshPaymentMetadata(
+          { id: t.id, reference: t.reference },
+          latestMeta,
+          { last_dispatch_reference: t.reference }
+        );
+        const nextStatus = await handleDisbursementFailure(
+          { ...t, metadata: latestMeta },
+          payoutErr,
+          "Bulk retry rejected pre-dispatch"
+        );
         if (nextStatus === "processing") {
           needsReconciliationCount++;
         } else {
@@ -887,9 +1079,12 @@ export async function handleRetryBulkPayouts(params: {
         autoRestoredCount,
         blockedBySecurityCount,
         heldForReviewCount,
+        approvalBlockedCount,
         needsReconciliationCount,
         queuedCount,
         skippedCount,
+        runningTotal,
+        amountNaira: isTestMode ? 0 : Math.round(runningTotal * 100) / 100,
         isTestMode,
       },
       req,
@@ -902,12 +1097,13 @@ export async function handleRetryBulkPayouts(params: {
       success: true,
       message: isTestMode
         ? `Bulk retry complete in Test Mode. Settled: ${successCount}.`
-        : `Bulk retry complete. Dispatched: ${successCount}, Reconciled: ${reconciledCount}, Auto-Restored (>24h): ${autoRestoredCount}, Blocked: ${blockedBySecurityCount}, Review Hold: ${heldForReviewCount}, Pending Verification: ${needsReconciliationCount}, Queued: ${queuedCount}.${rejectionSummary}`,
+        : `Bulk retry complete. Dispatched: ${successCount}, Reconciled: ${reconciledCount}, Auto-Restored (>24h): ${autoRestoredCount}, Blocked: ${blockedBySecurityCount}, Review Hold: ${heldForReviewCount}, Awaiting Approval: ${approvalBlockedCount}, Pending Verification: ${needsReconciliationCount}, Queued: ${queuedCount}.${rejectionSummary}`,
       successCount,
       reconciledCount,
       autoRestoredCount,
       blockedBySecurityCount,
       heldForReviewCount,
+      approvalBlockedCount,
       needsReconciliationCount,
       queuedCount,
       rejectionReasons,

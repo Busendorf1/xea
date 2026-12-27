@@ -1,6 +1,11 @@
 import { assessAdDeliveryCapacityEdge, isConcreteTargetingValue } from "./adCapacity.ts";
 import { isAdminEmail } from "./cors.ts";
 import {
+  ACTIVE_MODERATION_REPORT_STATUSES,
+  MODERATION_BOOST_FREEZE_THRESHOLD,
+  evaluateBoostModerationHoldEdge,
+} from "./moderation.ts";
+import {
   computeHighlightTierDailyNgnEdge,
   convertUsdToNgnEdge,
   getCanonicalHighlightFloorRateNgnEdge,
@@ -29,7 +34,19 @@ function isApprovedStatement(stmt: unknown, status: unknown): boolean {
   return s.startsWith("APPROVED:") || st === "approved_pending_publish";
 }
 
+function parseApprovedStatementTimestamp(stmt: unknown): number {
+  const s = String(stmt || "").trim();
+  if (!s.startsWith("APPROVED:")) return NaN;
+  const rawTs = s.slice("APPROVED:".length).trim();
+  if (!rawTs) return NaN;
+  return new Date(rawTs).getTime();
+}
+
 function isDraftExpired(row: Record<string, unknown>): boolean {
+  const approvedStmtTs = parseApprovedStatementTimestamp(row.admin_statement);
+  if (!Number.isNaN(approvedStmtTs)) {
+    return Date.now() - approvedStmtTs > SEVENTY_TWO_HOURS_MS;
+  }
   const refDate = row.approved_at || row.created_at;
   if (!refDate) return false;
   const ts = new Date(String(refDate)).getTime();
@@ -209,14 +226,22 @@ async function validateBoostCampaign(
 
   if (!isAdmin) {
     try {
-      const { data: activeReports } = await supabaseAdmin
+      const modQuery = supabaseAdmin
         .from("ad_reports")
-        .select("id")
+        .select("id, status, reporter_email")
         .eq("ad_id", adId)
-        .in("status", ["pending", "reviewed"])
-        .limit(1);
-      if (Array.isArray(activeReports) && activeReports.length > 0) {
-        return fail(400, "Boosting Unavailable: This campaign is currently under content safety review.");
+        .in("status", [...ACTIVE_MODERATION_REPORT_STATUSES]);
+      const { data: activeReports } =
+        typeof modQuery?.limit === "function" ? await modQuery.limit(500) : await modQuery;
+      const reportRows = Array.isArray(activeReports) ? activeReports : [];
+      const moderationHold = evaluateBoostModerationHoldEdge(reportRows);
+      if (moderationHold.hasActiveReports) {
+        return fail(
+          400,
+          moderationHold.hasEscalatedReport
+            ? "Boosting Unavailable: This campaign has an escalated moderation hold and cannot be boosted until resolved."
+            : `Boosting Unavailable: This campaign has reached ${moderationHold.distinctPendingReporters} distinct viewer reports (freeze threshold: ${MODERATION_BOOST_FREEZE_THRESHOLD}) and is currently under content safety review.`,
+        );
       }
     } catch {
       // Optional table in test environments
@@ -248,7 +273,12 @@ async function validateBoostCampaign(
         : meta.cost_per_impression !== undefined && meta.cost_per_impression !== null && meta.cost_per_impression !== ""
           ? meta.cost_per_impression
           : currentCpi;
-  const newCpi = Number(rawCpiInput);
+  const explicitAdCurrency = String(meta.currency ?? "").trim().toUpperCase();
+  const isExplicitUsdAdInput = explicitAdCurrency === "USD";
+  const parsedRawCpi = Number(rawCpiInput);
+  const newCpi = isExplicitUsdAdInput && Number.isFinite(parsedRawCpi) && parsedRawCpi > 0
+    ? convertUsdToNgnEdge(parsedRawCpi)
+    : parsedRawCpi;
   const eps = isUsdUser ? 0.0005 : 0.001;
   if (!isAdmin && (!Number.isFinite(newCpi) || newCpi < currentCpi - eps || newCpi < adFloorRate - eps || newCpi > 1_000_000)) {
     return fail(400, `Boost CPI cannot be lowered below category floor (${adFloorRate}) or current CPI (${currentCpi}).`);

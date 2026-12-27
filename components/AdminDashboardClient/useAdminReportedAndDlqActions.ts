@@ -67,7 +67,7 @@ export function useAdminReportedAndDlqActions({
         }`,
         { cache: "no-store", signal: controller.signal }
       );
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (seq !== reportsSeqRef.current) return;
       if (res.ok && Array.isArray(json.reports)) {
         setReportedAds(json.reports);
@@ -101,7 +101,7 @@ export function useAdminReportedAndDlqActions({
         cache: "no-store",
         signal: controller.signal,
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (seq !== inspectSeqRef.current) return;
       if (res.ok && json.ad) {
         setInspectingAd(json.ad);
@@ -144,8 +144,8 @@ export function useAdminReportedAndDlqActions({
           statement,
         }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Failed");
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || `Failed (HTTP ${res.status})`);
       await alertDialog(
         json.message || "Ad campaign deactivated successfully for all users!",
         "Campaign Deactivated"
@@ -191,8 +191,8 @@ export function useAdminReportedAndDlqActions({
           statement,
         }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Failed");
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || `Failed (HTTP ${res.status})`);
       await alertDialog(
         json.message ||
           `All ads created by advertiser ${advertiserEmail} have been deactivated and the account has been banned.`,
@@ -225,8 +225,8 @@ export function useAdminReportedAndDlqActions({
           reportId,
         }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Failed");
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || `Failed (HTTP ${res.status})`);
       await alertDialog("Report dismissed successfully.", "Report Dismissed");
       fetchReportedAds(reportedAdsPage, reportedAdsSearch, true);
     } catch (e: any) {
@@ -254,14 +254,21 @@ export function useAdminReportedAndDlqActions({
         if (seq !== dlqSeqRef.current) return;
         setDlqJobs(data.jobs || []);
         setDlqCount(data.count || 0);
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        if (seq !== dlqSeqRef.current) return;
+        setDlqActionStatus(
+          errData?.error || `Failed to fetch DLQ jobs (HTTP ${res.status}).`
+        );
       }
     } catch (err: any) {
       if (err?.name === "AbortError" || seq !== dlqSeqRef.current) return;
       console.error("Error fetching DLQ jobs:", err);
+      setDlqActionStatus(`Failed to fetch DLQ jobs: ${err?.message || "Network error"}`);
     } finally {
       if (seq === dlqSeqRef.current) setDlqLoading(false);
     }
-  }, [setDlqCount, setDlqJobs, setDlqLoading]);
+  }, [setDlqActionStatus, setDlqCount, setDlqJobs, setDlqLoading]);
 
   const handleRetryDlqAll = async () => {
     setDlqActionStatus("Retrying all failed jobs...");
@@ -271,13 +278,21 @@ export function useAdminReportedAndDlqActions({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "retry_all" }),
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        const data = await res.json();
-        setDlqActionStatus(`Successfully re-queued ${data.retriedCount || 0} failed jobs!`);
+        const retried = Number(data.retriedCount || 0);
+        const failed = Number(data.failedCount || 0);
+        const unknown = Number(data.unknownQueueCount || 0);
+        const truncNote = data.truncated ? " (batch capped at 500; retry again for remaining jobs)" : "";
+        setDlqActionStatus(
+          `Re-queued ${retried} failed job(s)${failed || unknown ? ` (${failed} failed, ${unknown} unknown queue)` : ""}${truncNote}.`
+        );
         fetchDlqJobs();
+      } else {
+        setDlqActionStatus(data?.error || `Retry failed (HTTP ${res.status}).`);
       }
     } catch (err: any) {
-      setDlqActionStatus(`Retry failed: ${err.message}`);
+      setDlqActionStatus(`Retry failed: ${err?.message || "Network error"}`);
     }
   };
 
@@ -288,11 +303,16 @@ export function useAdminReportedAndDlqActions({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "retry_job", jobId }),
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
+        setDlqActionStatus(`Re-queued job ${jobId}.`);
         fetchDlqJobs();
+      } else {
+        setDlqActionStatus(data?.error || `Failed to retry job ${jobId} (HTTP ${res.status}).`);
       }
     } catch (err: any) {
       console.error("Single job retry failed:", err);
+      setDlqActionStatus(`Single job retry failed: ${err?.message || "Network error"}`);
     }
   };
 
@@ -309,11 +329,16 @@ export function useAdminReportedAndDlqActions({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "clear_all" }),
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
+        setDlqActionStatus("Dead-letter queue cleared.");
         fetchDlqJobs();
+      } else {
+        setDlqActionStatus(data?.error || `Failed to clear DLQ (HTTP ${res.status}).`);
       }
     } catch (err: any) {
       console.error("Clear DLQ failed:", err);
+      setDlqActionStatus(`Clear DLQ failed: ${err?.message || "Network error"}`);
     }
   };
 

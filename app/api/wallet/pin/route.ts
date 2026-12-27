@@ -33,7 +33,14 @@ export const dynamic = "force-dynamic";
 
 async function precheckPinBucketsPipelined(
   activeBucket: string | null
-): Promise<{ locked: boolean; secondsLeft: number; minsLeft: number; failedCount: number; checkedRedis: boolean }> {
+): Promise<{
+  locked: boolean;
+  secondsLeft: number;
+  minsLeft: number;
+  failedCount: number;
+  checkedRedis: boolean;
+  serviceUnavailable?: boolean;
+}> {
   if (!isRedisReady() || !activeBucket) {
     return { locked: false, secondsLeft: 0, minsLeft: 0, failedCount: 0, checkedRedis: false };
   }
@@ -43,20 +50,34 @@ async function precheckPinBucketsPipelined(
       pipe.get(activeBucket);
       pipe.ttl(activeBucket);
       const res = await pipe.exec().catch(() => null);
-      if (Array.isArray(res)) {
-        const count = Number(res[0]?.[1] || 0);
-        if (count >= 5) {
-          const ttl = Number(res[1]?.[1] || 0);
-          const secondsLeft = ttl > 0 ? ttl : 45 * 60;
+      if (Array.isArray(res) && res.length >= 2 && !res[0]?.[0]) {
+        const rawVal = res[0]?.[1];
+        const parsedCount =
+          rawVal === null || rawVal === undefined
+            ? 0
+            : typeof rawVal !== "boolean" && /^\d+$/.test(String(rawVal).trim())
+            ? Number(String(rawVal).trim())
+            : null;
+        if (parsedCount !== null && Number.isFinite(parsedCount)) {
+          if (parsedCount >= 5) {
+            const rawTtl = !res[1]?.[0] ? Number(res[1]?.[1] || 0) : 0;
+            const secondsLeft = Number.isFinite(rawTtl) && rawTtl > 0 ? rawTtl : 45 * 60;
+            return {
+              locked: true,
+              secondsLeft,
+              minsLeft: Math.max(1, Math.ceil(secondsLeft / 60)),
+              failedCount: parsedCount,
+              checkedRedis: true,
+            };
+          }
           return {
-            locked: true,
-            secondsLeft,
-            minsLeft: Math.max(1, Math.ceil(secondsLeft / 60)),
-            failedCount: count,
+            locked: false,
+            secondsLeft: 0,
+            minsLeft: 0,
+            failedCount: parsedCount,
             checkedRedis: true,
           };
         }
-        return { locked: false, secondsLeft: 0, minsLeft: 0, failedCount: count, checkedRedis: true };
       }
     } catch {}
   }
@@ -65,7 +86,7 @@ async function precheckPinBucketsPipelined(
   return {
     ...fallbackStatus,
     failedCount: fallbackStatus.locked ? 5 : 0,
-    checkedRedis: true,
+    checkedRedis: false,
   };
 }
 
@@ -94,13 +115,37 @@ export async function GET(req: NextRequest) {
 
     const { user, error } = await fetchUserForPin(emailLower);
     if (error) {
-      return NextResponse.json({ hasPin: false });
+      console.error("[WalletPIN] Status lookup error:", error);
+      return NextResponse.json(
+        {
+          error: "Unable to check Wallet PIN status right now. Please try again.",
+          code: "PIN_STATUS_UNAVAILABLE",
+        },
+        { status: 503, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+
+    if (!user) {
+      return NextResponse.json(
+        { error: "User profile not found", code: "USER_NOT_FOUND" },
+        { status: 404, headers: { "Cache-Control": "no-store" } }
+      );
     }
 
     const storedPinHash = resolveStoredWalletPinHash(user);
-    return NextResponse.json({ hasPin: Boolean(storedPinHash) });
-  } catch {
-    return NextResponse.json({ hasPin: false });
+    return NextResponse.json(
+      { hasPin: Boolean(storedPinHash) },
+      { headers: { "Cache-Control": "no-store" } }
+    );
+  } catch (err) {
+    console.error("[WalletPIN] Status check error:", err);
+    return NextResponse.json(
+      {
+        error: "Unable to check Wallet PIN status right now. Please try again.",
+        code: "PIN_STATUS_UNAVAILABLE",
+      },
+      { status: 503, headers: { "Cache-Control": "no-store" } }
+    );
   }
 }
 
@@ -131,7 +176,16 @@ export async function POST(req: NextRequest) {
 
     // Server-side immediate revocation when user clicks the eye icon to lock/hide balance
     if (action === "lock") {
-      await revokeWalletUnlockTokens(emailLower);
+      const lockedDurably = await revokeWalletUnlockTokens(emailLower);
+      if (!lockedDurably) {
+        return NextResponse.json(
+          {
+            error: "Unable to lock wallet right now. Please try again.",
+            code: "PIN_SERVICE_UNAVAILABLE",
+          },
+          { status: 503 }
+        );
+      }
       return NextResponse.json({ success: true, locked: true });
     }
 
@@ -151,6 +205,16 @@ export async function POST(req: NextRequest) {
       fetchUserForPin(emailLower),
     ]);
 
+    if (precheckLock.serviceUnavailable) {
+      return NextResponse.json(
+        {
+          error: "Wallet PIN verification is temporarily unavailable. Please try again in a moment.",
+          code: "PIN_SERVICE_UNAVAILABLE",
+        },
+        { status: 503 }
+      );
+    }
+
     if (precheckLock.locked) {
       return NextResponse.json(
         {
@@ -158,6 +222,7 @@ export async function POST(req: NextRequest) {
             action === "reset"
               ? `Too many failed reset attempts. Try again in ${formatTryAgainMins(precheckLock.minsLeft)}.`
               : `Too many wrong PIN attempts. Try again in ${formatTryAgainMins(precheckLock.minsLeft)}.`,
+          code: "PIN_LOCKED",
           retryAfter: precheckLock.secondsLeft,
           retryAfterMinutes: precheckLock.minsLeft,
         },
@@ -197,6 +262,7 @@ export async function POST(req: NextRequest) {
                 action === "reset"
                   ? `Too many failed reset attempts. Try again in ${formatTryAgainMins(minsLeft)}.`
                   : `Too many wrong PIN attempts. Try again in ${formatTryAgainMins(minsLeft)}.`,
+              code: "PIN_LOCKED",
               retryAfter: secondsLeft,
               retryAfterMinutes: minsLeft,
             },
@@ -213,6 +279,15 @@ export async function POST(req: NextRequest) {
               }
             : undefined
         );
+        if (dbLockStatus.serviceUnavailable) {
+          return NextResponse.json(
+            {
+              error: "Wallet PIN verification is temporarily unavailable. Please try again in a moment.",
+              code: "PIN_SERVICE_UNAVAILABLE",
+            },
+            { status: 503 }
+          );
+        }
         if (dbLockStatus.locked) {
           return NextResponse.json(
             {
@@ -220,6 +295,7 @@ export async function POST(req: NextRequest) {
                 action === "reset"
                   ? `Too many failed reset attempts. Try again in ${formatTryAgainMins(dbLockStatus.minsLeft)}.`
                   : `Too many wrong PIN attempts. Try again in ${formatTryAgainMins(dbLockStatus.minsLeft)}.`,
+              code: "PIN_LOCKED",
               retryAfter: dbLockStatus.secondsLeft,
               retryAfterMinutes: dbLockStatus.minsLeft,
             },
@@ -256,35 +332,71 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: "PIN and confirmation PIN do not match." }, { status: 400 });
       }
 
-      const hashedPin = await hashWalletPinAsync(pin, emailLower);
-      const { error: updateErr } = await saveUserPinHash(user.id, hashedPin, usePassphraseFallback);
-
-      if (updateErr) {
-        console.error("[WalletPIN] Setup update error:", updateErr);
-        return NextResponse.json({ error: "Try again later" }, { status: 500 });
+      const setupMutex = await acquirePinVerificationMutex(emailLower);
+      if (!setupMutex.acquired) {
+        if (setupMutex.unavailable) {
+          return NextResponse.json(
+            {
+              error: "Wallet PIN verification is temporarily unavailable. Please try again in a moment.",
+              code: "PIN_SERVICE_UNAVAILABLE",
+            },
+            { status: 503 }
+          );
+        }
+        return NextResponse.json(
+          { error: "PIN check in progress. Try again.", code: "PIN_CHECK_IN_PROGRESS" },
+          { status: 429 }
+        );
       }
 
-      await Promise.all([
-        hasPendingPinFailures
-          ? clearFailedPinAttempts(pinAttemptBucket)
-          : Promise.resolve(),
-        recordUserSecurityEvent({
-          email: emailLower,
-          eventType: "pin_created",
-          deviceIdHash: getRawDeviceIdFromRequest(req) ? hashDeviceId(getRawDeviceIdFromRequest(req)!) : null,
-          deviceName: parseDeviceMetadata(req).deviceName,
-          approxLocation: parseDeviceMetadata(req).approxLocation,
-          clientType: parseDeviceMetadata(req).clientType,
-        }),
-        invalidateCachedProfile(emailLower),
-      ]);
-      return NextResponse.json({
-        success: true,
-        hasPin: true,
-        verified: true,
-        walletUnlockToken: mintWalletUnlockToken(emailLower, hashedPin),
-        message: "Wallet PIN created and wallet unlocked.",
-      });
+      try {
+        const hashedPin = await hashWalletPinAsync(pin, emailLower);
+        const { error: updateErr, updated } = await saveUserPinHash(
+          user.id,
+          hashedPin,
+          usePassphraseFallback,
+          undefined,
+          {
+            requireNullPinHash: true,
+            expectedPassphrase: typeof user.passphrase === "string" ? user.passphrase : null,
+          }
+        );
+
+        if (updateErr) {
+          console.error("[WalletPIN] Setup update error:", updateErr);
+          return NextResponse.json({ error: "Try again later" }, { status: 500 });
+        }
+        if (updated === false) {
+          return NextResponse.json(
+            { error: "A Wallet PIN is already set for this account. Please enter your PIN or use 'Forgot PIN?'." },
+            { status: 409 }
+          );
+        }
+
+        await Promise.all([
+          hasPendingPinFailures
+            ? clearFailedPinAttempts(pinAttemptBucket)
+            : Promise.resolve(),
+          recordUserSecurityEvent({
+            email: emailLower,
+            eventType: "pin_created",
+            deviceIdHash: getRawDeviceIdFromRequest(req) ? hashDeviceId(getRawDeviceIdFromRequest(req)!) : null,
+            deviceName: parseDeviceMetadata(req).deviceName,
+            approxLocation: parseDeviceMetadata(req).approxLocation,
+            clientType: parseDeviceMetadata(req).clientType,
+          }),
+          invalidateCachedProfile(emailLower),
+        ]);
+        return NextResponse.json({
+          success: true,
+          hasPin: true,
+          verified: true,
+          walletUnlockToken: mintWalletUnlockToken(emailLower, hashedPin),
+          message: "Wallet PIN created and wallet unlocked.",
+        });
+      } finally {
+        await setupMutex.release();
+      }
     }
 
     if (action === "verify") {
@@ -303,6 +415,15 @@ export async function POST(req: NextRequest) {
       // Serialize PIN verification per user to block parallel 4-digit brute-force races
       const pinMutex = await acquirePinVerificationMutex(emailLower);
       if (!pinMutex.acquired) {
+        if (pinMutex.unavailable) {
+          return NextResponse.json(
+            {
+              error: "Wallet PIN verification is temporarily unavailable. Please try again in a moment.",
+              code: "PIN_SERVICE_UNAVAILABLE",
+            },
+            { status: 503 }
+          );
+        }
         return NextResponse.json(
           { error: "PIN check in progress. Try again.", code: "PIN_CHECK_IN_PROGRESS" },
           { status: 429 }
@@ -313,10 +434,20 @@ export async function POST(req: NextRequest) {
       let activeHashForToken = storedPinHash;
       try {
         const latestLock = await getPinLockoutStatus(pinAttemptBucket);
+        if (latestLock.serviceUnavailable) {
+          return NextResponse.json(
+            {
+              error: "Wallet PIN verification is temporarily unavailable. Please try again in a moment.",
+              code: "PIN_SERVICE_UNAVAILABLE",
+            },
+            { status: 503 }
+          );
+        }
         if (latestLock.locked) {
           return NextResponse.json(
             {
               error: `Too many wrong PIN attempts. Try again in ${formatTryAgainMins(latestLock.minsLeft)}.`,
+              code: "PIN_LOCKED",
               retryAfter: latestLock.secondsLeft,
               retryAfterMinutes: latestLock.minsLeft,
             },
@@ -325,7 +456,7 @@ export async function POST(req: NextRequest) {
         }
 
         const verifyRes = await verifyWalletPinDetailedAsync(pin, emailLower, storedPinHash);
-        if (verifyRes.configError) {
+        if (verifyRes.configError || verifyRes.matchedKid === false) {
           return NextResponse.json(
             {
               error: "Wallet security service is temporarily unavailable. Please try again shortly.",
@@ -334,9 +465,27 @@ export async function POST(req: NextRequest) {
             { status: 503 }
           );
         }
+        if (!verifyRes.valid && verifyRes.legacyFormat === "hash:v1") {
+          return NextResponse.json(
+            {
+              error: "For your security, your legacy Wallet PIN format is no longer supported. Please reset your Wallet PIN to continue.",
+              code: "PIN_RESET_REQUIRED",
+            },
+            { status: 403 }
+          );
+        }
         isValid = verifyRes.valid;
         if (!isValid) {
-          const failInfo = await recordFailedPinAttempt(pinAttemptBucket);
+          const failInfo = await recordFailedPinAttempt(pinAttemptBucket, { userId: user.id });
+          if (failInfo.serviceUnavailable) {
+            return NextResponse.json(
+              {
+                error: "Wallet PIN verification is temporarily unavailable. Please try again in a moment.",
+                code: "PIN_SERVICE_UNAVAILABLE",
+              },
+              { status: 503 }
+            );
+          }
           if (failInfo.locked) {
             return NextResponse.json(
               {
@@ -426,6 +575,15 @@ export async function POST(req: NextRequest) {
       // Serialize PIN verification on `change` too so parallel bursts cannot bypass the 5-attempt lockout
       const changeMutex = await acquirePinVerificationMutex(emailLower);
       if (!changeMutex.acquired) {
+        if (changeMutex.unavailable) {
+          return NextResponse.json(
+            {
+              error: "Wallet PIN verification is temporarily unavailable. Please try again in a moment.",
+              code: "PIN_SERVICE_UNAVAILABLE",
+            },
+            { status: 503 }
+          );
+        }
         return NextResponse.json(
           { error: "PIN check in progress. Try again.", code: "PIN_CHECK_IN_PROGRESS" },
           { status: 429 }
@@ -434,10 +592,20 @@ export async function POST(req: NextRequest) {
 
       try {
         const latestLock = await getPinLockoutStatus(pinAttemptBucket);
+        if (latestLock.serviceUnavailable) {
+          return NextResponse.json(
+            {
+              error: "Wallet PIN verification is temporarily unavailable. Please try again in a moment.",
+              code: "PIN_SERVICE_UNAVAILABLE",
+            },
+            { status: 503 }
+          );
+        }
         if (latestLock.locked) {
           return NextResponse.json(
             {
               error: `Too many wrong PIN attempts. Try again in ${formatTryAgainMins(latestLock.minsLeft)}.`,
+              code: "PIN_LOCKED",
               retryAfter: latestLock.secondsLeft,
               retryAfterMinutes: latestLock.minsLeft,
             },
@@ -446,7 +614,7 @@ export async function POST(req: NextRequest) {
         }
 
         const currentVerify = await verifyWalletPinDetailedAsync(currentPin, emailLower, storedPinHash);
-        if (currentVerify.configError) {
+        if (currentVerify.configError || currentVerify.matchedKid === false) {
           return NextResponse.json(
             {
               error: "Wallet security service is temporarily unavailable. Please try again shortly.",
@@ -455,8 +623,26 @@ export async function POST(req: NextRequest) {
             { status: 503 }
           );
         }
+        if (!currentVerify.valid && currentVerify.legacyFormat === "hash:v1") {
+          return NextResponse.json(
+            {
+              error: "For your security, your legacy Wallet PIN format is no longer supported. Please reset your Wallet PIN to continue.",
+              code: "PIN_RESET_REQUIRED",
+            },
+            { status: 403 }
+          );
+        }
         if (!currentVerify.valid) {
-          const failInfo = await recordFailedPinAttempt(pinAttemptBucket);
+          const failInfo = await recordFailedPinAttempt(pinAttemptBucket, { userId: user.id });
+          if (failInfo.serviceUnavailable) {
+            return NextResponse.json(
+              {
+                error: "Wallet PIN verification is temporarily unavailable. Please try again in a moment.",
+                code: "PIN_SERVICE_UNAVAILABLE",
+              },
+              { status: 503 }
+            );
+          }
           if (failInfo.locked) {
             return NextResponse.json(
               {
@@ -511,15 +697,35 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "reset") {
-      return handleWalletPinReset({
-        req,
-        body,
-        emailLower,
-        user,
-        usePassphraseFallback,
-        pinAttemptBucket,
-        resetAttemptBucket,
-      });
+      const resetMutex = await acquirePinVerificationMutex(emailLower);
+      if (!resetMutex.acquired) {
+        if (resetMutex.unavailable) {
+          return NextResponse.json(
+            {
+              error: "Wallet PIN verification is temporarily unavailable. Please try again in a moment.",
+              code: "PIN_SERVICE_UNAVAILABLE",
+            },
+            { status: 503 }
+          );
+        }
+        return NextResponse.json(
+          { error: "PIN check in progress. Try again.", code: "PIN_CHECK_IN_PROGRESS" },
+          { status: 429 }
+        );
+      }
+      try {
+        return await handleWalletPinReset({
+          req,
+          body,
+          emailLower,
+          user,
+          usePassphraseFallback,
+          pinAttemptBucket,
+          resetAttemptBucket,
+        });
+      } finally {
+        await resetMutex.release();
+      }
     }
 
     return NextResponse.json({ error: "Invalid PIN action." }, { status: 400 });

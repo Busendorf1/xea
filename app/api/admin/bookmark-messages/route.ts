@@ -22,17 +22,22 @@ export type {
 
 export const dynamic = "force-dynamic";
 
-async function archiveDeletedBookmarkRows(rows: Record<string, any>[]): Promise<void> {
-  try {
-    const { archiveRowsToRecoveryTrash } = await import("@/lib/services/recoveryService");
-    await archiveRowsToRecoveryTrash({
-      actionType: "admin_delete_bookmark_msg",
-      sourceTable: "ad_bookmark_messages",
-      rows,
-      deletedBy: "admin",
-      reason: "Bookmark sales message deleted by moderation",
-    });
-  } catch {}
+async function archiveDeletedBookmarkRows(
+  rows: Record<string, any>[],
+  adminEmail?: string
+): Promise<void> {
+  if (!Array.isArray(rows) || rows.length === 0) return;
+  const { archiveRowsToRecoveryTrash } = await import("@/lib/services/recoveryService");
+  const batchId = await archiveRowsToRecoveryTrash({
+    actionType: "admin_delete_bookmark_msg",
+    sourceTable: "ad_bookmark_messages",
+    rows,
+    deletedBy: adminEmail ? `admin:${adminEmail}` : "admin",
+    reason: "Bookmark sales message deleted by moderation",
+  });
+  if (!batchId) {
+    throw new Error("Failed to archive deleted bookmark message rows to recovery trash");
+  }
 }
 
 import { requireAdminAccess } from "@/lib/security/adminRbac";
@@ -82,13 +87,16 @@ export async function POST(req: NextRequest) {
     const adminEmail = normalizeEmail(admin.email);
     const nowIso = new Date().toISOString();
 
+    const archiveForAdmin = (rows: Record<string, any>[]) =>
+      archiveDeletedBookmarkRows(rows, adminEmail);
+
     if (action === "delete_message") {
       const result = await handleDeleteBookmarkMessageAction({
         body,
         adminEmail,
         nowIso,
         req,
-        archiveRows: archiveDeletedBookmarkRows,
+        archiveRows: archiveForAdmin,
       });
       return NextResponse.json(result.body, { status: result.status, headers: result.headers });
     }
@@ -99,7 +107,7 @@ export async function POST(req: NextRequest) {
         adminEmail,
         nowIso,
         req,
-        archiveRows: archiveDeletedBookmarkRows,
+        archiveRows: archiveForAdmin,
       });
       return NextResponse.json(result.body, { status: result.status, headers: result.headers });
     }
@@ -110,7 +118,7 @@ export async function POST(req: NextRequest) {
         adminEmail,
         nowIso,
         req,
-        archiveRows: archiveDeletedBookmarkRows,
+        archiveRows: archiveForAdmin,
       });
       return NextResponse.json(result.body, { status: result.status, headers: result.headers });
     }

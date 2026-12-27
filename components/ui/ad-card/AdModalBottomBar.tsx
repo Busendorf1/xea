@@ -6,11 +6,13 @@ import Button from "../Button";
 import styles from "./AdCardModals.module.css";
 import interactionStyles from "./AdCardInteraction.module.css";
 import type { AdReportType } from "../AdOptionsMenu";
+import type { ActiveAdTranslation } from "./useAdTranslation";
 import AdInteractionHandler from "../AdInteractionHandler";
 import { formatCurrency } from "@/lib/utils/currency";
 import { sanitizeSafeHttpHref, shareAdToDeviceOrClipboard } from "@/lib/utils/adShare";
 import type { Ad } from "../AdCard";
 import type { InteractionData } from "@/lib/hooks/useFeedActions";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 
 export interface SharedModalProps {
   ad: Ad;
@@ -27,6 +29,7 @@ export interface SharedModalProps {
   isProcessing: boolean;
   isSuspended: boolean;
   seenAds: string[];
+  earnedAds?: string[];
   hasPoll?: boolean;
   hasVotedPoll?: boolean;
   isFocusRevealed?: boolean;
@@ -42,9 +45,14 @@ export interface SharedModalProps {
   onAdEarn: (ad: Ad, interactionData?: InteractionData) => Promise<boolean>;
   onAdMutual: (ad: Ad) => Promise<boolean>;
   onShare: (id: string) => void;
-  handleCtaClick: (clickType: string) => void;
+  handleCtaClick: (clickType: string, e?: React.MouseEvent | MouseEvent) => void;
   handleDismiss: (adId: string, advertiserEmail?: string, reportType?: AdReportType) => void;
   showToast: (msg: string) => void;
+  activeTranslation?: ActiveAdTranslation | null;
+  isTranslating?: boolean;
+  translateLanguageLabel?: string;
+  onTranslateAd?: (opts?: { fromLightbox?: boolean }) => void;
+  onShowOriginalTranslation?: () => void;
   getHref: (type: string, value: string, ad?: Ad) => string;
   getIcon: (type: string) => React.ReactNode;
 }
@@ -71,6 +79,7 @@ export function AdModalBottomBar({
   isProcessing,
   isSuspended,
   seenAds,
+  earnedAds = [],
   hasPoll = false,
   hasVotedPoll = false,
   isFocusRevealed = true,
@@ -94,6 +103,9 @@ export function AdModalBottomBar({
   isBookmarked,
   onToggleBookmark,
 }: AdModalBottomBarProps) {
+  const { t } = useI18n();
+  const isAdEarned = earnedAds.includes(ad.id) || Boolean((ad as any).is_earned);
+  const isAdSeen = seenAds.includes(ad.id) || isAdEarned || Boolean((ad as any).is_seen);
   const defaultCtaLabel =
     showProductPrice && ad.ad_type === "product_sales" ? "Buy" : "Comment";
   const mutualCount = Number(viewerProfile?.mutual_count ?? 0);
@@ -130,12 +142,12 @@ export function AdModalBottomBar({
       }}
       title="Add advertiser to mutuals"
     >
-      {successAction === "mutual" ? "Added" : "Mutual+"}
+      {successAction === "mutual" ? t("engage.added", "Added") : t("engage.mutual", "Mutual+")}
     </Button>
   ) : null;
 
   return (
-    <div className={styles.lightboxBottomBar}>
+    <div className={`${styles.lightboxBottomBar} notranslate`} translate="no" lang="en" dir="ltr">
       <div className={styles.lightboxCtaGroup}>
         {showProductPrice && ad.ad_type === "product_sales" && ad.product_price ? (
           <span className={styles.productPriceText}>
@@ -149,9 +161,10 @@ export function AdModalBottomBar({
             target="_blank"
             rel="noopener noreferrer"
             className={styles.productCtaButton}
-            onClick={() =>
+            onClick={(e) =>
               handleCtaClick(
-                (ad.product_cta_type || defaultCtaLabel).toLowerCase().replace(/\s+/g, "_")
+                (ad.product_cta_type || defaultCtaLabel).toLowerCase().replace(/\s+/g, "_"),
+                e
               )
             }
           >
@@ -169,7 +182,7 @@ export function AdModalBottomBar({
               rel="noopener noreferrer"
               className={styles.lightboxActionBtn}
               title={type.replace("action_", "")}
-              onClick={() => handleCtaClick(type.replace("action_", ""))}
+              onClick={(e) => handleCtaClick(type.replace("action_", ""), e)}
             >
               {getIcon(type)}
             </a>
@@ -179,9 +192,9 @@ export function AdModalBottomBar({
           title="Share Ad"
           className={styles.lightboxActionBtn}
           type="button"
-          onClick={() => {
+          onClick={(e) => {
             void shareAdToDeviceOrClipboard(ad, showToast, onShare);
-            handleCtaClick("share");
+            handleCtaClick("share", e);
           }}
         >
           <Share2 size={15} strokeWidth={1.7} />
@@ -222,7 +235,7 @@ export function AdModalBottomBar({
                 rel="noopener noreferrer"
                 className={styles.fromBrandBtn}
                 title={`Visit ${brandName}`}
-                onClick={() => handleCtaClick("brand_visit")}
+                onClick={(e) => handleCtaClick("brand_visit", e)}
               >
                 Visit {brandName}
               </a>
@@ -231,7 +244,7 @@ export function AdModalBottomBar({
             )}
             {standaloneMutualButton}
           </div>
-        ) : !seenAds.includes(ad.id) || activeAction !== null || successAction !== null ? (
+        ) : !isAdSeen || activeAction !== null || successAction !== null ? (
           <AdInteractionHandler
             ad={ad}
             userEmail={userEmail}
@@ -259,22 +272,38 @@ export function AdModalBottomBar({
             onStageChange={setInteractionStage}
           />
         ) : (
-          <div className={styles.fromBrandContainer}>
-            {targetLink && targetLink !== "#" ? (
-              <a
-                href={targetLink}
-                target="_blank"
-                rel="noopener noreferrer"
-                className={styles.fromBrandBtn}
-                title={`Visit ${brandName}`}
-                onClick={() => handleCtaClick("brand_visit")}
-              >
-                Visit {brandName}
-              </a>
-            ) : (
-              <span className={styles.fromBrandText}>Visit {brandName}</span>
+          <div className={interactionStyles.earnedStatusColumn}>
+            <div className={styles.fromBrandContainer}>
+              {targetLink && targetLink !== "#" ? (
+                <a
+                  href={targetLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={styles.fromBrandBtn}
+                  title={`Visit ${brandName}`}
+                  onClick={(e) => handleCtaClick("brand_visit", e)}
+                >
+                  Visit {brandName}
+                </a>
+              ) : (
+                <span className={styles.fromBrandText}>
+                  {isAdEarned ? t("engage.earned", "Earned") : isAdSeen ? t("engage.seen", "Seen") : `Visit ${brandName}`}
+                </span>
+              )}
+              {targetLink && targetLink !== "#" && (isAdEarned || isAdSeen) ? (
+                <span className={styles.fromBrandText}>
+                  {isAdEarned ? t("engage.earned", "Earned") : t("engage.seen", "Seen")}
+                </span>
+              ) : null}
+              {standaloneMutualButton}
+            </div>
+            {isAdEarned && (
+              <span className={styles.modalPostEarnPrompt} role="status">
+                {ad.allow_bookmark !== false
+                  ? t("engage.likedBookmarkPrompt", "Liked it? Bookmark or act now.")
+                  : t("engage.likedActPrompt", "Liked it? Act now.")}
+              </span>
             )}
-            {standaloneMutualButton}
           </div>
         )}
       </div>

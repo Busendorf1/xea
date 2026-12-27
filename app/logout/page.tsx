@@ -7,5 +7,5 @@ export const metadata: Metadata = {
 };
 
 export default function LogoutRoute() {
-  redirect("/user/logout");
+  redirect("/user/logout?scope=device&reason=signout");
 }

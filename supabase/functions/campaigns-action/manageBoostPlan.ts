@@ -18,6 +18,7 @@ export interface BoostPlanResult {
   ok: true;
   totalCost: number;
   effectiveCostPerUnit: number;
+  hlFloorNgn?: number;
   customPriorityNgn?: number;
   addImpNum: number;
   addDays: number;
@@ -174,7 +175,15 @@ export async function buildBoostPlan(
         cost_per_impression: effectiveCpi,
         bid_price: isAdmin ? 0 : Math.max(Number(item.bid_price || 0), effectiveCpi),
         is_bidded: !isAdmin && Boolean(item.is_bidded || effectiveCpi > adFloorRate + eps),
-        total_cost: isAdmin ? 0 : Number(item.total_cost || 0) + totalCost,
+        ...(isAdmin
+          ? { total_cost: 0, boosted_amount: 0 }
+          : totalCost > 0
+          ? {
+              is_boosted: true,
+              boosted_amount: Number((Number(item.boosted_amount || 0) + totalCost).toFixed(2)),
+              boosted_at: new Date().toISOString(),
+            }
+          : {}),
         is_admin_post: isAdmin || Boolean(item.is_admin_post),
         completed_at: null,
         is_paused: false,
@@ -282,6 +291,7 @@ export async function buildBoostPlan(
     ok: true,
     totalCost,
     effectiveCostPerUnit: effectiveDaily,
+    hlFloorNgn,
     customPriorityNgn,
     addImpNum: 0,
     addDays,
@@ -293,10 +303,15 @@ export async function buildBoostPlan(
       ...(addDays > 0 || item.scheduled_end_at ? { scheduled_end_at: nextExpiryIso } : {}),
       bid_price: isAdmin ? 0 : Math.max(effectiveDaily, currentDaily),
       is_bidded: !isAdmin && (Boolean(item.is_bidded) || effectiveDaily > hlFloorNgn + 0.01),
-      total_cost: isAdmin ? 0 : Number(item.total_cost || 0) + totalCost,
-      is_boosted: true,
-      boosted_amount: isAdmin ? 0 : Number(item.boosted_amount || 0) + totalCost,
-      boosted_at: new Date().toISOString(),
+      ...(isAdmin
+        ? { total_cost: 0, boosted_amount: 0 }
+        : addDays > 0 || effectiveDaily > currentDaily || totalCost > 0
+        ? {
+            is_boosted: true,
+            boosted_amount: Number((Number(item.boosted_amount || 0) + totalCost).toFixed(2)),
+            boosted_at: new Date().toISOString(),
+          }
+        : {}),
       is_admin_post: isAdmin || Boolean(item.is_admin_post),
       is_paused: false,
       ...(body?.country !== undefined ? { country: body.country } : {}),

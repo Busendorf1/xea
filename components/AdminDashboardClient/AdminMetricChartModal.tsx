@@ -190,8 +190,14 @@ export default function AdminMetricChartModal({
   useEffect(() => {
     if (!request || !liveEnabled) return;
     if (granularity !== "seconds" && granularity !== "minutes") return;
-    const intervalMs = granularity === "seconds" ? 3000 : 15000;
+    const intervalMs = granularity === "seconds" ? 30_000 : 60_000;
     const id = setInterval(() => {
+      if (
+        typeof document !== "undefined" &&
+        (document.hidden === true || document.visibilityState === "hidden")
+      ) {
+        return;
+      }
       void fetchSeries(true, true);
     }, intervalMs);
     return () => clearInterval(id);

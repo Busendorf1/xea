@@ -127,6 +127,7 @@ export function AdminUserSuiteStatementTab({
       window.print();
       return;
     }
+    printWin.opener = null;
     const doc = printWin.document;
     const handle = activeUser?.username ? `@${String(activeUser.username).replace(/^@+/, "")}` : activeUser?.email || "User";
     doc.title = `Paayh_Statement_${handle}`;

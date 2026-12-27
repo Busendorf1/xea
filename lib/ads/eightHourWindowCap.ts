@@ -44,6 +44,7 @@ export interface EightHourQuotaResult {
   count: number;
   limit: number;
   resetInSeconds: number;
+  unavailable?: boolean;
 }
 
 const CONSUME_8H_QUOTA_LUA = `
@@ -64,30 +65,10 @@ if rem < 1 then rem = ttl end
 return {1, nextc, rem}
 `;
 
-// Bounded in-process L1 guard for environments where Redis & RPC are mocked/offline
-const l1WindowCache = new Map<string, { count: number; expiresAt: number }>();
-const L1_WINDOW_MAX = 50_000;
-
-function consumeL1Fallback(key: string, limit: number, nowMs = Date.now()): EightHourQuotaResult {
-  if (l1WindowCache.size > L1_WINDOW_MAX) {
-    l1WindowCache.clear();
-  }
-  const existing = l1WindowCache.get(key);
-  if (!existing || existing.expiresAt <= nowMs) {
-    l1WindowCache.set(key, { count: 1, expiresAt: nowMs + EIGHT_HOUR_WINDOW_MS });
-    return { allowed: true, count: 1, limit, resetInSeconds: EIGHT_HOUR_WINDOW_SECONDS };
-  }
-  const resetInSeconds = Math.max(1, Math.ceil((existing.expiresAt - nowMs) / 1000));
-  if (existing.count >= limit) {
-    return { allowed: false, count: existing.count, limit, resetInSeconds };
-  }
-  existing.count += 1;
-  return { allowed: true, count: existing.count, limit, resetInSeconds };
-}
-
 /**
  * Atomically checks and consumes 1 slot in the user's 8-hour window for `(adId, channel)`.
  * Each CTA/contact channel and `"seen"` gets its own fair allocation of `2 * X`.
+ * When `unavailable === true`, callers MUST return 503 QUOTA_GUARD_UNAVAILABLE.
  * When `allowed === false`, callers MUST NOT increment advertiser campaign metrics
  * or user monetization progress counters.
  */
@@ -120,37 +101,41 @@ export async function consumeEightHourWindowQuota(params: {
           String(EIGHT_HOUR_WINDOW_SECONDS)
         );
         if (Array.isArray(res) && res.length >= 2) {
+          const status = Number(res[0]);
+          if (status === 0 || status === 1) {
+            return {
+              allowed: status === 1,
+              count: Number(res[1] || 0),
+              limit,
+              resetInSeconds: Math.max(1, Number(res[2] || EIGHT_HOUR_WINDOW_SECONDS)),
+            };
+          }
+        }
+      } else {
+        // Fallback only when Redis client/mock lacks eval; do not swallow Redis errors as allowed.
+        const curRaw = await redisConnection.get(redisKey);
+        const curCount = Math.max(0, Math.floor(Number(curRaw || 0) || 0));
+        if (curCount >= limit) {
           return {
-            allowed: Number(res[0]) === 1,
-            count: Number(res[1] || 0),
+            allowed: false,
+            count: curCount,
             limit,
-            resetInSeconds: Math.max(1, Number(res[2] || EIGHT_HOUR_WINDOW_SECONDS)),
+            resetInSeconds: EIGHT_HOUR_WINDOW_SECONDS,
           };
         }
-      }
-      // Fallback if Redis mock/client lacks eval
-      const curRaw = await redisConnection.get(redisKey).catch(() => null);
-      const curCount = Math.max(0, Math.floor(Number(curRaw || 0) || 0));
-      if (curCount >= limit) {
+        const nextCount = await redisConnection.incr(redisKey);
+        if (nextCount === 1) {
+          await redisConnection.expire(redisKey, EIGHT_HOUR_WINDOW_SECONDS).catch(() => {});
+        }
         return {
-          allowed: false,
-          count: curCount,
+          allowed: nextCount <= limit,
+          count: nextCount,
           limit,
           resetInSeconds: EIGHT_HOUR_WINDOW_SECONDS,
         };
       }
-      const nextCount = await redisConnection.incr(redisKey).catch(() => curCount + 1);
-      if (nextCount === 1) {
-        await redisConnection.expire(redisKey, EIGHT_HOUR_WINDOW_SECONDS).catch(() => {});
-      }
-      return {
-        allowed: nextCount <= limit,
-        count: nextCount,
-        limit,
-        resetInSeconds: EIGHT_HOUR_WINDOW_SECONDS,
-      };
     } catch {
-      // Fall through to DB RPC / L1
+      // Fall through to DB RPC
     }
   }
 
@@ -162,7 +147,7 @@ export async function consumeEightHourWindowQuota(params: {
         p_channel: cleanChannel,
         p_limit: limit,
       });
-      if (!error && data && typeof data === "object") {
+      if (!error && data && typeof data === "object" && typeof (data as any).allowed === "boolean") {
         return {
           allowed: Boolean((data as any).allowed),
           count: Number((data as any).count || 0),
@@ -171,11 +156,17 @@ export async function consumeEightHourWindowQuota(params: {
         };
       }
     } catch {
-      // Fall through to L1
+      // Fall through to fail-closed unavailable
     }
   }
 
-  return consumeL1Fallback(redisKey, limit);
+  return {
+    allowed: false,
+    unavailable: true,
+    count: 0,
+    limit,
+    resetInSeconds: EIGHT_HOUR_WINDOW_SECONDS,
+  };
 }
 
 /**

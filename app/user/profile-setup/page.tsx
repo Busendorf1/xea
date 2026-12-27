@@ -16,17 +16,22 @@ import { FormSkeleton } from "@/components/ui/PageSkeletons";
 import ProfileSetupStep1 from "./_components/ProfileSetupStep1";
 import ProfileSetupStep2 from "./_components/ProfileSetupStep2";
 import { DropdownKey, OpenDropdownsState, ProfileFormData } from "./_components/types";
+import {
+  clearScopedProfileDraft,
+  clearStoredReferralCode,
+  LEGACY_PROFILE_DRAFT_KEY,
+  loadScopedProfileDraft,
+  readStoredReferralCode,
+  sanitizeReferralCode,
+  saveScopedProfileDraft,
+} from "./_components/profileSetupDraft";
+import { USERNAME_REGEX, useUsernameCheck } from "./_components/useUsernameCheck";
 import { ALL_TARGETING_OPTIONS, TargetingDimension } from "@/lib/categoryTargetingMap";
-
-const USERNAME_REGEX = /^[a-z0-9_-]{3,30}$/;
-const LEGACY_PROFILE_DRAFT_KEY = "paayh_draft_profile_setup_v1";
 
 export default function ProfileSetup() {
   const { user: authUser, isLoading: authLoading } = useUser();
   const router = useRouter();
   const submitInFlightRef = useRef(false);
-  const usernameCheckAbortRef = useRef<AbortController | null>(null);
-  const usernameCheckSeqRef = useRef(0);
   const draftLoadedForRef = useRef<string | null>(null);
 
   const userDraftKey = useMemo(() => {
@@ -43,6 +48,7 @@ export default function ProfileSetup() {
 
   const [formData, setFormData] = useState<ProfileFormData>({
     username: "",
+    referralCode: "",
     dob: "",
     phone: "",
     country: "",
@@ -69,96 +75,39 @@ export default function ProfileSetup() {
     personality: false,
   });
 
-  const [checkingUsername, setCheckingUsername] = useState(false);
-  const [usernameAvailable, setUsernameAvailable] = useState<boolean | null>(null);
-  const [usernameStatus, setUsernameStatus] = useState<string | null>(null);
+  const { checkingUsername, usernameAvailable, usernameStatus } = useUsernameCheck(
+    formData.username
+  );
   const [capNotice, setCapNotice] = useState<{ field: string; message: string } | null>(null);
 
-  // Restore scoped saved draft state (never restore unscoped cross-user drafts)
+  // Restore scoped saved draft state (never restore unscoped cross-user drafts) & referral code
   useEffect(() => {
     if (!userDraftKey || draftLoadedForRef.current === userDraftKey) return;
     draftLoadedForRef.current = userDraftKey;
-    try {
-      localStorage.removeItem(LEGACY_PROFILE_DRAFT_KEY);
-      const saved = localStorage.getItem(userDraftKey);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed.formData && typeof parsed.formData === "object") {
-          const { phone: _p, dob: _d, ...nonPiiDraft } = parsed.formData;
-          setFormData((prev) => ({ ...prev, ...nonPiiDraft }));
-        }
-        if (parsed.step && (parsed.step === 1 || parsed.step === 2)) {
-          setStep(parsed.step);
-        }
-      }
-    } catch {}
+    const saved = loadScopedProfileDraft(userDraftKey);
+    const storedRef = readStoredReferralCode();
+    if (saved?.formData) {
+      setFormData((prev) => ({
+        ...prev,
+        ...saved.formData,
+        referralCode: saved.formData?.referralCode || storedRef || prev.referralCode,
+      }));
+    } else if (storedRef) {
+      setFormData((prev) => ({ ...prev, referralCode: prev.referralCode || storedRef }));
+    }
+    if (saved?.step) {
+      setStep(saved.step);
+    }
   }, [userDraftKey]);
 
   // Autosave scoped non-PII draft on changes (debounced 400ms)
   useEffect(() => {
     if (!userDraftKey) return;
     const timer = setTimeout(() => {
-      try {
-        const { phone: _p, dob: _d, ...nonPiiDraft } = formData;
-        localStorage.setItem(
-          userDraftKey,
-          JSON.stringify({ step, formData: nonPiiDraft })
-        );
-      } catch {}
+      saveScopedProfileDraft(userDraftKey, step, formData);
     }, 400);
     return () => clearTimeout(timer);
   }, [step, formData, userDraftKey]);
-
-  // Debounced real-time username availability check (abort in-flight on keystroke, no email query leak)
-  useEffect(() => {
-    usernameCheckAbortRef.current?.abort();
-    const rawUsername = (formData.username || "").trim();
-    const clean = rawUsername.toLowerCase().replace(/^@/, "");
-
-    if (!clean || clean.length < 3) {
-      setCheckingUsername(false);
-      setUsernameAvailable(null);
-      setUsernameStatus(null);
-      return;
-    }
-
-    if (!USERNAME_REGEX.test(clean)) {
-      setCheckingUsername(false);
-      setUsernameAvailable(false);
-      setUsernameStatus("Use 3–30 lowercase letters, numbers, underscores, or hyphens.");
-      return;
-    }
-
-    const seq = ++usernameCheckSeqRef.current;
-    const controller = new AbortController();
-    usernameCheckAbortRef.current = controller;
-    setCheckingUsername(true);
-    const timer = setTimeout(async () => {
-      try {
-        const res = await fetch(
-          `/api/profile/check-username?username=${encodeURIComponent(clean)}`,
-          { signal: controller.signal, cache: "no-store" }
-        );
-        const data = await res.json();
-        if (controller.signal.aborted || seq !== usernameCheckSeqRef.current) return;
-        setUsernameAvailable(data.available);
-        setUsernameStatus(data.message);
-      } catch (err: any) {
-        if (err?.name === "AbortError" || seq !== usernameCheckSeqRef.current) return;
-        setUsernameAvailable(null);
-        setUsernameStatus(null);
-      } finally {
-        if (!controller.signal.aborted && seq === usernameCheckSeqRef.current) {
-          setCheckingUsername(false);
-        }
-      }
-    }, 350);
-
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [formData.username]);
 
   useEffect(() => {
     // If not logged in after auth finishes loading, redirect to home
@@ -205,10 +154,7 @@ export default function ProfileSetup() {
               return;
             }
             console.log("✅ User already onboarded in database. Bypassing profile setup.");
-            try {
-              localStorage.removeItem(LEGACY_PROFILE_DRAFT_KEY);
-              if (userDraftKey) localStorage.removeItem(userDraftKey);
-            } catch {}
+            clearScopedProfileDraft(userDraftKey);
             router.replace("/logged-in?view=feed");
           }
         })
@@ -369,6 +315,7 @@ export default function ProfileSetup() {
     setErrorMessage(null);
 
     try {
+      const cleanRefCode = sanitizeReferralCode(formData.referralCode);
       const response = await fetch("/api/update", {
         method: "POST",
         headers: {
@@ -376,6 +323,7 @@ export default function ProfileSetup() {
         },
         body: JSON.stringify({
           username: formData.username.trim().toLowerCase().replace(/^@/, ""),
+          referralCode: cleanRefCode || undefined,
           dob: formData.dob,
           phone: phoneCheck.normalized,
           country: formData.country,
@@ -405,10 +353,8 @@ export default function ProfileSetup() {
       }
 
       // Success - Redirect straight to authenticated feed
-      try {
-        localStorage.removeItem(LEGACY_PROFILE_DRAFT_KEY);
-        if (userDraftKey) localStorage.removeItem(userDraftKey);
-      } catch {}
+      clearScopedProfileDraft(userDraftKey);
+      clearStoredReferralCode();
       router.replace("/logged-in?view=feed");
     } catch (err: any) {
       console.error("Unexpected error:", err);
@@ -486,7 +432,7 @@ export default function ProfileSetup() {
                 setTermsError={setTermsError}
                 setErrorMessage={setErrorMessage}
                 handleInputChange={handleInputChange}
-                onLogout={() => router.push("/user/logout")}
+                onLogout={() => router.push("/user/logout?scope=device&reason=signout")}
                 onNext={() => {
                   if (validateStep1()) {
                     setStep(2);
@@ -507,7 +453,7 @@ export default function ProfileSetup() {
                 handleClearAll={handleClearAll}
                 capNotice={capNotice}
                 loading={loading}
-                onLogout={() => router.push("/user/logout")}
+                onLogout={() => router.push("/user/logout?scope=device&reason=signout")}
                 onBack={() => {
                   setStep(1);
                   setErrorMessage(null);

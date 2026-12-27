@@ -2,6 +2,7 @@
 
 import React from "react";
 import { AlertCircle, CheckCircle2, Info, BarChart2 } from "lucide-react";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import TermsAgreementCheckbox from "@/components/ui/TermsAgreementCheckbox/TermsAgreementCheckbox";
 import dynamic from "next/dynamic";
 import PaymentConfirmationModal from "@/components/ui/PaymentConfirmationModal";
@@ -73,6 +74,7 @@ export default function Step5Launch({
   capacity,
   checkingCapacity = false,
 }: Step5LaunchProps) {
+  const { t } = useI18n();
   const safeCapacity = !isAdmin ? normalizePrivacySafeCapacity(capacity) : null;
   const isCapacityBlocked = Boolean(safeCapacity && !safeCapacity.canPublish);
   const isCheckingCapacity = Boolean(!isAdmin && checkingCapacity);
@@ -100,7 +102,7 @@ export default function Step5Launch({
 
   return (
     <>
-      <h2 className={styles.centeredHeading}>Ad Preview</h2>
+      <h2 className={styles.centeredHeading}>{t("ad.adPreview", "Ad Preview")}</h2>
 
       <AdPreviewCard
         mediaFiles={formSelections.adMediaFiles}
@@ -199,10 +201,10 @@ export default function Step5Launch({
       ) : (
         <div className={styles.payOnApprovalBox}>
           <h4 className={styles.payOnApprovalTitle}>
-            Pay on Approval
+            {t("ad.payOnApproval", "Pay on Approval")}
           </h4>
           <p className={styles.payOnApprovalDesc}>
-            Once approved, pay and launch from My Ads.
+            {t("ad.payOnApprovalDesc", "Once approved, pay and launch from My Ads.")}
           </p>
         </div>
       )}
@@ -210,9 +212,9 @@ export default function Step5Launch({
       {/* AI Content Disclosure Toggle */}
       <div className={styles.aiDisclosureBox}>
         <div className={styles.aiDisclosureTextContainer}>
-          <span className={styles.aiDisclosureTitle}>AI-generated content</span>
+          <span className={styles.aiDisclosureTitle}>{t("ad.aiContentTitle", "AI-generated content")}</span>
           <span className={styles.aiDisclosureDesc}>
-            Enable if ad uses AI-generated media or copy.
+            {t("ad.aiContentDesc", "Enable if ad uses AI-generated media or copy.")}
           </span>
         </div>
         <label className={styles.aiSwitch}>
@@ -242,7 +244,7 @@ export default function Step5Launch({
         checkboxLabel="I accept the Advertising Policies and Non-Refundable Terms, and confirm this ad complies with guidelines."
         required
       />
-      <p className={styles.rolloverNoticeText}>
+      <p translate="no" lang="en" dir="ltr" className={`${styles.rolloverNoticeText} notranslate`}>
         Unexhausted campaigns enter Rollover to gradually broaden reach until fulfilled, and completed campaigns include a Campaign Performance Report in My Ads for 72 hours before archival.
       </p>
 
@@ -256,10 +258,10 @@ export default function Step5Launch({
         disabled={isSubmitting || !agreedToPolicy || isCapacityBlocked || isCheckingCapacity}
       >
         {isCapacityBlocked
-          ? "Audience Unavailable"
+          ? t("ad.audienceUnavailable", "Audience Unavailable")
           : isAdmin
-          ? "Publish (Admin)"
-          : "Submit for Review"}
+          ? t("ad.publishAdmin", "Publish (Admin)")
+          : t("ad.submitForReview", "Submit for Review")}
       </Button>
 
       <PaymentConfirmationModal

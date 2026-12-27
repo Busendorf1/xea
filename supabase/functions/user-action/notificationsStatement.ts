@@ -1,15 +1,518 @@
 import { jsonResponse } from "../_shared/cors.ts";
 import { decryptSensitiveFieldEdge } from "../_shared/crypto.ts";
+import { primeUserIdCacheEdge, resolveUserIdByEmailEdge } from "../_shared/userIdResolver.ts";
 
-function maskAccountNumberEdge(rawAcct: string, explicitLast4?: unknown): string {
-  const last4FromMeta =
-    typeof explicitLast4 === "string" || typeof explicitLast4 === "number"
-      ? String(explicitLast4).replace(/\D/g, "").slice(-4)
-      : "";
-  const digits = String(rawAcct || "").replace(/\D/g, "");
-  const last4 = last4FromMeta || digits.slice(-4);
-  if (!last4) return "****";
-  return `******${last4}`;
+const ENC_VALUE_RE_EDGE = /^enc:v[12]:/i;
+const ANY_ENC_RE_EDGE = /enc:v\d+:/i;
+const INLINE_ENC_RE_EDGE = /enc:v\d+:[^\s,)"'\]}]+/gi;
+const PRE_MASKED_LAST4_RE_EDGE = /^[•*xX]+(\d{4})$/;
+const MAX_SANITIZE_DEPTH_EDGE = 6;
+const WITHDRAWAL_DESC_KEYWORD_RE_EDGE = /\b(withdrawal|withdraw|payout|bank|account|nuban|acct)\b/i;
+
+const STRIP_SENSITIVE_KEY_NORMS_EDGE = new Set([
+  "accountnumberenc",
+  "accountnumberencrypted",
+  "encryptedaccountnumber",
+  "accountnoenc",
+  "accountnumenc",
+  "acctnoenc",
+  "acctnumberenc",
+  "accounthash",
+  "accounthashv1",
+  "accounthashv2",
+  "destinationaccountenc",
+  "destinationaccounthash",
+  "beneficiaryaccountenc",
+  "beneficiaryaccounthash",
+  "recipientaccountenc",
+  "recipientaccounthash",
+  "payoutaccountenc",
+  "payoutaccounthash",
+  "settlementaccountenc",
+  "settlementaccounthash",
+  "bvn",
+  "bvnenc",
+  "bvnhash",
+  "bvnnumber",
+  "userbvn",
+  "bankbvn",
+  "nin",
+  "ninenc",
+  "ninhash",
+  "ninnumber",
+  "usernin",
+  "banknin",
+  "bankaccountenc",
+  "bankaccounthash",
+  "bankaccounthashv2",
+  "bankhash",
+  "nubanenc",
+  "nubanhash",
+  "recipientemail",
+  "counterpartyemail",
+  "senderemail",
+  "targetuser",
+  "sourceuser",
+]);
+
+const SENSITIVE_TOKEN_SET_EDGE = new Set(["bvn", "nin"]);
+const ACCOUNT_SECRET_SUFFIX_RE_EDGE =
+  /^(?:encrypted|enc)?(?:account|acct|nuban|bankaccount|destinationaccount|beneficiaryaccount|recipientaccount|payoutaccount|settlementaccount|virtualaccount)(?:no|num|number)?(?:enc|encrypted|hash(?:v\d+)?)$/;
+const ACCOUNT_SECRET_PREFIX_RE_EDGE =
+  /^encrypted(?:account|acct|nuban|bankaccount|destinationaccount|beneficiaryaccount|recipientaccount|payoutaccount|settlementaccount|virtualaccount)(?:no|num|number)?$/;
+const ACCOUNT_ENC_STRIP_RE_EDGE =
+  /^(?:encrypted)?(?:account|acct|nuban|bankaccount|destinationaccount|beneficiaryaccount|recipientaccount|payoutaccount|settlementaccount|virtualaccount)(?:no|num|number)?(?:enc|encrypted)?$/;
+
+const ACCOUNT_NUMBER_KEY_NORMS_EDGE = new Set([
+  "accountnumber",
+  "accountnumberraw",
+  "accountnum",
+  "destinationaccount",
+  "destinationaccountnumber",
+  "beneficiaryaccount",
+  "beneficiaryaccountnumber",
+  "recipientaccount",
+  "recipientaccountnumber",
+  "payoutaccount",
+  "payoutaccountnumber",
+  "settlementaccount",
+  "virtualaccount",
+  "bankaccount",
+  "bankaccountnumber",
+  "bankaccountno",
+  "nuban",
+  "accountno",
+  "acctno",
+  "acctnumber",
+]);
+
+const NESTED_ACCOUNT_CONTEXT_NORMS_EDGE = new Set([
+  "bank",
+  "bankaccount",
+  "bankdetails",
+  "recipientbank",
+  "destination",
+  "payout",
+  "payoutdetails",
+  "withdrawaldetails",
+  "accountdetails",
+  "accountinfo",
+  "beneficiary",
+  "beneficiarydetails",
+  "recipientdetails",
+]);
+
+const ACCOUNT_LAST4_KEY_NORMS_EDGE = new Set(["accountlast4"]);
+
+const ACCOUNT_MASKED_KEY_NORMS_EDGE = new Set([
+  "accountnumbermasked",
+  "maskedaccountnumber",
+  "accountmasked",
+  "maskedaccount",
+]);
+
+const BVN_NIN_DESC_RE_EDGE = /\b(bvn|nin)(\s*[:#=-]?\s*)\d{9,14}\b/gi;
+const GROUPED_DIGITS_RE_EDGE = /\b(?:\d[-\s]?){9,11}\d\b/g;
+const ISO_DATE_PREFIX_RE_EDGE = /^\d{4}-\d{2}-\d{2}$/;
+
+function isWithdrawalTypeEdge(type: unknown): boolean {
+  return String(type || "").trim().toLowerCase() === "withdrawal";
+}
+
+function splitKeyTokensEdge(key: string): string[] {
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+function normalizeMetaKeyEdge(key: string): string {
+  return key.toLowerCase().replace(/[_-]/g, "");
+}
+
+function isSensitiveStripKeyEdge(rawKey: string, norm: string): boolean {
+  if (STRIP_SENSITIVE_KEY_NORMS_EDGE.has(norm)) return true;
+  if (ACCOUNT_SECRET_SUFFIX_RE_EDGE.test(norm) || ACCOUNT_SECRET_PREFIX_RE_EDGE.test(norm)) {
+    return true;
+  }
+  return splitKeyTokensEdge(rawKey).some((tok) => SENSITIVE_TOKEN_SET_EDGE.has(tok));
+}
+
+function isAccountEncStripKeyEdge(norm: string): boolean {
+  return (
+    norm.endsWith("enc") ||
+    norm.endsWith("encrypted") ||
+    norm.startsWith("encrypted")
+  ) &&
+    !norm.includes("bvn") &&
+    !norm.includes("nin") &&
+    ACCOUNT_ENC_STRIP_RE_EDGE.test(norm);
+}
+
+function scrubInlineCiphertextEdge(value: unknown): unknown {
+  if (typeof value !== "string" || !value || !ANY_ENC_RE_EDGE.test(value)) return value;
+  return value.replace(INLINE_ENC_RE_EDGE, "****").replace(ANY_ENC_RE_EDGE, "****");
+}
+
+function isPlainObjectEdge(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function parseMetadataObjectEdge(raw: unknown): Record<string, unknown> {
+  if (!raw) return {};
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return {};
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      return isPlainObjectEdge(parsed) ? { ...parsed } : {};
+    } catch {
+      return {};
+    }
+  }
+  return isPlainObjectEdge(raw) ? { ...raw } : {};
+}
+
+async function safeDecryptAccountCandidateEdge(raw: string): Promise<string> {
+  if (!ENC_VALUE_RE_EDGE.test(raw)) return "";
+  try {
+    const decrypted = await decryptSensitiveFieldEdge(raw);
+    if (!decrypted) return "";
+    const trimmed = String(decrypted).trim();
+    if (!trimmed || ANY_ENC_RE_EDGE.test(trimmed)) return "";
+    return trimmed;
+  } catch {
+    return "";
+  }
+}
+
+async function extractLast4FromAccountValueEdge(raw: unknown): Promise<string> {
+  if (typeof raw !== "string" && typeof raw !== "number") return "";
+  let candidate = String(raw).trim();
+  if (!candidate) return "";
+
+  if (ANY_ENC_RE_EDGE.test(candidate)) {
+    candidate = await safeDecryptAccountCandidateEdge(candidate);
+    if (!candidate) return "";
+  }
+
+  const preMasked = candidate.match(PRE_MASKED_LAST4_RE_EDGE);
+  if (preMasked) return preMasked[1];
+  if (/[•*]/.test(candidate)) return "";
+
+  const digits = candidate.replace(/\D/g, "");
+  // Require > 4 digits for raw account numbers so short values (e.g. "123", "1234") mask to "****".
+  return digits.length > 4 ? digits.slice(-4) : "";
+}
+
+async function extractLast4FromExplicitFieldEdge(raw: unknown): Promise<string> {
+  if (typeof raw !== "string" && typeof raw !== "number") return "";
+  let candidate = String(raw).trim();
+  if (!candidate) return "";
+
+  if (ANY_ENC_RE_EDGE.test(candidate)) {
+    candidate = await safeDecryptAccountCandidateEdge(candidate);
+    if (!candidate) return "";
+  }
+
+  const preMasked = candidate.match(PRE_MASKED_LAST4_RE_EDGE);
+  if (preMasked) return preMasked[1];
+  if (/[•*]/.test(candidate)) return "";
+
+  const digits = candidate.replace(/\D/g, "");
+  return digits.length >= 4 ? digits.slice(-4) : "";
+}
+
+function formatMaskedAccountEdge(last4: string): string {
+  return /^\d{4}$/.test(last4) ? `******${last4}` : "****";
+}
+
+function maskDescriptionBankTextEdge(desc: unknown, isWithdrawal: boolean): unknown {
+  if (typeof desc !== "string" || !desc) return desc;
+  let out = desc.replace(INLINE_ENC_RE_EDGE, "****").replace(ANY_ENC_RE_EDGE, "****");
+  out = out.replace(BVN_NIN_DESC_RE_EDGE, "$1$2****");
+  if (isWithdrawal || WITHDRAWAL_DESC_KEYWORD_RE_EDGE.test(out)) {
+    out = out.replace(/\b\d{6,14}(\d{4})\b/g, "******$1");
+    out = out.replace(GROUPED_DIGITS_RE_EDGE, (match) => {
+      if (ISO_DATE_PREFIX_RE_EDGE.test(match)) return match;
+      const digits = match.replace(/\D/g, "");
+      if (digits.length >= 10 && digits.length <= 12) {
+        return `******${digits.slice(-4)}`;
+      }
+      return match;
+    });
+  }
+  return out;
+}
+
+async function sanitizeJsonStringIfObjectEdge(
+  value: string,
+  inAccountContext: boolean,
+  depth: number,
+  seen: WeakSet<object>,
+): Promise<string> {
+  const trimmed = value.trim();
+  if (
+    depth <= MAX_SANITIZE_DEPTH_EDGE &&
+    ((trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+      (trimmed.startsWith("[") && trimmed.endsWith("]")))
+  ) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (isPlainObjectEdge(parsed) || Array.isArray(parsed)) {
+        const sanitized = await sanitizeNestedObjectEdge(parsed, inAccountContext, depth + 1, seen);
+        return JSON.stringify(sanitized ?? (Array.isArray(parsed) ? [] : {}));
+      }
+    } catch {
+      // Fall through to inline ciphertext scrubbing
+    }
+  }
+  return String(scrubInlineCiphertextEdge(value));
+}
+
+async function sanitizeNestedObjectEdge(
+  input: unknown,
+  inAccountContext: boolean,
+  depth: number,
+  seen: WeakSet<object>,
+): Promise<unknown> {
+  if (typeof input === "string") {
+    return await sanitizeJsonStringIfObjectEdge(input, inAccountContext, depth, seen);
+  }
+  if (!input || typeof input !== "object") return input;
+  if (depth > MAX_SANITIZE_DEPTH_EDGE) return undefined;
+  if (seen.has(input)) return undefined;
+  seen.add(input);
+
+  try {
+    if (Array.isArray(input)) {
+      return await Promise.all(
+        input.map((item) => sanitizeNestedObjectEdge(item, inAccountContext, depth + 1, seen)),
+      );
+    }
+
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+      const norm = normalizeMetaKeyEdge(k);
+      if (isSensitiveStripKeyEdge(k, norm)) {
+        continue;
+      }
+      if (ACCOUNT_LAST4_KEY_NORMS_EDGE.has(norm)) {
+        out[k] = await extractLast4FromExplicitFieldEdge(v);
+        continue;
+      }
+      if (ACCOUNT_MASKED_KEY_NORMS_EDGE.has(norm)) {
+        out[k] = formatMaskedAccountEdge(await extractLast4FromExplicitFieldEdge(v));
+        continue;
+      }
+      if (
+        ACCOUNT_NUMBER_KEY_NORMS_EDGE.has(norm) ||
+        (inAccountContext && (norm === "account" || norm === "number"))
+      ) {
+        if (isPlainObjectEdge(v)) {
+          out[k] = await sanitizeNestedObjectEdge(
+            v,
+            NESTED_ACCOUNT_CONTEXT_NORMS_EDGE.has(norm) || inAccountContext,
+            depth + 1,
+            seen,
+          );
+        } else {
+          out[k] = formatMaskedAccountEdge(await extractLast4FromAccountValueEdge(v));
+        }
+        continue;
+      }
+      if (isPlainObjectEdge(v) || Array.isArray(v) || typeof v === "string") {
+        out[k] = await sanitizeNestedObjectEdge(
+          v,
+          NESTED_ACCOUNT_CONTEXT_NORMS_EDGE.has(norm),
+          depth + 1,
+          seen,
+        );
+        continue;
+      }
+      out[k] = v;
+    }
+    return out;
+  } finally {
+    seen.delete(input);
+  }
+}
+
+async function sanitizeStatementRowEdge(
+  row: Record<string, unknown>,
+  options?: { forceWithdrawal?: boolean },
+): Promise<Record<string, unknown>> {
+  const isWithdrawal = Boolean(options?.forceWithdrawal || isWithdrawalTypeEdge(row.type));
+  const sanitizedRow: Record<string, unknown> = {};
+  const accountCandidates: unknown[] = [];
+  const last4Candidates: unknown[] = [];
+  let hadTopAccountNumberSnake = false;
+  let hadTopAccountField = false;
+
+  for (const [k, v] of Object.entries(row)) {
+    if (k === "metadata") continue;
+    const norm = normalizeMetaKeyEdge(k);
+    if (isSensitiveStripKeyEdge(k, norm)) {
+      if (isAccountEncStripKeyEdge(norm)) {
+        hadTopAccountField = true;
+        accountCandidates.push(v);
+      }
+      continue;
+    }
+    if (ACCOUNT_LAST4_KEY_NORMS_EDGE.has(norm)) {
+      hadTopAccountField = true;
+      last4Candidates.push(v);
+      continue;
+    }
+    if (ACCOUNT_MASKED_KEY_NORMS_EDGE.has(norm)) {
+      hadTopAccountField = true;
+      last4Candidates.push(v);
+      continue;
+    }
+    if (ACCOUNT_NUMBER_KEY_NORMS_EDGE.has(norm)) {
+      hadTopAccountField = true;
+      if (k === "account_number") hadTopAccountNumberSnake = true;
+      if (isPlainObjectEdge(v)) {
+        if ("account" in v) accountCandidates.push(v.account);
+        if ("number" in v) accountCandidates.push(v.number);
+        if ("account_number" in v) accountCandidates.push(v.account_number);
+        if ("accountNumber" in v) accountCandidates.push(v.accountNumber);
+        sanitizedRow[k] = await sanitizeNestedObjectEdge(v, true, 1, new WeakSet<object>());
+      } else {
+        accountCandidates.push(v);
+      }
+      continue;
+    }
+    if (k !== "description" && typeof v === "string") {
+      sanitizedRow[k] = scrubInlineCiphertextEdge(v);
+      continue;
+    }
+    sanitizedRow[k] = v;
+  }
+
+  const hasMetadataProp = "metadata" in row;
+  const sourceMeta = parseMetadataObjectEdge(row.metadata);
+  const cleanedMeta: Record<string, unknown> = {};
+  const metaAccountCandidates: unknown[] = [];
+  const metaLast4Candidates: unknown[] = [];
+  const seen = new WeakSet<object>();
+  let hasMetaAccountField = false;
+
+  for (const [k, v] of Object.entries(sourceMeta)) {
+    const norm = normalizeMetaKeyEdge(k);
+    if (isSensitiveStripKeyEdge(k, norm)) {
+      if (isAccountEncStripKeyEdge(norm)) {
+        hasMetaAccountField = true;
+        metaAccountCandidates.push(v);
+      }
+      continue;
+    }
+    if (ACCOUNT_LAST4_KEY_NORMS_EDGE.has(norm)) {
+      hasMetaAccountField = true;
+      metaLast4Candidates.push(v);
+      continue;
+    }
+    if (ACCOUNT_MASKED_KEY_NORMS_EDGE.has(norm)) {
+      hasMetaAccountField = true;
+      metaLast4Candidates.push(v);
+      continue;
+    }
+    if (ACCOUNT_NUMBER_KEY_NORMS_EDGE.has(norm)) {
+      hasMetaAccountField = true;
+      if (isPlainObjectEdge(v)) {
+        if ("account" in v) metaAccountCandidates.push(v.account);
+        if ("number" in v) metaAccountCandidates.push(v.number);
+        if ("account_number" in v) metaAccountCandidates.push(v.account_number);
+        if ("accountNumber" in v) metaAccountCandidates.push(v.accountNumber);
+        if ("account_number_enc" in v) metaAccountCandidates.push(v.account_number_enc);
+        if ("accountNumberEnc" in v) metaAccountCandidates.push(v.accountNumberEnc);
+        cleanedMeta[k] = await sanitizeNestedObjectEdge(v, true, 1, seen);
+      } else {
+        metaAccountCandidates.push(v);
+      }
+      continue;
+    }
+    if (isPlainObjectEdge(v) || Array.isArray(v) || typeof v === "string") {
+      if (isPlainObjectEdge(v) && NESTED_ACCOUNT_CONTEXT_NORMS_EDGE.has(norm)) {
+        if ("account" in v) metaAccountCandidates.push(v.account);
+        if ("number" in v) metaAccountCandidates.push(v.number);
+        if ("account_number" in v) metaAccountCandidates.push(v.account_number);
+        if ("accountNumber" in v) metaAccountCandidates.push(v.accountNumber);
+      }
+      cleanedMeta[k] = await sanitizeNestedObjectEdge(
+        v,
+        NESTED_ACCOUNT_CONTEXT_NORMS_EDGE.has(norm),
+        1,
+        seen,
+      );
+      continue;
+    }
+    cleanedMeta[k] = v;
+  }
+
+  let last4 = "";
+  for (const candidate of [...accountCandidates, ...metaAccountCandidates]) {
+    const extracted = await extractLast4FromAccountValueEdge(candidate);
+    if (extracted) {
+      last4 = extracted;
+      break;
+    }
+  }
+  if (!last4) {
+    for (const candidate of [...last4Candidates, ...metaLast4Candidates]) {
+      const extracted = await extractLast4FromExplicitFieldEdge(candidate);
+      if (extracted) {
+        last4 = extracted;
+        break;
+      }
+    }
+  }
+
+  const masked = formatMaskedAccountEdge(last4);
+  const hasAnyAccountField = hadTopAccountField || hasMetaAccountField;
+
+  if (isWithdrawal || hasMetaAccountField || hadTopAccountField) {
+    if (isWithdrawal || hasMetadataProp || hasMetaAccountField) {
+      cleanedMeta.account_last4 = last4;
+      cleanedMeta.account_number_masked = masked;
+    }
+  }
+
+  if (hasMetadataProp || isWithdrawal) {
+    sanitizedRow.metadata = cleanedMeta;
+  }
+
+  if (isWithdrawal) {
+    const bankLabel = String(
+      cleanedMeta.bank_name || cleanedMeta.bankName || sanitizedRow.bank_name || "Bank",
+    );
+    sanitizedRow.type = "withdrawal";
+    sanitizedRow.account_number = masked;
+    sanitizedRow.account_last4 = last4;
+    sanitizedRow.description = sanitizedRow.description
+      ? maskDescriptionBankTextEdge(sanitizedRow.description, true)
+      : `Withdrawal to ${bankLabel} (${masked})`;
+  } else {
+    if ("description" in sanitizedRow) {
+      sanitizedRow.description = maskDescriptionBankTextEdge(sanitizedRow.description, false);
+    }
+    if (hadTopAccountNumberSnake) {
+      sanitizedRow.account_number = masked;
+    }
+    if (hasAnyAccountField) {
+      sanitizedRow.account_last4 = last4;
+    }
+    if (
+      "account_number_masked" in row ||
+      "accountNumberMasked" in row ||
+      hadTopAccountNumberSnake
+    ) {
+      sanitizedRow.account_number_masked = masked;
+    }
+  }
+
+  return sanitizedRow;
 }
 
 export async function fetchUnreadNotificationsCount(
@@ -19,12 +522,17 @@ export async function fetchUnreadNotificationsCount(
 ): Promise<number> {
   try {
     const fifteenDaysAgo = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000).toISOString();
+    const userId = await resolveUserIdByEmailEdge(supabase, cleanEmail);
+    let unreadNotifQuery = supabase
+      .from("notifications")
+      .select("id", { count: "exact", head: true });
+    unreadNotifQuery = userId
+      ? unreadNotifQuery.eq("user_id", userId)
+      : unreadNotifQuery.eq("user_email", cleanEmail);
+
     const [{ count: unreadNotifCount }, { data: announcements }, { data: readAnn }, { data: viewer }] =
       await Promise.all([
-        supabase
-          .from("notifications")
-          .select("id", { count: "exact", head: true })
-          .eq("user_email", cleanEmail)
+        unreadNotifQuery
           .eq("read", false)
           .gte("created_at", fifteenDaysAgo),
         supabase
@@ -40,10 +548,13 @@ export async function fetchUnreadNotificationsCount(
           .limit(200),
         supabase
           .from("users")
-          .select("created_at, monetized")
+          .select("id, created_at, monetized")
           .eq("email", cleanEmail)
           .maybeSingle(),
       ]);
+    if (viewer?.id) {
+      primeUserIdCacheEdge(cleanEmail, String(viewer.id));
+    }
 
     const userSignupTime = viewer?.created_at ? new Date(String(viewer.created_at)).getTime() : 0;
     const isMonetized =
@@ -73,12 +584,17 @@ export async function handleGetNotifications(
   cleanEmail: string,
 ): Promise<Response> {
   const fifteenDaysAgo = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000).toISOString();
+  const userId = await resolveUserIdByEmailEdge(supabase, cleanEmail);
+  let notifListQuery = supabase
+    .from("notifications")
+    .select("id, user_email, title, message, read, created_at");
+  notifListQuery = userId
+    ? notifListQuery.eq("user_id", userId)
+    : notifListQuery.eq("user_email", cleanEmail);
+
   const [{ data: userNotifs }, { data: announcements }, { data: readAnn }, { data: viewer }] =
     await Promise.all([
-      supabase
-        .from("notifications")
-        .select("id, user_email, title, message, read, created_at")
-        .eq("user_email", cleanEmail)
+      notifListQuery
         .gte("created_at", fifteenDaysAgo)
         .order("created_at", { ascending: false })
         .limit(60),
@@ -95,10 +611,13 @@ export async function handleGetNotifications(
         .limit(200),
       supabase
         .from("users")
-        .select("created_at, monetized")
+        .select("id, created_at, monetized")
         .eq("email", cleanEmail)
         .maybeSingle(),
     ]);
+  if (viewer?.id) {
+    primeUserIdCacheEdge(cleanEmail, String(viewer.id));
+  }
 
   const userSignupTime = viewer?.created_at ? new Date(String(viewer.created_at)).getTime() : 0;
   const isMonetized =
@@ -177,19 +696,27 @@ export async function handleMarkNotificationsRead(
 ): Promise<Response> {
   const notificationId = body?.notificationId;
   const all = Boolean(body?.all);
+  const userId = await resolveUserIdByEmailEdge(supabase, cleanEmail);
 
   if (all) {
+    let markAllQuery = supabase
+      .from("notifications")
+      .update({ read: true });
+    markAllQuery = userId
+      ? markAllQuery.eq("user_id", userId)
+      : markAllQuery.eq("user_email", cleanEmail);
+
     const [, { data: viewer }] = await Promise.all([
-      supabase
-        .from("notifications")
-        .update({ read: true })
-        .eq("user_email", cleanEmail),
+      markAllQuery,
       supabase
         .from("users")
-        .select("created_at, monetized")
+        .select("id, created_at, monetized")
         .eq("email", cleanEmail)
         .maybeSingle(),
     ]);
+    if (viewer?.id) {
+      primeUserIdCacheEdge(cleanEmail, String(viewer.id));
+    }
 
     if (viewer?.created_at) {
       const graceIso = new Date(new Date(String(viewer.created_at)).getTime() - 60_000).toISOString();
@@ -227,11 +754,14 @@ export async function handleMarkNotificationsRead(
           { onConflict: "user_email,announcement_id" },
         );
     } else {
-      await supabase
+      let markOneQuery = supabase
         .from("notifications")
         .update({ read: true })
-        .eq("id", notificationId)
-        .eq("user_email", cleanEmail);
+        .eq("id", notificationId);
+      markOneQuery = userId
+        ? markOneQuery.eq("user_id", userId)
+        : markOneQuery.eq("user_email", cleanEmail);
+      await markOneQuery;
     }
   }
 
@@ -246,9 +776,14 @@ export async function handleDeleteNotifications(
 ): Promise<Response> {
   const notificationIds = body?.notificationIds;
   const all = Boolean(body?.all);
+  const userId = await resolveUserIdByEmailEdge(supabase, cleanEmail);
 
   if (all) {
-    await supabase.from("notifications").delete().eq("user_email", cleanEmail);
+    let delAllQuery = supabase.from("notifications").delete();
+    delAllQuery = userId
+      ? delAllQuery.eq("user_id", userId)
+      : delAllQuery.eq("user_email", cleanEmail);
+    await delAllQuery;
     const { data: activeAnns } = await supabase
       .from("global_announcements")
       .select("id")
@@ -269,11 +804,14 @@ export async function handleDeleteNotifications(
       .map((id: unknown) => String(id || "").replace(/^ann_/, "").trim())
       .filter(Boolean);
     if (normalizedIds.length > 0) {
-      await supabase
+      let delSelectedQuery = supabase
         .from("notifications")
         .delete()
-        .in("id", normalizedIds)
-        .eq("user_email", cleanEmail);
+        .in("id", normalizedIds);
+      delSelectedQuery = userId
+        ? delSelectedQuery.eq("user_id", userId)
+        : delSelectedQuery.eq("user_email", cleanEmail);
+      await delSelectedQuery;
 
       const { data: matchingGlobals } = await supabase
         .from("global_announcements")
@@ -297,81 +835,118 @@ export async function handleDeleteNotifications(
   return jsonResponse({ success: true });
 }
 
+const STRICT_ISO_CURSOR_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function encodeStatementCursorEdge(row: {
+  created_at?: unknown;
+  id?: unknown;
+}): string | null {
+  if (!row?.created_at || row.id === undefined || row.id === null) return null;
+  const payload = JSON.stringify({ c: String(row.created_at), i: String(row.id) });
+  return btoa(payload).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function decodeStatementCursorEdge(
+  rawCursor: unknown,
+): { createdAt: string; id: string } | null {
+  if (typeof rawCursor !== "string") return null;
+  const trimmed = rawCursor.trim();
+  if (!trimmed || trimmed.length > 256 || !/^[A-Za-z0-9_-]+$/.test(trimmed)) return null;
+  try {
+    const padded = trimmed.replace(/-/g, "+").replace(/_/g, "/") +
+      "=".repeat((4 - (trimmed.length % 4)) % 4);
+    const parsed = JSON.parse(atob(padded));
+    const c = typeof parsed?.c === "string" ? parsed.c.trim() : "";
+    const i = typeof parsed?.i === "string" ? parsed.i.trim() : "";
+    if (!STRICT_ISO_CURSOR_RE.test(c) || Number.isNaN(Date.parse(c))) return null;
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(i)) return null;
+    return { createdAt: c, id: i };
+  } catch {
+    return null;
+  }
+}
+
 export async function handleGetStatement(
   // deno-lint-ignore no-explicit-any
   supabase: any,
   cleanEmail: string,
+  body?: Record<string, unknown>,
 ): Promise<Response> {
-  const [{ data: paymentsRows }, { data: withdrawalRows }] = await Promise.all([
-    supabase
-      .from("payments")
-      .select("id, reference, amount, status, type, description, metadata, created_at")
-      .eq("user_email", cleanEmail)
+  const rawCursor = body?.cursor;
+  const hasCursor = rawCursor !== undefined && rawCursor !== null && String(rawCursor).trim() !== "";
+  const decodedCursor = hasCursor ? decodeStatementCursorEdge(rawCursor) : null;
+  if (hasCursor && !decodedCursor) {
+    return jsonResponse({ error: "Invalid pagination cursor" }, 400);
+  }
+  const requestedLimit = Number(body?.limit);
+  const pageLimit = Number.isFinite(requestedLimit) && requestedLimit >= 1
+    ? Math.min(500, Math.floor(requestedLimit))
+    : 200;
+
+  const userId = await resolveUserIdByEmailEdge(supabase, cleanEmail);
+  let paymentsQuery = supabase
+    .from("payments")
+    .select("id, reference, amount, status, type, description, metadata, created_at");
+  paymentsQuery = userId
+    ? paymentsQuery.eq("user_id", userId)
+    : paymentsQuery.eq("user_email", cleanEmail);
+
+  if (decodedCursor) {
+    paymentsQuery = paymentsQuery.or(
+      `created_at.lt.${decodedCursor.createdAt},and(created_at.eq.${decodedCursor.createdAt},id.lt.${decodedCursor.id})`,
+    );
+  }
+
+  let legacyWdQuery = supabase
+    .from("withdrawals")
+    .select("id, reference, amount, fee, bank_name, account_number, account_name, status, created_at")
+    .eq("user_email", cleanEmail);
+  if (decodedCursor) {
+    legacyWdQuery = legacyWdQuery.lt("created_at", decodedCursor.createdAt);
+  }
+
+  const orderedPayments = paymentsQuery.order("created_at", { ascending: false });
+  const paymentsExec = typeof orderedPayments?.order === "function"
+    ? orderedPayments.order("id", { ascending: false })
+    : orderedPayments;
+
+  const [{ data: rawPaymentsRows, error: payErr }, { data: withdrawalRows }] = await Promise.all([
+    paymentsExec.limit(pageLimit + 1),
+    legacyWdQuery
       .order("created_at", { ascending: false })
-      .limit(200),
-    supabase
-      .from("withdrawals")
-      .select("id, reference, amount, fee, bank_name, account_number, account_name, status, created_at")
-      .eq("user_email", cleanEmail)
-      .order("created_at", { ascending: false })
-      .limit(100),
+      .limit(decodedCursor ? Math.min(pageLimit, 100) : 100),
   ]);
 
-  const safePayments = (paymentsRows || []).filter(
-    (r: Record<string, unknown>) => r.type !== "withdrawal",
+  if (payErr) {
+    return jsonResponse({ error: "Try again later" }, 500);
+  }
+
+  const fetchedPayments = rawPaymentsRows || [];
+  const hasMore = fetchedPayments.length > pageLimit;
+  const paymentsRows = hasMore ? fetchedPayments.slice(0, pageLimit) : fetchedPayments;
+  const nextCursor = hasMore && paymentsRows.length > 0
+    ? encodeStatementCursorEdge(paymentsRows[paymentsRows.length - 1])
+    : null;
+
+  const safePayments = await Promise.all(
+    paymentsRows
+      .filter((r: Record<string, unknown>) => !isWithdrawalTypeEdge(r.type))
+      .map((r: Record<string, unknown>) => sanitizeStatementRowEdge(r)),
   );
 
   const paymentWithdrawals = await Promise.all(
-    (paymentsRows || [])
-      .filter((r: Record<string, unknown>) => r.type === "withdrawal")
-      .map(async (r: Record<string, unknown>) => {
-        const meta = (r.metadata && typeof r.metadata === "object"
-          ? { ...(r.metadata as Record<string, unknown>) }
-          : {}) as Record<string, unknown>;
-        const rawMetaAcct = String(
-          meta.accountNumber || meta.account_number_enc || meta.account_number || "",
-        ).trim();
-        let plainMetaAcct = rawMetaAcct;
-        if (rawMetaAcct && /^enc:v[12]:/i.test(rawMetaAcct)) {
-          plainMetaAcct = (await decryptSensitiveFieldEdge(rawMetaAcct).catch(() => "")) || "";
-        }
-        const maskedMetaAcct = maskAccountNumberEdge(plainMetaAcct, meta.account_last4);
-        const last4 = maskedMetaAcct.slice(-4);
-        delete meta.accountNumber;
-        delete meta.account_number;
-        delete meta.account_number_enc;
-        meta.account_last4 = last4;
-        meta.account_number_masked = maskedMetaAcct;
-        const bankLabel = String(meta.bank_name || meta.bankName || "Bank");
-        return {
-          ...r,
-          type: "withdrawal",
-          account_number: maskedMetaAcct,
-          account_last4: last4,
-          description: r.description || `Withdrawal to ${bankLabel} (${maskedMetaAcct})`,
-          metadata: meta,
-        };
-      }),
+    paymentsRows
+      .filter((r: Record<string, unknown>) => isWithdrawalTypeEdge(r.type))
+      .map((r: Record<string, unknown>) =>
+        sanitizeStatementRowEdge(r, { forceWithdrawal: true }),
+      ),
   );
 
   const legacyWithdrawals = await Promise.all(
-    (withdrawalRows || []).map(async (w: Record<string, unknown>) => {
-      const rawAcct = String(w.account_number || "").trim();
-      let plainAcct = rawAcct;
-      if (rawAcct && /^enc:v[12]:/i.test(rawAcct)) {
-        plainAcct = (await decryptSensitiveFieldEdge(rawAcct).catch(() => "")) || "";
-      }
-      const maskedAcct = maskAccountNumberEdge(plainAcct);
-      return {
-        ...w,
-        type: "withdrawal",
-        account_number: maskedAcct,
-        account_last4: maskedAcct.slice(-4),
-        description:
-          w.description ||
-          `Withdrawal to ${w.bank_name || "Bank"} (${maskedAcct})`,
-      };
-    }),
+    (withdrawalRows || []).map((w: Record<string, unknown>) =>
+      sanitizeStatementRowEdge(w, { forceWithdrawal: true }),
+    ),
   );
 
   // Merge payments withdrawals AND legacy withdrawals without dropping newer rows
@@ -400,5 +975,8 @@ export async function handleGetStatement(
     payments: safePayments,
     withdrawals: safeWithdrawals,
     all,
+    nextCursor,
+    hasMore,
+    limit: pageLimit,
   });
 }

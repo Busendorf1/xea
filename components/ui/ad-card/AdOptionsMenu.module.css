@@ -27,8 +27,10 @@
 .adCardDropdown {
   position: absolute;
   top: 100%;
-  right: 0;
+  inset-inline-end: 0;
   margin-top: 4px;
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
   background: var(--card-bg);
   border: 1px solid var(--card-border);
   border-radius: 10px;
@@ -73,6 +75,15 @@
 
 .dropdownOption:hover {
   background-color: var(--primary-glow);
+}
+
+.dropdownOption:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.dropdownOption:disabled:hover {
+  background-color: transparent;
 }
 
 .dropdownIconDanger {

@@ -71,7 +71,6 @@ export const NewsTargetingBiddingPanel = React.memo(function NewsTargetingBiddin
   const isMatched = effectiveBidRate === effectiveHighestBid && effectiveBidRate > floorDaily;
   const leadStep = highlightType === "feed" ? 2500 : 200;
   const outbidStep = highlightType === "feed" ? 5000 : 500;
-  void isUSD;
 
   return (
     <>
@@ -169,7 +168,11 @@ export const NewsTargetingBiddingPanel = React.memo(function NewsTargetingBiddin
       </div>
 
       <div className={styles.formGroup}>
-        <span className={targetingStyles.spotlightSectionLabel}>Custom Daily Bid (NGN base)</span>
+        <span className={targetingStyles.spotlightSectionLabel}>
+          {isUSD
+            ? `Custom Daily Bid (NGN base ≈ ${formatCurrency(effectiveBidRate)}/day)`
+            : "Custom Daily Bid (NGN base)"}
+        </span>
         <input
           type="number"
           min={floorDaily}

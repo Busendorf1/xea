@@ -1,8 +1,9 @@
-import { NextResponse } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
 import supabaseAdmin from "../utils/dbAdmin";
-import { isAdminEmail } from "../adminHelper";
+import { invalidateAdminRbacCache, isProtectedAdminAccount } from "../security/adminRbac";
 import { invalidateAuthStatusCache } from "../authHelper";
 import { invalidateUserNotificationCaches } from "../notifications/notificationCache";
+import { recordDeactivatedTombstonePreservingReason } from "../security/deactivatedTombstone";
 import { recordAdminAudit } from "./adminAudit";
 
 export {
@@ -52,7 +53,13 @@ export async function handleAdjustUserBalance(adminEmail: string, userId: string
 
   const velocityCheck = await checkAdminVelocityLimit(adminEmail, deltaAmount);
   if (!velocityCheck.allowed) {
-    return NextResponse.json({ error: velocityCheck.reason }, { status: 403 });
+    return NextResponse.json(
+      {
+        error: velocityCheck.reason,
+        ...(velocityCheck.code ? { code: velocityCheck.code } : {}),
+      },
+      { status: velocityCheck.statusCode || 403 }
+    );
   }
 
   if (requiresDualApproval(deltaAmount)) {
@@ -173,18 +180,186 @@ export async function handleAdjustUserBalance(adminEmail: string, userId: string
   });
 }
 
-export async function handleDeleteUser(adminEmail: string, userId: string) {
-  const { data: previousUser } = await supabaseAdmin
+const DOWNLINE_CLEANUP_BATCH_SIZE = 1000;
+const DOWNLINE_CLEANUP_MAX_BATCHES = 10;
+
+async function upsertDeactivatedTombstone(
+  emailLower: string,
+  reason: string,
+  pseudonym: string
+): Promise<void> {
+  await recordDeactivatedTombstonePreservingReason(supabaseAdmin, {
+    email: emailLower,
+    reason,
+    pseudonym,
+  });
+}
+
+async function unlinkFollowersByValueBounded(
+  targetRef: string,
+  useRpcFirst: boolean
+): Promise<{ unlinked: number; hasMore: boolean; hadError: boolean }> {
+  let unlinked = 0;
+  let hasMore = false;
+  let hadError = false;
+  let useRpc = useRpcFirst;
+
+  for (let i = 0; i < DOWNLINE_CLEANUP_MAX_BATCHES; i++) {
+    if (useRpc) {
+      const { data: clearedCount, error: rpcErr } = await supabaseAdmin.rpc(
+        "remove_agent_followers_batch",
+        { p_agent_email: targetRef, p_limit: DOWNLINE_CLEANUP_BATCH_SIZE }
+      );
+      if (rpcErr) {
+        console.warn(
+          "⚠️ remove_agent_followers_batch RPC failed during admin delete fallback; switching to bounded query loop:",
+          rpcErr.message || rpcErr
+        );
+        useRpc = false;
+      } else {
+        const count = Number(clearedCount || 0);
+        unlinked += count;
+        if (count < DOWNLINE_CLEANUP_BATCH_SIZE) break;
+        if (i === DOWNLINE_CLEANUP_MAX_BATCHES - 1) hasMore = true;
+        continue;
+      }
+    }
+
+    const { data: rows, error: selErr } = await supabaseAdmin
+      .from("users")
+      .select("id")
+      .eq("referred_by", targetRef)
+      .limit(DOWNLINE_CLEANUP_BATCH_SIZE);
+    if (selErr) {
+      console.error("❌ Bounded users.referred_by lookup failed during admin delete:", selErr.message || selErr);
+      hadError = true;
+      break;
+    }
+    const ids = (Array.isArray(rows) ? rows : []).map((r: any) => r?.id).filter(Boolean);
+    if (ids.length === 0) break;
+
+    const { error: updErr } = await supabaseAdmin
+      .from("users")
+      .update({ referred_by: null })
+      .in("id", ids);
+    if (updErr) {
+      console.error("❌ Bounded users.referred_by update failed during admin delete:", updErr.message || updErr);
+      hadError = true;
+      break;
+    }
+    unlinked += ids.length;
+    if (ids.length < DOWNLINE_CLEANUP_BATCH_SIZE) break;
+    if (i === DOWNLINE_CLEANUP_MAX_BATCHES - 1) hasMore = true;
+  }
+
+  return { unlinked, hasMore, hadError };
+}
+
+async function cleanupDownlinesBounded(emailLower: string, referralCode?: string | null): Promise<void> {
+  const res1 = await unlinkFollowersByValueBounded(emailLower, true);
+  let hasMore = res1.hasMore;
+  let hadError = res1.hadError;
+  let refereesUnlinked = res1.unlinked;
+  const cleanCode = typeof referralCode === "string" ? referralCode.trim() : "";
+  if (cleanCode && cleanCode !== emailLower) {
+    const res2 = await unlinkFollowersByValueBounded(cleanCode, cleanCode === cleanCode.toLowerCase());
+    refereesUnlinked += res2.unlinked;
+    hasMore = hasMore || res2.hasMore;
+    hadError = hadError || res2.hadError;
+    const lowerCode = cleanCode.toLowerCase();
+    if (lowerCode !== cleanCode) {
+      const res3 = await unlinkFollowersByValueBounded(lowerCode, true);
+      refereesUnlinked += res3.unlinked;
+      hasMore = hasMore || res3.hasMore;
+      hadError = hadError || res3.hadError;
+    }
+  }
+
+  let referralsDeleted = 0;
+  for (let i = 0; i < DOWNLINE_CLEANUP_MAX_BATCHES; i++) {
+    const { data: refRows, error: selErr } = await supabaseAdmin
+      .from("referrals")
+      .select("id")
+      .eq("referrer_email", emailLower)
+      .limit(DOWNLINE_CLEANUP_BATCH_SIZE);
+    if (selErr) {
+      console.error("❌ Bounded referrals lookup (referrer) failed during admin delete:", selErr.message || selErr);
+      hadError = true;
+      break;
+    }
+    const ids = (Array.isArray(refRows) ? refRows : []).map((r: any) => r?.id).filter(Boolean);
+    if (ids.length === 0) break;
+
+    const { error: delErr } = await supabaseAdmin.from("referrals").delete().in("id", ids);
+    if (delErr) {
+      console.error("❌ Bounded referrals delete (referrer) failed during admin delete:", delErr.message || delErr);
+      hadError = true;
+      break;
+    }
+    referralsDeleted += ids.length;
+    if (ids.length < DOWNLINE_CLEANUP_BATCH_SIZE) break;
+    if (i === DOWNLINE_CLEANUP_MAX_BATCHES - 1) hasMore = true;
+  }
+
+  const { data: refereeRows, error: refereeSelErr } = await supabaseAdmin
+    .from("referrals")
+    .select("id")
+    .eq("referee_email", emailLower)
+    .limit(1);
+  if (refereeSelErr) {
+    console.error("❌ Referral lookup (referee) failed during admin delete:", refereeSelErr.message || refereeSelErr);
+    hadError = true;
+  } else {
+    const refereeIds = (Array.isArray(refereeRows) ? refereeRows : []).map((r: any) => r?.id).filter(Boolean);
+    if (refereeIds.length > 0) {
+      const { error: refereeDelErr } = await supabaseAdmin
+        .from("referrals")
+        .delete()
+        .in("id", refereeIds);
+      if (refereeDelErr) {
+        console.error("❌ Referral delete (referee) failed during admin delete:", refereeDelErr.message || refereeDelErr);
+        hadError = true;
+      } else {
+        referralsDeleted += refereeIds.length;
+      }
+    }
+  }
+
+  if (hasMore) {
+    console.warn(
+      "⚠️ Admin delete downline cleanup reached bounded batch cap; remaining rows require async drain via remove_agent_followers_batch / cleanup_orphaned_referrals_batch.",
+      { refereesUnlinked, referralsDeleted }
+    );
+  }
+  if (hadError) {
+    console.error(
+      "❌ Admin delete downline cleanup encountered one or more errors and stopped early.",
+      { refereesUnlinked, referralsDeleted }
+    );
+  }
+}
+
+export async function handleDeleteUser(adminEmail: string, userId: string, req?: NextRequest) {
+  const { data: previousUser, error: selectErr } = await supabaseAdmin
     .from("users")
     .select('id, email, username, "profileImage", referral_code')
     .eq("id", userId)
     .maybeSingle();
 
+  if (selectErr) {
+    const pgCode = String((selectErr as { code?: string }).code || "");
+    if (pgCode === "22P02") {
+      return NextResponse.json({ error: "Invalid target user ID format." }, { status: 400 });
+    }
+    console.error("❌ Failed to load user for admin deletion:", selectErr.message || selectErr);
+    return NextResponse.json({ error: "Failed to load target user." }, { status: 500 });
+  }
+
   if (!previousUser || !previousUser.email) {
     return NextResponse.json({ error: "Target user not found" }, { status: 404 });
   }
 
-  if (isAdminEmail(previousUser.email)) {
+  if (await isProtectedAdminAccount(previousUser.email)) {
     return NextResponse.json(
       { error: "Cannot delete an administrator account." },
       { status: 403 }
@@ -234,10 +409,24 @@ export async function handleDeleteUser(adminEmail: string, userId: string) {
       p_email: emailLower,
     });
 
+    if (!rpcErr && rpcResult && (rpcResult as any).code === "ADMIN_PROTECTED") {
+      return NextResponse.json(
+        { error: "Cannot delete an administrator account.", code: "ADMIN_PROTECTED" },
+        { status: 403 }
+      );
+    }
+
     if (!rpcErr && rpcResult && (rpcResult as any).code === "LOCK_TIMEOUT") {
       return NextResponse.json(
         { error: "Target account is processing another action. Please retry shortly." },
         { status: 409 }
+      );
+    }
+
+    if (!rpcErr && rpcResult && (rpcResult as any).code === "DEACTIVATION_FAILED") {
+      return NextResponse.json(
+        { error: "Account deactivation could not be completed safely.", code: "DEACTIVATION_FAILED" },
+        { status: 500 }
       );
     }
 
@@ -250,6 +439,22 @@ export async function handleDeleteUser(adminEmail: string, userId: string) {
         refereeEmails: Array.isArray(r.referee_emails) ? r.referee_emails : [],
         mutualHolderEmails: Array.isArray(r.mutual_holder_emails) ? r.mutual_holder_emails : [],
       };
+      if (r.has_more_downlines === true) {
+        try {
+          const { error: enqueueErr } = await supabaseAdmin.rpc("enqueue_deactivated_downline_job", {
+            p_email: emailLower,
+            p_referral_code: previousUser.referral_code || null,
+          });
+          if (enqueueErr) {
+            console.error(
+              "⚠️ Failed to enqueue deactivated downline job:",
+              enqueueErr.message || enqueueErr
+            );
+          }
+        } catch (enqueueEx) {
+          console.error("⚠️ Exception enqueuing deactivated downline job:", enqueueEx);
+        }
+      }
     }
   } catch (rpcEx) {
     console.warn("⚠️ deactivate_user_atomic RPC unavailable in admin delete, running direct scrub fallback:", rpcEx);
@@ -275,8 +480,8 @@ export async function handleDeleteUser(adminEmail: string, userId: string) {
 
     const [upRow, downRows, mutualRows] = await Promise.all([
       supabaseAdmin.from("referrals").select("referrer_email").eq("referee_email", emailLower).maybeSingle(),
-      supabaseAdmin.from("referrals").select("referee_email").eq("referrer_email", emailLower),
-      supabaseAdmin.from("users").select("email, mutuals, mutual_count").contains("mutuals", [emailLower]),
+      supabaseAdmin.from("referrals").select("referee_email").eq("referrer_email", emailLower).limit(5000),
+      supabaseAdmin.from("users").select("email, mutuals, mutual_count").contains("mutuals", [emailLower]).limit(1000),
     ]);
 
     graph.referrerEmail = upRow.data?.referrer_email ? String(upRow.data.referrer_email).toLowerCase() : null;
@@ -285,58 +490,87 @@ export async function handleDeleteUser(adminEmail: string, userId: string) {
 
     for (const holder of mutualRows.data || []) {
       const nextMutuals = Array.isArray(holder.mutuals)
-        ? holder.mutuals.filter((e: string) => String(e).toLowerCase() !== emailLower)
+        ? holder.mutuals.filter((e: string) => String(e).toLowerCase().trim() !== emailLower)
         : [];
-      await supabaseAdmin
+      const { error: mutErr } = await supabaseAdmin
         .from("users")
         .update({
           mutuals: nextMutuals,
-          mutual_count: Math.max(0, Number(holder.mutual_count || 1) - 1),
+          mutual_count: nextMutuals.length,
         })
         .eq("email", holder.email);
+      if (mutErr) {
+        console.error("❌ Admin delete mutuals update error:", mutErr.message || mutErr);
+      }
     }
 
-    await Promise.allSettled([
-      supabaseAdmin.from("payments").update({ user_email: pseudonym }).eq("user_email", emailLower),
+    const targetUserId = String(previousUser.id || userId || "").trim() || null;
+
+    // GDPR Art. 17(3)(b) legal/financial recordkeeping obligation:
+    //   Append-only immutable tables (`ledger_entries`, `ledger_hmac_seals`,
+    //   `wallet_atomic_ops`) and financial/security audit tables
+    //   (`platform_fee_ledger`, `withdrawal_security_audits`) are NEVER
+    //   mutated or deleted. Mutating `ledger_hmac_seals.user_email` breaks the
+    //   chained HMAC-SHA-256 seal (`verifyWithdrawalLedgerSeal`), and mutating
+    //   `ledger_entries` violates `trg_ledger_entries_immutable`.
+    //   Pseudonymized mapping is stored in RLS-locked `deactivated_users`.
+    const mutablePseudoResults = await Promise.allSettled([
+      supabaseAdmin.from("payments").update({ user_email: pseudonym, user_id: null }).eq("user_email", emailLower),
+      ...(targetUserId ? [supabaseAdmin.from("payments").update({ user_email: pseudonym, user_id: null }).eq("user_id", targetUserId)] : []),
       supabaseAdmin.from("forfeited_balances").update({ user_email: pseudonym, username: null }).eq("user_email", emailLower),
-      supabaseAdmin.from("ad_bookmarks").update({ user_email: pseudonym }).eq("user_email", emailLower),
-      supabaseAdmin.from("ad_bookmark_messages").update({ sender_email: pseudonym }).eq("sender_email", emailLower),
+      supabaseAdmin.from("ad_bookmarks").update({ user_email: pseudonym, user_id: null }).eq("user_email", emailLower),
+      ...(targetUserId ? [supabaseAdmin.from("ad_bookmarks").update({ user_email: pseudonym, user_id: null }).eq("user_id", targetUserId)] : []),
+      supabaseAdmin.from("ad_bookmark_messages").update({ advertiser_email: pseudonym }).eq("advertiser_email", emailLower),
+      supabaseAdmin.from("ad_bookmark_latest").update({ advertiser_email: pseudonym }).eq("advertiser_email", emailLower),
       supabaseAdmin.from("ad_poll_votes").update({ user_email: pseudonym }).eq("user_email", emailLower),
-      supabaseAdmin.from("ad_8h_engagement_windows").update({ user_email: pseudonym }).eq("user_email", emailLower),
-      supabaseAdmin.from("wallet_atomic_ops").update({ user_email: pseudonym }).eq("user_email", emailLower),
-      supabaseAdmin.from("ledger_entries").update({ sender_email: pseudonym }).eq("sender_email", emailLower),
-      supabaseAdmin.from("ledger_entries").update({ recipient_email: pseudonym }).eq("recipient_email", emailLower),
-      supabaseAdmin.from("ledger_hmac_seals").update({ user_email: pseudonym }).eq("user_email", emailLower),
-      supabaseAdmin.from("withdrawal_security_audits").update({ user_email: pseudonym }).eq("user_email", emailLower),
-      supabaseAdmin.from("platform_fee_ledger").update({ user_email: pseudonym }).eq("user_email", emailLower),
-      supabaseAdmin.from("users").update({ referred_by: null }).eq("referred_by", emailLower),
-      previousUser.referral_code
-        ? supabaseAdmin.from("users").update({ referred_by: null }).eq("referred_by", previousUser.referral_code)
-        : Promise.resolve(),
+      supabaseAdmin.from("ad_8h_engagement_windows").update({ user_email: pseudonym, user_id: null }).eq("user_email", emailLower),
+      ...(targetUserId ? [supabaseAdmin.from("ad_8h_engagement_windows").update({ user_email: pseudonym, user_id: null }).eq("user_id", targetUserId)] : []),
+      supabaseAdmin.from("ad_cta_clicks").update({ user_email: pseudonym, user_id: null }).eq("user_email", emailLower),
+      ...(targetUserId ? [supabaseAdmin.from("ad_cta_clicks").update({ user_email: pseudonym, user_id: null }).eq("user_id", targetUserId)] : []),
     ]);
+    for (const r of mutablePseudoResults) {
+      if (r.status === "rejected") {
+        console.error("❌ Admin delete pseudonymisation rejected:", r.reason);
+      } else if (r.value?.error) {
+        console.error("❌ Admin delete pseudonymisation DB error:", r.value.error.message || r.value.error);
+      }
+    }
+
+    await cleanupDownlinesBounded(emailLower, previousUser.referral_code);
 
     const userEmailTables = [
       "bidded_ads", "adds", "addsactive", "completed_ads", "addscompleted",
       "news", "newsactive", "notifications", "ad_impressions",
       "read_announcements", "help_tickets",
+      "user_sessions", "user_security_events", "user_monetization_daily",
+      "language_requests", "ad_inquiry_outcomes",
     ];
-    await Promise.allSettled([
+    const mutableDeleteResults = await Promise.allSettled([
       ...userEmailTables.map((t) => supabaseAdmin.from(t).delete().eq("user_email", emailLower)),
-      supabaseAdmin.from("referrals").delete().or(`referrer_email.eq.${emailLower},referee_email.eq.${emailLower}`),
+      ...(targetUserId ? [
+        supabaseAdmin.from("addsactive").delete().eq("user_id", targetUserId),
+        supabaseAdmin.from("notifications").delete().eq("user_id", targetUserId),
+        supabaseAdmin.from("ad_impressions").delete().eq("user_id", targetUserId),
+      ] : []),
+      supabaseAdmin.from("ad_pitch_requests").delete().or(`buyer_email.eq.${emailLower},advertiser_email.eq.${emailLower}`),
       supabaseAdmin.from("ad_reports").delete().or(`reporter_email.eq.${emailLower},advertiser_email.eq.${emailLower}`),
       supabaseAdmin.from("blocked_advertisers").delete().or(`reporter_email.eq.${emailLower},advertiser_email.eq.${emailLower}`),
       supabaseAdmin.from("blocked_ads").delete().eq("reporter_email", emailLower),
       supabaseAdmin.from("completed_ads_ratings").delete().eq("advertiser_email", emailLower),
       supabaseAdmin.from("newsletter_subscribers").delete().eq("email", emailLower),
     ]);
+    for (const r of mutableDeleteResults) {
+      if (r.status === "rejected") {
+        console.error("❌ Admin delete table cleanup rejected:", r.reason);
+      } else if (r.value?.error) {
+        console.error("❌ Admin delete table cleanup DB error:", r.value.error.message || r.value.error);
+      }
+    }
 
     const { error: deleteErr } = await supabaseAdmin.from("users").delete().eq("id", userId);
     if (deleteErr) throw deleteErr;
 
-    await supabaseAdmin
-      .from("deactivated_users")
-      .upsert({ email: emailLower, deactivated_at: new Date().toISOString(), reason: "admin_deleted" })
-      .then(() => {}, () => {});
+    await upsertDeactivatedTombstone(emailLower, "admin_deleted", pseudonym);
   }
 
   if (!notificationsSentByRpc) {
@@ -368,50 +602,112 @@ export async function handleDeleteUser(adminEmail: string, userId: string) {
 
   const { purgeStorageMedia } = await import("@/lib/utils/storageCleaner");
 
+  const ownerUserId = String(previousUser.id || userId || "").trim() || undefined;
   evictAdFromL1FeedCaches();
   await Promise.allSettled([
     previousUser.profileImage
-      ? purgeStorageMedia(String(previousUser.profileImage), "dp", emailLower)
+      ? purgeStorageMedia(String(previousUser.profileImage), "dp", emailLower, ownerUserId)
+      : Promise.resolve(),
+    previousUser.profileImage
+      ? purgeStorageMedia(String(previousUser.profileImage), "avatars", emailLower, ownerUserId)
       : Promise.resolve(),
     adFilesToRemove.length > 0
       ? purgeStorageMedia(
           Array.from(new Set(adFilesToRemove)).map((p) => `/ad-media/${p}`),
           "ad-media",
-          emailLower
+          emailLower,
+          ownerUserId
         )
       : Promise.resolve(),
     newsFilesToRemove.length > 0
       ? purgeStorageMedia(
           Array.from(new Set(newsFilesToRemove)).map((p) => `/news/${p}`),
           "news",
-          emailLower
+          emailLower,
+          ownerUserId
         )
       : Promise.resolve(),
     purgeDeletedUserFromAgentCaches({ email: emailLower, ...graph }),
     deleteAuth0IdentitiesByEmail(emailLower),
     (async () => {
+      let ch: Record<string, any> | null = null;
+      const persistDeferredErasure = async (mod: Record<string, any> | null) => {
+        if (!mod) return "";
+        let userHash = "";
+        try {
+          if (typeof mod.hashUserEmailForClickHouse === "function") {
+            userHash = String(mod.hashUserEmailForClickHouse(emailLower) || "");
+          }
+        } catch {}
+        if (!userHash) return "";
+        await Promise.allSettled([
+          typeof mod.recordClickHouseUserErasureTombstone === "function"
+            ? Promise.resolve().then(() => mod.recordClickHouseUserErasureTombstone(userHash))
+            : Promise.resolve(),
+          typeof mod.enqueuePendingClickHouseErasure === "function"
+            ? Promise.resolve().then(() => mod.enqueuePendingClickHouseErasure(userHash))
+            : Promise.resolve(),
+        ]);
+        return userHash;
+      };
       try {
-        const ch = (await import("@/lib/clickhouse")) as Record<string, any>;
+        ch = (await import("@/lib/clickhouse")) as Record<string, any>;
         if (typeof ch.deleteClickHouseUserData === "function") {
-          await ch.deleteClickHouseUserData(emailLower);
+          const erased = await ch.deleteClickHouseUserData(emailLower);
+          if (erased === false) {
+            const userHash = await persistDeferredErasure(ch);
+            console.error(
+              JSON.stringify({
+                level: "error",
+                severity: "CRITICAL",
+                event: "clickhouse_user_erasure_deferred",
+                source: "admin_delete_user",
+                has_hash: Boolean(userHash),
+                ts: new Date().toISOString(),
+              })
+            );
+          }
         }
-      } catch {}
+      } catch (chErr: any) {
+        const userHash = await persistDeferredErasure(ch);
+        console.error(
+          JSON.stringify({
+            level: "error",
+            severity: "CRITICAL",
+            event: "clickhouse_user_erasure_exception",
+            source: "admin_delete_user",
+            has_hash: Boolean(userHash),
+            error: String(chErr?.message || chErr || "unknown")
+              .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, "[REDACTED_EMAIL]")
+              .slice(0, 200),
+            ts: new Date().toISOString(),
+          })
+        );
+      }
     })(),
     supabaseAdmin.rpc("delete_auth_user_by_email", { p_email: emailLower }),
     redisConnection.set(`deactivated:${emailLower}`, "1", "EX", 2592000),
     redisConnection.set(`revoked_before:${emailLower}`, String(Date.now()), "EX", 2592000),
+    redisConnection.set(`wallet_unlock_revoked_before:${emailLower}`, String(Date.now()), "EX", 600),
     invalidateAuthStatusCache(emailLower),
+    invalidateAdminRbacCache(emailLower),
     invalidateCachedProfile(emailLower),
     invalidateAllHighlights(),
-    redisConnection.del(
-      ...[
-        "campaigns", "feed:ad_ids", "feed:ads", "feed:profiles", "feed:impressions",
-        "statement:payments", "statement:withdrawals", "statement:all",
-        "monetize", "monetize:status", "atw", "rate:feed", "user", "profile", "cache:user_exists",
-      ].map((p) => `${p}:${emailLower}`),
-      "attention:market_rates",
-      "admin:overview:stats",
-      "admin:overview:stats:v2"
+    Promise.allSettled(
+      [
+        ...[
+          "campaigns", "feed:ad_ids", "feed:ads", "feed:profiles", "feed:impressions",
+          "seen:ads", "statement:payments", "statement:withdrawals", "statement:all",
+          "monetize", "monetize:status", "monetize:status:v2",
+          "user:live_clicks", "user:live_clicks:v2", "user:live_atw_score:v2",
+          "user:cooldown", "agent:net_cache", "user:profile", "profile",
+          "atw", "rate:feed", "user", "cache:user_exists", "auth:status",
+        ].map((p) => `${p}:${emailLower}`),
+        "attention:market_rates",
+        "admin:overview:stats",
+        "admin:overview:stats:v2",
+        "public:member_count:v1",
+      ].map((k) => Promise.resolve().then(() => redisConnection.del(k)))
     ),
     scanDeletePattern("admin:users:list:*"),
     scanDeletePattern("admin:agents:list:*"),
@@ -423,8 +719,14 @@ export async function handleDeleteUser(adminEmail: string, userId: string) {
     userId,
     "user",
     "Admin permanent account deletion",
-    { email: emailLower, username: previousUser.username },
-    null
+    {
+      userId,
+      hadUsername: Boolean(previousUser.username),
+      hadProfileImage: Boolean(previousUser.profileImage),
+      usedRpc: rpcSucceeded,
+    },
+    null,
+    req
   );
 
   return NextResponse.json({ success: true });

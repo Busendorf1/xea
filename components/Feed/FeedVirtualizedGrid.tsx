@@ -27,6 +27,7 @@ interface FeedVirtualizedGridProps {
   bookmarkNudgeItem?: BookmarkNudgeItem | null;
   onOpenBookmarks?: () => void;
   onDismissBookmarkNudge?: () => void;
+  onBookmarkNudgeViewed?: (adId: string) => void;
 }
 
 interface VirtualRowWrapperProps {
@@ -89,6 +90,7 @@ export default function FeedVirtualizedGrid({
   bookmarkNudgeItem = null,
   onOpenBookmarks,
   onDismissBookmarkNudge,
+  onBookmarkNudgeViewed,
 }: FeedVirtualizedGridProps) {
   const nudgeAfterIndex =
     bookmarkNudgeItem && displayFeed.length > 0 ? Math.min(2, displayFeed.length - 1) : -1;
@@ -137,6 +139,7 @@ export default function FeedVirtualizedGrid({
                   item={bookmarkNudgeItem}
                   onOpenBookmarks={onOpenBookmarks}
                   onDismiss={onDismissBookmarkNudge}
+                  onViewed={onBookmarkNudgeViewed}
                 />
               )}
           </VirtualRowWrapper>

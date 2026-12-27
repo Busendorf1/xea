@@ -1,6 +1,20 @@
 import type { Ad } from "../ui/AdCard";
 import { isVideoUrl } from "../ui/MediaCarousel";
-import { decodeSharedAdParam, extractSharedAdIdFromSearchParams } from "@/lib/utils/adShare";
+import { toVercelCdnUrl } from "@/lib/utils/cdnUrl";
+import { extractSharedAdIdFromSearchParams } from "@/lib/utils/adShare";
+import { parseMediaUrls } from "@/lib/utils/parsers";
+import {
+  clearPendingSharedAdId,
+  readPendingSharedAdId,
+} from "@/lib/utils/scopedClientStorage";
+
+export const MAX_FALLBACK_TOKEN_AGE_MS = 5 * 60 * 1000;
+
+function readNonEmptyToken(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
 
 export function mergeFeedAdsList(
   prev: Ad[],
@@ -23,26 +37,55 @@ export function mergeFeedAdsList(
       const incomingById = new Map(feedAds.map((a) => [String(a.id), a]));
       // Keep existing cards in place (updating fresh poll/metric metadata without jumping order)
       // and append any newly discovered ads cleanly without abruptly disappearing visible items.
+      // Always prefer fresh server tokens; never pin stale/expired tokens from older responses.
       const now = Date.now();
       const preserved = prev.map((existing) => {
         const fresh = incomingById.get(String(existing.id));
         if (!fresh) return existing;
+
+        const freshVerificationToken = readNonEmptyToken((fresh as any).verification_token);
+        const freshLegacyToken = readNonEmptyToken((fresh as any)._token);
+        const hasFreshToken = Boolean(freshVerificationToken || freshLegacyToken);
+
+        if (hasFreshToken) {
+          return {
+            ...existing,
+            ...fresh,
+            verification_token: freshVerificationToken ?? freshLegacyToken,
+            _token: freshLegacyToken ?? freshVerificationToken,
+            served_at: (fresh as any).served_at ?? (fresh as any)._served_at,
+            _served_at: (fresh as any)._served_at ?? (fresh as any).served_at,
+          };
+        }
+
+        const existingVerificationToken = readNonEmptyToken((existing as any).verification_token);
+        const existingLegacyToken = readNonEmptyToken((existing as any)._token);
         const existingServedAt = Number((existing as any).served_at ?? (existing as any)._served_at ?? 0);
-        const keepSessionToken =
-          Boolean((existing as any).verification_token || (existing as any)._token) &&
+        const existingTokenAgeMs = now - existingServedAt;
+        const canKeepExistingToken =
+          Boolean(existingVerificationToken || existingLegacyToken) &&
           Number.isFinite(existingServedAt) &&
           existingServedAt > 0 &&
-          now - existingServedAt < 25 * 60 * 1000;
-        return keepSessionToken
-          ? {
-              ...existing,
-              ...fresh,
-              verification_token: (existing as any).verification_token ?? (fresh as any).verification_token,
-              _token: (existing as any)._token ?? (fresh as any)._token,
-              served_at: (existing as any).served_at ?? (fresh as any).served_at,
-              _served_at: (existing as any)._served_at ?? (fresh as any)._served_at,
-            }
-          : { ...existing, ...fresh };
+          existingTokenAgeMs >= -60_000 &&
+          existingTokenAgeMs < MAX_FALLBACK_TOKEN_AGE_MS;
+
+        if (canKeepExistingToken) {
+          return {
+            ...existing,
+            ...fresh,
+            verification_token: existingVerificationToken,
+            _token: existingLegacyToken,
+            served_at: (existing as any).served_at,
+            _served_at: (existing as any)._served_at,
+          };
+        }
+
+        const merged = { ...existing, ...fresh } as Record<string, any>;
+        delete merged.verification_token;
+        delete merged._token;
+        delete merged.served_at;
+        delete merged._served_at;
+        return merged as Ad;
       });
       const existingIds = new Set(prev.map((a) => String(a.id)));
       const brandNew = feedAds.filter((a) => !existingIds.has(String(a.id)));
@@ -59,7 +102,10 @@ export function mergeFeedAdsList(
   };
 }
 
-export function readSharedAdUrlState(ssrSharedAdId: string | null): {
+export function readSharedAdUrlState(
+  ssrSharedAdId: string | null,
+  viewerEmail?: string | null
+): {
   urlSharedId: string | null;
   urlUnavailable: boolean;
 } {
@@ -72,7 +118,7 @@ export function readSharedAdUrlState(ssrSharedAdId: string | null): {
       urlUnavailable: searchParams.get("adStatus") === "unavailable",
       urlSharedId:
         extractSharedAdIdFromSearchParams(searchParams) ||
-        decodeSharedAdParam(localStorage.getItem("sharedAdId")),
+        readPendingSharedAdId(viewerEmail),
     };
   } catch {
     return { urlSharedId: ssrSharedAdId, urlUnavailable: false };
@@ -94,9 +140,7 @@ export async function retryTransientFeedFetch(
 }
 
 export function matchSharedAdFromFeed(feedAds: Ad[], normalizedTarget: string): Ad[] {
-  try {
-    localStorage.removeItem("sharedAdId");
-  } catch {}
+  clearPendingSharedAdId();
   return feedAds
     .filter((a) => String(a?.id || "").toLowerCase() === String(normalizedTarget).toLowerCase())
     .slice(0, 1);
@@ -121,6 +165,8 @@ export function collectNearbyVideoUrls(
   prewarmed: Set<string>,
   maxCount: number
 ): string[] {
+  if (maxCount <= 0) return [];
+
   const upwardStart = Math.max(0, visibleStartIndex - 1);
   const upwardEnd = visibleStartIndex;
   const downwardStart = visibleEndIndex + 1;
@@ -132,15 +178,36 @@ export function collectNearbyVideoUrls(
   ];
 
   const candidateUrls: string[] = [];
+  const seenCandidates = new Set<string>();
   for (const item of itemsToPrewarm) {
-    if (!item?.ad_media) continue;
-    const urls = item.ad_media.split(",").map((u: string) => u.trim());
-    for (const url of urls) {
-      if (!url || prewarmed.has(url)) continue;
-      if (isVideoUrl(url) && !url.includes(".m3u8")) {
-        candidateUrls.push(url);
-        if (candidateUrls.length >= maxCount) return candidateUrls;
+    if (typeof item?.ad_media !== "string" || !item.ad_media) continue;
+    const urls = parseMediaUrls(item.ad_media);
+    for (const rawUrl of urls) {
+      if (!rawUrl) continue;
+      const lowerRaw = rawUrl.toLowerCase();
+      if (
+        lowerRaw.startsWith("blob:") ||
+        lowerRaw.startsWith("data:") ||
+        lowerRaw.startsWith("file:") ||
+        lowerRaw.startsWith("about:") ||
+        lowerRaw.startsWith("javascript:")
+      ) {
+        continue;
       }
+      if (!isVideoUrl(rawUrl) || lowerRaw.split("?")[0].split("#")[0].endsWith(".m3u8")) continue;
+      const normalizedUrl = toVercelCdnUrl(rawUrl);
+      if (
+        !normalizedUrl ||
+        normalizedUrl.toLowerCase().split("?")[0].split("#")[0].endsWith(".m3u8") ||
+        prewarmed.has(normalizedUrl) ||
+        prewarmed.has(rawUrl) ||
+        seenCandidates.has(normalizedUrl)
+      ) {
+        continue;
+      }
+      seenCandidates.add(normalizedUrl);
+      candidateUrls.push(normalizedUrl);
+      if (candidateUrls.length >= maxCount) return candidateUrls;
     }
   }
   return candidateUrls;

@@ -3,6 +3,8 @@ import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { KoraService } from "@/lib/payment/kora";
 import { extractKoraFee } from "@/lib/payment/koraTypesAndUtils";
+import { PayoutProvider } from "@/lib/payment/payoutProvider";
+import { getPaayhPlatformFee } from "@/lib/utils/currency";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { settleWithdrawalByReference } from "@/lib/services/payoutSettlementService";
@@ -24,6 +26,35 @@ if redis.call("GET", KEYS[1]) == ARGV[1] then
 end
 return 0
 `;
+
+function resolveCanonicalPayoutNetAmount(payment: any, fallbackUserCountry?: string | null): number {
+  const rawNet = payment?.metadata?.net_amount;
+  if (rawNet !== undefined && rawNet !== null && String(rawNet).trim() !== "") {
+    const parsedNet = Number(rawNet);
+    if (Number.isFinite(parsedNet) && parsedNet >= 0) {
+      return Number(parsedNet.toFixed(2));
+    }
+  }
+  const gross = Number(payment?.amount || 0);
+  if (!Number.isFinite(gross) || gross <= 0) return 0;
+
+  const country = payment?.metadata?.user_country ?? payment?.user_country ?? fallbackUserCountry ?? null;
+  const rawExplicitFee = payment?.metadata?.transfer_fee ?? payment?.metadata?.fee;
+  let totalFee: number;
+  if (rawExplicitFee !== undefined && rawExplicitFee !== null && String(rawExplicitFee).trim() !== "") {
+    const parsedFee = Number(rawExplicitFee);
+    totalFee =
+      Number.isFinite(parsedFee) && parsedFee >= 0
+        ? parsedFee
+        : PayoutProvider.calculateTransferFee(gross, "kora") +
+          getPaayhPlatformFee(country).amountNgn;
+  } else {
+    totalFee =
+      PayoutProvider.calculateTransferFee(gross, "kora") +
+      getPaayhPlatformFee(country).amountNgn;
+  }
+  return Math.max(0, Number((gross - totalFee).toFixed(2)));
+}
 
 function isTimingSafeEqual(a: string, b: string): boolean {
   const bufA = Buffer.from(a, "utf8");
@@ -220,26 +251,54 @@ async function handleCron(req: NextRequest) {
       )
     );
     const restrictedEmails = new Set<string>();
+    const userCountryByEmail = new Map<string, string | null>();
     if (uniqueEmails.length > 0) {
       try {
+        const { isMissingTombstoneColumnError, isTombstoneRowActive } = await import(
+          "@/lib/security/deactivatedTombstone"
+        );
         const userQuery: any = supabaseAdmin
           .from("users")
-          ?.select("email, ad_account_status, suspended_until, security_hold_until");
-        const deactQuery: any = supabaseAdmin
-          .from("deactivated_users")
-          ?.select("email");
+          ?.select("email, country, ad_account_status, suspended_until, security_hold_until");
+        const fetchDeactRows = async () => {
+          const deactQuery: any = supabaseAdmin
+            .from("deactivated_users")
+            ?.select("email, reason, rejoined_at");
+          if (!deactQuery || typeof deactQuery.in !== "function") {
+            return { data: [], error: null };
+          }
+          const res = await deactQuery.in("email", uniqueEmails);
+          if (res?.error && isMissingTombstoneColumnError(res.error, "rejoined_at")) {
+            return await supabaseAdmin
+              .from("deactivated_users")
+              .select("email, reason")
+              .in("email", uniqueEmails);
+          }
+          return res;
+        };
 
-        if (userQuery && typeof userQuery.in === "function" && deactQuery && typeof deactQuery.in === "function") {
-          const [{ data: userRows, error: userErr }, { data: deactRows, error: deactErr }] = await Promise.all([
+        if (userQuery && typeof userQuery.in === "function") {
+          const [{ data: userRows, error: userErr }, deactRes] = await Promise.all([
             userQuery.in("email", uniqueEmails),
-            deactQuery.in("email", uniqueEmails),
+            fetchDeactRows(),
           ]);
+          const deactRows = deactRes?.data;
+          const deactErr = deactRes?.error;
           if (userErr || deactErr) {
             throw userErr || deactErr;
+          }
+          for (const d of deactRows || []) {
+            if (isTombstoneRowActive(d as any)) {
+              const em = String((d as any)?.email || "").toLowerCase().trim();
+              if (em) restrictedEmails.add(em);
+            }
           }
           const nowMs = Date.now();
           for (const u of userRows || []) {
             const em = String((u as any).email || "").toLowerCase().trim();
+            if (em && (u as any).country) {
+              userCountryByEmail.set(em, String((u as any).country));
+            }
             const st = String((u as any).ad_account_status || "").toLowerCase().trim();
             const suspMs = (u as any).suspended_until ? new Date((u as any).suspended_until).getTime() : 0;
             const secHoldMs = (u as any).security_hold_until ? new Date((u as any).security_hold_until).getTime() : 0;
@@ -247,6 +306,7 @@ async function handleCron(req: NextRequest) {
               st === "banned" ||
               st === "perm_banned" ||
               st === "temp_blocked" ||
+              st === "temp_banned" ||
               st === "suspended" ||
               st === "deactivated" ||
               (Number.isFinite(suspMs) && suspMs > nowMs) ||
@@ -254,10 +314,6 @@ async function handleCron(req: NextRequest) {
             ) {
               restrictedEmails.add(em);
             }
-          }
-          for (const d of deactRows || []) {
-            const em = String((d as any).email || "").toLowerCase().trim();
-            if (em) restrictedEmails.add(em);
           }
         }
       } catch (acctCheckErr) {
@@ -321,7 +377,11 @@ async function handleCron(req: NextRequest) {
     let eligiblePayments = pendingPayments;
     try {
       const floatBalance = await KoraService.getNairaBalance();
-      const getNetAmt = (p: any) => p.metadata?.net_amount ?? Math.max(0, (p.amount || 0) - 35);
+      const getNetAmt = (p: any) =>
+        resolveCanonicalPayoutNetAmount(
+          p,
+          userCountryByEmail.get(String(p?.user_email || "").toLowerCase().trim())
+        );
       const totalPendingNet = pendingPayments.reduce((sum, p) => sum + getNetAmt(p), 0);
       console.log(
         `💰 Kora Available Float: ₦${floatBalance.toLocaleString()} | Required Net: ₦${totalPendingNet.toLocaleString()}`
@@ -497,7 +557,10 @@ async function handleCron(req: NextRequest) {
             reference: payment.reference,
             userEmail: String(payment.user_email || "").toLowerCase().trim(),
             grossAmount: Number(payment.amount || 0),
-            netAmount: payment.metadata?.net_amount ?? Math.max(0, Number(payment.amount || 0) - 35),
+            netAmount: resolveCanonicalPayoutNetAmount(
+              payment,
+              userCountryByEmail.get(String(payment?.user_email || "").toLowerCase().trim())
+            ),
             bankCode,
             accountLast4: gateRes.accountNumber.slice(-4),
           });
@@ -524,6 +587,8 @@ async function handleCron(req: NextRequest) {
           accountNumber: gateRes.accountNumber,
           accountName: gateRes.resolvedAccountName || "Paayh User",
           customerEmail: payment.user_email,
+          user_country:
+            userCountryByEmail.get(String(payment?.user_email || "").toLowerCase().trim()) ?? null,
           narration: "Paayh Withdrawal",
           metadata: {
             ...(payment.metadata || {}),
@@ -534,8 +599,7 @@ async function handleCron(req: NextRequest) {
 
       if (validPayouts.length === 1) {
         const vp = validPayouts[0];
-        const rawAmount = vp.amount;
-        const netAmount = vp.metadata?.net_amount ?? Math.max(0, rawAmount - 35);
+        const netAmount = resolveCanonicalPayoutNetAmount(vp);
         const nowIso = new Date().toISOString();
 
         try {
@@ -637,7 +701,7 @@ async function handleCron(req: NextRequest) {
             description: `Paayh Batch Withdrawal Payout #${idx + 1}`,
             payouts: validPayouts.map((vp) => ({
               reference: vp.reference,
-              amount: vp.metadata?.net_amount ?? Math.max(0, vp.amount - 35),
+              amount: resolveCanonicalPayoutNetAmount(vp),
               bankCode: vp.bankCode,
               accountNumber: vp.accountNumber,
               accountName: vp.accountName,

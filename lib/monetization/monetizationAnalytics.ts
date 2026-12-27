@@ -19,7 +19,7 @@ import type {
   MonetizationTimePoint,
 } from "./monetizationAnalyticsDefs";
 
-const BASE_MONETIZED_SHARE = 0.51; // 20s base attention share (51%)
+const BASE_MONETIZED_SHARE = 0.492; // 20s base attention share (49.2%, scaling up to 82.0% at 40s)
 
 export async function getMonetizationAnalytics(
   email: string,
@@ -63,12 +63,39 @@ export async function getMonetizationAnalytics(
               "day_date",
               windowStartIso ? windowStartIso.slice(0, 10) : null,
               emailFilter,
-              400
+              range === "ALL" ? 2000 : 400
             ),
       ]);
 
-      const useDailyRollups = dailyRollupRows.length > 0;
-      const [impRows, ctaRows, earnPaymentRows] = useDailyRollups
+      const windowStartDay = windowStartIso ? windowStartIso.slice(0, 10) : null;
+      const matchingRollupRows =
+        range === "1H" || range === "24H"
+          ? []
+          : dailyRollupRows.filter((r) => matchesEmail(r.user_email, emailLower));
+      let earliestRollupDay = "";
+      for (const r of matchingRollupRows) {
+        const d = String(r.day_date || "").slice(0, 10);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(d) && (!earliestRollupDay || d < earliestRollupDay)) {
+          earliestRollupDay = d;
+        }
+      }
+      const useDailyRollups = matchingRollupRows.length > 0 && Boolean(earliestRollupDay);
+      // Avoid Day-1 blank/truncated charts: if rollups are empty, scan the full window;
+      // if rollups only start mid-window (transition day or ALL), blend strictly disjoint
+      // raw history `< earliestRollupDayT00:00:00.000Z` with rollups `>= earliestRollupDay`.
+      const needRawScan =
+        !useDailyRollups ||
+        windowStartDay === null ||
+        earliestRollupDay > windowStartDay;
+      const rawEndIso =
+        useDailyRollups && needRawScan ? `${earliestRollupDay}T00:00:00.000Z` : null;
+      const rawEndMs = rawEndIso ? Date.parse(rawEndIso) : null;
+      const rawFilterFor = (tsCol: string) => (q: any) => {
+        const fq = emailFilter(q);
+        return rawEndIso && typeof fq?.lt === "function" ? fq.lt(tsCol, rawEndIso) : fq;
+      };
+
+      const [impRows, ctaRows, earnPaymentRows] = !needRawScan
         ? [[], [], []]
         : await Promise.all([
             safeBoundedQuery(
@@ -78,7 +105,7 @@ export async function getMonetizationAnalytics(
               "user_email, view_count, last_viewed_at",
               "last_viewed_at",
               windowStartIso,
-              emailFilter,
+              rawFilterFor("last_viewed_at"),
               5000
             ),
             safeBoundedQuery(
@@ -88,7 +115,7 @@ export async function getMonetizationAnalytics(
               undefined,
               "last_clicked_at",
               windowStartIso,
-              emailFilter,
+              rawFilterFor("last_clicked_at"),
               5000
             ),
             safeBoundedQuery(
@@ -99,7 +126,7 @@ export async function getMonetizationAnalytics(
               "created_at",
               windowStartIso,
               (q) =>
-                emailFilter(q).in("type", [
+                rawFilterFor("created_at")(q).in("type", [
                   "earning",
                   "earn",
                   "ad_earning",
@@ -137,11 +164,16 @@ export async function getMonetizationAnalytics(
       const timeBuckets = new Array<number>(spec.bucketCount).fill(0);
       const clicksBuckets = new Array<number>(spec.bucketCount).fill(0);
       const ctaBuckets = new Array<number>(spec.bucketCount).fill(0);
-      const earnedBuckets = new Array<number>(spec.bucketCount).fill(0);
+      const rollupEarnedBuckets = new Array<number>(spec.bucketCount).fill(0);
+      const rawPayEarnedBuckets = new Array<number>(spec.bucketCount).fill(0);
       const impEarnedFallbackBuckets = new Array<number>(spec.bucketCount).fill(0);
 
       for (const imp of impRows) {
         if (!matchesEmail(imp.user_email, emailLower)) continue;
+        if (rawEndMs !== null) {
+          const tsMs = Date.parse(String(imp.last_viewed_at || ""));
+          if (!Number.isFinite(tsMs) || tsMs >= rawEndMs) continue;
+        }
         const idx = findClientBucketIndex(spec, imp.last_viewed_at, {
           clampOlderToFirstInAll: true,
         });
@@ -163,6 +195,10 @@ export async function getMonetizationAnalytics(
 
       for (const cta of ctaRows) {
         if (!matchesEmail(cta.user_email, emailLower)) continue;
+        if (rawEndMs !== null) {
+          const tsMs = Date.parse(String(cta.last_clicked_at || ""));
+          if (!Number.isFinite(tsMs) || tsMs >= rawEndMs) continue;
+        }
         const idx = findClientBucketIndex(spec, cta.last_clicked_at, {
           clampOlderToFirstInAll: true,
         });
@@ -171,33 +207,39 @@ export async function getMonetizationAnalytics(
         ctaBuckets[idx] += cnt;
       }
 
-      let hasPaymentEarnings = false;
       if (useDailyRollups) {
-        hasPaymentEarnings = true;
-        for (const r of dailyRollupRows) {
-          if (!matchesEmail(r.user_email, emailLower)) continue;
-          const idx = findClientBucketIndex(spec, `${String(r.day_date || "")}T12:00:00Z`, {
+        for (const r of matchingRollupRows) {
+          const dayStr = String(r.day_date || "").slice(0, 10);
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(dayStr)) continue;
+          const idx = findClientBucketIndex(spec, `${dayStr}T12:00:00Z`, {
             clampOlderToFirstInAll: true,
           });
           if (idx < 0) continue;
           timeBuckets[idx] += Math.max(0, Number(r.time_spent_seconds || 0));
           clicksBuckets[idx] += Math.max(0, Number(r.clicks_count || 0));
           ctaBuckets[idx] += Math.max(0, Number(r.cta_clicks_count || 0));
-          earnedBuckets[idx] = round2(earnedBuckets[idx] + Math.max(0, Number(r.amount_earned_ngn || 0)));
+          rollupEarnedBuckets[idx] = round2(
+            rollupEarnedBuckets[idx] + Math.max(0, Number(r.amount_earned_ngn || 0))
+          );
         }
-      } else {
-        for (const p of earnPaymentRows) {
-          if (!matchesEmail(p.user_email, emailLower)) continue;
-          if (String(p.status || "").toLowerCase() !== "success") continue;
-          const amt = Math.max(0, Number(p.amount || 0));
-          if (amt <= 0) continue;
-          const idx = findClientBucketIndex(spec, p.created_at, {
-            clampOlderToFirstInAll: true,
-          });
-          if (idx >= 0) {
-            hasPaymentEarnings = true;
-            earnedBuckets[idx] = round2(earnedBuckets[idx] + amt);
-          }
+      }
+
+      let hasRawPaymentEarnings = false;
+      for (const p of earnPaymentRows) {
+        if (!matchesEmail(p.user_email, emailLower)) continue;
+        if (String(p.status || "").toLowerCase() !== "success") continue;
+        if (rawEndMs !== null) {
+          const tsMs = Date.parse(String(p.created_at || ""));
+          if (!Number.isFinite(tsMs) || tsMs >= rawEndMs) continue;
+        }
+        const amt = Math.max(0, Number(p.amount || 0));
+        if (amt <= 0) continue;
+        const idx = findClientBucketIndex(spec, p.created_at, {
+          clampOlderToFirstInAll: true,
+        });
+        if (idx >= 0) {
+          hasRawPaymentEarnings = true;
+          rawPayEarnedBuckets[idx] = round2(rawPayEarnedBuckets[idx] + amt);
         }
       }
 
@@ -216,9 +258,10 @@ export async function getMonetizationAnalytics(
         let amountNgn = 0;
         let isProjected = !isMonetized;
         if (isMonetized) {
-          amountNgn = hasPaymentEarnings
-            ? round2(earnedBuckets[i])
-            : round2(impEarnedFallbackBuckets[i]);
+          const rawAmt = hasRawPaymentEarnings
+            ? rawPayEarnedBuckets[i]
+            : impEarnedFallbackBuckets[i];
+          amountNgn = round2(rollupEarnedBuckets[i] + rawAmt);
           isProjected = false;
         } else {
           // For unmonetized or opted-out users, NEVER report earnings; compute value if monetized.
@@ -286,7 +329,7 @@ export async function getMonetizationAnalytics(
         isMonetized,
         hasCancelled: monStatus.hasCancelled,
         worthPerSecondNgn,
-        basePayoutSharePct: 51,
+        basePayoutSharePct: 49.2,
         totals: {
           totalTimeSpentSeconds,
           totalAmountNgn,

@@ -49,7 +49,7 @@ export default function PublishHighlightPaymentModal({
     if (isAdmin || hl.is_admin_post) return 0;
     const days = hl.campaign_days || 1;
     const hlType = normalizeHighlightType(hl.highlight_type);
-    const baseFloorNgn = getHighlightDailyFloorRateNgn(hlType, userCountry || hl.country || null);
+    const baseFloorNgn = getHighlightDailyFloorRateNgn(hlType, userCountry || null);
     const tierFloorNgn =
       hlType === "feed"
         ? computeFeedRetargetDailyCost(clampDailyRetargetCap(hl.daily_retarget_cap), baseFloorNgn)
@@ -74,7 +74,7 @@ export default function PublishHighlightPaymentModal({
         setPaymentMethod("card");
       }
     }
-  }, [isOpen, item, userBalance]);
+  }, [isOpen, item, userBalance, userCountry, isAdmin]);
 
   if (!isOpen || !item) return null;
 
@@ -253,7 +253,7 @@ export default function PublishHighlightPaymentModal({
               <>
                 <p className={styles.noticeModalBodyPara}>
                   Your highlight has been reviewed. Pay{" "}
-                  <strong>{formatCurrency(totalCost, userCountry || item.country, { convertFromNgn: true })}</strong> to launch
+                  <strong>{formatCurrency(totalCost, userCountry || null, { convertFromNgn: true })}</strong> to launch
                   it into{" "}
                   {item.highlight_type === "feed" ? "the live feed & highlights" : "the highlights tray"}.
                 </p>
@@ -281,7 +281,7 @@ export default function PublishHighlightPaymentModal({
                       <div className={styles.optionText}>
                         <span className={styles.optionTitle}>Wallet</span>
                         <span className={styles.optionSub}>
-                          Available: {formatCurrency(userBalance, userCountry || item.country, { convertFromNgn: true })}
+                          Available: {formatCurrency(userBalance, userCountry || null, { convertFromNgn: true })}
                         </span>
                       </div>
                     </div>
@@ -326,7 +326,7 @@ export default function PublishHighlightPaymentModal({
                   Payment is Non-refundable.
                 </p>
                 <p className={styles.noticeModalSubPara}>
-                  Pay <strong>{formatCurrency(totalCost, userCountry || item.country, { convertFromNgn: true })}</strong> via{" "}
+                  Pay <strong>{formatCurrency(totalCost, userCountry || null, { convertFromNgn: true })}</strong> via{" "}
                   {paymentMethod === "wallet" ? "Wallet" : "Card / Bank Transfer"} to
                   launch directly into the live feed.
                 </p>

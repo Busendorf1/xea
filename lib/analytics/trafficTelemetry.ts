@@ -89,13 +89,10 @@ export function shouldRecordTrafficRequest(request: NextRequest): boolean {
   return true;
 }
 
+import { getTrustedClientIpFromHeaders } from "../security/clientIp";
+
 async function computeDailyVisitorHash(request: NextRequest, dayKey: string): Promise<string> {
-  const ip =
-    request.headers.get("cf-connecting-ip") ||
-    request.headers.get("x-real-ip") ||
-    (request.headers.get("x-vercel-forwarded-for") || "").split(",").pop()?.trim() ||
-    (request.headers.get("x-forwarded-for") || "").split(",").pop()?.trim() ||
-    "";
+  const ip = getTrustedClientIpFromHeaders(request.headers);
   const ua = (request.headers.get("user-agent") || "").slice(0, 120);
   const raw = `${dayKey}|${ip}|${ua}`;
   try {

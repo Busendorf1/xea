@@ -14,16 +14,20 @@ describe("7-Item Cross-Platform Upgrade Verification", () => {
     vi.clearAllMocks();
   });
 
-  it("keeps all Vercel cron schedules compliant with Hobby daily limits", () => {
+  it("disables duplicate Vercel crons in favor of the canonical Render cron scheduler", () => {
     const raw = fs.readFileSync(path.join(process.cwd(), "vercel.json"), "utf8");
     const parsed = JSON.parse(raw) as { crons?: Array<{ path: string; schedule: string }> };
-    expect(Array.isArray(parsed.crons)).toBe(true);
-    expect(parsed.crons!.length).toBeGreaterThanOrEqual(1);
-    expect(parsed.crons!.length).toBeLessThanOrEqual(2);
+    expect(parsed.crons).toEqual([]);
 
-    for (const cron of parsed.crons!) {
-      // Standard 5-field daily cron: `<minute> <hour> * * *` with fixed numeric minute & hour
-      expect(cron.schedule).toMatch(/^\d{1,2}\s+\d{1,2}\s+\*\s+\*\s+\*$/);
+    const renderYaml = fs.readFileSync(path.join(process.cwd(), "render.yaml"), "utf8");
+    for (const cronName of [
+      "xea-cron-flush-impressions",
+      "xea-cron-process-payouts",
+      "xea-cron-process-rollover",
+      "xea-cron-reconcile-ledger",
+      "xea-cron-database-cleanup",
+    ]) {
+      expect(renderYaml).toContain(`name: ${cronName}`);
     }
   });
 

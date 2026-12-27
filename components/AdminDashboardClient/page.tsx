@@ -41,15 +41,18 @@ interface AdminDashboardClientProps {
       email?: string | null;
       name?: string | null;
       image?: string | null;
+      adminRole?: string;
     };
   };
   adminEmails: string[];
+  adminRole?: string;
 }
 
 const formatCurrency = (amount: number | string, country?: string | null) =>
   globalFormatCurrency(amount, country);
 
-export default function AdminDashboardClient({ session }: AdminDashboardClientProps) {
+export default function AdminDashboardClient({ session, adminRole }: AdminDashboardClientProps) {
+  const effectiveAdminRole = adminRole ?? session.user?.adminRole;
   const s = useAdminDashboardState();
   const [activeChart, setActiveChart] = React.useState<ChartLaunchRequest | null>(null);
 
@@ -345,6 +348,7 @@ export default function AdminDashboardClient({ session }: AdminDashboardClientPr
               handleRetryDlqAll={s.handleRetryDlqAll}
               handleClearDlqAll={s.handleClearDlqAll}
               handleRetryDlqSingle={s.handleRetryDlqSingle}
+              adminRole={effectiveAdminRole}
             />
           )}
 

@@ -13,6 +13,9 @@ import {
 export interface HmacAndDwellOutcome {
   earlyReturn?: EarnSecurityCheckResult;
   verifiedViewDurationMs: number;
+  progressAlreadyCounted?: boolean;
+  mutualOnlyProgress?: boolean;
+  progressBurnedWithoutViewTelemetry?: boolean;
 }
 
 /**
@@ -246,11 +249,19 @@ export async function verifyEarnHmacAndDwell(
     const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex");
     const tokenBurnKey = `used:feed_token:${tokenHash}`;
     const legacyBurnKey = `used:earn_token:${tokenHash}`;
+    const progressBurnKey = `used:feed_progress:${tokenHash}`;
+    const progressNonViewKey = `used:feed_progress_nonview:${tokenHash}`;
+    const progressMutualKey = `used:feed_progress_mutual:${tokenHash}`;
+    const progressPaidKey = `used:feed_progress_paid:${tokenHash}`;
 
-    // Pre-PoH RTT 1: Fetch last_earn_at + token burn checks in a single Redis pipeline
+    // Pre-PoH RTT 1: Fetch last_earn_at + token burn checks (+ progress burn flags) in a single Redis pipeline
     let lastEarnAtMs = 0;
     let alreadyBurned = 0;
     let alreadyBurnedLegacy = 0;
+    let progressAlreadyCounted = false;
+    let progressBurnedWithoutViewTelemetry = false;
+    let progressFromMutual = false;
+    let progressPaidClaimed = false;
     if (isRedisReady()) {
       try {
         if (typeof (redisConnection as any).pipeline === "function") {
@@ -258,6 +269,10 @@ export async function verifyEarnHmacAndDwell(
           prePipe.get(`user:last_earn_at:${emailKey}`);
           prePipe.exists(tokenBurnKey);
           prePipe.exists(legacyBurnKey);
+          prePipe.exists(progressBurnKey);
+          prePipe.exists(progressNonViewKey);
+          prePipe.exists(progressMutualKey);
+          prePipe.exists(progressPaidKey);
           const preRes = await prePipe.exec().catch(() => null);
           if (Array.isArray(preRes)) {
             const lastEarnRaw = preRes[0]?.[1] as string | null | undefined;
@@ -267,12 +282,23 @@ export async function verifyEarnHmacAndDwell(
             }
             alreadyBurned = Number(preRes[1]?.[1] || 0);
             alreadyBurnedLegacy = Number(preRes[2]?.[1] || 0);
+            progressAlreadyCounted = Boolean(Number(preRes[3]?.[1] || 0));
+            progressBurnedWithoutViewTelemetry =
+              preRes.length >= 5 && !preRes[4]?.[0] ? Boolean(Number(preRes[4]?.[1] || 0)) : false;
+            progressFromMutual =
+              preRes.length >= 6 && !preRes[5]?.[0] ? Boolean(Number(preRes[5]?.[1] || 0)) : false;
+            progressPaidClaimed =
+              preRes.length >= 7 && !preRes[6]?.[0] ? Boolean(Number(preRes[6]?.[1] || 0)) : false;
           }
         } else {
-          const [lastEarnRaw, b1, b2] = await Promise.all([
+          const [lastEarnRaw, b1, b2, bProg, bNonView, bMutual, bPaid] = await Promise.all([
             redisConnection.get(`user:last_earn_at:${emailKey}`).catch(() => null),
             redisConnection.exists(tokenBurnKey).catch(() => 0),
             redisConnection.exists(legacyBurnKey).catch(() => 0),
+            redisConnection.exists(progressBurnKey).catch(() => 0),
+            redisConnection.exists(progressNonViewKey).catch(() => 0),
+            redisConnection.exists(progressMutualKey).catch(() => 0),
+            redisConnection.exists(progressPaidKey).catch(() => 0),
           ]);
           const parsedLastEarn = lastEarnRaw ? Number.parseInt(lastEarnRaw, 10) : NaN;
           if (Number.isFinite(parsedLastEarn) && parsedLastEarn > 0 && parsedLastEarn <= now) {
@@ -280,9 +306,14 @@ export async function verifyEarnHmacAndDwell(
           }
           alreadyBurned = Number(b1 || 0);
           alreadyBurnedLegacy = Number(b2 || 0);
+          progressAlreadyCounted = Boolean(Number(bProg || 0));
+          progressBurnedWithoutViewTelemetry = Boolean(Number(bNonView || 0));
+          progressFromMutual = Boolean(Number(bMutual || 0));
+          progressPaidClaimed = Boolean(Number(bPaid || 0));
         }
       } catch {}
     }
+    const mutualOnlyProgress = Boolean(progressAlreadyCounted && progressFromMutual && !progressPaidClaimed);
 
     const effectiveStartMs = Math.max(parsedViewStartedAt, lastEarnAtMs);
     verifiedViewDurationMs = Math.max(0, now - effectiveStartMs);
@@ -308,17 +339,26 @@ export async function verifyEarnHmacAndDwell(
     if (alreadyBurned || alreadyBurnedLegacy) {
       return {
         verifiedViewDurationMs,
+        progressAlreadyCounted,
         earlyReturn: {
           errorResponse: NextResponse.json(
             { error: "This verification token has already been used. Please refresh your feed.", code: "TOKEN_REPLAYED" },
-            { status: 403 }
+            { status: 409 }
           ),
           verifiedViewDurationMs,
           bonusSeconds: 0,
           attentionSharePercent: 0.492,
+          progressAlreadyCounted,
         },
       };
     }
+    return {
+      verifiedViewDurationMs,
+      progressAlreadyCounted,
+      mutualOnlyProgress,
+      progressBurnedWithoutViewTelemetry:
+        (progressAlreadyCounted && progressBurnedWithoutViewTelemetry) || mutualOnlyProgress,
+    };
   } else {
     // Mutual requires brief dwell + dedicated mutual token burn & pace lock (never blocked by prior Seen/Earn)
     verifiedViewDurationMs = isNaN(batchDuration) ? 0 : batchDuration;
@@ -342,29 +382,55 @@ export async function verifyEarnHmacAndDwell(
     if (isRedisReady()) {
       const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex");
       const mutualTokenKey = `used:mutual_token:${tokenHash}`;
+      const progressBurnKey = `used:feed_progress:${tokenHash}`;
       if (deferTokenBurn) {
-        const alreadyUsed = await redisConnection.exists(mutualTokenKey).catch(() => 0);
+        let alreadyUsed = 0;
+        let progressAlreadyCounted = false;
+        try {
+          if (typeof (redisConnection as any).pipeline === "function") {
+            const mPipe = redisConnection.pipeline();
+            mPipe.exists(mutualTokenKey);
+            mPipe.exists(progressBurnKey);
+            const mRes = await mPipe.exec().catch(() => null);
+            if (Array.isArray(mRes)) {
+              alreadyUsed = Number(mRes[0]?.[1] || 0);
+              progressAlreadyCounted = Boolean(Number(mRes[1]?.[1] || 0));
+            }
+          } else {
+            const [usedRaw, progRaw] = await Promise.all([
+              redisConnection.exists(mutualTokenKey).catch(() => 0),
+              redisConnection.exists(progressBurnKey).catch(() => 0),
+            ]);
+            alreadyUsed = Number(usedRaw || 0);
+            progressAlreadyCounted = Boolean(Number(progRaw || 0));
+          }
+        } catch {}
+
         if (alreadyUsed) {
           return {
             verifiedViewDurationMs,
+            progressAlreadyCounted,
             earlyReturn: {
               errorResponse: NextResponse.json(
                 { error: "This verification token has already been used. Please refresh your feed.", code: "TOKEN_REPLAYED" },
-                { status: 403 }
+                { status: 409 }
               ),
               verifiedViewDurationMs,
               bonusSeconds: 0,
               attentionSharePercent: 0.492,
+              progressAlreadyCounted,
             },
           };
         }
         return {
           verifiedViewDurationMs,
+          progressAlreadyCounted,
           earlyReturn: {
             verifiedViewDurationMs,
             bonusSeconds: 0,
             attentionSharePercent: 0.492,
             adDetail: resolvedAdDetail,
+            progressAlreadyCounted,
             burnContext: {
               type: "mutual",
               adId,
@@ -378,26 +444,35 @@ export async function verifyEarnHmacAndDwell(
         };
       }
 
-      const burnError = await burnEarnTokensAndPace({
-        type: "mutual",
+      const burnCtx = {
+        type: "mutual" as const,
         adId,
         emailKey,
         tokenHash,
         telemetryReplayKey: "",
         rapidClickLockKey,
         verifiedViewDurationMs,
-      });
+        progWasNew: undefined as boolean | undefined,
+      };
+      const burnError = await burnEarnTokensAndPace(burnCtx);
+      const progressAlreadyCounted = burnCtx.progWasNew === false;
       if (burnError) {
         return {
           verifiedViewDurationMs,
+          progressAlreadyCounted,
           earlyReturn: {
             errorResponse: burnError,
             verifiedViewDurationMs,
             bonusSeconds: 0,
             attentionSharePercent: 0.492,
+            progressAlreadyCounted,
           },
         };
       }
+      return {
+        verifiedViewDurationMs,
+        progressAlreadyCounted,
+      };
     }
   }
 

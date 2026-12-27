@@ -45,7 +45,7 @@ export default function HighlightBoosterModal({
   const [pinError, setPinError] = useState<string | null>(null);
   const [boosting, setBoosting] = useState(false);
 
-  const pricingCountry = userCountry || item?.country || null;
+  const pricingCountry = userCountry || null;
   const hlType = normalizeHighlightType((item as any)?.highlight_type);
   const currentRetargetCap = hlType === "feed"
     ? (Math.max(1, Math.min(3, Math.floor(Number((item as any)?.daily_retarget_cap || 1)))) as 1 | 2 | 3)
@@ -176,7 +176,8 @@ export default function HighlightBoosterModal({
           newCostPerImpression: boostQuote.effectiveDailyNgn,
           newBidPrice: boostQuote.effectiveDailyNgn,
           dailyRetargetCap: hlType === "feed" ? dailyRetargetCap : 1,
-          customPriorityBid: Math.max(0, Number(customPriorityBid || 0)),
+          customPriorityBid: boostQuote.customPriorityBidNgn,
+          currency: "NGN",
           country: boosterCountry,
           state: boosterState,
           province: boosterProvince || (boosterMultiLocations.length > 0 ? boosterMultiLocations.join("; ") : ""),
@@ -231,6 +232,7 @@ export default function HighlightBoosterModal({
   return (
     <>
       <AnimatePresence>
+        {!showBoosterPaymentConfirmModal && (
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -270,8 +272,8 @@ export default function HighlightBoosterModal({
                   {hlType === "feed" ? "Feed Highlight Boost" : "Flash Highlights Boost"}:
                 </strong>{" "}
                 {hlType === "feed"
-                  ? `Adds days (${formatMoney(boostQuote.highlightFloorNgn)}/day base), up to 3 daily retargets (+175%/tier), and a custom priority bid to outrank competitors. 3x tier unlocks up to 3 spaced views/24h per viewer.`
-                  : `Extends days (${formatMoney(boostQuote.highlightFloorNgn)}/day) and raises your priority bid to move forward in the Highlights tray ahead of lower bids.`}
+                  ? `Add days (${formatMoney(boostQuote.highlightFloorNgn)}/day), retarget up to 3x/day, or raise your bid.`
+                  : `Add days (${formatMoney(boostQuote.highlightFloorNgn)}/day) or raise your priority bid.`}
               </div>
 
               <div className={`${styles.boosterGroup} ${styles.boosterFullWidth}`}>
@@ -442,6 +444,7 @@ export default function HighlightBoosterModal({
             </Button>
           </motion.div>
         </motion.div>
+        )}
       </AnimatePresence>
 
       <PaymentConfirmationModal

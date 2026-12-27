@@ -164,7 +164,7 @@ export default async function LoggedInPage({ searchParams }: PageProps) {
               Back to Home
             </Link>
             <Link
-              href="/user/logout"
+              href="/user/logout?scope=device&reason=signout"
               style={{
                 padding: "9px 12px",
                 color: "var(--text-muted, #6b7280)",
@@ -195,11 +195,12 @@ export default async function LoggedInPage({ searchParams }: PageProps) {
     redirect("/user/profile-setup?from=logged-in");
   }
 
+  const isOpenPinResetMode = urlParams.get("openPinReset") === "1";
   const isSharedAdMode = Boolean(sharedAdId || isUnavailableStatus);
   const rawTabCookie = cookieStore.get("paayh_active_tab")?.value;
   const candidateView = rawView || rawTabCookie || "feed";
   const normalizedCandidate = candidateView === "mynews" ? "myads" : candidateView;
-  const requestedView: TabKey = isSharedAdMode
+  const requestedView: TabKey = isSharedAdMode || isOpenPinResetMode
     ? "feed"
     : VALID_TABS.includes(normalizedCandidate as TabKey)
     ? (normalizedCandidate as TabKey)
@@ -223,22 +224,25 @@ export default async function LoggedInPage({ searchParams }: PageProps) {
     } else {
       const rawAd = sharedResult.pageAds[0];
       const servedAt = Date.now();
-      const isPlatformPost = Boolean(
-        rawAd.is_admin_post ||
-          isAdminEmail(rawAd.user_email || (rawAd as any).email) ||
-          !rawAd.cost_per_impression ||
-          Number(rawAd.cost_per_impression) <= 0 ||
-          !rawAd.impressions ||
-          Number(rawAd.impressions) <= 0
-      );
+      const hasCpi =
+        rawAd.cost_per_impression !== undefined && rawAd.cost_per_impression !== null;
+      const hasImp = rawAd.impressions !== undefined && rawAd.impressions !== null;
+      const isPlatformPost =
+        (rawAd as any).is_platform_post === true ||
+        Boolean(
+          rawAd.is_admin_post ||
+            isAdminEmail(rawAd.user_email || (rawAd as any).email) ||
+            ((rawAd as any).is_platform_post !== false &&
+              ((hasCpi && Number(rawAd.cost_per_impression) <= 0) ||
+                (hasImp && Number(rawAd.impressions) <= 0)))
+        );
       const token = signAdImpressionToken(String(rawAd.id), email, servedAt);
       resolvedSharedAdId = String(rawAd.id);
       const signedSharedAd = {
         ...rawAd,
         ad_media: transformMediaUrlsToCdn(rawAd.ad_media, "https://paayh.com"),
         is_admin_post: isPlatformPost,
-        cost_per_impression: isPlatformPost ? 0 : Number(rawAd.cost_per_impression || 0),
-        impressions: isPlatformPost ? 0 : Number(rawAd.impressions || 0),
+        is_platform_post: isPlatformPost,
         _token: token,
         _served_at: servedAt,
         verification_token: token,
@@ -274,6 +278,7 @@ export default async function LoggedInPage({ searchParams }: PageProps) {
     isExempt: isExemptAccount,
   });
   const initialHasCancelled = monetizationState.hasCancelled;
+  const initialMonetizationDisabled = monetizationState.explicitlyDisabled;
   const initialMonetized = monetizationState.isMonetized;
 
   // Security (H-1): Never pass raw Auth0 SessionData (which includes tokenSet.idToken/accessToken/refreshToken)
@@ -285,6 +290,7 @@ export default async function LoggedInPage({ searchParams }: PageProps) {
       picture: typeof session.user.picture === "string" ? session.user.picture : undefined,
       sub: typeof session.user.sub === "string" ? session.user.sub : undefined,
       email_verified: Boolean((session.user as Record<string, unknown>)?.email_verified),
+      loginAt: loginAtMs,
       isAdmin,
     },
   };
@@ -294,9 +300,11 @@ export default async function LoggedInPage({ searchParams }: PageProps) {
       session={clientSafeSession} 
       initialMonetized={initialMonetized}
       initialHasCancelled={initialHasCancelled}
+      initialMonetizationDisabled={initialMonetizationDisabled}
       initialClicks={clicks}
       initialAtwTier={initialAtwTier}
       initialTab={requestedView}
+      initialOpenPinReset={isOpenPinResetMode}
       user={profileResult.user}
       parsedInterest={profileResult.parsedInterest}
       email={profileResult.email}

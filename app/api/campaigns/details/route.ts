@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { overlayPendingCampaignMetrics } from "@/lib/impressionBuffer";
+import { mergeActiveAdEditCounters } from "@/lib/ads/activeEditMerge";
 
 export const dynamic = "force-dynamic";
 
@@ -38,39 +39,35 @@ export async function GET(req: NextRequest) {
       ad = activeAd;
       if (activeAd) isDeliveringActive = true;
     } else {
-      // If it exists in adds, check if it also exists in addsactive (an edit of an active ad)
-      const { data: activeAd } = await supabaseAdmin
+      // Verify draft ownership before merging any live counters from addsactive.
+      if (ad.user_email?.toLowerCase().trim() !== emailLower) {
+        return NextResponse.json({ error: "Access denied. You do not own this campaign." }, { status: 403 });
+      }
+      // Check addsactive by editing_id (if draft uses a distinct UUID) or by draft id.
+      const activeLookupId = ad.editing_id ? String(ad.editing_id).trim() : id;
+      let { data: activeAd } = await supabaseAdmin
         .from("addsactive")
         .select("*")
-        .eq("id", id)
+        .eq("id", activeLookupId)
         .maybeSingle();
-      if (activeAd) {
+      if (!activeAd && activeLookupId !== id) {
+        const fb = await supabaseAdmin
+          .from("addsactive")
+          .select("*")
+          .eq("id", id)
+          .maybeSingle();
+        activeAd = fb.data;
+      }
+      if (activeAd && activeAd.user_email?.toLowerCase().trim() === emailLower) {
         isDeliveringActive = true;
-        // Prefer live counter values from addsactive so edits never show stale zeroed metrics
+        // Prefer live counter values, rollover state, boost state, and created_at from addsactive
+        // so edits never show stale zeroed metrics.
         ad = {
-          ...ad,
-          impression_count: Math.max(Number(ad.impression_count || 0), Number(activeAd.impression_count || 0)),
+          ...mergeActiveAdEditCounters(ad, activeAd, {
+            targetId: String(activeAd.id || ad.id),
+            isFreeAdmin: Boolean(activeAd.is_admin_post || ad.is_admin_post),
+          }),
           daily_impression_count: activeAd.daily_impression_count ?? ad.daily_impression_count,
-          last_reset_date: activeAd.last_reset_date ?? ad.last_reset_date,
-          fraud_intercepted_count: Math.max(
-            Number(ad.fraud_intercepted_count || 0),
-            Number(activeAd.fraud_intercepted_count || 0)
-          ),
-          clicks_phone: Math.max(Number(ad.clicks_phone || 0), Number(activeAd.clicks_phone || 0)),
-          clicks_whatsapp: Math.max(Number(ad.clicks_whatsapp || 0), Number(activeAd.clicks_whatsapp || 0)),
-          clicks_website: Math.max(Number(ad.clicks_website || 0), Number(activeAd.clicks_website || 0)),
-          clicks_email: Math.max(Number(ad.clicks_email || 0), Number(activeAd.clicks_email || 0)),
-          clicks_product_cta: Math.max(Number(ad.clicks_product_cta || 0), Number(activeAd.clicks_product_cta || 0)),
-          clicks_ios: Math.max(Number(ad.clicks_ios || 0), Number(activeAd.clicks_ios || 0)),
-          clicks_android: Math.max(Number(ad.clicks_android || 0), Number(activeAd.clicks_android || 0)),
-          clicks_watch_now: Math.max(Number(ad.clicks_watch_now || 0), Number(activeAd.clicks_watch_now || 0)),
-          clicks_read_more: Math.max(Number(ad.clicks_read_more || 0), Number(activeAd.clicks_read_more || 0)),
-          clicks_poll: Math.max(Number(ad.clicks_poll || 0), Number(activeAd.clicks_poll || 0)),
-          poll_vote_counts:
-            Number(activeAd.poll_total_votes || 0) >= Number(ad.poll_total_votes || 0)
-              ? (activeAd.poll_vote_counts ?? ad.poll_vote_counts)
-              : ad.poll_vote_counts,
-          poll_total_votes: Math.max(Number(ad.poll_total_votes || 0), Number(activeAd.poll_total_votes || 0)),
         };
       }
     }
@@ -97,7 +94,14 @@ export async function GET(req: NextRequest) {
       includeL1: true,
     });
     const { _pendingMetricsOverlaid: _ignored, ...overlaidAd } = overlaidAdRaw as any;
-    const originalTotalCost = Number(overlaidAd.total_cost || overlaidAd.cost || 0);
+    const originalTotalCost = overlaidAd.is_admin_post
+      ? 0
+      : Number(
+          (
+            Math.max(0, Number(overlaidAd.total_cost || overlaidAd.cost || 0) || 0) +
+            Math.max(0, Number(overlaidAd.boosted_amount || 0) || 0)
+          ).toFixed(2)
+        );
 
     return NextResponse.json(
       {

@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { validateBookmarkSalesMessage } from "../bookmarks/messageValidation";
 import { validateAndComputeAdPricing } from "../ads/pricingEnforcement";
-import { ATTENTION_PACE_TTL_SEC, ATOMIC_BURN_EARN_LUA } from "../earn/pohTokenBurn";
+import { ATTENTION_PACE_TTL_SEC } from "../earn/pohTokenBurn";
 
 const readRepoFile = (relPath: string) =>
   fs.readFileSync(path.join(process.cwd(), relPath), "utf8");
@@ -99,16 +99,21 @@ describe("Seven Bug Fixes Regression Suite", () => {
 
   it("2. Web and Edge share 12s attention_pace TTL and user:last_earn_at dwell anchoring", async () => {
     expect(ATTENTION_PACE_TTL_SEC).toBe(12);
-    expect(ATOMIC_BURN_EARN_LUA).toContain('"EX", 12, "NX"');
 
+    const webPohSrc = readRepoFile("lib/earn/pohTokenBurn.ts");
     const edgeTokenSrc = readRepoFile("supabase/functions/earn-payout/tokenAndArchive.ts");
     const edgeClaimSrc = readRepoFile("supabase/functions/earn-payout/claimProcessor.ts");
+    expect(webPohSrc).toMatch(
+      /redisConnection\.set\(\s*globalPaceKey,\s*lockOwner,\s*"EX",\s*ATTENTION_PACE_TTL_SEC,\s*"NX"\s*\)/
+    );
     expect(edgeTokenSrc).toContain("export const ATTENTION_PACE_TTL_SEC = 12;");
-    expect(edgeTokenSrc).toContain('redis.call("SET", KEYS[4], ARGV[1], "EX", ${ATTENTION_PACE_TTL_SEC}, "NX")');
-    expect(edgeTokenSrc).toContain('redis.call("SET", KEYS[4], "1", "EX", ${ATTENTION_PACE_TTL_SEC}, "NX")');
+    const edgePaceSetMatches = edgeTokenSrc.match(
+      /\["SET",\s*paceLockKey,\s*lockOwner,\s*"EX",\s*ATTENTION_PACE_TTL_SEC,\s*"NX"\]/g
+    );
+    expect(edgePaceSetMatches?.length).toBe(2);
     expect(edgeClaimSrc).toContain('await upstashPipeline(postEarnCmds).catch(() => {});');
     expect(edgeClaimSrc).toContain(
-      'await upstashPipeline([\n      ["SET", `user:last_earn_at:${cleanEmail}`, String(Date.now()), "EX", 1800],\n    ]).catch(() => {});'
+      '["SET", `user:last_earn_at:${cleanEmail}`, String(Date.now()), "EX", 1800],'
     );
 
     // Execute real Edge verifyEarnDwellAndTokens with mocked Upstash last_earn_at
@@ -807,7 +812,12 @@ describe("Seven Bug Fixes Regression Suite", () => {
       let missedRollbackOnce = false;
 
       const supabase: any = {
-        rpc: vi.fn(async () => ({ data: null, error: null })),
+        rpc: vi.fn(async (fn: string) => {
+          if (fn === "get_ads_reserved_slots") {
+            return { data: [], error: null };
+          }
+          return { data: null, error: null };
+        }),
         from: vi.fn((table: string) => {
           let op: "select" | "update" | "insert" | "delete" = "select";
           let patch: any = {};
@@ -1083,9 +1093,14 @@ describe("Seven Bug Fixes Regression Suite", () => {
           if (op === "HMGET") {
             const key = String(cmd[1]);
             const fields = cmd.slice(2).map(String);
-            if (key === "buffer:ad_bookmark_deltas") return { result: fields.map(() => "3") };
+            if (key === "buffer:{ad_bookmark_deltas}") return { result: fields.map(() => "3") };
             const h = buckets.get(key);
             return { result: fields.map((f) => h?.get(f) ?? null) };
+          }
+          if (op === "SMISMEMBER") {
+            const key = String(cmd[1]);
+            const members = cmd.slice(2).map(String);
+            return { result: members.map((m) => (key.startsWith("earned:") && m === adId1 ? 1 : 0)) };
           }
           if (op === "SISMEMBER") return { result: String(cmd[1]).startsWith("earned:") && cmd[2] === adId1 ? 1 : 0 };
           if (op === "GET") return { result: null };
@@ -1169,12 +1184,12 @@ describe("Seven Bug Fixes Regression Suite", () => {
     const feedJson = await feedRes.json();
     const ad1Out = feedJson.ads.find((a: any) => a.id === adId1);
     const ad2Out = feedJson.ads.find((a: any) => a.id === adId2);
-    // Bucket -15 overlay survived, bucket -18 did NOT, delta (+3) & earned offset aligned!
+    // Bucket -15 overlay survived, bucket -18 did NOT, earned offset aligned, and bookmark_count is stripped from public viewer payload (P0 #4)!
     expect(ad1Out?.last_bookmark_message || ad1Out?.bookmark_message?.message).toBe("Bucket15 message!");
-    expect(ad1Out?.bookmark_count).toBe(8);
+    expect(ad1Out?.bookmark_count).toBeUndefined();
     expect(ad1Out?.is_earned ?? ad1Out?.has_earned ?? ad1Out?.alreadyEarned).toBe(true);
     expect(ad2Out?.last_bookmark_message || ad2Out?.bookmark_message?.message || "").not.toBe("Too old bucket18");
-    expect(ad2Out?.bookmark_count).toBe(5);
+    expect(ad2Out?.bookmark_count).toBeUndefined();
 
     // handleSendBookmarkMessage returns exact count (42) when bookmark_count+delta <= 0
     // Override delta to 0 for send test

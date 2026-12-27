@@ -3,7 +3,10 @@ import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady, scanDeletePattern } from "@/lib/redis";
 import { syncBiddedAdActivation } from "../ads/biddedAdsSync";
 import { validateAdCtasForCategory } from "../ads/ctaRestrictions";
+import { invalidateAdBudgetCache } from "../impressions/budgetReservation";
 import { sendIdempotentNotification } from "./processPaymentHighlights";
+import { resolveUserIdByEmail } from "../auth/userIdResolver";
+import { isMissingRpcFunctionError } from "../ads/activeEditMerge";
 
 export function verifyModerationWindowAndBuildActiveAd(
   adToPublish: Record<string, any>,
@@ -105,7 +108,8 @@ export async function persistExtendedSubmittedAdFields(
 export async function finalizePublishedAdActivation(
   adId: string,
   user_email: string,
-  publishedAd: Record<string, any>
+  publishedAd: Record<string, any>,
+  extraEvictIds?: string[]
 ) {
   await syncBiddedAdActivation(
     supabaseAdmin,
@@ -125,12 +129,29 @@ export async function finalizePublishedAdActivation(
     const cacheMod = await import("@/lib/utils/cache");
     if (typeof (cacheMod as any).evictAdFromL1FeedCaches === "function") {
       (cacheMod as any).evictAdFromL1FeedCaches(String(adId));
+      for (const extraId of extraEvictIds || []) {
+        if (extraId && extraId !== String(adId)) {
+          (cacheMod as any).evictAdFromL1FeedCaches(String(extraId));
+        }
+      }
       // Full L1 shared pool + user feed clear so newly published ads appear immediately
       (cacheMod as any).evictAdFromL1FeedCaches();
     }
   } catch {}
   if (isRedisReady()) {
+    const extraDelKeys = (extraEvictIds || [])
+      .filter((extraId) => extraId && extraId !== String(adId))
+      .flatMap((extraId) => [`ad:detail:${extraId}`, `ad:public:status:${extraId}`]);
     await Promise.all([
+      invalidateAdBudgetCache(String(adId)),
+      redisConnection
+        .del(
+          `ad:detail:${adId}`,
+          `ad:public:status:${adId}`,
+          ...extraDelKeys,
+          "campaigns:shared_pool:v1"
+        )
+        .catch(() => {}),
       scanDeletePattern("feed:ads:*").catch(() => {}),
       scanDeletePattern("feed:ad_ids:*").catch(() => {}),
     ]);
@@ -153,46 +174,225 @@ export async function persistBoostedAdAndSync(params: {
   isCompletedTable: boolean;
   isBiddedBoost: boolean;
   effectiveCost: number;
+  sourceTable?: "addsactive" | "completed_ads" | "adds";
+  reference?: string;
+  addImpressionsNum?: number;
+  addDaysNum?: number;
+  boostAmount?: number;
+  patch?: Record<string, any>;
 }) {
-  const { ad_id, user_email, ad, updatePayload, isCompletedTable, isBiddedBoost, effectiveCost } =
-    params;
+  const {
+    ad_id,
+    user_email,
+    ad,
+    updatePayload,
+    isCompletedTable,
+    isBiddedBoost,
+    effectiveCost,
+    sourceTable,
+    reference,
+    addImpressionsNum = 0,
+    addDaysNum = 0,
+    boostAmount = 0,
+    patch = {},
+  } = params;
 
-  if (isCompletedTable) {
-    const reactivatedAd = {
-      ...ad,
-      ...updatePayload,
-      completed_at: null,
-      is_paused: false,
-      created_at: new Date().toISOString(),
-    };
-    await Promise.all([
-      supabaseAdmin.from("addsactive").upsert([reactivatedAd]),
-      supabaseAdmin.from("adds").update(updatePayload).eq("id", ad_id).eq("user_email", user_email),
-      supabaseAdmin.from("completed_ads").delete().eq("id", ad_id).eq("user_email", user_email),
-    ]);
-  } else {
-    await Promise.all([
-      supabaseAdmin.from("adds").update(updatePayload).eq("id", ad_id).eq("user_email", user_email),
-      supabaseAdmin
-        .from("addsactive")
+  let authoritativeIndustry = updatePayload.industry ?? ad.industry;
+  let authoritativeCost = effectiveCost;
+  let authoritativeIsBidded = isBiddedBoost;
+  let authoritativeIsAdmin = Boolean(ad.is_admin_post || updatePayload.is_admin_post);
+  let authoritativeCountry = updatePayload.country ?? ad.country;
+  let usedAtomicRpc = false;
+
+  if (typeof (supabaseAdmin as any)?.rpc === "function") {
+    const rpcRes = await supabaseAdmin.rpc("apply_ad_boost_atomic", {
+      p_ad_id: ad_id,
+      p_user_email: user_email,
+      p_source_table: sourceTable || (isCompletedTable ? "completed_ads" : "addsactive"),
+      p_add_impressions: Math.max(0, Math.floor(Number(addImpressionsNum || 0))),
+      p_add_days: Math.max(0, Math.floor(Number(addDaysNum || 0))),
+      p_boost_amount: Math.max(0, Number(boostAmount || 0)),
+      p_new_cpi: Math.max(0, Number(effectiveCost || 0)),
+      p_is_bidded: Boolean(isBiddedBoost),
+      p_is_admin_post: Boolean(ad.is_admin_post),
+      p_patch: patch,
+      p_reference: reference || null,
+    });
+    if (!rpcRes?.error) {
+      if (rpcRes?.data && rpcRes.data.success === false) {
+        throw new Error(rpcRes.data.error || "Atomic campaign boost failed");
+      }
+      usedAtomicRpc = true;
+      if (rpcRes?.data && typeof rpcRes.data === "object") {
+        if (rpcRes.data.industry !== undefined) authoritativeIndustry = rpcRes.data.industry;
+        if (rpcRes.data.bid_price !== undefined || rpcRes.data.cost_per_impression !== undefined) {
+          authoritativeCost = Number(rpcRes.data.bid_price || rpcRes.data.cost_per_impression || effectiveCost);
+        }
+        if (rpcRes.data.is_bidded !== undefined) authoritativeIsBidded = Boolean(rpcRes.data.is_bidded);
+        if (rpcRes.data.is_admin_post !== undefined) authoritativeIsAdmin = Boolean(rpcRes.data.is_admin_post);
+        if (rpcRes.data.country !== undefined) authoritativeCountry = rpcRes.data.country;
+      }
+    } else if (!isMissingRpcFunctionError(rpcRes.error, "apply_ad_boost_atomic")) {
+      throw rpcRes.error;
+    }
+  }
+
+  if (!usedAtomicRpc) {
+    if (isCompletedTable) {
+      const ownerUserId = await resolveUserIdByEmail(user_email);
+      const reactivatedAd = {
+        ...ad,
+        ...updatePayload,
+        ...(ownerUserId ? { user_id: ownerUserId } : {}),
+        completed_at: null,
+        is_paused: false,
+        is_rollover: false,
+        broadening_stage: 0,
+        rollover_started_at: null,
+        rollover_notified_at: null,
+        created_at: new Date().toISOString(),
+      };
+      const { error: upsertErr } = await supabaseAdmin.from("addsactive").upsert([reactivatedAd]);
+      if (upsertErr) {
+        throw upsertErr;
+      }
+      const [addsSettled, delCompletedSettled, delLegacyCompletedSettled] = await Promise.allSettled([
+        Promise.resolve().then(() =>
+          supabaseAdmin.from("adds").update(updatePayload).eq("id", ad_id).eq("user_email", user_email)
+        ),
+        Promise.resolve().then(() =>
+          supabaseAdmin.from("completed_ads").delete().eq("id", ad_id).eq("user_email", user_email)
+        ),
+        Promise.resolve().then(() =>
+          supabaseAdmin.from("addscompleted").delete().eq("id", ad_id).eq("user_email", user_email)
+        ),
+      ]);
+      const addsErr =
+        addsSettled.status === "rejected" ? addsSettled.reason : addsSettled.value?.error;
+      if (addsErr) {
+        console.error(
+          JSON.stringify({
+            level: "error",
+            event: "payment_boost_completed_ad_mirror_update_failed",
+            adId: ad_id,
+            table: "adds",
+            error: addsErr?.message || String(addsErr),
+            timestamp: new Date().toISOString(),
+          })
+        );
+      }
+      const delCompletedErr =
+        delCompletedSettled.status === "rejected"
+          ? delCompletedSettled.reason
+          : delCompletedSettled.value?.error;
+      if (delCompletedErr) {
+        console.error(
+          JSON.stringify({
+            level: "error",
+            event: "payment_boost_completed_ad_archive_delete_failed",
+            adId: ad_id,
+            table: "completed_ads",
+            error: delCompletedErr?.message || String(delCompletedErr),
+            timestamp: new Date().toISOString(),
+          })
+        );
+      }
+      const delLegacyErr =
+        delLegacyCompletedSettled.status === "rejected"
+          ? delLegacyCompletedSettled.reason
+          : delLegacyCompletedSettled.value?.error;
+      if (delLegacyErr && String((delLegacyErr as any)?.code || "") !== "42P01") {
+        console.warn("⚠️ payment_boost addscompleted cleanup notice:", delLegacyErr);
+      }
+    } else {
+      const primaryTable = sourceTable === "adds" ? "adds" : "addsactive";
+      const peerTable = primaryTable === "addsactive" ? "adds" : "addsactive";
+      const { error: primaryErr } = await supabaseAdmin
+        .from(primaryTable)
         .update(updatePayload)
         .eq("id", ad_id)
-        .eq("user_email", user_email),
+        .eq("user_email", user_email);
+      if (primaryErr) {
+        throw primaryErr;
+      }
+      try {
+        const { error: peerErr } = await supabaseAdmin
+          .from(peerTable)
+          .update(updatePayload)
+          .eq("id", ad_id)
+          .eq("user_email", user_email);
+        if (peerErr) {
+          console.error(
+            JSON.stringify({
+              level: "error",
+              event: "payment_boost_ad_peer_update_failed",
+              adId: ad_id,
+              sourceTable: primaryTable,
+              peerTable,
+              error: peerErr?.message || String(peerErr),
+              timestamp: new Date().toISOString(),
+            })
+          );
+        }
+      } catch (peerThrow: any) {
+        console.error(
+          JSON.stringify({
+            level: "error",
+            event: "payment_boost_ad_peer_update_failed",
+            adId: ad_id,
+            sourceTable: primaryTable,
+            peerTable,
+            error: peerThrow?.message || String(peerThrow),
+            timestamp: new Date().toISOString(),
+          })
+        );
+      }
+    }
+  }
+
+  // Evict stale L1/Redis caches, ad:budget_rem, ad:unavailable, ad:detail, and category pools
+  // BEFORE re-ZADDing authoritative bid so boosted ads immediately resume delivering.
+  try {
+    const cacheMod = await import("@/lib/utils/cache");
+    if (typeof (cacheMod as any).evictAdFromL1FeedCaches === "function") {
+      (cacheMod as any).evictAdFromL1FeedCaches(String(ad_id));
+      if (isCompletedTable) {
+        (cacheMod as any).evictAdFromL1FeedCaches();
+      }
+    }
+  } catch {}
+  if (isRedisReady()) {
+    const boostCountries = [ad.country, updatePayload.country, authoritativeCountry]
+      .flatMap((c) => (Array.isArray(c) ? c : [c]))
+      .map((c) => (typeof c === "string" ? c.trim() : ""))
+      .filter(Boolean)
+      .join(",");
+    const { evictAdFromRedisCategoryPools } = await import("@/lib/feed/categoryPoolKeys");
+    await Promise.all([
+      invalidateAdBudgetCache(String(ad_id)),
+      redisConnection
+        .del(`ad:detail:${ad_id}`, `ad:public:status:${ad_id}`, "campaigns:shared_pool:v1")
+        .catch(() => {}),
+      evictAdFromRedisCategoryPools(redisConnection, String(ad_id), {
+        adType: ad.ad_type,
+        isAdminPost: authoritativeIsAdmin,
+        country: boostCountries || null,
+      }).catch(() => {}),
     ]);
   }
 
-  if (isBiddedBoost) {
+  if (authoritativeIsBidded && !authoritativeIsAdmin) {
     await syncBiddedAdActivation(
       supabaseAdmin,
       {
         adId: String(ad_id),
         userEmail: user_email,
         adType: ad.ad_type,
-        industry: ad.industry,
-        costPerImpression: effectiveCost,
-        bidPrice: effectiveCost,
+        industry: authoritativeIndustry,
+        costPerImpression: authoritativeCost,
+        bidPrice: authoritativeCost,
         isBidded: true,
-        isAdminPost: Boolean(ad.is_admin_post),
+        isAdminPost: false,
       },
       { redis: redisConnection }
     );

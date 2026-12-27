@@ -8,6 +8,7 @@ import { invalidateCachedProfile } from "@/lib/utils/cache";
 import { getUserCurrency } from "@/lib/utils/currency";
 import { isAdminEmail } from "@/lib/adminHelper";
 import { buildUserLocationHashes } from "@/lib/security/locationHash";
+import { hasUnpaidDraftsForCurrencySwitch } from "@/lib/utils/unpaidDraftCheck";
 import { z } from "zod";
 
 export const dynamic = "force-dynamic";
@@ -17,39 +18,7 @@ const l1CurrencyTierCooldown = new Map<string, number>();
 const CURRENCY_TIER_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
 
 async function hasUnpaidDrafts(emailLower: string): Promise<{ hasDrafts: boolean; checkFailed: boolean }> {
-  try {
-    const [{ data: adDrafts, error: adErr }, { data: hlDrafts, error: hlErr }] = await Promise.all([
-      supabaseAdmin
-        .from("adds")
-        .select("id, status, payment_status")
-        .eq("user_email", emailLower)
-        .is("completed_at", null)
-        .limit(10),
-      supabaseAdmin
-        .from("news")
-        .select("id, status, payment_status")
-        .eq("user_email", emailLower)
-        .limit(10),
-    ]);
-    if (adErr || hlErr) {
-      return { hasDrafts: true, checkFailed: true };
-    }
-    const isUnpaidActive = (row: { status?: string; payment_status?: string }) => {
-      const st = String(row?.status || "").toLowerCase();
-      const ps = String(row?.payment_status || "").toLowerCase();
-      if (st === "rejected" || st === "cancelled") return false;
-      return ps !== "paid" && ps !== "active_edit";
-    };
-    return {
-      hasDrafts: Boolean(
-        (Array.isArray(adDrafts) && adDrafts.some(isUnpaidActive)) ||
-          (Array.isArray(hlDrafts) && hlDrafts.some(isUnpaidActive))
-      ),
-      checkFailed: false,
-    };
-  } catch {
-    return { hasDrafts: true, checkFailed: true };
-  }
+  return hasUnpaidDraftsForCurrencySwitch(emailLower);
 }
 
 const recalibrateSchema = z
@@ -336,6 +305,12 @@ export async function POST(req: NextRequest) {
           ]);
           if (hitCanonical || hitLegacy) tierCooldownActive = true;
         } catch {}
+      }
+      if (!tierCooldownActive && userProfile.lastUpdated) {
+        const lastMs = new Date(String(userProfile.lastUpdated)).getTime();
+        if (Number.isFinite(lastMs) && Date.now() - lastMs < CURRENCY_TIER_COOLDOWN_MS) {
+          tierCooldownActive = true;
+        }
       }
       if (tierCooldownActive) {
         return NextResponse.json(

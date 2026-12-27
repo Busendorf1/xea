@@ -2,6 +2,7 @@
 
 import React from "react";
 import { motion } from "framer-motion";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import {
   MessageCircle,
   Phone,
@@ -121,6 +122,7 @@ export default function Step3ContactButtonsSection({
   setFormSelections,
   adType,
 }: Step3ContactButtonsSectionProps) {
+  const { t } = useI18n();
   const allowedSet = new Set<string>(getAllowedCtaButtons(adType));
   const hasPrimaryCta =
     allowedSet.has("website") &&
@@ -206,7 +208,7 @@ export default function Step3ContactButtonsSection({
   return (
     <div className={styles.modernSectionCard}>
       <div className={styles.modernSectionHeader}>
-        <span className={styles.modernSectionTitle}>Contact &amp; Poll CTAs</span>
+        <span className={styles.modernSectionTitle}>{t("ad.contactPollCtas", "Contact & Poll CTAs")}</span>
         <span className={styles.modernSectionBadge}>
           {selectedAllowedCount}/{maxButtons} contact{isPollEnabled ? " + Poll" : ""}
         </span>

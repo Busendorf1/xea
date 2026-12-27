@@ -2,6 +2,7 @@
 
 import React from "react";
 import { Clock } from "lucide-react";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import styles from "./updateStyles";
 import { maskPhoneNumber } from "@/lib/utils/phoneFormat";
 import TermsAgreementCheckbox from "@/components/ui/TermsAgreementCheckbox/TermsAgreementCheckbox";
@@ -28,10 +29,11 @@ export function UpdateReviewStep({
   setTermsError,
   setStatus,
 }: UpdateReviewStepProps) {
+  const { t } = useI18n();
   return (
     <div className={styles.formSection}>
       <p className={styles.stepSectionIntro}>
-        Please review your updated profile information before saving.
+        {t("profile.reviewIntro", "Please review your updated profile information before saving.")}
       </p>
 
       <div className={styles.reviewGrid}>

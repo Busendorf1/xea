@@ -9,6 +9,7 @@ import { getSpecialRoleProfile } from "@/lib/adminHelper";
 import { touchUserActivity } from "@/lib/utils/activityTracker";
 import { getCachedProfile, getCachedHighlights } from "@/lib/utils/cache";
 import { signAdImpressionToken, evaluateAdTargeting, computeCampaignBroadeningPlan } from "@/lib/targetingEngine";
+import { signHighlightImpressionToken } from "@/lib/highlights/highlightImpressionToken";
 import { sanitizePublicFeedItems } from "./feed/publisherProfiles";
 import { normalizeMutualTargets } from "./ads/mutualTargets";
 import { hydrateFeedPollAndStyleMetadata } from "./feed/pollVoteCache";
@@ -246,7 +247,8 @@ export async function getUserProfileForDashboard(
     const highlightsPromise = getCachedHighlights(
       parsedInterest,
       user.country || null,
-      user.state || null
+      user.state || null,
+      user.location || null
     ).catch(() => null);
 
     if (prefetchedAdIdsStr && isRedisReady()) {
@@ -363,20 +365,23 @@ export async function getUserProfileForDashboard(
               });
               if (!targetCheck.matches) return null;
 
-              const isPlatformPost = Boolean(
-                ad.is_admin_post ||
-                  isAdminEmail(ad.user_email || ad.email) ||
-                  !ad.cost_per_impression ||
-                  Number(ad.cost_per_impression) <= 0 ||
-                  !ad.impressions ||
-                  Number(ad.impressions) <= 0
-              );
+              const hasCpi =
+                ad.cost_per_impression !== undefined && ad.cost_per_impression !== null;
+              const hasImp = ad.impressions !== undefined && ad.impressions !== null;
+              const isPlatformPost =
+                ad.is_platform_post === true ||
+                Boolean(
+                  ad.is_admin_post ||
+                    isAdminEmail(ad.user_email || ad.email) ||
+                    (ad.is_platform_post !== false &&
+                      ((hasCpi && Number(ad.cost_per_impression) <= 0) ||
+                        (hasImp && Number(ad.impressions) <= 0)))
+                );
               const token = signAdImpressionToken(String(ad.id), email, servedAt);
               return {
                 ...ad,
                 is_admin_post: isPlatformPost,
-                cost_per_impression: isPlatformPost ? 0 : Number(ad.cost_per_impression || 0),
-                impressions: isPlatformPost ? 0 : Number(ad.impressions || 0),
+                is_platform_post: isPlatformPost,
                 _token: token,
                 _served_at: servedAt,
                 verification_token: token,
@@ -452,7 +457,11 @@ export async function getUserProfileForDashboard(
     const sanitizedInitHl = sanitizePublicFeedItems(initialHighlights, initialHighlightProfiles || {}, {
       viewerEmail: email,
     });
-    initialHighlights = sanitizedInitHl.items;
+    const cleanViewerEmail = email.toLowerCase().trim();
+    initialHighlights = sanitizedInitHl.items.map((h: any) => {
+      const impToken = h?.id ? signHighlightImpressionToken(String(h.id), cleanViewerEmail) : null;
+      return impToken ? { ...h, impression_token: impToken } : h;
+    });
     initialHighlightProfiles = sanitizedInitHl.profiles;
   }
 

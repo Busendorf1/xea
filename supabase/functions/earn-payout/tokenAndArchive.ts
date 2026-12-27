@@ -1,5 +1,40 @@
+import { evictAdFromRedisCategoryPoolsEdge } from "../_shared/categoryPool.ts";
+import { buildCompletedAdSnapshot } from "../_shared/completedAdSnapshot.ts";
 import { jsonResponse } from "../_shared/cors.ts";
 import { upstashPipeline } from "../_shared/rateLimit.ts";
+import {
+  buildEdgeTelemetryReplayKey,
+  buildEdgeTelemetryReplayKeys,
+  type EdgeTelemetryReplayKeys,
+} from "../_shared/telemetryReplay.ts";
+
+export {
+  buildEdgeTelemetryReplayKey,
+  buildEdgeTelemetryReplayKeys,
+  type EdgeTelemetryReplayKeys,
+};
+
+export type EdgeFeedProgressBurnStatus = "ok" | "duplicate" | "unavailable";
+
+function isEdgeRedisConfigured(): boolean {
+  return Boolean(
+    (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim() &&
+      (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim(),
+  );
+}
+
+function isEdgeProduction(): boolean {
+  const env = (
+    Deno.env.get("DENO_ENV") ||
+    Deno.env.get("ENVIRONMENT") ||
+    Deno.env.get("NODE_ENV") ||
+    ""
+  ).toLowerCase().trim();
+  if (env === "development" || env === "dev" || env === "test" || env === "local") return false;
+  if (env === "production" || env === "prod") return true;
+  if (Deno.env.get("DENO_DEPLOYMENT_ID")) return true;
+  return (Deno.env.get("SUPABASE_URL") || "").toLowerCase().includes(".supabase.co");
+}
 
 export async function hashEdgeToken(token: string): Promise<string> {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
@@ -8,66 +43,134 @@ export async function hashEdgeToken(token: string): Promise<string> {
     .join("");
 }
 
-export async function tryBurnEdgeFeedProgress(token: string): Promise<boolean> {
-  if (!token) return true;
+export async function tryBurnEdgeFeedProgressWithStatus(
+  token: string,
+  ttlSeconds = 7500,
+): Promise<EdgeFeedProgressBurnStatus> {
+  if (!token) return "unavailable";
   const tokenHash = await hashEdgeToken(token).catch(() => "");
-  if (!tokenHash) return true;
-  const res = await upstashPipeline([
-    ["SET", `used:feed_progress:${tokenHash}`, "1", "EX", 7500, "NX"],
-  ]);
-  if (!res) return true;
-  return res[0]?.result === "OK";
+  if (!tokenHash) return "unavailable";
+  if (!isEdgeRedisConfigured()) {
+    return isEdgeProduction() ? "unavailable" : "ok";
+  }
+  const safeTtl = Math.max(60, Math.floor(Number(ttlSeconds) || 7500));
+  try {
+    const res = await upstashPipeline([
+      ["SET", `used:feed_progress:${tokenHash}`, "1", "EX", safeTtl, "NX"],
+    ]);
+    if (!res || !Array.isArray(res) || res[0]?.error) return "unavailable";
+    return res[0]?.result === "OK" ? "ok" : "duplicate";
+  } catch {
+    return "unavailable";
+  }
+}
+
+export async function tryBurnEdgeFeedProgress(token: string): Promise<boolean> {
+  return (await tryBurnEdgeFeedProgressWithStatus(token)) === "ok";
 }
 
 export async function checkEdgeEarnTokenReplay(
   cleanEmail: string,
   token: string,
-): Promise<{ ok: true; tokenHash: string } | { ok: false; code: string; status: number; error: string }> {
+  telemetryReplayKey = "",
+  telemetryReplayCoarseKey = "",
+  extraTelemetryKeys: string[] = [],
+): Promise<
+  | { ok: true; tokenHash: string; progressAlreadyCounted: boolean; mutualOnlyProgress: boolean }
+  | { ok: false; code: string; status: number; error: string }
+> {
+  if (!token) {
+    return {
+      ok: false,
+      code: "TOKEN_REQUIRED",
+      status: 403,
+      error: "Verification token is required to claim reward.",
+    };
+  }
   const tokenHash = await hashEdgeToken(token).catch(() => "");
-  if (!tokenHash) return { ok: true, tokenHash: "" };
-  const res = await upstashPipeline([
+  if (!tokenHash) {
+    return {
+      ok: false,
+      code: "REPLAY_GUARD_UNAVAILABLE",
+      status: 503,
+      error: "Replay verification temporarily unavailable. Please try again in a moment.",
+    };
+  }
+  if (!isEdgeRedisConfigured()) {
+    if (isEdgeProduction()) {
+      return {
+        ok: false,
+        code: "REPLAY_GUARD_UNAVAILABLE",
+        status: 503,
+        error: "Replay verification temporarily unavailable. Please try again in a moment.",
+      };
+    }
+    return { ok: true, tokenHash, progressAlreadyCounted: false, mutualOnlyProgress: false };
+  }
+  const telemetryKeys = [
+    telemetryReplayKey,
+    telemetryReplayCoarseKey,
+    ...(Array.isArray(extraTelemetryKeys) ? extraTelemetryKeys : []),
+  ].filter((k, idx, arr) => Boolean(k) && arr.indexOf(k) === idx);
+  const cmds: Array<Array<string | number>> = [
     ["GET", `used:feed_token:${tokenHash}`],
     ["GET", `used:earn_token:${tokenHash}`],
     ["GET", `lock:attention_pace:${cleanEmail}`],
-  ]);
-  if (res) {
-    if (res[0]?.result != null || res[1]?.result != null) {
+    ["EXISTS", `used:feed_progress:${tokenHash}`],
+    ["EXISTS", `used:feed_progress_mutual:${tokenHash}`],
+    ["EXISTS", `used:feed_progress_paid:${tokenHash}`],
+    ...telemetryKeys.map((k) => ["GET", k] as Array<string | number>),
+  ];
+  let res: Array<{ result?: unknown; error?: string }> | null = null;
+  try {
+    res = await upstashPipeline(cmds);
+  } catch {
+    res = null;
+  }
+  if (!res || !Array.isArray(res) || res.length < cmds.length || res.some((entry) => !entry || entry.error)) {
+    return {
+      ok: false,
+      code: "REPLAY_GUARD_UNAVAILABLE",
+      status: 503,
+      error: "Replay verification temporarily unavailable. Please try again in a moment.",
+    };
+  }
+  if (res[0]?.result != null || res[1]?.result != null) {
+    return {
+      ok: false,
+      code: "TOKEN_REPLAYED",
+      status: 409,
+      error: "Reward for this view session has already been claimed.",
+    };
+  }
+  if (res[2]?.result != null) {
+    return {
+      ok: false,
+      code: "RATE_PACING",
+      status: 429,
+      error: "Please spend time viewing this campaign before claiming again.",
+    };
+  }
+  const progressAlreadyCounted = Number(res[3]?.result || 0) > 0;
+  const progressFromMutual = Number(res[4]?.result || 0) > 0;
+  const progressPaidClaimed = Number(res[5]?.result || 0) > 0;
+  const mutualOnlyProgress = Boolean(progressAlreadyCounted && progressFromMutual && !progressPaidClaimed);
+  for (let i = 0; i < telemetryKeys.length; i++) {
+    if (res[6 + i]?.result != null) {
       return {
         ok: false,
-        code: "TOKEN_REPLAYED",
-        status: 409,
-        error: "Reward for this view session has already been claimed.",
-      };
-    }
-    if (res[2]?.result != null) {
-      return {
-        ok: false,
-        code: "RATE_PACING",
-        status: 429,
-        error: "Please spend time viewing this campaign before claiming again.",
+        code: "TELEMETRY_REPLAY",
+        status: 400,
+        error: "Synthetic or replayed interaction detected.",
       };
     }
   }
-  return { ok: true, tokenHash };
+  return { ok: true, tokenHash, progressAlreadyCounted, mutualOnlyProgress };
 }
 
 export const ATTENTION_PACE_TTL_SEC = 12;
 
-const ACQUIRE_EARN_LOCK_AND_PACE_LUA = `
-if redis.call("EXISTS", KEYS[1]) == 1 or redis.call("EXISTS", KEYS[2]) == 1 then
-  return {0, "TOKEN_REPLAYED"}
-end
-if redis.call("EXISTS", KEYS[3]) == 1 then
-  return {0, "CLAIM_IN_PROGRESS"}
-end
-if redis.call("EXISTS", KEYS[4]) == 1 then
-  return {0, "RATE_PACING"}
-end
-redis.call("SET", KEYS[3], ARGV[1], "EX", 30, "NX")
-redis.call("SET", KEYS[4], ARGV[1], "EX", ${ATTENTION_PACE_TTL_SEC}, "NX")
-return {1, "OK"}
-`;
-
+// Single-key owner-verified lock release Lua (100% Redis Cluster CROSSSLOT-free).
 const RELEASE_OWNER_LOCK_LUA = `
 if redis.call("GET", KEYS[1]) == ARGV[1] then
   return redis.call("DEL", KEYS[1])
@@ -75,47 +178,178 @@ end
 return 0
 `;
 
-const BURN_AFTER_PACE_LUA = `
-if redis.call("EXISTS", KEYS[1]) == 1 or redis.call("EXISTS", KEYS[2]) == 1 then
-  return {0, "TOKEN_REPLAYED"}
-end
-if redis.call("EXISTS", KEYS[4]) == 1 then
-  return {0, "RATE_PACING"}
-end
-redis.call("SET", KEYS[1], ARGV[1], "EX", 7500, "NX")
-redis.call("SET", KEYS[2], ARGV[1], "EX", 7500, "NX")
-redis.call("SET", KEYS[3], "1", "EX", 7500, "NX")
-redis.call("SET", KEYS[4], "1", "EX", ${ATTENTION_PACE_TTL_SEC}, "NX")
-return {1, "OK"}
-`;
+export async function acquireEdgeMutualLockAndPace(
+  cleanEmail: string,
+  tokenHash: string,
+): Promise<
+  | { ok: true; lockOwner: string; lockedInRedis: boolean; progWasNew: boolean }
+  | { ok: false; code: string; status: number; error: string }
+> {
+  if (!tokenHash) {
+    return {
+      ok: false,
+      code: "REPLAY_GUARD_UNAVAILABLE",
+      status: 503,
+      error: "Replay verification temporarily unavailable. Please try again in a moment.",
+    };
+  }
+  if (!isEdgeRedisConfigured()) {
+    if (isEdgeProduction()) {
+      return {
+        ok: false,
+        code: "REPLAY_GUARD_UNAVAILABLE",
+        status: 503,
+        error: "Replay verification temporarily unavailable. Please try again in a moment.",
+      };
+    }
+    return { ok: true, lockOwner: "", lockedInRedis: false, progWasNew: false };
+  }
+  const lockOwner = crypto.randomUUID();
+  const mutualPaceKey = `lock:mutual_pace:${cleanEmail}`;
+  const mutualTokenKey = `used:mutual_token:${tokenHash}`;
+  const progressKey = `used:feed_progress:${tokenHash}`;
+
+  // Single-key atomic steps (zero CROSSSLOT across user pace key & token hash key)
+  let preRes: Array<{ result?: unknown; error?: string }> | null = null;
+  try {
+    preRes = await upstashPipeline([["EXISTS", mutualTokenKey]]);
+  } catch {
+    preRes = null;
+  }
+  if (!preRes || !Array.isArray(preRes) || preRes[0]?.error) {
+    return {
+      ok: false,
+      code: "REPLAY_GUARD_UNAVAILABLE",
+      status: 503,
+      error: "Replay verification temporarily unavailable. Please try again in a moment.",
+    };
+  }
+  if (Number(preRes[0]?.result) === 1) {
+    return {
+      ok: false,
+      code: "TOKEN_REPLAYED",
+      status: 409,
+      error: "This verification token has already been used. Please refresh your feed.",
+    };
+  }
+
+  let paceRes: Array<{ result?: unknown; error?: string }> | null = null;
+  try {
+    paceRes = await upstashPipeline([["SET", mutualPaceKey, lockOwner, "EX", 2, "NX"]]);
+  } catch {
+    paceRes = null;
+  }
+  if (!paceRes || !Array.isArray(paceRes) || paceRes[0]?.error) {
+    return {
+      ok: false,
+      code: "REPLAY_GUARD_UNAVAILABLE",
+      status: 503,
+      error: "Replay verification temporarily unavailable. Please try again in a moment.",
+    };
+  }
+  if (paceRes[0]?.result !== "OK") {
+    return {
+      ok: false,
+      code: "RATE_PACING",
+      status: 429,
+      error: "Please view one ad at a time before claiming the next action.",
+    };
+  }
+
+  let burnRes: Array<{ result?: unknown; error?: string }> | null = null;
+  try {
+    burnRes = await upstashPipeline([
+      ["SET", mutualTokenKey, lockOwner, "EX", 7500, "NX"],
+      ["SET", progressKey, lockOwner, "EX", 7500, "NX"],
+    ]);
+  } catch {
+    burnRes = null;
+  }
+  if (!burnRes || !Array.isArray(burnRes) || burnRes.length < 2 || burnRes.some((item) => Boolean(item?.error))) {
+    await upstashPipeline([
+      ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, mutualPaceKey, lockOwner],
+      ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, mutualTokenKey, lockOwner],
+      ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, progressKey, lockOwner],
+    ]).catch(() => {});
+    return {
+      ok: false,
+      code: "REPLAY_GUARD_UNAVAILABLE",
+      status: 503,
+      error: "Replay verification temporarily unavailable. Please try again in a moment.",
+    };
+  }
+  if (burnRes[0]?.result !== "OK") {
+    const rollbackCmds: Array<Array<string | number>> = [
+      ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, mutualPaceKey, lockOwner],
+    ];
+    if (burnRes[1]?.result === "OK") {
+      rollbackCmds.push(["EVAL", RELEASE_OWNER_LOCK_LUA, 1, progressKey, lockOwner]);
+    }
+    await upstashPipeline(rollbackCmds).catch(() => {});
+    return {
+      ok: false,
+      code: "TOKEN_REPLAYED",
+      status: 409,
+      error: "This verification token has already been used. Please refresh your feed.",
+    };
+  }
+  const progWasNew = burnRes[1]?.result === "OK";
+  if (progWasNew) {
+    // Record that Mutual+ (not a paid impression) created used:feed_progress so a subsequent
+    // Earn+ or seen call still reserves ad:budget_rem and increments paid impression_count once.
+    await Promise.resolve(
+      upstashPipeline([
+        ["SET", `used:feed_progress_mutual:${tokenHash}`, lockOwner, "EX", 7500, "NX"],
+      ]),
+    ).catch(() => {});
+  }
+  return {
+    ok: true,
+    lockOwner,
+    lockedInRedis: true,
+    progWasNew,
+  };
+}
+
+export async function releaseEdgeMutualLock(
+  tokenHash: string,
+  lockOwner: string,
+  releaseProgress: boolean,
+): Promise<void> {
+  if (!tokenHash || !lockOwner) return;
+  const cmds: Array<Array<string | number>> = [
+    ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, `used:mutual_token:${tokenHash}`, lockOwner],
+  ];
+  if (releaseProgress) {
+    cmds.push(
+      ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, `used:feed_progress:${tokenHash}`, lockOwner],
+      ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, `used:feed_progress_mutual:${tokenHash}`, lockOwner],
+    );
+  }
+  await upstashPipeline(cmds).catch(() => {});
+}
 
 export async function acquireEdgeEarnClaimLockAndPace(
   cleanEmail: string,
   tokenHash: string,
+  telemetryReplayKey = "",
+  telemetryReplayCoarseKey = "",
+  extraTelemetryKeys: string[] = [],
 ): Promise<
   | { ok: true; lockOwner: string; lockedInRedis: boolean }
   | { ok: false; code: string; status: number; error: string }
 > {
-  if (!tokenHash) return { ok: true, lockOwner: "", lockedInRedis: false };
-  const hasRedisConfig = Boolean(
-    (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim() &&
-      (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim(),
-  );
-  const lockOwner = crypto.randomUUID();
-  const res = await upstashPipeline([
-    [
-      "EVAL",
-      ACQUIRE_EARN_LOCK_AND_PACE_LUA,
-      4,
-      `used:feed_token:${tokenHash}`,
-      `used:earn_token:${tokenHash}`,
-      `lock:earn_claim:${tokenHash}`,
-      `lock:attention_pace:${cleanEmail}`,
-      lockOwner,
-    ],
-  ]);
-  if (!res || res[0]?.error) {
-    if (hasRedisConfig) {
+  if (!tokenHash) {
+    return {
+      ok: false,
+      code: "REPLAY_GUARD_UNAVAILABLE",
+      status: 503,
+      error: "Replay verification temporarily unavailable. Please try again in a moment.",
+    };
+  }
+  const hasRedisConfig = isEdgeRedisConfigured();
+  if (!hasRedisConfig) {
+    if (isEdgeProduction()) {
       return {
         ok: false,
         code: "REPLAY_GUARD_UNAVAILABLE",
@@ -125,18 +359,121 @@ export async function acquireEdgeEarnClaimLockAndPace(
     }
     return { ok: true, lockOwner: "", lockedInRedis: false };
   }
-  const arr = res[0]?.result;
-  if (!Array.isArray(arr) || Number(arr[0]) !== 1) {
-    const reason = String((Array.isArray(arr) ? arr[1] : "") || "TOKEN_REPLAYED");
-    if (reason === "RATE_PACING") {
+  const lockOwner = crypto.randomUUID();
+  const feedTokenKey = `used:feed_token:${tokenHash}`;
+  const earnTokenKey = `used:earn_token:${tokenHash}`;
+  const claimLockKey = `lock:earn_claim:${tokenHash}`;
+  const paceLockKey = `lock:attention_pace:${cleanEmail}`;
+  const telemetryKeys = [
+    telemetryReplayKey,
+    telemetryReplayCoarseKey,
+    ...(Array.isArray(extraTelemetryKeys) ? extraTelemetryKeys : []),
+  ].filter((k, idx, arr) => Boolean(k) && arr.indexOf(k) === idx);
+
+  // Single-key atomic checks & SET NX EX locks with owner-token rollback (zero CROSSSLOT across user & token keys)
+  let checkRes: Array<{ result?: unknown; error?: string }> | null = null;
+  try {
+    const checkCmds: Array<Array<string | number>> = [
+      ["EXISTS", feedTokenKey],
+      ["EXISTS", earnTokenKey],
+      ...telemetryKeys.map((k) => ["EXISTS", k] as Array<string | number>),
+    ];
+    checkRes = await upstashPipeline(checkCmds);
+  } catch {
+    checkRes = null;
+  }
+  const expectedCheckLen = 2 + telemetryKeys.length;
+  if (
+    !checkRes ||
+    !Array.isArray(checkRes) ||
+    checkRes.length < expectedCheckLen ||
+    checkRes.some((item) => Boolean(item?.error))
+  ) {
+    return {
+      ok: false,
+      code: "REPLAY_GUARD_UNAVAILABLE",
+      status: 503,
+      error: "Replay verification temporarily unavailable. Please try again in a moment.",
+    };
+  }
+  if (Number(checkRes[0]?.result) === 1 || Number(checkRes[1]?.result) === 1) {
+    return {
+      ok: false,
+      code: "TOKEN_REPLAYED",
+      status: 409,
+      error: "Reward for this view session has already been claimed.",
+    };
+  }
+  for (let i = 0; i < telemetryKeys.length; i++) {
+    if (Number(checkRes[2 + i]?.result) === 1) {
       return {
         ok: false,
-        code: "RATE_PACING",
-        status: 429,
-        error: "Please spend time viewing this campaign before claiming again.",
+        code: "TELEMETRY_REPLAY",
+        status: 400,
+        error: "Synthetic or replayed interaction detected.",
       };
     }
-    if (reason === "CLAIM_IN_PROGRESS") {
+  }
+
+  let lockRes: Array<{ result?: unknown; error?: string }> | null = null;
+  try {
+    const lockCmds: Array<Array<string | number>> = [
+      ["SET", claimLockKey, lockOwner, "EX", 30, "NX"],
+      ["SET", paceLockKey, lockOwner, "EX", ATTENTION_PACE_TTL_SEC, "NX"],
+      ...telemetryKeys.map((k) => ["SET", k, lockOwner, "EX", 30, "NX"] as Array<string | number>),
+    ];
+    lockRes = await upstashPipeline(lockCmds);
+  } catch {
+    lockRes = null;
+  }
+  const expectedLockLen = 2 + telemetryKeys.length;
+  if (
+    !lockRes ||
+    !Array.isArray(lockRes) ||
+    lockRes.length < expectedLockLen ||
+    lockRes.some((item) => Boolean(item?.error))
+  ) {
+    await upstashPipeline([
+      ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, claimLockKey, lockOwner],
+      ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, paceLockKey, lockOwner],
+      ...telemetryKeys.map(
+        (k) => ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, k, lockOwner] as Array<string | number>,
+      ),
+    ]).catch(() => {});
+    return {
+      ok: false,
+      code: "REPLAY_GUARD_UNAVAILABLE",
+      status: 503,
+      error: "Replay verification temporarily unavailable. Please try again in a moment.",
+    };
+  }
+
+  const claimOk = lockRes[0]?.result === "OK";
+  const paceOk = lockRes[1]?.result === "OK";
+  const telemetryFlags = telemetryKeys.map((_, i) => lockRes![2 + i]?.result === "OK");
+  const telemetryOk = telemetryFlags.every(Boolean);
+
+  if (!claimOk || !paceOk || !telemetryOk) {
+    const rollbackCmds: Array<Array<string | number>> = [];
+    if (claimOk) rollbackCmds.push(["EVAL", RELEASE_OWNER_LOCK_LUA, 1, claimLockKey, lockOwner]);
+    if (paceOk) rollbackCmds.push(["EVAL", RELEASE_OWNER_LOCK_LUA, 1, paceLockKey, lockOwner]);
+    for (let i = 0; i < telemetryKeys.length; i++) {
+      if (telemetryFlags[i]) {
+        rollbackCmds.push(["EVAL", RELEASE_OWNER_LOCK_LUA, 1, telemetryKeys[i], lockOwner]);
+      }
+    }
+    if (rollbackCmds.length > 0) {
+      await upstashPipeline(rollbackCmds).catch(() => {});
+    }
+    if (!telemetryOk) {
+      return {
+        ok: false,
+        code: "TELEMETRY_REPLAY",
+        status: 400,
+        error: "Synthetic or replayed interaction detected.",
+      };
+    }
+    if (!claimOk) {
       return {
         ok: false,
         code: "CONCURRENT_CLAIM",
@@ -146,9 +483,9 @@ export async function acquireEdgeEarnClaimLockAndPace(
     }
     return {
       ok: false,
-      code: "TOKEN_REPLAYED",
-      status: 409,
-      error: "Reward for this view session has already been claimed.",
+      code: "RATE_PACING",
+      status: 429,
+      error: "Please spend time viewing this campaign before claiming again.",
     };
   }
   return { ok: true, lockOwner, lockedInRedis: true };
@@ -158,12 +495,22 @@ export async function commitEdgeEarnTokens(
   cleanEmail: string,
   tokenHash: string,
   lockOwner: string,
+  telemetryReplayKey = "",
+  telemetryReplayCoarseKey = "",
+  extraTelemetryKeys: string[] = [],
 ): Promise<void> {
   if (!tokenHash) return;
+  const telemetryKeys = [
+    telemetryReplayKey,
+    telemetryReplayCoarseKey,
+    ...(Array.isArray(extraTelemetryKeys) ? extraTelemetryKeys : []),
+  ].filter((k, idx, arr) => Boolean(k) && arr.indexOf(k) === idx);
   const cmds: Array<Array<string | number>> = [
     ["SET", `used:feed_token:${tokenHash}`, cleanEmail, "EX", 7500, "NX"],
     ["SET", `used:earn_token:${tokenHash}`, cleanEmail, "EX", 7500, "NX"],
     ["SET", `used:feed_progress:${tokenHash}`, "1", "EX", 7500, "NX"],
+    // Promote temporary 30s owner locks to permanent 7500s replay burns
+    ...telemetryKeys.map((k) => ["SET", k, cleanEmail, "EX", 7500] as Array<string | number>),
   ];
   if (lockOwner) {
     cmds.push(["EVAL", RELEASE_OWNER_LOCK_LUA, 1, `lock:earn_claim:${tokenHash}`, lockOwner]);
@@ -175,38 +522,44 @@ export async function releaseEdgeEarnClaimLockAndPace(
   cleanEmail: string,
   tokenHash: string,
   lockOwner: string,
+  telemetryReplayKey = "",
+  telemetryReplayCoarseKey = "",
+  extraTelemetryKeys: string[] = [],
 ): Promise<void> {
   if (!tokenHash || !lockOwner) return;
-  await upstashPipeline([
+  const telemetryKeys = [
+    telemetryReplayKey,
+    telemetryReplayCoarseKey,
+    ...(Array.isArray(extraTelemetryKeys) ? extraTelemetryKeys : []),
+  ].filter((k, idx, arr) => Boolean(k) && arr.indexOf(k) === idx);
+  const cmds: Array<Array<string | number>> = [
     ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, `lock:earn_claim:${tokenHash}`, lockOwner],
     ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, `lock:attention_pace:${cleanEmail}`, lockOwner],
-  ]).catch(() => {});
+    ...telemetryKeys.map(
+      (k) => ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, k, lockOwner] as Array<string | number>,
+    ),
+  ];
+  await upstashPipeline(cmds).catch(() => {});
 }
 
 export async function burnEdgeEarnTokensAndPace(
   cleanEmail: string,
   tokenHash: string,
+  telemetryReplayKey = "",
+  telemetryReplayCoarseKey = "",
+  extraTelemetryKeys: string[] = [],
 ): Promise<{ ok: true } | { ok: false; code: string; status: number; error: string }> {
-  if (!tokenHash) return { ok: true };
-  const hasRedisConfig = Boolean(
-    (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim() &&
-      (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim(),
-  );
-  const res = await upstashPipeline([
-    [
-      "EVAL",
-      BURN_AFTER_PACE_LUA,
-      4,
-      `used:feed_token:${tokenHash}`,
-      `used:earn_token:${tokenHash}`,
-      `used:feed_progress:${tokenHash}`,
-      `lock:attention_pace:${cleanEmail}`,
-      cleanEmail,
-    ],
-  ]);
-  // Fail closed when replay store is configured but unreachable (prevents replay drains during Redis blips)
-  if (!res || res[0]?.error) {
-    if (hasRedisConfig) {
+  if (!tokenHash) {
+    return {
+      ok: false,
+      code: "REPLAY_GUARD_UNAVAILABLE",
+      status: 503,
+      error: "Replay verification temporarily unavailable. Please try again in a moment.",
+    };
+  }
+  const hasRedisConfig = isEdgeRedisConfigured();
+  if (!hasRedisConfig) {
+    if (isEdgeProduction()) {
       return {
         ok: false,
         code: "REPLAY_GUARD_UNAVAILABLE",
@@ -216,10 +569,129 @@ export async function burnEdgeEarnTokensAndPace(
     }
     return { ok: true };
   }
-  const arr = res[0]?.result;
-  if (!Array.isArray(arr) || Number(arr[0]) !== 1) {
-    const reason = String((Array.isArray(arr) ? arr[1] : "") || "TOKEN_REPLAYED");
-    if (reason === "RATE_PACING") {
+  const feedTokenKey = `used:feed_token:${tokenHash}`;
+  const earnTokenKey = `used:earn_token:${tokenHash}`;
+  const progressKey = `used:feed_progress:${tokenHash}`;
+  const paceLockKey = `lock:attention_pace:${cleanEmail}`;
+  const lockOwner = crypto.randomUUID();
+  const telemetryKeys = [
+    telemetryReplayKey,
+    telemetryReplayCoarseKey,
+    ...(Array.isArray(extraTelemetryKeys) ? extraTelemetryKeys : []),
+  ].filter((k, idx, arr) => Boolean(k) && arr.indexOf(k) === idx);
+
+  // Single-key atomic replay checks & SET NX EX burns with owner-token rollback (zero CROSSSLOT)
+  let existsRes: Array<{ result?: unknown; error?: string }> | null = null;
+  try {
+    const existsCmds: Array<Array<string | number>> = [
+      ["EXISTS", feedTokenKey],
+      ["EXISTS", earnTokenKey],
+      ...telemetryKeys.map((k) => ["EXISTS", k] as Array<string | number>),
+    ];
+    existsRes = await upstashPipeline(existsCmds);
+  } catch {
+    existsRes = null;
+  }
+  const expectedExistsLen = 2 + telemetryKeys.length;
+  if (
+    !existsRes ||
+    !Array.isArray(existsRes) ||
+    existsRes.length < expectedExistsLen ||
+    existsRes.some((item) => Boolean(item?.error))
+  ) {
+    return {
+      ok: false,
+      code: "REPLAY_GUARD_UNAVAILABLE",
+      status: 503,
+      error: "Replay verification temporarily unavailable. Please try again in a moment.",
+    };
+  }
+  for (let i = 0; i < telemetryKeys.length; i++) {
+    if (Number(existsRes[2 + i]?.result) === 1) {
+      return {
+        ok: false,
+        code: "TELEMETRY_REPLAY",
+        status: 400,
+        error: "Synthetic or replayed interaction detected.",
+      };
+    }
+  }
+  if (Number(existsRes[0]?.result) === 1 || Number(existsRes[1]?.result) === 1) {
+    return {
+      ok: false,
+      code: "TOKEN_REPLAYED",
+      status: 409,
+      error: "Reward for this view session has already been claimed.",
+    };
+  }
+
+  let burnRes: Array<{ result?: unknown; error?: string }> | null = null;
+  try {
+    const burnCmds: Array<Array<string | number>> = [
+      ["SET", paceLockKey, lockOwner, "EX", ATTENTION_PACE_TTL_SEC, "NX"],
+      ["SET", feedTokenKey, lockOwner, "EX", 7500, "NX"],
+      ["SET", earnTokenKey, lockOwner, "EX", 7500, "NX"],
+      ["SET", progressKey, lockOwner, "EX", 7500, "NX"],
+      ...telemetryKeys.map((k) => ["SET", k, lockOwner, "EX", 7500, "NX"] as Array<string | number>),
+    ];
+    burnRes = await upstashPipeline(burnCmds);
+  } catch {
+    burnRes = null;
+  }
+  // Fail closed when replay store is configured or in production but unreachable (prevents replay drains during Redis blips)
+  const expectedBurnLen = 4 + telemetryKeys.length;
+  if (
+    !burnRes ||
+    !Array.isArray(burnRes) ||
+    burnRes.length < expectedBurnLen ||
+    burnRes.some((item) => Boolean(item?.error))
+  ) {
+    await upstashPipeline([
+      ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, paceLockKey, lockOwner],
+      ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, feedTokenKey, lockOwner],
+      ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, earnTokenKey, lockOwner],
+      ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, progressKey, lockOwner],
+      ...telemetryKeys.map(
+        (k) => ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, k, lockOwner] as Array<string | number>,
+      ),
+    ]).catch(() => {});
+    return {
+      ok: false,
+      code: "REPLAY_GUARD_UNAVAILABLE",
+      status: 503,
+      error: "Replay verification temporarily unavailable. Please try again in a moment.",
+    };
+  }
+  const paceOk = burnRes[0]?.result === "OK";
+  const feedOk = burnRes[1]?.result === "OK";
+  const earnOk = burnRes[2]?.result === "OK";
+  const progressOk = burnRes[3]?.result === "OK";
+  const telemetryFlags = telemetryKeys.map((_, i) => burnRes![4 + i]?.result === "OK");
+  const telemetryOk = telemetryFlags.every(Boolean);
+
+  if (!paceOk || !feedOk || !earnOk || !telemetryOk) {
+    const rollbackCmds: Array<Array<string | number>> = [];
+    if (paceOk) rollbackCmds.push(["EVAL", RELEASE_OWNER_LOCK_LUA, 1, paceLockKey, lockOwner]);
+    if (feedOk) rollbackCmds.push(["EVAL", RELEASE_OWNER_LOCK_LUA, 1, feedTokenKey, lockOwner]);
+    if (earnOk) rollbackCmds.push(["EVAL", RELEASE_OWNER_LOCK_LUA, 1, earnTokenKey, lockOwner]);
+    if (progressOk) rollbackCmds.push(["EVAL", RELEASE_OWNER_LOCK_LUA, 1, progressKey, lockOwner]);
+    for (let i = 0; i < telemetryKeys.length; i++) {
+      if (telemetryFlags[i]) {
+        rollbackCmds.push(["EVAL", RELEASE_OWNER_LOCK_LUA, 1, telemetryKeys[i], lockOwner]);
+      }
+    }
+    if (rollbackCmds.length > 0) {
+      await upstashPipeline(rollbackCmds).catch(() => {});
+    }
+    if (!telemetryOk) {
+      return {
+        ok: false,
+        code: "TELEMETRY_REPLAY",
+        status: 400,
+        error: "Synthetic or replayed interaction detected.",
+      };
+    }
+    if (!paceOk) {
       return {
         ok: false,
         code: "RATE_PACING",
@@ -237,13 +709,40 @@ export async function burnEdgeEarnTokensAndPace(
   return { ok: true };
 }
 
+let warnedEarnPayoutSecretFallback = false;
+let warnedEarnPayoutSecretReuse = false;
+
 export function getEarnSigningCandidateSecrets(): string[] {
-  const candidates = [
-    Deno.env.get("EARN_TOKEN_SECRET"),
+  const dedicated = (Deno.env.get("EARN_TOKEN_SECRET") || "").trim();
+  if (dedicated && dedicated !== "xea-default-auth0-secret-key-32ch") {
+    const auth0Secret = (Deno.env.get("AUTH0_SECRET") || "").trim();
+    const nextAuthSecret = (Deno.env.get("NEXTAUTH_SECRET") || "").trim();
+    if (
+      !warnedEarnPayoutSecretReuse &&
+      ((auth0Secret && dedicated === auth0Secret) ||
+        (nextAuthSecret && dedicated === nextAuthSecret))
+    ) {
+      warnedEarnPayoutSecretReuse = true;
+      console.warn(
+        "⚠️ SECURITY: EARN_TOKEN_SECRET matches AUTH0_SECRET/NEXTAUTH_SECRET in Edge earn-payout. Rotate EARN_TOKEN_SECRET to a distinct 32+ byte secret."
+      );
+    }
+    return [dedicated];
+  }
+  const legacy = [
     Deno.env.get("AUTH0_SECRET"),
     Deno.env.get("NEXTAUTH_SECRET"),
-  ].filter((val): val is string => Boolean(val && val.trim()));
-  return Array.from(new Set(candidates));
+  ]
+    .map((val) => (val || "").trim())
+    .filter((val): val is string => Boolean(val && val !== "xea-default-auth0-secret-key-32ch"));
+  const unique = Array.from(new Set(legacy));
+  if (unique.length > 0 && !warnedEarnPayoutSecretFallback) {
+    warnedEarnPayoutSecretFallback = true;
+    console.warn(
+      "⚠️ DEPRECATION: EARN_TOKEN_SECRET is unset in Edge earn-payout; temporarily falling back to AUTH0_SECRET/NEXTAUTH_SECRET. Set a dedicated EARN_TOKEN_SECRET."
+    );
+  }
+  return unique;
 }
 
 export function getEarnSigningSecret(): string {
@@ -541,69 +1040,101 @@ export async function archiveExhaustedAd(
   const adId = String(adRow.id || "");
   if (!adId) return;
 
-  const { error: rpcErr } = await supabase.rpc("archive_completed_ad", { p_ad_id: adId });
-  if (!rpcErr) return;
+  let rpcErr: unknown = null;
+  try {
+    const { error: err } = await supabase.rpc("archive_completed_ad", { p_ad_id: adId });
+    if (err) {
+      rpcErr = err;
+    }
+  } catch (err) {
+    rpcErr = err;
+  }
+  if (!rpcErr) {
+    await evictAdFromRedisCategoryPoolsEdge(adId, {
+      adType: adRow.ad_type,
+      isAdminPost: Boolean(adRow.is_admin_post),
+      country: typeof adRow.country === "string" ? adRow.country : null,
+    });
+    return;
+  }
+
+  // Re-read live addsactive row on RPC fallback so cached/partial adRow snapshots never zero out clicks or totals
+  // deno-lint-ignore no-explicit-any
+  let liveRow: Record<string, any> = adRow;
+  try {
+    const { data: freshAd, error: freshErr } = await supabase
+      .from("addsactive")
+      .select("*")
+      .eq("id", adId)
+      .maybeSingle();
+    if (!freshErr && freshAd && typeof freshAd === "object") {
+      liveRow = freshAd as Record<string, unknown>;
+    }
+  } catch {
+    // Fall back to provided snapshot if live re-read fails
+  }
+  const effectiveFinalCount = Math.max(
+    finalImpressionCount,
+    Number(liveRow.impression_count ?? 0) || 0,
+  );
 
   const nowIso = new Date().toISOString();
   const completedAdSnapshot = {
-    id: adRow.id,
-    ad_type: adRow.ad_type,
-    industry: adRow.industry,
-    interest: adRow.interest,
-    lifestyle: adRow.lifestyle,
-    behavior: adRow.behavior,
-    personality: adRow.personality,
-    age_range: adRow.age_range,
-    targeting_all: adRow.targeting_all,
-    impressions: adRow.impressions,
-    country: adRow.country,
-    state: adRow.state,
-    province: adRow.province,
-    gender: adRow.gender,
-    employment_status: adRow.employment_status,
-    ad_media_type: adRow.ad_media_type,
-    ad_content: adRow.ad_content,
-    ad_media_url: adRow.ad_media ?? adRow.ad_media_url ?? null,
-    ad_action_buttons: adRow.ad_action_buttons,
-    action_phone: adRow.action_phone,
-    action_whatsapp: adRow.action_whatsapp,
-    action_website: adRow.action_website,
-    action_email: adRow.action_email,
-    cost_per_impression: adRow.cost_per_impression,
-    total_cost: adRow.total_cost,
-    created_at: adRow.created_at || nowIso,
-    completed_at: nowIso,
-    user_id: adRow.user_id,
-    user_email: adRow.user_email,
-    impression_count: finalImpressionCount,
-    fraud_intercepted_count: Number(adRow.fraud_intercepted_count ?? 0),
-    clicks_phone: Number(adRow.clicks_phone ?? 0),
-    clicks_whatsapp: Number(adRow.clicks_whatsapp ?? 0),
-    clicks_website: Number(adRow.clicks_website ?? 0),
-    clicks_email: Number(adRow.clicks_email ?? 0),
-    clicks_product_cta: Number(adRow.clicks_product_cta ?? 0),
-    clicks_ios: Number(adRow.clicks_ios ?? 0),
-    clicks_android: Number(adRow.clicks_android ?? 0),
-    clicks_watch_now: Number(adRow.clicks_watch_now ?? 0),
-    clicks_read_more: Number(adRow.clicks_read_more ?? 0),
-    clicks_poll: Number(adRow.clicks_poll ?? 0),
-    poll_question: adRow.poll_question ?? null,
-    poll_options: adRow.poll_options ?? [],
-    poll_vote_counts: adRow.poll_vote_counts ?? [],
-    poll_total_votes: Number(adRow.poll_total_votes ?? 0),
-    post_style: adRow.post_style ?? "standard",
-    custom_brand_name: adRow.custom_brand_name ?? null,
-    custom_logo_url: adRow.custom_logo_url ?? null,
-    is_admin_post: Boolean(adRow.is_admin_post),
+    ...buildCompletedAdSnapshot(liveRow, {
+      completedAt: nowIso,
+      impressionCount: effectiveFinalCount,
+    }),
+    boosted_amount: Number(liveRow.boosted_amount || 0),
+    clicks_phone: Number(liveRow.clicks_phone ?? 0),
+    clicks_read_more: Number(liveRow.clicks_read_more ?? 0),
   };
 
-  await Promise.allSettled([
-    supabase.from("completed_ads").upsert(completedAdSnapshot, { onConflict: "id" }),
-    supabase.from("addscompleted").upsert(
-      { ...adRow, impression_count: finalImpressionCount, completed_at: nowIso },
+  // Sequential archive: completed_ads.upsert MUST succeed BEFORE deleting the live addsactive row!
+  let completedUpsertErr: unknown = null;
+  try {
+    const { error: compErr } = await supabase
+      .from("completed_ads")
+      .upsert(completedAdSnapshot, { onConflict: "id" });
+    if (compErr) {
+      completedUpsertErr = compErr;
+    }
+  } catch (err) {
+    completedUpsertErr = err;
+  }
+
+  if (completedUpsertErr) {
+    console.error("[archiveExhaustedAd] Aborting live delete because completed_ads.upsert failed:", {
+      adId,
+      error: completedUpsertErr,
+    });
+    return;
+  }
+
+  try {
+    const { error: legacyErr } = await supabase.from("addscompleted").upsert(
+      { ...liveRow, impression_count: effectiveFinalCount, completed_at: nowIso },
       { onConflict: "id" },
-    ),
+    );
+    if (legacyErr) {
+      console.error("[archiveExhaustedAd] addscompleted.upsert failed after completed_ads succeeded:", {
+        adId,
+        error: legacyErr,
+      });
+    }
+  } catch (err) {
+    console.error("[archiveExhaustedAd] addscompleted.upsert threw after completed_ads succeeded:", {
+      adId,
+      error: err,
+    });
+  }
+
+  await Promise.allSettled([
     supabase.from("bidded_ads").delete().eq("ad_id", adId),
     supabase.from("addsactive").delete().eq("id", adId),
   ]);
+  await evictAdFromRedisCategoryPoolsEdge(adId, {
+    adType: liveRow.ad_type,
+    isAdminPost: Boolean(liveRow.is_admin_post),
+    country: typeof liveRow.country === "string" ? liveRow.country : null,
+  });
 }

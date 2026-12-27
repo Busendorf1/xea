@@ -14,6 +14,7 @@ import {
 import {
   atomicEnqueueBookmarkSalesMessage,
   enqueueDeletedAdBookmarkCleanup,
+  getBookmarkMsgCooldownKey,
   getPendingBookmarkCountDeltas,
 } from "./bookmarkBuffers";
 import { verifyBookmarkSendToken } from "./sendToken";
@@ -56,6 +57,16 @@ export async function sendBookmarkSalesMessage(
   }
 
   const restriction = await getBookmarkRestrictionStatus(emailLower);
+  if (restriction.unavailable) {
+    return {
+      success: false,
+      code: "SERVICE_UNAVAILABLE",
+      error:
+        restriction.message ||
+        "Bookmark access temporarily unavailable. Please try again in a moment.",
+      status: 503,
+    };
+  }
   if (restriction.restricted) {
     return {
       success: false,
@@ -80,7 +91,7 @@ export async function sendBookmarkSalesMessage(
     };
   }
 
-  const cdKey = `bookmark:msg_cd:${cleanAdId}`;
+  const cdKey = getBookmarkMsgCooldownKey(cleanAdId);
   const redisReady = isRedisReady();
 
   if (redisReady) {
@@ -88,7 +99,97 @@ export async function sendBookmarkSalesMessage(
     let recipientCount = 0;
 
     if (tokenCheck.valid && tokenCheck.recipientCount > 0) {
-      recipientCount = tokenCheck.recipientCount;
+      // Re-check live campaign status & DB cooldown even on valid sendToken fast-path
+      // so a paused/completed/zero-bookmark/recently-messaged campaign cannot bypass guards.
+      if (isBookmarkDbCircuitOpen()) {
+        return {
+          success: false,
+          code: "SERVICE_UNAVAILABLE",
+          error: "Bookmark message service is temporarily busy. Please retry shortly.",
+          status: 503,
+        };
+      }
+      const { data: liveAd, error: liveAdErr } = await supabaseReadOnly
+        .from("addsactive")
+        .select(
+          "id, user_email, is_admin_post, post_style, cost_per_impression, created_at, completed_at, is_paused, impressions, impression_count, campaign_days, bookmark_count, last_bookmark_message_at"
+        )
+        .eq("id", cleanAdId)
+        .maybeSingle();
+
+      if (liveAdErr) {
+        recordBookmarkDbFailure(liveAdErr);
+        return {
+          success: false,
+          code: "SEND_FAILED",
+          error: liveAdErr.message || "Unable to verify campaign right now.",
+          status: 503,
+        };
+      }
+      recordBookmarkDbSuccess();
+
+      const liveRow = (liveAd as Record<string, any> | null) ?? null;
+      if (!liveRow || normalizeEmail(String(liveRow.user_email || "")) !== emailLower) {
+        return {
+          success: false,
+          code: "CAMPAIGN_NOT_ACTIVE",
+          error: "Only active campaigns you own can send bookmark reminders.",
+          status: 400,
+        };
+      }
+
+      const nowMs = Date.now();
+      const target = Number(liveRow.impressions || 0);
+      const count = Number(liveRow.impression_count || 0);
+      const plan = computeCampaignBroadeningPlan(liveRow as any, nowMs);
+      if (
+        Boolean(liveRow.completed_at) ||
+        Boolean(liveRow.is_paused) ||
+        plan.isExpiredPlatformPost ||
+        (target > 0 && count >= target)
+      ) {
+        return {
+          success: false,
+          code: "CAMPAIGN_EXPIRED",
+          error: "This campaign is paused or completed. Active campaigns only.",
+          status: 400,
+        };
+      }
+
+      if (liveRow.last_bookmark_message_at) {
+        const lastSentMs = new Date(liveRow.last_bookmark_message_at).getTime();
+        if (Number.isFinite(lastSentMs) && lastSentMs > nowMs - BOOKMARK_MESSAGE_COOLDOWN_MS) {
+          const nextAllowedAt = new Date(lastSentMs + BOOKMARK_MESSAGE_COOLDOWN_MS).toISOString();
+          const remainingSec = Math.max(
+            1,
+            Math.ceil((lastSentMs + BOOKMARK_MESSAGE_COOLDOWN_MS - nowMs) / 1000)
+          );
+          setL1MessageCooldown(cleanAdId, nextAllowedAt);
+          await redisConnection.set(cdKey, nextAllowedAt, "EX", remainingSec).catch(() => {});
+          return {
+            success: false,
+            code: "COOLDOWN_24H",
+            nextAllowedAt,
+            error: COOLDOWN_ERROR_MSG,
+            status: 429,
+          };
+        }
+      }
+
+      const pendingDeltas = await getPendingBookmarkCountDeltas([cleanAdId]).catch(
+        () => ({} as Record<string, number>)
+      );
+      const delta = Number(pendingDeltas[cleanAdId] || 0);
+      const liveCount = Math.max(0, Number(liveRow.bookmark_count || 0) + delta);
+      if (liveCount <= 0) {
+        return {
+          success: false,
+          code: "NO_BOOKMARKS",
+          error: "No users have bookmarked this ad yet.",
+          status: 400,
+        };
+      }
+      recipientCount = liveCount;
     } else {
       try {
         const existingCd = await redisConnection.get(cdKey);
@@ -404,55 +505,118 @@ export async function clearAdBookmarks(adId: string): Promise<void> {
   }
 }
 
-export async function overlayCampaignBookmarkCounts(ads: any[]): Promise<any[]> {
+const MAX_MISSING_BOOKMARK_FALLBACK_IDS = 10;
+
+export interface OverlayBookmarkCountOptions {
+  skipDbFallback?: boolean;
+  baseCounts?: Record<string, number>;
+  prefetchedPendingDeltas?: Record<string, number>;
+}
+
+/**
+ * Resolves base `bookmark_count` values (WITHOUT pending Redis deltas) from ad rows,
+ * optional pre-cached `baseCounts`, and a tightly bounded circuit-breaker-guarded
+ * DB fallback ONLY for cold loads where `bookmark_count` is missing.
+ */
+export async function resolveBaseBookmarkCounts(
+  ads: any[],
+  options: OverlayBookmarkCountOptions = {}
+): Promise<Record<string, number>> {
+  const resolved: Record<string, number> = {};
+  if (!Array.isArray(ads) || ads.length === 0) return resolved;
+
+  const missingIds: string[] = [];
+  const seenMissing = new Set<string>();
+
+  for (const ad of ads) {
+    const id = String(ad?.id || "");
+    if (!id) continue;
+    if (ad?.bookmark_count !== undefined && ad?.bookmark_count !== null) {
+      resolved[id] = Math.max(0, Number(ad.bookmark_count || 0));
+    } else if (options.baseCounts && id in options.baseCounts) {
+      resolved[id] = Math.max(0, Number(options.baseCounts[id] || 0));
+    } else if (!seenMissing.has(id)) {
+      seenMissing.add(id);
+      missingIds.push(id);
+    }
+  }
+
+  if (
+    missingIds.length === 0 ||
+    options.skipDbFallback ||
+    isBookmarkDbCircuitOpen()
+  ) {
+    return resolved;
+  }
+
+  const cappedMissingIds = missingIds.slice(0, MAX_MISSING_BOOKMARK_FALLBACK_IDS);
+  await Promise.all(
+    cappedMissingIds.map(async (id) => {
+      if (isBookmarkDbCircuitOpen()) {
+        resolved[id] = 0;
+        return;
+      }
+      const releaseSlot = tryAcquireBookmarkDbSlot("read");
+      if (!releaseSlot) {
+        resolved[id] = 0;
+        return;
+      }
+      try {
+        const res = await supabaseReadOnly
+          .from("ad_bookmarks")
+          .select("ad_id", { count: "exact", head: true })
+          .eq("ad_id", id);
+        if (res?.error) {
+          recordBookmarkDbFailure(res.error);
+          resolved[id] = 0;
+        } else {
+          recordBookmarkDbSuccess();
+          resolved[id] = Math.max(0, Number(res?.count ?? 0));
+        }
+      } catch (err) {
+        recordBookmarkDbFailure(err);
+        resolved[id] = 0;
+      } finally {
+        releaseSlot();
+      }
+    })
+  ).catch(() => {});
+
+  return resolved;
+}
+
+export async function overlayCampaignBookmarkCounts(
+  ads: any[],
+  options: OverlayBookmarkCountOptions = {}
+): Promise<any[]> {
   if (!Array.isArray(ads) || ads.length === 0) return ads;
   // addsactive / completed_ads maintain bookmark_count atomically via toggle_ad_bookmark_atomic
   // and clear_ad_bookmarks_atomic RPCs, plus write-behind Redis deltas.
   const allAdIds = Array.from(
     new Set(ads.map((a) => String(a?.id || "")).filter(Boolean))
   );
-  const missingIds = Array.from(
-    new Set(
-      ads
-        .filter((a) => a?.id && (a.bookmark_count === undefined || a.bookmark_count === null))
-        .map((a) => String(a.id))
-    )
-  ).slice(0, 50);
 
-  const countMap = new Map<string, number>();
-  const [pendingDeltas] = await Promise.all([
-    allAdIds.length > 0
-      ? getPendingBookmarkCountDeltas(allAdIds).catch(() => ({} as Record<string, number>))
-      : Promise.resolve({} as Record<string, number>),
-    missingIds.length > 0
-      ? Promise.all(
-          missingIds.map((id) =>
-            Promise.resolve(
-              supabaseReadOnly
-                .from("ad_bookmarks")
-                .select("ad_id", { count: "exact", head: true })
-                .eq("ad_id", id)
-            )
-              .then((res) => {
-                countMap.set(id, Math.max(0, Number(res.count ?? 0)));
-              })
-              .catch(() => {
-                countMap.set(id, 0);
-              })
-          )
-        ).catch(() => {})
-      : Promise.resolve(),
+  const [pendingDeltas, baseCounts] = await Promise.all([
+    options.prefetchedPendingDeltas !== undefined
+      ? Promise.resolve(options.prefetchedPendingDeltas)
+      : allAdIds.length > 0
+        ? getPendingBookmarkCountDeltas(allAdIds).catch(() => ({} as Record<string, number>))
+        : Promise.resolve({} as Record<string, number>),
+    options.skipDbFallback
+      ? Promise.resolve(null)
+      : resolveBaseBookmarkCounts(ads, options),
   ]);
 
   return ads.map((ad) => {
     const id = String(ad?.id || "");
-    const fallbackCount = countMap.get(id);
     const baseCount =
       ad?.bookmark_count !== undefined && ad?.bookmark_count !== null
         ? Math.max(0, Number(ad.bookmark_count || 0))
-        : fallbackCount !== undefined
-          ? fallbackCount
-          : 0;
+        : baseCounts && id in baseCounts
+          ? baseCounts[id]
+          : options.baseCounts && id in options.baseCounts
+            ? Math.max(0, Number(options.baseCounts[id] || 0))
+            : 0;
     const delta = Number(pendingDeltas[id] || 0);
     return {
       ...ad,

@@ -11,6 +11,7 @@ import type { Ad } from "@/components/ui/AdCard";
 import type { InteractionData } from "@/lib/hooks/useFeedActions";
 import { sanitizeSafeHttpHref, shareAdToDeviceOrClipboard } from "@/lib/utils/adShare";
 import { useBookmarkSummary } from "@/lib/hooks/useBookmarks";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 
 export interface AdCardActionBarProps {
   ad: Ad;
@@ -41,7 +42,7 @@ export interface AdCardActionBarProps {
   isTextReaderOpen: boolean;
   setIsTextReaderOpen: (open: boolean) => void;
   handleAction: (type: "seen" | "earn" | "mutual", fn: () => Promise<boolean>) => Promise<void>;
-  handleCtaClick: (actionType: string) => void;
+  handleCtaClick: (actionType: string, e?: React.MouseEvent | MouseEvent) => void;
   onMarkSeen: (ad: Ad) => Promise<boolean>;
   onAdEarn: (ad: Ad, interactionData?: InteractionData) => Promise<boolean>;
   onAdMutual: (ad: Ad) => Promise<boolean>;
@@ -89,6 +90,7 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
   getIcon,
   getHref,
 }) {
+  const { t } = useI18n();
   const { bookmarkedIds: _bookmarkedIds, toggleBookmark, resolveIsAdBookmarked } = useBookmarkSummary();
   const isBookmarked = resolveIsAdBookmarked(String(ad.id), Boolean((ad as any).is_bookmarked));
 
@@ -132,7 +134,7 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
       }}
       title="Add advertiser to mutuals"
     >
-      {successAction === "mutual" ? "Added" : "Mutual+"}
+      {successAction === "mutual" ? t("engage.added", "Added") : t("engage.mutual", "Mutual+")}
     </Button>
   ) : null;
 
@@ -153,7 +155,7 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
                 e.preventDefault();
                 return;
               }
-              handleCtaClick((ad.product_cta_type || "Buy").toLowerCase().replace(/\s+/g, "_"));
+              handleCtaClick((ad.product_cta_type || "Buy").toLowerCase().replace(/\s+/g, "_"), e);
             }}
           >
             {ad.product_cta_type || "Buy"}
@@ -168,9 +170,9 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
                   type="button"
                   className={`${styles.iconButton} ${isTextReaderOpen ? styles.expandedButton : ""}`}
                   title="Read Full Post"
-                  onClick={() => {
+                  onClick={(e) => {
                     setIsTextReaderOpen(true);
-                    handleCtaClick("read_more");
+                    handleCtaClick("read_more", e);
                   }}
                 >
                   {getIcon(type)}
@@ -185,7 +187,7 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
                 rel="noopener noreferrer"
                 className={styles.iconButton}
                 title={type.replace("action_", "")}
-                onClick={() => handleCtaClick(type.replace("action_", ""))}
+                onClick={(e) => handleCtaClick(type.replace("action_", ""), e)}
               >
                 {getIcon(type)}
               </a>
@@ -196,9 +198,9 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
             title="Share Ad"
             className={styles.iconButton}
             type="button"
-            onClick={() => {
+            onClick={(e) => {
               void shareAdToDeviceOrClipboard(ad, showToast, onShare);
-              handleCtaClick("share");
+              handleCtaClick("share", e);
             }}
           >
             <Share2 size={14} strokeWidth={1.5} />
@@ -256,11 +258,20 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
                 onStageChange={setInteractionStage}
               />
             ) : (
-              <div className={styles.fromBrandContainer}>
-                <span className={isAdEarned ? styles.earnedStatusBadge : styles.fromBrandText}>
-                  {isAdEarned ? "Earned" : "Seen"}
-                </span>
-                {standaloneMutualButton}
+              <div className={interactionStyles.earnedStatusColumn}>
+                <div className={styles.fromBrandContainer}>
+                  <span className={isAdEarned ? styles.earnedStatusBadge : styles.fromBrandText}>
+                    {isAdEarned ? t("engage.earned", "Earned") : t("engage.seen", "Seen")}
+                  </span>
+                  {standaloneMutualButton}
+                </div>
+                {isAdEarned && (
+                  <span className={interactionStyles.postEarnPrompt} role="status">
+                    {ad.allow_bookmark !== false
+                      ? t("engage.likedBookmarkPrompt", "Liked it? Bookmark or act now.")
+                      : t("engage.likedActPrompt", "Liked it? Act now.")}
+                  </span>
+                )}
               </div>
             )}
           </div>
@@ -282,7 +293,7 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
             target="_blank"
             rel="noopener noreferrer"
             className={styles.productCtaButton}
-            onClick={() => handleCtaClick((ad.product_cta_type || "Comment").toLowerCase().replace(/\s+/g, "_"))}
+            onClick={(e) => handleCtaClick((ad.product_cta_type || "Comment").toLowerCase().replace(/\s+/g, "_"), e)}
           >
             {ad.product_cta_type || "Comment"}
           </a>
@@ -298,9 +309,9 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
                 type="button"
                 className={`${styles.iconButton} ${isTextReaderOpen ? styles.expandedButton : ""}`}
                 title="Read Full Post"
-                onClick={() => {
+                onClick={(e) => {
                   setIsTextReaderOpen(true);
-                  handleCtaClick("read_more");
+                  handleCtaClick("read_more", e);
                 }}
               >
                 {getIcon(type)}
@@ -316,7 +327,7 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
               rel="noopener noreferrer"
               className={styles.iconButton}
               title={type.replace("action_", "")}
-              onClick={() => handleCtaClick(type.replace("action_", ""))}
+              onClick={(e) => handleCtaClick(type.replace("action_", ""), e)}
             >
               {getIcon(type)}
             </a>
@@ -327,9 +338,9 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
           title="Share Ad"
           className={styles.iconButton}
           type="button"
-          onClick={() => {
+          onClick={(e) => {
             void shareAdToDeviceOrClipboard(ad, showToast, onShare);
-            handleCtaClick("share");
+            handleCtaClick("share", e);
           }}
         >
           <Share2 size={14} strokeWidth={1.5} />
@@ -387,11 +398,20 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
               onStageChange={setInteractionStage}
             />
           ) : (
-            <div className={styles.fromBrandContainer}>
-              <span className={isAdEarned ? styles.earnedStatusBadge : styles.fromBrandText}>
-                {isAdEarned ? "Earned" : "Seen"}
-              </span>
-              {standaloneMutualButton}
+            <div className={interactionStyles.earnedStatusColumn}>
+              <div className={styles.fromBrandContainer}>
+                <span className={isAdEarned ? styles.earnedStatusBadge : styles.fromBrandText}>
+                  {isAdEarned ? t("engage.earned", "Earned") : t("engage.seen", "Seen")}
+                </span>
+                {standaloneMutualButton}
+              </div>
+              {isAdEarned && (
+                <span className={interactionStyles.postEarnPrompt} role="status">
+                  {ad.allow_bookmark !== false
+                    ? t("engage.likedBookmarkPrompt", "Liked it? Bookmark or act now.")
+                    : t("engage.likedActPrompt", "Liked it? Act now.")}
+                </span>
+              )}
             </div>
           )}
         </div>

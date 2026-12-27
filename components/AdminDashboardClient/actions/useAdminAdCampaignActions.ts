@@ -93,8 +93,13 @@ export function useAdminAdCampaignActions(params: AdminAdCampaignParams) {
 
   const handleApproveAd = async (ad: any) => {
     if (campaignActionLoading) return;
+    const isPaid = String(ad.payment_status || "").toLowerCase().trim() === "paid";
     const confirmed = await confirmDialog(
-      `Are you sure you want to APPROVE this Ad campaign ("${ad.headline || ad.ad_content?.slice(0, 40) || ad.id}")? It will go live immediately.`,
+      `Are you sure you want to APPROVE this Ad campaign ("${ad.headline || ad.ad_content?.slice(0, 40) || ad.id}")? ${
+        isPaid
+          ? "It will go live immediately."
+          : "The advertiser will have 3 days to complete payment and publish it live."
+      }`,
       "Approve Ad Campaign",
       false
     );
@@ -394,7 +399,7 @@ export function useAdminAdCampaignActions(params: AdminAdCampaignParams) {
             mediaUrls.push(uploadedUrl);
           }
         }
-        mediaUrlString = JSON.stringify(mediaUrls);
+        mediaUrlString = mediaUrls.length > 0 ? mediaUrls.join(",") : null;
       }
 
       let resolvedLogoUrl: string | null = null;

@@ -8,21 +8,51 @@ import {
   withCors,
 } from "../_shared/cors.ts";
 import { checkEdgeRateLimit } from "../_shared/rateLimit.ts";
+import { checkEdgeSecurityControls } from "../_shared/securityControls.ts";
 import { scheduleEdgeTrafficRecord } from "../_shared/trafficTelemetry.ts";
+
+function sanitizeCampaignClientIp(raw: string): string {
+  const clean = raw.trim().toLowerCase();
+  if (!clean) return "unknown";
+  if (/^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(clean)) {
+    if (clean === "0.0.0.0") return "unknown";
+    return clean.split(".").every((o) => Number(o) <= 255) ? clean : "unknown";
+  }
+  if (!clean.includes(":") || clean.length > 45 || !/^[0-9a-f:.]+$/.test(clean)) {
+    return "unknown";
+  }
+  try {
+    const parsed = new URL(`http://[${clean}]/`).hostname;
+    if (!parsed.startsWith("[") || !parsed.endsWith("]")) return "unknown";
+    const ipv6 = parsed.slice(1, -1);
+    if (ipv6 === "::") return "unknown";
+    const mapped = ipv6.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (mapped) {
+      const hi = parseInt(mapped[1], 16);
+      const lo = parseInt(mapped[2], 16);
+      const v4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      return v4 === "0.0.0.0" ? "unknown" : v4;
+    }
+    return ipv6;
+  } catch {
+    return "unknown";
+  }
+}
 
 function getCampaignClientIp(req: Request): string {
   const cfIp = (req.headers.get("cf-connecting-ip") || "").trim();
-  if (cfIp) return cfIp;
+  if (cfIp) return sanitizeCampaignClientIp(cfIp);
   const realIp = (req.headers.get("x-real-ip") || "").trim();
-  if (realIp) return realIp;
+  if (realIp) return sanitizeCampaignClientIp(realIp);
   const xff = (req.headers.get("x-forwarded-for") || "").trim();
   if (xff) {
     const parts = xff.split(",").map((p) => p.trim()).filter(Boolean);
-    if (parts.length > 0) return parts[parts.length - 1];
+    if (parts.length > 0) return sanitizeCampaignClientIp(parts[parts.length - 1]);
   }
   return "unknown";
 }
 import {
+  handleInquiryOutcome,
   handlePauseOrCancel,
   handleRateListeners,
   handleRecordClick,
@@ -65,6 +95,57 @@ const supabaseReadOnly =
     ? supabaseAdmin
     : createClient(SUPABASE_READONLY_URL, SUPABASE_READONLY_SERVICE_ROLE_KEY);
 
+const ALLOWED_CAMPAIGN_ACTIONS = new Set([
+  "check_capacity",
+  "submit_ad",
+  "submit_highlight",
+  "pause_ad",
+  "pause_highlight",
+  "cancel_ad",
+  "delete_highlight",
+  "boost_ad",
+  "boost_highlight",
+  "list_campaigns",
+  "record_seen",
+  "record_highlight_impression",
+  "record_click",
+  "vote_poll",
+  "poll_vote",
+  "rate_listeners",
+  "report_ad",
+  "inquiry_outcome",
+  "get_bookmark_summary",
+  "get_bookmarks",
+  "toggle_bookmark",
+  "send_bookmark_message",
+  "request_pitch",
+  "list_pitch_requests",
+  "send_pitch",
+]);
+
+const CAMPAIGN_READ_ACTIONS = new Set([
+  "list_campaigns",
+  "check_capacity",
+  "get_bookmark_summary",
+  "get_bookmarks",
+  "list_pitch_requests",
+]);
+
+const CAMPAIGN_FINANCIAL_ACTIONS = new Set([
+  "submit_ad",
+  "submit_highlight",
+  "boost_ad",
+  "boost_highlight",
+]);
+
+function normalizeCampaignAction(body: Record<string, unknown> | null | undefined): string {
+  const raw =
+    body?.action !== undefined && body?.action !== null && body?.action !== ""
+      ? body.action
+      : "list_campaigns";
+  return typeof raw === "string" ? raw.toLowerCase().trim() : "";
+}
+
 serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return handleCorsOptions(req);
@@ -74,11 +155,23 @@ serve(async (req: Request) => {
     const supabase = supabaseAdmin;
 
     const body = await req.json().catch(() => ({}));
-    const action = String(body?.action || "list_campaigns").toLowerCase().trim();
+    const action = normalizeCampaignAction(body);
 
     if (action === "get_feed") {
       const ip = getCampaignClientIp(req);
-      const feedRl = await checkEdgeRateLimit(`campaigns:ip:get_feed:${ip}`, 120, 60);
+      const feedRl = await checkEdgeRateLimit(`campaigns:ip:get_feed:${ip}`, 120, 60, {
+        clientIp: ip,
+      });
+      if (feedRl.blockedIp) {
+        return withCors(
+          errorResponse(
+            "Access denied. This IP address is temporarily blocked for security reasons.",
+            403,
+            { code: "IP_BLOCKED" },
+          ),
+          req,
+        );
+      }
       if (!feedRl.allowed) {
         return withCors(
           errorResponse("Too many feed requests. Please wait a moment.", 429, {
@@ -86,6 +179,22 @@ serve(async (req: Request) => {
           }),
           req,
         );
+      }
+      const verifiedFeedEmail = await getVerifiedUserEmail(req);
+      if (!verifiedFeedEmail) {
+        return withCors(errorResponse("Please sign in again to continue.", 401), req);
+      }
+      const requestedFeedEmail = (
+        req.headers.get("x-user-email") || (typeof body?.email === "string" ? body.email : "")
+      )
+        .toLowerCase()
+        .trim();
+      if (
+        verifiedFeedEmail !== "service_role" &&
+        requestedFeedEmail &&
+        verifiedFeedEmail !== requestedFeedEmail
+      ) {
+        return withCors(errorResponse("Session mismatch. Please sign in again.", 403), req);
       }
       const offsetVal = Number(body?.offset ?? 0);
       if (!Number.isFinite(offsetVal) || offsetVal === 0) {
@@ -95,7 +204,20 @@ serve(async (req: Request) => {
     }
     if (action === "get_highlights") {
       const ip = getCampaignClientIp(req);
-      const hlRl = await checkEdgeRateLimit(`campaigns:ip:get_highlights:${ip}`, 120, 60);
+      // Generous pre-auth IP DDoS shield (CGNAT-safe; per-user 120/min limit enforced after auth below)
+      const hlRl = await checkEdgeRateLimit(`campaigns:ip:get_highlights:${ip}`, 3000, 60, {
+        clientIp: ip,
+      });
+      if (hlRl.blockedIp) {
+        return withCors(
+          errorResponse(
+            "Access denied. This IP address is temporarily blocked for security reasons.",
+            403,
+            { code: "IP_BLOCKED" },
+          ),
+          req,
+        );
+      }
       if (!hlRl.allowed) {
         return withCors(
           errorResponse("Too many highlight requests. Please wait a moment.", 429, {
@@ -104,13 +226,81 @@ serve(async (req: Request) => {
           req,
         );
       }
-      return withCors(await handleGetHighlights(supabase, req, body), req);
+      const verifiedHlEmail = await getVerifiedUserEmail(req);
+      if (!verifiedHlEmail) {
+        return withCors(errorResponse("Please sign in again to continue.", 401), req);
+      }
+      const hlEmailKey =
+        verifiedHlEmail === "service_role"
+          ? "service_role"
+          : verifiedHlEmail.toLowerCase().trim();
+      if (!hlEmailKey) {
+        return withCors(errorResponse("Please sign in again to continue.", 401), req);
+      }
+      const requestedHlEmail = (
+        req.headers.get("x-user-email") || (typeof body?.email === "string" ? body.email : "")
+      )
+        .toLowerCase()
+        .trim();
+      if (
+        hlEmailKey !== "service_role" &&
+        requestedHlEmail &&
+        hlEmailKey !== requestedHlEmail
+      ) {
+        return withCors(errorResponse("Session mismatch. Please sign in again.", 403), req);
+      }
+      if (hlEmailKey !== "service_role") {
+        const [hlBlock, userHlRl] = await Promise.all([
+          checkAccountBlockedEdge(supabase, hlEmailKey),
+          checkEdgeRateLimit(`campaigns:get_highlights:${hlEmailKey}`, 120, 60, {
+            clientIp: ip,
+          }),
+        ]);
+        if (userHlRl.blockedIp) {
+          return withCors(
+            errorResponse(
+              "Access denied. This IP address is temporarily blocked for security reasons.",
+              403,
+              { code: "IP_BLOCKED" },
+            ),
+            req,
+          );
+        }
+        if (hlBlock.blocked) {
+          return withCors(
+            errorResponse(
+              hlBlock.message || "Your account is currently blocked from accessing Paayh.",
+              403,
+              {
+                code: "ACCOUNT_BLOCKED",
+                blocked: true,
+                blockType: hlBlock.blockType || "permanent",
+                blockedUntil: hlBlock.blockedUntil ?? null,
+                reason: hlBlock.reason ?? null,
+              },
+            ),
+            req,
+          );
+        }
+        if (!userHlRl.allowed) {
+          return withCors(
+            errorResponse("Too many highlight requests. Please wait a moment.", 429, {
+              retryAfter: userHlRl.retryAfter,
+            }),
+            req,
+          );
+        }
+      }
+      return withCors(
+        await handleGetHighlights(supabaseReadOnly, req, body, { blockChecked: true }),
+        req,
+      );
     }
 
     // Zero-Trust caller verification for authenticated actions
     const verifiedEmail = await getVerifiedUserEmail(req);
     const requestedEmail = (
-      req.headers.get("x-user-email") || String(body?.email || "")
+      req.headers.get("x-user-email") || (typeof body?.email === "string" ? body.email : "")
     )
       .toLowerCase()
       .trim();
@@ -133,11 +323,37 @@ serve(async (req: Request) => {
       return withCors(errorResponse("Authentication required.", 401), req);
     }
 
+    if (!ALLOWED_CAMPAIGN_ACTIONS.has(action)) {
+      return withCors(errorResponse("Unsupported campaign action.", 400), req);
+    }
+
+    const rlAction = action === "poll_vote" ? "vote_poll" : action;
+
     if (verifiedEmail !== "service_role") {
-      const [blockStatus, actionRl] = await Promise.all([
+      const clientIp = getCampaignClientIp(req);
+      const secKind = CAMPAIGN_READ_ACTIONS.has(action)
+        ? "read"
+        : CAMPAIGN_FINANCIAL_ACTIONS.has(action)
+          ? "financial"
+          : "mutation";
+      const [blockStatus, actionRl, secGuard] = await Promise.all([
         checkAccountBlockedEdge(supabase, cleanEmail),
-        checkEdgeRateLimit(`campaigns:${action}:${cleanEmail}`, 90, 60),
+        checkEdgeRateLimit(`campaigns:${rlAction}:${cleanEmail}`, 90, 60, { clientIp }),
+        checkEdgeSecurityControls(supabase, cleanEmail, {
+          kind: secKind,
+          ...(secKind === "financial" ? { operation: "wallet_pay" as const } : {}),
+        }),
       ]);
+      if (actionRl.blockedIp) {
+        return withCors(
+          errorResponse(
+            "Access denied. This IP address is temporarily blocked for security reasons.",
+            403,
+            { code: "IP_BLOCKED" },
+          ),
+          req,
+        );
+      }
       if (blockStatus.blocked) {
         return withCors(
           errorResponse(
@@ -162,6 +378,16 @@ serve(async (req: Request) => {
           req,
         );
       }
+      if (!secGuard.allowed) {
+        return withCors(
+          errorResponse(
+            secGuard.error || "Service temporarily restricted.",
+            secGuard.statusCode,
+            secGuard.code ? { code: secGuard.code } : {},
+          ),
+          req,
+        );
+      }
     }
 
     if (action === "check_capacity") {
@@ -171,7 +397,20 @@ serve(async (req: Request) => {
       return withCors(await handleSubmitAd(supabase, cleanEmail, body), req);
     }
     if (action === "submit_highlight") {
-      return withCors(await handleSubmitHighlight(supabase, cleanEmail, body), req);
+      const headerIdemKey = (req.headers.get("x-idempotency-key") || "").trim();
+      const hasBodyIdemKey = Boolean(
+        (body?.idempotencyKey !== undefined &&
+          body?.idempotencyKey !== null &&
+          String(body.idempotencyKey).trim() !== "") ||
+          (body?.idempotency_key !== undefined &&
+            body?.idempotency_key !== null &&
+            String(body.idempotency_key).trim() !== ""),
+      );
+      const submitHlBody =
+        headerIdemKey && !hasBodyIdemKey
+          ? { ...body, idempotencyKey: headerIdemKey }
+          : body;
+      return withCors(await handleSubmitHighlight(supabase, cleanEmail, submitHlBody), req);
     }
     if (
       action === "pause_ad" ||
@@ -182,13 +421,26 @@ serve(async (req: Request) => {
       return withCors(await handlePauseOrCancel(supabase, cleanEmail, action, body), req);
     }
     if (action === "boost_ad" || action === "boost_highlight") {
+      const headerIdemKey = (req.headers.get("x-idempotency-key") || "").trim();
+      const hasBodyIdemKey = Boolean(
+        (body?.idempotencyKey !== undefined &&
+          body?.idempotencyKey !== null &&
+          String(body.idempotencyKey).trim() !== "") ||
+          (body?.idempotency_key !== undefined &&
+            body?.idempotency_key !== null &&
+            String(body.idempotency_key).trim() !== ""),
+      );
+      const boostBody =
+        headerIdemKey && !hasBodyIdemKey
+          ? { ...body, idempotencyKey: headerIdemKey }
+          : body;
       return withCors(
-        await handleBoostCampaignOrHighlight(supabase, cleanEmail, action, body),
+        await handleBoostCampaignOrHighlight(supabase, cleanEmail, action, boostBody),
         req,
       );
     }
     if (action === "list_campaigns") {
-      return withCors(await handleListCampaigns(supabaseReadOnly, cleanEmail), req);
+      return withCors(await handleListCampaigns(supabaseReadOnly, cleanEmail, req, body), req);
     }
     if (action === "record_seen") {
       return withCors(await handleRecordSeen(supabase, cleanEmail, body), req);
@@ -208,8 +460,14 @@ serve(async (req: Request) => {
     if (action === "report_ad") {
       return withCors(await handleReportAd(supabase, cleanEmail, body), req);
     }
+    if (action === "inquiry_outcome") {
+      return withCors(
+        await handleInquiryOutcome(supabaseAdmin, cleanEmail, body, supabaseReadOnly),
+        req,
+      );
+    }
     if (action === "get_bookmark_summary") {
-      return withCors(await handleGetBookmarkSummary(supabaseReadOnly, cleanEmail, req), req);
+      return withCors(await handleGetBookmarkSummary(supabaseReadOnly, cleanEmail, req, body), req);
     }
     if (action === "get_bookmarks") {
       return withCors(

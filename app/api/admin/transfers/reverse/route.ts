@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
+import redisConnection, { isRedisReady } from "@/lib/redis";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
+import { invalidateUserNotificationCaches } from "@/lib/notifications/notificationCache";
 import {
   checkAdminVelocityLimit,
   requiresDualApproval,
@@ -53,7 +55,13 @@ export async function POST(req: NextRequest) {
     // 2. Compromised Admin Protection: Velocity & Blast Radius Cap Check
     const velocityCheck = await checkAdminVelocityLimit(adminEmail, amountNaira);
     if (!velocityCheck.allowed) {
-      return NextResponse.json({ error: velocityCheck.reason }, { status: 403 });
+      return NextResponse.json(
+        {
+          error: velocityCheck.reason,
+          ...(velocityCheck.code ? { code: velocityCheck.code } : {}),
+        },
+        { status: velocityCheck.statusCode || 403 }
+      );
     }
 
     // 3. Compromised Admin Protection: Dual-Authorization (Four-Eyes Principle) for > ₦50,000
@@ -94,11 +102,37 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 5. Invalidate Redis Caches
+    // 5. Invalidate Profile, Notification & Statement Caches for both Sender and Recipient
     if (reversalResult.sender_email && reversalResult.recipient_email) {
+      const senderLower = String(reversalResult.sender_email).toLowerCase().trim();
+      const recipientLower = String(reversalResult.recipient_email).toLowerCase().trim();
+      const canIncrStatement =
+        isRedisReady() && typeof (redisConnection as any)?.incr === "function";
+      const canDel =
+        isRedisReady() && typeof (redisConnection as any)?.del === "function";
       await Promise.all([
-        invalidateCachedProfile(reversalResult.sender_email),
-        invalidateCachedProfile(reversalResult.recipient_email),
+        invalidateCachedProfile(senderLower),
+        invalidateCachedProfile(recipientLower),
+        invalidateUserNotificationCaches(senderLower).catch(() => {}),
+        invalidateUserNotificationCaches(recipientLower).catch(() => {}),
+        canIncrStatement
+          ? redisConnection.incr(`statement:ver:${senderLower}`).catch(() => {})
+          : Promise.resolve(),
+        canIncrStatement
+          ? redisConnection.incr(`statement:ver:${recipientLower}`).catch(() => {})
+          : Promise.resolve(),
+        canDel
+          ? redisConnection.del(`statement:payments:${senderLower}`).catch(() => {})
+          : Promise.resolve(),
+        canDel
+          ? redisConnection.del(`statement:all:${senderLower}`).catch(() => {})
+          : Promise.resolve(),
+        canDel
+          ? redisConnection.del(`statement:payments:${recipientLower}`).catch(() => {})
+          : Promise.resolve(),
+        canDel
+          ? redisConnection.del(`statement:all:${recipientLower}`).catch(() => {})
+          : Promise.resolve(),
       ]);
     }
 

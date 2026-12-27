@@ -1,5 +1,7 @@
 import supabaseAdmin from "../utils/dbAdmin";
 import redisConnection, { isRedisReady, scanDeletePattern } from "../redis";
+import { getAllCategoryBidZsetKeys } from "../feed/categoryPoolKeys";
+import { REDIS_BUDGET_PREFIX } from "../impressions/constants";
 import {
   evictAdFromL1FeedCaches,
   invalidateAllHighlights,
@@ -8,7 +10,18 @@ import {
 import { z } from "zod";
 
 export const ADMIN_CAMPAIGNS_CACHE_PREFIX = "admin:campaigns:";
+export const ADMIN_CAMPAIGNS_VERSION_KEY = "admin:campaigns:version";
 export const CACHE_TTL_SECONDS = 30;
+
+export async function getAdminCampaignsCacheVersion(): Promise<string> {
+  if (!isRedisReady() || typeof (redisConnection as any)?.get !== "function") return "0";
+  try {
+    const v = await redisConnection.get(ADMIN_CAMPAIGNS_VERSION_KEY);
+    return v && /^\d+$/.test(String(v)) ? String(v) : "0";
+  } catch {
+    return "0";
+  }
+}
 
 export const MIN_ADMIN_POLL_OPTIONS = 2;
 export const MAX_ADMIN_POLL_OPTIONS = 5;
@@ -17,6 +30,7 @@ export const ADMIN_ALL_CLICK_COLUMNS = [
   "clicks_phone",
   "clicks_whatsapp",
   "clicks_website",
+  "clicks_share",
   "clicks_email",
   "clicks_product_cta",
   "clicks_ios",
@@ -189,11 +203,32 @@ export const ALLOWED_DIRECT_HIGHLIGHT_FIELDS = [
 ] as const;
 
 const DANGEROUS_SCHEME_RE = /^\s*(javascript|data|file|vbscript):/i;
-const SCRIPT_INJECTION_RE = /<script|<iframe|javascript:/i;
+const SCRIPT_INJECTION_RE =
+  /<\s*(?:script|iframe|svg|img)\b|javascript:|vbscript:|<[^>]*\bon[a-z]+\s*=|\bon(?:error|load|click|dblclick|auxclick|contextmenu|mouse\w+|pointer\w+|touch\w+|key\w+|focus\w*|blur|input|change|submit|reset|select\w*|toggle|unload|beforeunload|copy|cut|paste|drag\w*|drop|scroll|wheel|animation\w+|transition\w+)\s*=|\bon[a-z]+\s*=\s*(?:["'`]|alert\b|confirm\b|prompt\b|eval\b|fetch\b|document\.|window\.|location\.|javascript:|vbscript:)/i;
+const URL_SCRIPT_INJECTION_RE =
+  /<\s*(?:script|iframe|svg|img)\b|javascript:|vbscript:|["'<>]|[\x00-\x1f\x7f]/i;
 
 export function hasAdminScriptInjection(value: unknown): boolean {
   if (typeof value !== "string") return false;
   return SCRIPT_INJECTION_RE.test(value);
+}
+
+export function validateAdminModerationStatement(
+  raw: unknown,
+  label = "Statement"
+): { ok: true; value: string | undefined } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) return { ok: true, value: undefined };
+  if (typeof raw !== "string") {
+    return { ok: false, error: `${label} must be a string.` };
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length > 1000) {
+    return { ok: false, error: `${label} cannot exceed 1,000 characters.` };
+  }
+  if (hasAdminScriptInjection(trimmed)) {
+    return { ok: false, error: `${label} contains disallowed script or HTML tags.` };
+  }
+  return { ok: true, value: trimmed };
 }
 
 export function sanitizeAdminExternalUrl(
@@ -203,11 +238,15 @@ export function sanitizeAdminExternalUrl(
   if (raw === null || raw === undefined) return { ok: true, url: null };
   const trimmed = String(raw).trim();
   if (!trimmed) return { ok: true, url: null };
-  if (DANGEROUS_SCHEME_RE.test(trimmed) || SCRIPT_INJECTION_RE.test(trimmed)) {
-    return { ok: false, error: `${fieldLabel} contains a disallowed scheme or script.` };
+  if (
+    /^\/[\\/\s]/.test(trimmed) ||
+    DANGEROUS_SCHEME_RE.test(trimmed) ||
+    URL_SCRIPT_INJECTION_RE.test(trimmed)
+  ) {
+    return { ok: false, error: `${fieldLabel} contains a disallowed scheme, relative host, or script.` };
   }
   if (trimmed.startsWith("/")) {
-    return { ok: true, url: trimmed };
+    return { ok: true, url: trimmed.slice(0, 1024) };
   }
   if (!/^https?:\/\//i.test(trimmed)) {
     return { ok: false, error: `${fieldLabel} must start with https:// or http://.` };
@@ -531,32 +570,52 @@ export async function invalidateAdminCampaignCache(
           const pipeline = redisConnection.pipeline();
           pipeline.del("admin:overview:stats");
           pipeline.del("admin:overview:stats:v2");
+          pipeline.del("admin:overview:pending_overlay:v1");
           pipeline.del("attention:market_rates");
-          pipeline.del(`${ADMIN_CAMPAIGNS_CACHE_PREFIX}active-ads:0:10:`);
-          pipeline.del(`${ADMIN_CAMPAIGNS_CACHE_PREFIX}ad-approvals:0:10:`);
-          pipeline.del(`${ADMIN_CAMPAIGNS_CACHE_PREFIX}active-highlights:0:10:`);
-          pipeline.del(`${ADMIN_CAMPAIGNS_CACHE_PREFIX}highlight-approvals:0:10:`);
+          // O(1) epoch bump invalidates all paginated/filtered admin campaign caches without SCAN
+          let usedVersionBump = false;
+          if (typeof (pipeline as any).incr === "function") {
+            (pipeline as any).incr(ADMIN_CAMPAIGNS_VERSION_KEY);
+            usedVersionBump = true;
+          } else {
+            pipeline.del(`${ADMIN_CAMPAIGNS_CACHE_PREFIX}active-ads:0:10:`);
+            pipeline.del(`${ADMIN_CAMPAIGNS_CACHE_PREFIX}ad-approvals:0:10:`);
+            pipeline.del(`${ADMIN_CAMPAIGNS_CACHE_PREFIX}active-highlights:0:10:`);
+            pipeline.del(`${ADMIN_CAMPAIGNS_CACHE_PREFIX}highlight-approvals:0:10:`);
+          }
           if (targetId) {
             pipeline.del(`ad:detail:${targetId}`);
+            if (action?.includes("highlight")) {
+              pipeline.del(`hl:meta:${targetId}`);
+            }
           }
           if (action?.includes("ad")) {
             pipeline.del("campaigns:shared_pool:v1");
-            pipeline.del("bids:zset:global");
+            if (targetId) {
+              pipeline.del(
+                `${REDIS_BUDGET_PREFIX}${targetId}`,
+                `ad:unavailable:${targetId}`,
+                `ad:public:status:${targetId}`
+              );
+              for (const bidKey of getAllCategoryBidZsetKeys()) {
+                pipeline.zrem(bidKey, targetId);
+              }
+            }
           }
           await pipeline.exec().catch(() => {});
 
-          const scanTasks: Promise<unknown>[] = [
-            scanDeletePattern(`${ADMIN_CAMPAIGNS_CACHE_PREFIX}*`),
-          ];
+          const scanTasks: Promise<unknown>[] = [];
+          if (!usedVersionBump) {
+            scanTasks.push(scanDeletePattern(`${ADMIN_CAMPAIGNS_CACHE_PREFIX}*`));
+          }
           if (action?.includes("ad")) {
             scanTasks.push(scanDeletePattern("feed:ads:*"));
             scanTasks.push(scanDeletePattern("feed:ad_ids:*"));
-            scanTasks.push(scanDeletePattern("pool:country:zset:*"));
+            scanTasks.push(scanDeletePattern("pool:cat:zset:*"));
           }
-          if (action?.includes("highlight")) {
-            scanTasks.push(scanDeletePattern("highlights:*"));
+          if (scanTasks.length > 0) {
+            await Promise.all(scanTasks);
           }
-          await Promise.all(scanTasks);
         } catch (err) {
           console.warn("⚠️ Failed to invalidate admin campaign cache:", err);
         }

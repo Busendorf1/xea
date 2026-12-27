@@ -25,7 +25,7 @@
 .notificationBadge {
   position: absolute;
   top: 2px;
-  right: 2px;
+  inset-inline-end: 2px;
   background-color: var(--danger);
   color: var(--background);
   font-size: var(--font-size-2xs, 0.6875rem);
@@ -43,9 +43,10 @@
 .notificationDropdown {
   position: absolute;
   top: calc(100% + 12px);
-  right: 0;
-  width: 380px;
+  inset-inline-end: 0;
+  width: min(380px, calc(100vw - 28px));
   max-width: calc(100vw - 28px);
+  box-sizing: border-box;
   height: calc(100dvh - 88px);
   max-height: calc(100dvh - 88px);
   background: var(--card-bg);
@@ -118,7 +119,7 @@
   cursor: pointer;
   transition: background-color 0.2s ease;
   position: relative;
-  text-align: left;
+  text-align: start;
 }
 
 .notificationItem:last-child {
@@ -153,7 +154,7 @@
   background-color: var(--primary);
   position: absolute;
   top: 1.1rem;
-  right: 1rem;
+  inset-inline-end: 1rem;
 }
 
 .notificationContent {
@@ -197,7 +198,7 @@
     bottom: 14px !important;
     width: auto !important;
     max-width: min(390px, calc(100vw - 28px)) !important;
-    margin: 0 0 0 auto !important;
+    margin: 0 auto !important;
     height: calc(100dvh - env(safe-area-inset-top, 0px) - 90px) !important;
     max-height: calc(100dvh - env(safe-area-inset-top, 0px) - 90px) !important;
     box-shadow: 0 20px 48px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.08) !important;

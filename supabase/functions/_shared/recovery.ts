@@ -47,11 +47,11 @@ export async function archiveRowsToRecoveryTrashEdge(
       Array<{ table: string; rows: Record<string, unknown>[] }>
     >;
   },
-): Promise<void> {
+): Promise<string | null> {
   try {
-    if (!supabase || typeof supabase.from !== "function") return;
+    if (!supabase || typeof supabase.from !== "function") return null;
     const rows = Array.isArray(params.rows) ? params.rows.filter(Boolean) : [];
-    if (rows.length === 0) return;
+    if (rows.length === 0) return null;
 
     const batchId = params.batchId || crypto.randomUUID();
     const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
@@ -92,8 +92,13 @@ export async function archiveRowsToRecoveryTrashEdge(
       };
     });
 
-    await supabase.from("recovery_trash").insert(records);
+    const insertRes = await supabase.from("recovery_trash").insert(records);
+    if (insertRes && typeof insertRes === "object" && insertRes.error) {
+      return null;
+    }
+    return batchId;
   } catch {
     // Non-fatal safeguard
+    return null;
   }
 }

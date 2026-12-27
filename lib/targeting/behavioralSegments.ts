@@ -68,6 +68,10 @@ export async function getUserBehavioralSnapshot(
   }
 
   const snap = emptySnapshot(email);
+  let hasListenerOk = false;
+  let hasAdvertiserOk = false;
+  let hadError = false;
+  let onlyMissingTable = true;
   try {
     const [listenerRes, advertiserRes] = await Promise.all([
       supabaseReadOnly
@@ -84,34 +88,58 @@ export async function getUserBehavioralSnapshot(
         .maybeSingle(),
     ]);
 
-    if (!listenerRes?.error && listenerRes?.data) {
-      const l = listenerRes.data as Record<string, any>;
-      snap.isMonetized = Boolean(l.is_monetized);
-      snap.totalEarned = Math.max(0, Number(l.total_earned || 0) || 0);
-      snap.totalFocusSeconds = Math.max(0, Number(l.total_focus_seconds || 0) || 0);
-      snap.totalViews = Math.max(0, Number(l.total_views || 0) || 0);
-      snap.totalClicks = Math.max(0, Number(l.total_clicks || 0) || 0);
-      snap.buyClicks = Math.max(0, Number(l.buy_clicks || 0) || 0);
-      const ms = l.last_active_at ? Date.parse(String(l.last_active_at)) : 0;
-      snap.lastActiveAtMs = Number.isFinite(ms) ? ms : 0;
+    if (listenerRes?.error) {
+      hadError = true;
+      if (listenerRes.error.code !== "42P01") onlyMissingTable = false;
+    } else {
+      hasListenerOk = true;
+      if (listenerRes?.data) {
+        const l = listenerRes.data as Record<string, any>;
+        snap.isMonetized = Boolean(l.is_monetized);
+        snap.totalEarned = Math.max(0, Number(l.total_earned || 0) || 0);
+        snap.totalFocusSeconds = Math.max(0, Number(l.total_focus_seconds || 0) || 0);
+        snap.totalViews = Math.max(0, Number(l.total_views || 0) || 0);
+        snap.totalClicks = Math.max(0, Number(l.total_clicks || 0) || 0);
+        snap.buyClicks = Math.max(0, Number(l.buy_clicks || 0) || 0);
+        const ms = l.last_active_at ? Date.parse(String(l.last_active_at)) : 0;
+        snap.lastActiveAtMs = Number.isFinite(ms) ? ms : 0;
+      }
     }
 
-    if (!advertiserRes?.error && advertiserRes?.data) {
-      const a = advertiserRes.data as Record<string, any>;
-      snap.advertiserTotalSpend = Math.max(0, Number(a.total_spend || 0) || 0);
-      snap.isAdvertiser =
-        Number(a.total_ads_count || 0) > 0 || snap.advertiserTotalSpend > 0;
-      snap.isRunningAdvertiser = Boolean(a.is_currently_running);
+    if (advertiserRes?.error) {
+      hadError = true;
+      if (advertiserRes.error.code !== "42P01") onlyMissingTable = false;
+    } else {
+      hasAdvertiserOk = true;
+      if (advertiserRes?.data) {
+        const a = advertiserRes.data as Record<string, any>;
+        snap.advertiserTotalSpend = Math.max(0, Number(a.total_spend || 0) || 0);
+        snap.isAdvertiser =
+          Number(a.total_ads_count || 0) > 0 || snap.advertiserTotalSpend > 0;
+        snap.isRunningAdvertiser = Boolean(a.is_currently_running);
+      }
     }
-  } catch {}
-
-  if (l1BehaviorCache.size >= MAX_L1_BEHAVIOR_ENTRIES) {
-    const firstKey = l1BehaviorCache.keys().next().value;
-    if (firstKey) l1BehaviorCache.delete(firstKey);
+  } catch {
+    hadError = true;
+    onlyMissingTable = false;
   }
-  l1BehaviorCache.set(email, { snapshot: snap, expiresAt: now + L1_BEHAVIOR_TTL_MS });
 
-  if (isRedisAvailable() && typeof (redisConnection as any)?.set === "function") {
+  // Never poison L1 or shared L2 Redis with zeroed fallback snapshots during transient DB errors
+  if (!hadError || onlyMissingTable) {
+    if (l1BehaviorCache.size >= MAX_L1_BEHAVIOR_ENTRIES) {
+      const firstKey = l1BehaviorCache.keys().next().value;
+      if (firstKey) l1BehaviorCache.delete(firstKey);
+    }
+    l1BehaviorCache.set(email, { snapshot: snap, expiresAt: now + L1_BEHAVIOR_TTL_MS });
+  }
+
+  if (
+    hasListenerOk &&
+    hasAdvertiserOk &&
+    !hadError &&
+    isRedisAvailable() &&
+    typeof (redisConnection as any)?.set === "function"
+  ) {
     redisConnection
       .set(redisKey, JSON.stringify(snap), "EX", L2_BEHAVIOR_TTL_SECONDS)
       .catch(() => {});

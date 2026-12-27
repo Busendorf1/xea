@@ -1,5 +1,6 @@
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
+import { primeUserIdCache, resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
 import { computeCampaignBroadeningPlan } from "@/lib/targetingEngine";
 import { computeWeakEtag } from "@/lib/notifications/notificationCache";
 import {
@@ -18,10 +19,22 @@ import { getBookmarkRestrictionStatus } from "./bookmarkRestrictionGuard";
 export interface BookmarkSummary {
   unreadCount: number;
   totalBookmarks: number;
-  bookmarkedAdIds: string[];
   etag?: string;
+  version?: number;
+  updatedAt?: number;
+  bookmarkedAdIds?: string[];
+  bookmarkedMap?: Record<string, boolean>;
+  membershipSkipped?: boolean;
   degraded?: boolean;
   cacheState?: string;
+}
+
+export interface CompactBookmarkSummaryCachePayload {
+  unreadCount: number;
+  totalBookmarks: number;
+  etag: string;
+  version: number;
+  updatedAt: number;
 }
 
 export interface BookmarkMessageSummary {
@@ -31,14 +44,51 @@ export interface BookmarkMessageSummary {
 }
 
 export const BOOKMARK_SUMMARY_TTL_SEC = 90;
+export const BOOKMARK_IDS_TTL_SEC = 900;
+export const BOOKMARK_SUMMARY_SCHEMA_VERSION = 1;
+export const MAX_BOOKMARK_CHECK_IDS = 200;
 export const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const LUA_ADD_TO_EXISTING_BOOKMARK_SET = `
+if redis.call('EXISTS', KEYS[1]) == 1 then
+  redis.call('SADD', KEYS[1], ARGV[1])
+  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]) or 900)
+  return 1
+end
+return 0
+`;
+
+const LUA_ADJUST_BOOKMARK_SUMMARY_TOTAL = `
+local raw = redis.call('GET', KEYS[1])
+if not raw or raw == '' then
+  return nil
+end
+local ok, obj = pcall(cjson.decode, raw)
+if not ok or type(obj) ~= 'table' or tonumber(obj.version) ~= tonumber(ARGV[4]) then
+  redis.call('DEL', KEYS[1])
+  return nil
+end
+local delta = tonumber(ARGV[1]) or 0
+local nowMs = tonumber(ARGV[2]) or 0
+local ttl = tonumber(ARGV[3]) or 90
+local unread = math.max(0, tonumber(obj.unreadCount) or 0)
+local total = math.max(0, (tonumber(obj.totalBookmarks) or 0) + delta)
+obj.unreadCount = unread
+obj.totalBookmarks = total
+obj.updatedAt = nowMs
+obj.version = tonumber(ARGV[4]) or 1
+obj.etag = 'W/"bm-' .. tostring(unread) .. '-' .. tostring(total) .. '-' .. tostring(nowMs) .. '"'
+local encoded = cjson.encode(obj)
+redis.call('SET', KEYS[1], encoded, 'EX', ttl)
+return encoded
+`;
 
 const L1_SUMMARY_MAX_ENTRIES = 5000;
 const L1_SUMMARY_SOFT_TTL_MS = 15 * 1000;
 const L1_SUMMARY_STALE_TTL_MS = 600 * 1000;
 
 interface L1SummaryEntry {
-  summary: BookmarkSummary;
+  summary: CompactBookmarkSummaryCachePayload;
   softExpiresAt: number;
   staleExpiresAt: number;
 }
@@ -51,6 +101,10 @@ export function normalizeEmail(email: string): string {
 
 export function summaryCacheKey(emailLower: string): string {
   return `bookmark:summary:${emailLower}`;
+}
+
+export function bookmarkIdsCacheKey(emailLower: string): string {
+  return `bookmark:ids:${emailLower}`;
 }
 
 export function isMissingRpcError(err: unknown): boolean {
@@ -70,16 +124,58 @@ export function isMissingRpcError(err: unknown): boolean {
 function computeSummaryEtag(summary: {
   unreadCount: number;
   totalBookmarks: number;
-  bookmarkedAdIds: string[];
+  version?: number;
+  updatedAt?: number;
 }): string {
   return computeWeakEtag({
+    v: summary.version ?? BOOKMARK_SUMMARY_SCHEMA_VERSION,
     unreadCount: summary.unreadCount,
     totalBookmarks: summary.totalBookmarks,
-    bookmarkedAdIds: summary.bookmarkedAdIds,
+    updatedAt: summary.updatedAt ?? 0,
   });
 }
 
-function setL1Summary(emailLower: string, summary: BookmarkSummary): void {
+export function computeScopedSummaryEtag(
+  baseEtag: string,
+  matchedAdIds: string[],
+  requestedAdIds: string[] = []
+): string {
+  return computeWeakEtag({
+    baseEtag,
+    requestedAdIds: [...requestedAdIds].sort(),
+    matchedAdIds: [...matchedAdIds].sort(),
+  });
+}
+
+function normalizeCompactSummary(
+  raw: unknown
+): CompactBookmarkSummaryCachePayload | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  if (Number(obj.version) !== BOOKMARK_SUMMARY_SCHEMA_VERSION) return null;
+  if (obj.totalBookmarks === undefined || obj.totalBookmarks === null) return null;
+  const unreadCount = Math.max(0, Number(obj.unreadCount || 0));
+  const totalBookmarks = Math.max(0, Number(obj.totalBookmarks || 0));
+  const updatedAt = Math.max(0, Number(obj.updatedAt || 0));
+  const etag =
+    typeof obj.etag === "string" && obj.etag
+      ? obj.etag
+      : computeSummaryEtag({
+          unreadCount,
+          totalBookmarks,
+          version: BOOKMARK_SUMMARY_SCHEMA_VERSION,
+          updatedAt,
+        });
+  return {
+    unreadCount,
+    totalBookmarks,
+    etag,
+    version: BOOKMARK_SUMMARY_SCHEMA_VERSION,
+    updatedAt,
+  };
+}
+
+function setL1Summary(emailLower: string, summary: CompactBookmarkSummaryCachePayload): void {
   if (!emailLower) return;
   const now = Date.now();
   if (l1SummaryCache.has(emailLower)) {
@@ -88,10 +184,11 @@ function setL1Summary(emailLower: string, summary: BookmarkSummary): void {
     const oldestKey = l1SummaryCache.keys().next().value;
     if (oldestKey !== undefined) l1SummaryCache.delete(oldestKey);
   }
-  const cleanSummary: BookmarkSummary = {
+  const cleanSummary: CompactBookmarkSummaryCachePayload = {
     unreadCount: Math.max(0, Number(summary.unreadCount || 0)),
-    totalBookmarks: Math.max(0, Number(summary.totalBookmarks ?? summary.bookmarkedAdIds.length)),
-    bookmarkedAdIds: summary.bookmarkedAdIds,
+    totalBookmarks: Math.max(0, Number(summary.totalBookmarks || 0)),
+    version: BOOKMARK_SUMMARY_SCHEMA_VERSION,
+    updatedAt: Math.max(0, Number(summary.updatedAt || 0)),
     etag: summary.etag || computeSummaryEtag(summary),
   };
   l1SummaryCache.set(emailLower, {
@@ -119,7 +216,11 @@ function buildDegradedSummaryResponse(emailLower: string): BookmarkSummary {
   const stale = getL1SummaryEntry(emailLower);
   if (stale) {
     return {
-      ...stale.summary,
+      unreadCount: stale.summary.unreadCount,
+      totalBookmarks: stale.summary.totalBookmarks,
+      etag: stale.summary.etag,
+      version: stale.summary.version,
+      updatedAt: stale.summary.updatedAt,
       degraded: true,
       cacheState: "DEGRADED_STALE_L1",
     };
@@ -127,7 +228,8 @@ function buildDegradedSummaryResponse(emailLower: string): BookmarkSummary {
   return {
     unreadCount: 0,
     totalBookmarks: 0,
-    bookmarkedAdIds: [],
+    version: BOOKMARK_SUMMARY_SCHEMA_VERSION,
+    updatedAt: 0,
     degraded: true,
     cacheState: "DEGRADED",
   };
@@ -137,44 +239,53 @@ export async function invalidateBookmarkSummaryCache(emailLower: string): Promis
   if (!emailLower) return;
   l1SummaryCache.delete(emailLower);
   if (!isRedisReady()) return;
-  await redisConnection.del(summaryCacheKey(emailLower)).catch(() => {});
+  await redisConnection
+    .del(summaryCacheKey(emailLower), bookmarkIdsCacheKey(emailLower))
+    .catch(() => {});
 }
 
-async function readExistingCachedSummary(emailLower: string): Promise<BookmarkSummary | null> {
+async function readExistingCachedSummary(
+  emailLower: string
+): Promise<CompactBookmarkSummaryCachePayload | null> {
   const l1 = getL1SummaryEntry(emailLower);
-  if (l1) return l1.summary;
+  if (l1) {
+    const norm = normalizeCompactSummary(l1.summary);
+    if (norm) return norm;
+  }
   if (isRedisReady()) {
     try {
       const cached = await redisConnection.get(summaryCacheKey(emailLower));
       if (cached) {
         const parsed = JSON.parse(cached);
-        if (parsed && Array.isArray(parsed.bookmarkedAdIds)) {
-          const ids = parsed.bookmarkedAdIds.map((id: unknown) => String(id));
-          const unreadCount = Math.max(0, Number(parsed.unreadCount || 0));
-          const totalBookmarks =
-            parsed.totalBookmarks !== undefined && parsed.totalBookmarks !== null
-              ? Math.max(0, Number(parsed.totalBookmarks || 0))
-              : ids.length;
-          return {
-            unreadCount,
-            totalBookmarks,
-            bookmarkedAdIds: ids,
-            etag: typeof parsed.etag === "string" ? parsed.etag : undefined,
-          };
-        }
+        return normalizeCompactSummary(parsed);
       }
     } catch {}
   }
   return null;
 }
 
-async function writeSummaryCaches(emailLower: string, summary: BookmarkSummary): Promise<void> {
-  const etag = summary.etag || computeSummaryEtag(summary);
-  const payload = {
-    unreadCount: Math.max(0, Number(summary.unreadCount || 0)),
-    totalBookmarks: Math.max(0, Number(summary.totalBookmarks ?? summary.bookmarkedAdIds.length)),
-    bookmarkedAdIds: summary.bookmarkedAdIds,
+async function writeSummaryCaches(
+  emailLower: string,
+  summary: { unreadCount: number; totalBookmarks: number; updatedAt?: number; etag?: string }
+): Promise<CompactBookmarkSummaryCachePayload> {
+  const unreadCount = Math.max(0, Number(summary.unreadCount || 0));
+  const totalBookmarks = Math.max(0, Number(summary.totalBookmarks || 0));
+  const updatedAt = Math.max(0, Number(summary.updatedAt ?? Date.now()));
+  const etag =
+    summary.etag ||
+    computeSummaryEtag({
+      unreadCount,
+      totalBookmarks,
+      version: BOOKMARK_SUMMARY_SCHEMA_VERSION,
+      updatedAt,
+    });
+  // Strictly compact payload: NEVER store bookmarkedAdIds array inside bookmark:summary Redis key
+  const payload: CompactBookmarkSummaryCachePayload = {
+    unreadCount,
+    totalBookmarks,
     etag,
+    version: BOOKMARK_SUMMARY_SCHEMA_VERSION,
+    updatedAt,
   };
   setL1Summary(emailLower, payload);
   if (isRedisReady()) {
@@ -182,85 +293,399 @@ async function writeSummaryCaches(emailLower: string, summary: BookmarkSummary):
       .set(summaryCacheKey(emailLower), JSON.stringify(payload), "EX", BOOKMARK_SUMMARY_TTL_SEC)
       .catch(() => {});
   }
+  return payload;
+}
+
+async function warmBookmarkIdsSetIfComplete(
+  emailLower: string,
+  ids: string[],
+  totalBookmarks: number
+): Promise<void> {
+  if (!isRedisReady() || !emailLower) return;
+  const setKey = bookmarkIdsCacheKey(emailLower);
+  if (totalBookmarks <= 0) {
+    await redisConnection.del(setKey).catch(() => {});
+    return;
+  }
+  // Only warm Redis Set when we have the COMPLETE set of active bookmark IDs.
+  // For power users with >250 (e.g. 50,000) bookmarks, never write a partial Set
+  // that would cause false negatives on SMISMEMBER.
+  if (totalBookmarks > ids.length) return;
+  const uniqueIds = Array.from(new Set(ids.map((id) => String(id).trim()).filter(Boolean)));
+  if (uniqueIds.length === 0) {
+    await redisConnection.del(setKey).catch(() => {});
+    return;
+  }
+  try {
+    if (typeof (redisConnection as any).pipeline === "function") {
+      const pipe = (redisConnection as any).pipeline();
+      if (typeof pipe.del === "function" && typeof pipe.sadd === "function") {
+        pipe.del(setKey);
+        pipe.sadd(setKey, ...uniqueIds);
+        if (typeof pipe.expire === "function") {
+          pipe.expire(setKey, BOOKMARK_IDS_TTL_SEC);
+        }
+        await pipe.exec();
+        return;
+      }
+    }
+    if (typeof (redisConnection as any).sadd === "function") {
+      await redisConnection.del(setKey).catch(() => {});
+      await (redisConnection as any).sadd(setKey, ...uniqueIds);
+      if (typeof (redisConnection as any).expire === "function") {
+        await (redisConnection as any).expire(setKey, BOOKMARK_IDS_TTL_SEC).catch(() => {});
+      }
+    }
+  } catch {}
+}
+
+async function updateBookmarkIdsSetAfterToggle(
+  emailLower: string,
+  adId: string,
+  isBookmarked: boolean
+): Promise<void> {
+  if (!isRedisReady() || !emailLower || !adId) return;
+  const setKey = bookmarkIdsCacheKey(emailLower);
+  try {
+    if (!isBookmarked) {
+      if (typeof (redisConnection as any).srem === "function") {
+        await (redisConnection as any).srem(setKey, adId).catch(() => {});
+      }
+      return;
+    }
+    // Only add to bookmark:ids:<email> if the complete Set is already warm in Redis.
+    if (typeof (redisConnection as any).eval === "function") {
+      await (redisConnection as any)
+        .eval(LUA_ADD_TO_EXISTING_BOOKMARK_SET, 1, setKey, adId, String(BOOKMARK_IDS_TTL_SEC))
+        .catch(() => {});
+      return;
+    }
+    if (
+      typeof (redisConnection as any).exists === "function" &&
+      typeof (redisConnection as any).sadd === "function"
+    ) {
+      const exists = Number(await (redisConnection as any).exists(setKey).catch(() => 0));
+      if (exists === 1) {
+        await (redisConnection as any).sadd(setKey, adId).catch(() => {});
+        if (typeof (redisConnection as any).expire === "function") {
+          await (redisConnection as any).expire(setKey, BOOKMARK_IDS_TTL_SEC).catch(() => {});
+        }
+      }
+    }
+  } catch {}
+}
+
+export async function checkBookmarkedAdIdsForUser(
+  email: string,
+  candidateAdIds: string[],
+  options: { knownTotalBookmarks?: number } = {}
+): Promise<{
+  bookmarkedAdIds: string[];
+  bookmarkedMap: Record<string, boolean>;
+  source: "empty" | "redis" | "db" | "skipped";
+}> {
+  const emailLower = normalizeEmail(email);
+  const uniqueIds = Array.from(
+    new Set(
+      (Array.isArray(candidateAdIds) ? candidateAdIds : [])
+        .map((id) => String(id || "").trim())
+        .filter(Boolean)
+    )
+  ).slice(0, MAX_BOOKMARK_CHECK_IDS);
+
+  const bookmarkedMap: Record<string, boolean> = {};
+  for (const id of uniqueIds) {
+    bookmarkedMap[id] = false;
+  }
+
+  if (!emailLower || uniqueIds.length === 0) {
+    return { bookmarkedAdIds: [], bookmarkedMap, source: "empty" };
+  }
+
+  if (options.knownTotalBookmarks === 0) {
+    return { bookmarkedAdIds: [], bookmarkedMap, source: "empty" };
+  }
+
+  const validUuidIds = uniqueIds.filter((id) => UUID_REGEX.test(id));
+  if (validUuidIds.length === 0) {
+    return { bookmarkedAdIds: [], bookmarkedMap, source: "empty" };
+  }
+
+  // 1. Fast path: page-scoped SMISMEMBER against bookmark:ids:<email> Redis Set
+  if (isRedisReady()) {
+    const setKey = bookmarkIdsCacheKey(emailLower);
+    try {
+      if (typeof (redisConnection as any).pipeline === "function") {
+        const pipe = (redisConnection as any).pipeline();
+        if (typeof pipe.exists === "function" && typeof pipe.smismember === "function") {
+          pipe.exists(setKey);
+          pipe.smismember(setKey, ...validUuidIds);
+          const res = await pipe.exec();
+          const existsVal = Number(res?.[0]?.[1] ?? 0);
+          const flags = res?.[1]?.[1];
+          const smismemberErr = res?.[1]?.[0];
+          if (existsVal === 1 && !smismemberErr && Array.isArray(flags)) {
+            const hits: string[] = [];
+            for (let i = 0; i < validUuidIds.length; i++) {
+              if (Number(flags[i]) === 1) {
+                const id = validUuidIds[i];
+                hits.push(id);
+                bookmarkedMap[id] = true;
+              }
+            }
+            return { bookmarkedAdIds: hits, bookmarkedMap, source: "redis" };
+          }
+        } else if (typeof pipe.exists === "function" && typeof pipe.sismember === "function") {
+          pipe.exists(setKey);
+          for (const id of validUuidIds) {
+            pipe.sismember(setKey, id);
+          }
+          const res = await pipe.exec();
+          const existsVal = Number(res?.[0]?.[1] ?? 0);
+          if (existsVal === 1 && Array.isArray(res) && res.length >= 1 + validUuidIds.length) {
+            const hits: string[] = [];
+            for (let i = 0; i < validUuidIds.length; i++) {
+              if (Number(res[1 + i]?.[1] ?? 0) === 1) {
+                const id = validUuidIds[i];
+                hits.push(id);
+                bookmarkedMap[id] = true;
+              }
+            }
+            return { bookmarkedAdIds: hits, bookmarkedMap, source: "redis" };
+          }
+        }
+      } else if (
+        typeof (redisConnection as any).exists === "function" &&
+        typeof (redisConnection as any).smismember === "function"
+      ) {
+        const existsVal = Number(await (redisConnection as any).exists(setKey));
+        if (existsVal === 1) {
+          const flags = await (redisConnection as any).smismember(setKey, ...validUuidIds);
+          if (Array.isArray(flags)) {
+            const hits: string[] = [];
+            for (let i = 0; i < validUuidIds.length; i++) {
+              if (Number(flags[i]) === 1) {
+                const id = validUuidIds[i];
+                hits.push(id);
+                bookmarkedMap[id] = true;
+              }
+            }
+            return { bookmarkedAdIds: hits, bookmarkedMap, source: "redis" };
+          }
+        }
+      }
+    } catch {}
+  }
+
+  // 2. Safe Postgres fallback when Redis Set is cold, evicted, or offline (O(pageSize) indexed lookup)
+  if (isBookmarkDbCircuitOpen()) {
+    return { bookmarkedAdIds: [], bookmarkedMap, source: "skipped" };
+  }
+
+  try {
+    const userId = await resolveUserIdByEmail(emailLower);
+    let bmQuery = supabaseReadOnly
+      .from("ad_bookmarks")
+      .select("ad_id");
+    bmQuery = userId
+      ? bmQuery.eq("user_id", userId)
+      : bmQuery.eq("user_email", emailLower);
+    const { data: bmRows, error: bmErr } = await bmQuery.in("ad_id", validUuidIds);
+
+    if (bmErr || !Array.isArray(bmRows)) {
+      if (bmErr) recordBookmarkDbFailure(bmErr);
+      return { bookmarkedAdIds: [], bookmarkedMap, source: "skipped" };
+    }
+    recordBookmarkDbSuccess();
+    const hits: string[] = [];
+    for (const row of bmRows) {
+      const id = String(row?.ad_id || "").trim();
+      if (id && id in bookmarkedMap) {
+        if (!bookmarkedMap[id]) hits.push(id);
+        bookmarkedMap[id] = true;
+      }
+    }
+    return { bookmarkedAdIds: hits, bookmarkedMap, source: "db" };
+  } catch (err) {
+    recordBookmarkDbFailure(err);
+    return { bookmarkedAdIds: [], bookmarkedMap, source: "skipped" };
+  }
 }
 
 export async function updateBookmarkSummaryViewedCache(
   emailLower: string,
+  fallbackTotalBookmarks?: number,
   fallbackBookmarkedAdIds?: string[]
 ): Promise<void> {
   if (!emailLower) return;
   const existing = await readExistingCachedSummary(emailLower);
   if (existing) {
-    const next: BookmarkSummary = {
+    await writeSummaryCaches(emailLower, {
       unreadCount: 0,
       totalBookmarks: existing.totalBookmarks,
-      bookmarkedAdIds: existing.bookmarkedAdIds,
-    };
-    next.etag = computeSummaryEtag(next);
-    await writeSummaryCaches(emailLower, next);
+      updatedAt: Date.now(),
+    });
+    return;
+  }
+  if (typeof fallbackTotalBookmarks === "number" && Number.isFinite(fallbackTotalBookmarks)) {
+    const cleanTotal = Math.max(0, Math.floor(fallbackTotalBookmarks));
+    await writeSummaryCaches(emailLower, {
+      unreadCount: 0,
+      totalBookmarks: cleanTotal,
+      updatedAt: Date.now(),
+    });
+    if (Array.isArray(fallbackBookmarkedAdIds)) {
+      await warmBookmarkIdsSetIfComplete(emailLower, fallbackBookmarkedAdIds, cleanTotal);
+    }
     return;
   }
   if (Array.isArray(fallbackBookmarkedAdIds)) {
-    const next: BookmarkSummary = {
+    const cleanTotal = fallbackBookmarkedAdIds.length;
+    await writeSummaryCaches(emailLower, {
       unreadCount: 0,
-      totalBookmarks: fallbackBookmarkedAdIds.length,
-      bookmarkedAdIds: fallbackBookmarkedAdIds,
-    };
-    next.etag = computeSummaryEtag(next);
-    await writeSummaryCaches(emailLower, next);
+      totalBookmarks: cleanTotal,
+      updatedAt: Date.now(),
+    });
+    await warmBookmarkIdsSetIfComplete(emailLower, fallbackBookmarkedAdIds, cleanTotal);
   }
 }
 
 async function updateCachedSummaryAfterToggle(
   emailLower: string,
   adId: string,
-  isBookmarked: boolean
-): Promise<string[]> {
+  isBookmarked: boolean,
+  changed: boolean
+): Promise<number | undefined> {
+  await updateBookmarkIdsSetAfterToggle(emailLower, adId, isBookmarked);
+  const delta = changed ? (isBookmarked ? 1 : -1) : 0;
+  const cacheKey = summaryCacheKey(emailLower);
+
+  if (delta === 0) {
+    const existing = await readExistingCachedSummary(emailLower);
+    return existing?.totalBookmarks;
+  }
+
+  // Prefer atomic Lua adjustment in Redis to prevent GET->SET lost-update races on concurrent deletes/blocks
+  if (isRedisReady() && typeof (redisConnection as any).eval === "function") {
+    try {
+      const nowMs = Date.now();
+      const rawUpdated = await (redisConnection as any).eval(
+        LUA_ADJUST_BOOKMARK_SUMMARY_TOTAL,
+        1,
+        cacheKey,
+        String(delta),
+        String(nowMs),
+        String(BOOKMARK_SUMMARY_TTL_SEC),
+        String(BOOKMARK_SUMMARY_SCHEMA_VERSION)
+      );
+      if (rawUpdated === null || rawUpdated === undefined) {
+        l1SummaryCache.delete(emailLower);
+        return undefined;
+      }
+      if (typeof rawUpdated === "string" && rawUpdated.startsWith("{")) {
+        const compact = normalizeCompactSummary(JSON.parse(rawUpdated));
+        if (compact) {
+          setL1Summary(emailLower, compact);
+          return compact.totalBookmarks;
+        }
+      }
+    } catch {
+      // Fall through to safe invalidation on Lua error / unsupported EVAL
+    }
+    l1SummaryCache.delete(emailLower);
+    await redisConnection.del(cacheKey).catch(() => {});
+    return undefined;
+  }
+
   const existing = await readExistingCachedSummary(emailLower);
   if (!existing) {
-    await invalidateBookmarkSummaryCache(emailLower);
-    return isBookmarked ? [adId] : [];
+    l1SummaryCache.delete(emailLower);
+    if (isRedisReady()) {
+      await redisConnection.del(cacheKey).catch(() => {});
+    }
+    return undefined;
   }
 
-  const wasPresent = existing.bookmarkedAdIds.includes(adId);
-  const nextIds = isBookmarked
-    ? wasPresent
-      ? existing.bookmarkedAdIds
-      : [adId, ...existing.bookmarkedAdIds]
-    : existing.bookmarkedAdIds.filter((id) => id !== adId);
-
-  let nextTotal = existing.totalBookmarks;
-  if (isBookmarked && !wasPresent) {
-    nextTotal += 1;
-  } else if (!isBookmarked && wasPresent) {
-    nextTotal = Math.max(0, nextTotal - 1);
-  }
-
-  const updated: BookmarkSummary = {
+  const nextTotal = Math.max(0, existing.totalBookmarks + delta);
+  await writeSummaryCaches(emailLower, {
     unreadCount: existing.unreadCount,
-    totalBookmarks: Math.max(nextIds.length, nextTotal),
-    bookmarkedAdIds: nextIds,
-  };
-  updated.etag = computeSummaryEtag(updated);
-  await writeSummaryCaches(emailLower, updated);
-  return nextIds;
+    totalBookmarks: nextTotal,
+    updatedAt: Date.now(),
+  });
+  return nextTotal;
 }
 
 export async function getBookmarkSummaryForUser(
   email: string,
-  options: { usePrimaryDb?: boolean; bypassCache?: boolean } = {}
+  options: { usePrimaryDb?: boolean; bypassCache?: boolean; adIds?: string[] } = {}
 ): Promise<BookmarkSummary> {
   const emailLower = normalizeEmail(email);
-  if (!emailLower) return { unreadCount: 0, totalBookmarks: 0, bookmarkedAdIds: [] };
+  const requestedAdIds = Array.isArray(options.adIds)
+    ? Array.from(
+        new Set(options.adIds.map((id) => String(id || "").trim()).filter(Boolean))
+      ).slice(0, MAX_BOOKMARK_CHECK_IDS)
+    : [];
+  const hasScopedCheck = requestedAdIds.length > 0;
+
+  if (!emailLower) {
+    return {
+      unreadCount: 0,
+      totalBookmarks: 0,
+      version: BOOKMARK_SUMMARY_SCHEMA_VERSION,
+      updatedAt: 0,
+      ...(hasScopedCheck
+        ? {
+            bookmarkedAdIds: [],
+            bookmarkedMap: Object.fromEntries(requestedAdIds.map((id) => [id, false])),
+          }
+        : {}),
+    };
+  }
+
+  const attachScopedMembership = async (
+    base: BookmarkSummary
+  ): Promise<BookmarkSummary> => {
+    if (!hasScopedCheck) {
+      return base;
+    }
+    const check = await checkBookmarkedAdIdsForUser(emailLower, requestedAdIds, {
+      knownTotalBookmarks: base.degraded ? undefined : base.totalBookmarks,
+    });
+    if (check.source === "skipped") {
+      // Never return synthetic `false` entries when Redis is cold and DB check failed/shed
+      return {
+        ...base,
+        membershipSkipped: true,
+      };
+    }
+    const baseEtag =
+      base.etag ||
+      computeSummaryEtag({
+        unreadCount: base.unreadCount,
+        totalBookmarks: base.totalBookmarks,
+        version: base.version ?? BOOKMARK_SUMMARY_SCHEMA_VERSION,
+        updatedAt: base.updatedAt ?? 0,
+      });
+    return {
+      ...base,
+      bookmarkedAdIds: check.bookmarkedAdIds,
+      bookmarkedMap: check.bookmarkedMap,
+      etag: computeScopedSummaryEtag(baseEtag, check.bookmarkedAdIds, requestedAdIds),
+    };
+  };
 
   const now = Date.now();
   if (!options.bypassCache) {
     const l1Hit = getL1SummaryEntry(emailLower);
     if (l1Hit && now < l1Hit.softExpiresAt) {
-      return {
-        ...l1Hit.summary,
+      return attachScopedMembership({
+        unreadCount: l1Hit.summary.unreadCount,
+        totalBookmarks: l1Hit.summary.totalBookmarks,
+        etag: l1Hit.summary.etag,
+        version: l1Hit.summary.version,
+        updatedAt: l1Hit.summary.updatedAt,
         cacheState: "L1_HIT",
-      };
+      });
     }
 
     if (isRedisReady()) {
@@ -268,25 +693,13 @@ export async function getBookmarkSummaryForUser(
         const cached = await redisConnection.get(summaryCacheKey(emailLower));
         if (cached) {
           const parsed = JSON.parse(cached);
-          if (parsed && Array.isArray(parsed.bookmarkedAdIds)) {
-            const bookmarkedAdIds = parsed.bookmarkedAdIds.map((id: unknown) => String(id));
-            const unreadCount = Math.max(0, Number(parsed.unreadCount || 0));
-            const totalBookmarks =
-              parsed.totalBookmarks !== undefined && parsed.totalBookmarks !== null
-                ? Math.max(0, Number(parsed.totalBookmarks || 0))
-                : bookmarkedAdIds.length;
-            const summary: BookmarkSummary = {
-              unreadCount,
-              totalBookmarks,
-              bookmarkedAdIds,
-              etag:
-                typeof parsed.etag === "string"
-                  ? parsed.etag
-                  : computeSummaryEtag({ unreadCount, totalBookmarks, bookmarkedAdIds }),
+          const compact = normalizeCompactSummary(parsed);
+          if (compact) {
+            setL1Summary(emailLower, compact);
+            return attachScopedMembership({
+              ...compact,
               cacheState: "REDIS_HIT",
-            };
-            setL1Summary(emailLower, summary);
-            return summary;
+            });
           }
         }
       } catch {}
@@ -294,7 +707,7 @@ export async function getBookmarkSummaryForUser(
   }
 
   const coalesceKey = `summary:${emailLower}:${options.usePrimaryDb ? "p" : "r"}:${options.bypassCache ? "1" : "0"}`;
-  return coalesceBookmarkRequest(coalesceKey, async () => {
+  const compactSummary = await coalesceBookmarkRequest(coalesceKey, async () => {
     if (isBookmarkDbCircuitOpen()) {
       return buildDegradedSummaryResponse(emailLower);
     }
@@ -318,7 +731,7 @@ export async function getBookmarkSummaryForUser(
 
       let unreadCount = 0;
       let totalBookmarks = 0;
-      let bookmarkedAdIds: string[] = [];
+      let warmIds: string[] = [];
 
       const { data: rpcData, error: rpcErr } = await db.rpc(
         "get_user_bookmark_summary_atomic",
@@ -327,29 +740,38 @@ export async function getBookmarkSummaryForUser(
 
       if (!rpcErr && rpcData && typeof rpcData === "object") {
         unreadCount = Math.max(0, Number((rpcData as any).unreadCount || 0));
-        bookmarkedAdIds = Array.isArray((rpcData as any).bookmarkedAdIds)
+        warmIds = Array.isArray((rpcData as any).bookmarkedAdIds)
           ? (rpcData as any).bookmarkedAdIds.map((id: unknown) => String(id))
           : [];
         totalBookmarks =
           (rpcData as any).totalBookmarks !== undefined && (rpcData as any).totalBookmarks !== null
             ? Math.max(0, Number((rpcData as any).totalBookmarks || 0))
-            : bookmarkedAdIds.length;
+            : warmIds.length;
         recordBookmarkDbSuccess();
       } else if (!rpcErr || isMissingRpcError(rpcErr)) {
         // Indexed fallback if migration RPC isn't applied yet in local dev
+        const userId = await resolveUserIdByEmail(emailLower);
+        let bmFallbackQuery = db
+          .from("ad_bookmarks")
+          .select("ad_id, created_at");
+        bmFallbackQuery = userId
+          ? bmFallbackQuery.eq("user_id", userId)
+          : bmFallbackQuery.eq("user_email", emailLower);
+
         const [bookmarksRes, userRes] = await Promise.all([
-          db
-            .from("ad_bookmarks")
-            .select("ad_id, created_at")
-            .eq("user_email", emailLower)
+          bmFallbackQuery
             .order("created_at", { ascending: false })
             .limit(500),
           db
             .from("users")
-            .select("bookmarks_last_viewed_at")
+            .select("id, bookmarks_last_viewed_at")
             .eq("email", emailLower)
             .maybeSingle(),
         ]);
+
+        if (userRes?.data?.id) {
+          primeUserIdCache(emailLower, String(userRes.data.id));
+        }
 
         if (bookmarksRes.error) {
           recordBookmarkDbFailure(bookmarksRes.error);
@@ -393,7 +815,7 @@ export async function getBookmarkSummaryForUser(
           for (const r of rows) {
             const id = String(r.ad_id);
             if (activeIdSet.has(id)) {
-              bookmarkedAdIds.push(id);
+              warmIds.push(id);
               bookmarkCreatedMap.set(id, new Date(r.created_at || 0).getTime());
             }
           }
@@ -407,7 +829,7 @@ export async function getBookmarkSummaryForUser(
             Number.isFinite(bufLastViewedMs) ? bufLastViewedMs : 0
           );
 
-          if (bookmarkedAdIds.length > 0) {
+          if (warmIds.length > 0) {
             const MSG_PAGE_SIZE = 500;
             const MAX_MSG_PAGES = 20;
             const lastViewedIso = lastViewedMs > 0 ? new Date(lastViewedMs).toISOString() : null;
@@ -417,7 +839,7 @@ export async function getBookmarkSummaryForUser(
               let msgQuery: any = db
                 .from("ad_bookmark_messages")
                 .select("ad_id, created_at")
-                .in("ad_id", bookmarkedAdIds);
+                .in("ad_id", warmIds);
               if (lastViewedIso && typeof msgQuery.gt === "function") {
                 msgQuery = msgQuery.gt("created_at", lastViewedIso);
               }
@@ -455,7 +877,7 @@ export async function getBookmarkSummaryForUser(
               offset += batch.length;
             }
           }
-          totalBookmarks = bookmarkedAdIds.length;
+          totalBookmarks = warmIds.length;
         }
         recordBookmarkDbSuccess();
       } else {
@@ -463,16 +885,16 @@ export async function getBookmarkSummaryForUser(
         return buildDegradedSummaryResponse(emailLower);
       }
 
-      const etag = computeSummaryEtag({ unreadCount, totalBookmarks, bookmarkedAdIds });
-      const summary: BookmarkSummary = {
+      const written = await writeSummaryCaches(emailLower, {
         unreadCount,
         totalBookmarks,
-        bookmarkedAdIds,
-        etag,
+        updatedAt: Date.now(),
+      });
+      await warmBookmarkIdsSetIfComplete(emailLower, warmIds, totalBookmarks);
+      return {
+        ...written,
         cacheState: "MISS",
-      };
-      await writeSummaryCaches(emailLower, summary);
-      return summary;
+      } as BookmarkSummary;
     } catch (err) {
       recordBookmarkDbFailure(err);
       return buildDegradedSummaryResponse(emailLower);
@@ -480,6 +902,8 @@ export async function getBookmarkSummaryForUser(
       releaseSlot?.();
     }
   });
+
+  return attachScopedMembership(compactSummary);
 }
 
 export async function toggleBookmarkForUser(
@@ -489,8 +913,9 @@ export async function toggleBookmarkForUser(
 ): Promise<{
   success: boolean;
   bookmarked?: boolean;
+  changed?: boolean;
   bookmarkCount?: number;
-  bookmarkedAdIds?: string[];
+  totalBookmarks?: number;
   code?: string;
   error?: string;
   status?: number;
@@ -501,16 +926,38 @@ export async function toggleBookmarkForUser(
     return { success: false, code: "INVALID_INPUT", error: "Invalid ad identifier.", status: 400 };
   }
 
+  let resolvedUserId: string | null | undefined;
+  const getUserId = async (): Promise<string | null> => {
+    if (resolvedUserId === undefined) {
+      resolvedUserId = await resolveUserIdByEmail(emailLower);
+    }
+    return resolvedUserId;
+  };
+
   if (action !== "remove") {
     const restriction = await getBookmarkRestrictionStatus(emailLower);
+    if (restriction.unavailable) {
+      return {
+        success: false,
+        code: "SERVICE_UNAVAILABLE",
+        error:
+          restriction.message ||
+          "Bookmark access temporarily unavailable. Please try again in a moment.",
+        status: 503,
+      };
+    }
     if (restriction.restricted) {
       let isExistingBookmark = false;
-      if (action === "toggle") {
+      if (action === "toggle" && !isBookmarkDbCircuitOpen()) {
         try {
-          const existingRes = await supabaseReadOnly
+          const userId = await getUserId();
+          let existingRestrictionQuery = supabaseReadOnly
             .from("ad_bookmarks")
-            .select("id")
-            .eq("user_email", emailLower)
+            .select("id");
+          existingRestrictionQuery = userId
+            ? existingRestrictionQuery.eq("user_id", userId)
+            : existingRestrictionQuery.eq("user_email", emailLower);
+          const existingRes = await existingRestrictionQuery
             .eq("ad_id", cleanAdId)
             .maybeSingle();
           isExistingBookmark = Boolean(existingRes?.data?.id);
@@ -618,12 +1065,18 @@ export async function toggleBookmarkForUser(
       if (counterSkipped && changed) {
         await bufferAdBookmarkCountDelta(cleanAdId, isBookmarked ? 1 : -1).catch(() => false);
       }
-      const nextIds = await updateCachedSummaryAfterToggle(emailLower, cleanAdId, isBookmarked);
+      const nextTotal = await updateCachedSummaryAfterToggle(
+        emailLower,
+        cleanAdId,
+        isBookmarked,
+        changed
+      );
       return {
         success: true,
         bookmarked: isBookmarked,
+        changed,
         bookmarkCount: Number((rpcResult as any).bookmarkCount || 0),
-        bookmarkedAdIds: nextIds,
+        ...(typeof nextTotal === "number" ? { totalBookmarks: nextTotal } : {}),
       };
     }
 
@@ -638,10 +1091,14 @@ export async function toggleBookmarkForUser(
     }
 
     // Fallback direct table toggle when RPC is unavailable/unapplied
-    const { data: existing, error: existingErr } = await supabaseAdmin
+    const userId = await getUserId();
+    let existingQuery = supabaseAdmin
       .from("ad_bookmarks")
-      .select("id")
-      .eq("user_email", emailLower)
+      .select("id");
+    existingQuery = userId
+      ? existingQuery.eq("user_id", userId)
+      : existingQuery.eq("user_email", emailLower);
+    const { data: existing, error: existingErr } = await existingQuery
       .eq("ad_id", cleanAdId)
       .maybeSingle();
 
@@ -656,12 +1113,16 @@ export async function toggleBookmarkForUser(
     }
 
     let bookmarked = false;
+    let changed = false;
     if (action === "remove" || (action === "toggle" && existing)) {
       if (existing) {
-        const { error: delErr } = await supabaseAdmin
+        let delQuery = supabaseAdmin
           .from("ad_bookmarks")
-          .delete()
-          .eq("user_email", emailLower)
+          .delete();
+        delQuery = userId
+          ? delQuery.eq("user_id", userId)
+          : delQuery.eq("user_email", emailLower);
+        const { error: delErr } = await delQuery
           .eq("ad_id", cleanAdId);
         if (delErr) {
           recordBookmarkDbFailure(delErr);
@@ -672,6 +1133,7 @@ export async function toggleBookmarkForUser(
             status: 500,
           };
         }
+        changed = true;
       }
       bookmarked = false;
     } else {
@@ -722,7 +1184,16 @@ export async function toggleBookmarkForUser(
       }
       const { error: upsertErr } = await supabaseAdmin
         .from("ad_bookmarks")
-        .upsert([{ user_email: emailLower, ad_id: cleanAdId }], { onConflict: "user_email,ad_id" });
+        .upsert(
+          [
+            {
+              user_email: emailLower,
+              ...(userId ? { user_id: userId } : {}),
+              ad_id: cleanAdId,
+            },
+          ],
+          { onConflict: "user_email,ad_id" }
+        );
       if (upsertErr) {
         recordBookmarkDbFailure(upsertErr);
         return {
@@ -733,6 +1204,7 @@ export async function toggleBookmarkForUser(
         };
       }
       bookmarked = true;
+      changed = !existing;
     }
 
     const { count } = await supabaseAdmin
@@ -743,12 +1215,18 @@ export async function toggleBookmarkForUser(
     await supabaseAdmin.from("addsactive").update({ bookmark_count: nextCount }).eq("id", cleanAdId);
 
     recordBookmarkDbSuccess();
-    const nextIds = await updateCachedSummaryAfterToggle(emailLower, cleanAdId, bookmarked);
+    const nextTotal = await updateCachedSummaryAfterToggle(
+      emailLower,
+      cleanAdId,
+      bookmarked,
+      changed
+    );
     return {
       success: true,
       bookmarked,
+      changed,
       bookmarkCount: nextCount,
-      bookmarkedAdIds: nextIds,
+      ...(typeof nextTotal === "number" ? { totalBookmarks: nextTotal } : {}),
     };
   } catch (err) {
     recordBookmarkDbFailure(err);

@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef, useCallback, Suspense } from "react";
 import { Settings, ChevronDown, X } from "lucide-react";
 import { useTheme } from "../ThemeProvider";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import { useFoldableViewport } from "@/lib/hooks/useFoldableViewport";
 import Newsdisplay from "@/components/Newsdisplay/page";
 import InviteLink from "@/components/InviteLink/page";
@@ -23,6 +24,10 @@ import PersonaDrawer from "./PersonaDrawer";
 import AccountNavLinks from "./AccountNavLinks";
 import InactivityWarningModal from "./InactivityWarningModal";
 import DashboardModalsPortal from "./DashboardModalsPortal";
+import {
+  readInactivityDismissedForViewer,
+  setInactivityDismissedForViewer,
+} from "@/lib/utils/scopedClientStorage";
 import styles from "./page.module.css";
 
 export type { UserProfile };
@@ -82,12 +87,8 @@ export default function DashboardClient({
 
   useEffect(() => {
     setMounted(true);
-    try {
-      if (sessionStorage.getItem("paayh_inactivity_dismissed") === "true") {
-        setInactivityDismissed(true);
-      }
-    } catch {}
-  }, []);
+    setInactivityDismissed(readInactivityDismissedForViewer(email || initialUser?.email));
+  }, [email, initialUser?.email]);
 
   const toggleShowBalance = useCallback((nextState?: boolean) => {
     setShowBalance((prev) => {
@@ -112,15 +113,14 @@ export default function DashboardClient({
 
   const handleDismissInactivity = () => {
     setInactivityDismissed(true);
-    if (typeof window !== "undefined") {
-      sessionStorage.setItem("paayh_inactivity_dismissed", "true");
-    }
+    setInactivityDismissedForViewer(email || user?.email, true);
   };
 
   const feedAreaRef = useRef<HTMLElement>(null);
   const highlightsRef = useRef<HTMLDivElement>(null);
 
   // Toggles for Tablet and Mobile views
+  const { t } = useI18n();
   const [showProfileTablet, setShowProfileTablet] = useState(false);
   const [showProfileMobile, setShowProfileMobile] = useState(false);
   const [showHighlightsMobile, setShowHighlightsMobile] = useState(false);
@@ -269,7 +269,7 @@ export default function DashboardClient({
         >
           {isDualScreen && showHighlightsMobile && (
             <div className={styles.dualDrawerHeader}>
-              <span className={styles.dualDrawerTitle}>Daily Highlights</span>
+              <span className={styles.dualDrawerTitle}>{t("header.dailyHighlights", "Daily Highlights")}</span>
               <button
                 type="button"
                 className={styles.dualDrawerCloseBtn}
@@ -294,13 +294,13 @@ export default function DashboardClient({
                   setShowAccountMenuLeft(!showAccountMenuLeft);
                 }
               }}
-              title="Toggle Account Menu"
+              title={t("nav.accountMenu", "Account Menu")}
             >
               <div className={styles.desktopLeftHeaderLeft}>
                 <span className={`${styles.leftSettingsToggle} ${!showAccountMenuLeft ? styles.rotated : ""}`}>
                   <Settings size={20} strokeWidth={2} />
                 </span>
-                <h3 className={styles.menuTitle}>Account Menu</h3>
+                <h3 className={styles.menuTitle}>{t("nav.accountMenu", "Account Menu")}</h3>
               </div>
               <ChevronDown
                 size={18}
@@ -316,9 +316,10 @@ export default function DashboardClient({
               />
             </Collapsible>
             <div ref={highlightsRef} className={styles.highlightsWrap}>
-              <p className={styles.offerArea}>Daily Business Highlights:</p>
+              <p className={styles.offerArea}>{t("header.dailyBusinessHighlights", "Daily Business Highlights:")}</p>
               <Newsdisplay
                 userInterest={parsedInterest}
+                userEmail={email}
                 initialHighlights={initialHighlights}
                 initialHighlightProfiles={initialHighlightProfiles}
               />

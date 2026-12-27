@@ -331,7 +331,7 @@ export async function verifyPaymentWithProvider(
         provider: "kora",
         status: "success",
         amountPaid: Number(data.data.amount ?? data.data.amount_paid ?? 0),
-        currency: String(data.data.currency || "NGN").toUpperCase(),
+        currency: String(data.data.currency || "").toUpperCase().trim(),
         reference: String(data.data.reference || cleanRef),
         customerEmail: data.data.customer?.email
           ? String(data.data.customer.email).toLowerCase().trim()
@@ -349,7 +349,7 @@ export async function verifyPaymentWithProvider(
       provider: "kora",
       status: mappedStatus,
       amountPaid: 0,
-      currency: "NGN",
+      currency: "",
       reference: cleanRef,
       error: data?.message || `Kora status: ${koraStatus || "unknown"}`,
     };

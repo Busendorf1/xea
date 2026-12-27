@@ -454,8 +454,8 @@ describe("Separate Paid (100) vs Mutual (50) Tracking, Dashboard Total (150), Mu
     // Seen routing never decrements paid budget for mutuals & routes to separate mutual buffer
     const seenRoute = readRepoFile("app/api/seen/route.ts");
     expect(seenRoute).toContain("isMutualView");
-    expect(seenRoute).toContain("!isPlatformPost &&\n            !isMutualView &&");
-    expect(readRepoFile("lib/impressions/constants.ts")).toContain("buffer:ad_mutual_impressions");
+    expect(seenRoute).toContain("if (!isPlatformPost && !isMutualView) {");
+    expect(readRepoFile("lib/impressions/constants.ts")).toContain("buffer:{ad_mutual_impressions}");
     expect(readRepoFile("lib/ads/impressionFlushWorker.ts")).toContain("increment_ad_mutual_impressions_batch");
     expect(readRepoFile("supabase/functions/campaigns-action/engagementHelpers.ts")).toContain("mutual_impression_count");
     expect(readRepoFile("supabase/functions/earn-payout/engagementActions.ts")).toContain("mutual_impression_count");

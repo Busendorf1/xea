@@ -289,8 +289,8 @@ export const AdminCampaignQueueOrActiveSection = React.memo(function AdminCampai
         <div className={campaignStyles.attentionPolicyBanner}>
           <strong className={campaignStyles.attentionPolicyTitle}>Bookmarks &amp; 8h Attention Protection:</strong>{" "}
           Bookmark views do not record seen views or rewards — bookmark actions count up to 2x per 8h by default
-          and 2x of the X number of frequency cap available for the content. Normal feed views and counts continue
-          without the 8h rule.
+          and 2x of the X number of frequency cap available for the content. Normal feed views and CTA clicks
+          follow the standard 8h protection cap.
         </div>
       )}
 

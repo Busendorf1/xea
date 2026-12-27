@@ -1,4 +1,54 @@
 import { decryptSensitiveFieldEdge, encryptSensitiveFieldEdge } from "../_shared/crypto.ts";
+import { upstashPipeline } from "../_shared/rateLimit.ts";
+
+const AGENT_SHARD_FLUSH_COOLDOWN_SECONDS = 30;
+const AGENT_SHARD_FLUSH_COOLDOWN_MS = AGENT_SHARD_FLUSH_COOLDOWN_SECONDS * 1000;
+const MAX_SHARD_FLUSH_LOCAL_ENTRIES = 5000;
+const localShardFlushCooldown = new Map<string, number>();
+
+async function acquireEdgeAgentShardFlushSlot(emailLower: string): Promise<boolean> {
+  const pipeRes = await upstashPipeline([
+    ["SET", `agent:shard_flush_cd:${emailLower}`, "1", "EX", AGENT_SHARD_FLUSH_COOLDOWN_SECONDS, "NX"],
+  ]);
+  if (pipeRes && pipeRes[0] && !pipeRes[0].error) {
+    return pipeRes[0].result === "OK" || pipeRes[0].result === 1 || pipeRes[0].result === true;
+  }
+
+  const now = Date.now();
+  const prevExp = localShardFlushCooldown.get(emailLower);
+  if (prevExp && prevExp > now) {
+    return false;
+  }
+  if (localShardFlushCooldown.size >= MAX_SHARD_FLUSH_LOCAL_ENTRIES) {
+    const oldest = localShardFlushCooldown.keys().next().value;
+    if (oldest) localShardFlushCooldown.delete(oldest);
+  }
+  localShardFlushCooldown.set(emailLower, now + AGENT_SHARD_FLUSH_COOLDOWN_MS);
+  return true;
+}
+
+async function deriveOpaqueEdgeInviteId(rowId: unknown, refEmail: string): Promise<string> {
+  const cleanId = String(rowId || "").trim();
+  if (cleanId && !cleanId.includes("@")) return cleanId;
+  const secret = String(
+    Deno.env.get("PII_ENCRYPTION_KEY") || Deno.env.get("AUTH0_SECRET") || "",
+  ).trim();
+  const enc = new TextEncoder();
+  const payload = enc.encode(`invite:${refEmail.toLowerCase().trim()}`);
+  if (secret) {
+    const key = await crypto.subtle.importKey(
+      "raw",
+      enc.encode(secret),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, payload));
+    return `inv_${Array.from(sig).slice(0, 12).map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+  }
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", payload));
+  return `inv_${Array.from(digest).slice(0, 12).map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
 
 function resolveOptOutFromRow(row: Record<string, unknown>): string {
   const status = String(row.status || "active").toLowerCase().trim();
@@ -68,19 +118,43 @@ export async function buildAgentNetworkResponse(
   const decodedCursor = decodeEdgeInviteCursor(options?.cursor);
   const pageLimit = Math.max(1, Math.min(100, Number(options?.limit) || 50));
 
-  const { data: initialUserData } = await supabase
-    .from("users")
-    .select("email, username, is_agent, agent_registered_at, referral_code, mutuals, mutual_count, agent_total_earned, agent_invites_count")
-    .eq("email", emailLower)
-    .maybeSingle();
+  const fetchEdgeUserRow = async () => {
+    const primary = await supabase
+      .from("users")
+      .select("email, username, is_agent, agent_registered_at, agent_banned_until, referral_code, mutuals, mutual_count, agent_total_earned, agent_invites_count")
+      .eq("email", emailLower)
+      .maybeSingle();
+    if (!primary?.error) return primary;
+    const errCode = String((primary.error as { code?: unknown })?.code || "").toUpperCase();
+    const errMsg = String((primary.error as { message?: unknown })?.message || "").toLowerCase();
+    const isMissingBanCol =
+      errCode === "42703" ||
+      errCode === "PGRST204" ||
+      ((errMsg.includes("does not exist") || errMsg.includes("could not find")) &&
+        errMsg.includes("agent_ban"));
+    if (!isMissingBanCol) return primary;
+    return supabase
+      .from("users")
+      .select("email, username, is_agent, agent_registered_at, referral_code, mutuals, mutual_count, agent_total_earned, agent_invites_count")
+      .eq("email", emailLower)
+      .maybeSingle();
+  };
+
+  const { data: initialUserData } = await fetchEdgeUserRow();
 
   if (!initialUserData) {
     return { error: "User profile not found." };
   }
 
   let userData = initialUserData;
-  const shouldFlushShards =
-    Boolean(userData.is_agent) || Number(userData.agent_invites_count || 0) > 0;
+  const isBannedAgentInitial = Boolean(
+    userData.agent_banned_until && new Date(String(userData.agent_banned_until)).getTime() > Date.now(),
+  );
+  const isEligibleForShardFlush =
+    (!isBannedAgentInitial && Boolean(userData.is_agent)) || Number(userData.agent_invites_count || 0) > 0;
+  const shouldFlushShards = isEligibleForShardFlush
+    ? await acquireEdgeAgentShardFlushSlot(emailLower)
+    : false;
   if (shouldFlushShards) {
     await Promise.resolve(
       supabase.rpc("flush_agent_commission_shards_atomic", {
@@ -89,7 +163,10 @@ export async function buildAgentNetworkResponse(
     ).catch(() => {});
   }
 
-  const isAgent = Boolean(userData.is_agent);
+  const isBannedAgent = Boolean(
+    userData.agent_banned_until && new Date(String(userData.agent_banned_until)).getTime() > Date.now(),
+  );
+  const isAgent = isBannedAgent ? false : Boolean(userData.is_agent);
   const referralCode = userData.referral_code || userData.username || "";
 
   let dlQuery = supabase
@@ -176,18 +253,55 @@ export async function buildAgentNetworkResponse(
 
   if (emailsToLookup.size > 0) {
     const lookupArr = Array.from(emailsToLookup);
+    const chunkSize = 50;
+    const chunks: string[][] = [];
+    for (let i = 0; i < lookupArr.length; i += chunkSize) {
+      chunks.push(lookupArr.slice(i, i + chunkSize));
+    }
     const selectCols =
       'email, username, "firstName", "lastName", business_name, "profileImage", bio, location, country, monetized, monetization_clicks, created_at, gender, is_agent';
-    const [{ data: profRows, error: profErr }, { data: deactRows }] = await Promise.all([
-      supabase.from("users").select(selectCols).in("email", lookupArr),
-      supabase.from("deactivated_users").select("email").in("email", lookupArr),
+    const fetchAgentDeactChunk = async (chunk: string[]) => {
+      const res = await supabase
+        .from("deactivated_users")
+        .select("email, reason, rejoined_at")
+        .in("email", chunk);
+      if (
+        res?.error &&
+        (String(res.error.code || "") === "42703" ||
+          String(res.error.code || "") === "PGRST204" ||
+          String(res.error.message || "").toLowerCase().includes("rejoined_at"))
+      ) {
+        return await supabase
+          .from("deactivated_users")
+          .select("email, reason")
+          .in("email", chunk);
+      }
+      return res;
+    };
+    const [profChunkResults, deactChunkResults] = await Promise.all([
+      Promise.all(chunks.map((chunk) => supabase.from("users").select(selectCols).in("email", chunk))),
+      Promise.all(chunks.map((chunk) => fetchAgentDeactChunk(chunk))),
     ]);
 
-    if (!profErr && Array.isArray(profRows)) {
+    const profErr = profChunkResults.find((r) => r?.error)?.error || null;
+    const profRows = profChunkResults.flatMap((r) => (Array.isArray(r?.data) ? r.data : []));
+    const deactRows = deactChunkResults.flatMap((r) => (Array.isArray(r?.data) ? r.data : []));
+
+    if (!profErr && profChunkResults.every((r) => Array.isArray(r?.data))) {
       dbLookupSucceeded = true;
     }
     for (const d of deactRows || []) {
-      const de = String((d as { email?: string }).email || "").toLowerCase().trim();
+      const row = d as { email?: string; reason?: unknown; rejoined_at?: unknown };
+      const r = String(row.reason || "").toLowerCase().trim();
+      const active =
+        r === "admin_perm_banned" ||
+        r === "perm_banned" ||
+        r === "banned" ||
+        row.rejoined_at === null ||
+        row.rejoined_at === undefined ||
+        row.rejoined_at === "";
+      if (!active) continue;
+      const de = String(row.email || "").toLowerCase().trim();
       if (de) deactivatedSet.add(de);
     }
 
@@ -241,31 +355,18 @@ export async function buildAgentNetworkResponse(
   let totalAgentEarned = 0;
   let pendingOptOutRequestsCount = 0;
 
-  const invites = await Promise.all(
+  const rawInvites = await Promise.all(
     activeDownlineRows.map(async (row: Record<string, unknown>, idx: number) => {
       const refEmail = String(row.referee_email || "").toLowerCase().trim();
       const isRefDeactivated =
         deactivatedSet.has(refEmail) || (dbLookupSucceeded && !profileMap[refEmail]);
+      // Match Web lib/agent/agentNetwork.ts: exclude deleted/deactivated accounts from visible invites, invitesCount & earnings
+      if (isRefDeactivated) {
+        return null;
+      }
+
       const earned = Math.round((Number(row.total_commission_earned) || 0) * 100) / 100;
       totalAgentEarned = Math.round((totalAgentEarned + earned) * 100) / 100;
-
-      if (isRefDeactivated) {
-        return {
-          id: `deactivated_${String(row.id || idx)}`,
-          refereeKey: "",
-          username: "",
-          displayName: "Deactivated Member",
-          profileImage: null,
-          profile: { username: "", displayName: "Deactivated Member" },
-          isDeactivated: true,
-          isAgent: false,
-          commissionRatePct: Number(row.commission_rate || 0) >= 0.02 ? 2 : 1,
-          earnedFromUser: earned,
-          optOutStatus: "opted_out",
-          optOutRequestedAt: row.opt_out_requested_at || null,
-          joinedAt: row.created_at || new Date().toISOString(),
-        };
-      }
 
       const prof = profileMap[refEmail] || {
         username: "",
@@ -283,9 +384,11 @@ export async function buildAgentNetworkResponse(
       } catch {
         encryptedRefereeKey = "";
       }
+      const inviteId = await deriveOpaqueEdgeInviteId(row.id, refEmail);
 
       return {
         id: prof.username || `member_${String(row.id || idx)}`,
+        inviteId,
         refereeKey: encryptedRefereeKey,
         username: prof.username,
         displayName: prof.displayName,
@@ -300,6 +403,7 @@ export async function buildAgentNetworkResponse(
       };
     }),
   );
+  const invites = rawInvites.filter((item): item is NonNullable<typeof item> => item !== null);
 
   let uplineAgent: Record<string, unknown> | null = null;
   if (hasActiveUp && upRow.referrer_email) {

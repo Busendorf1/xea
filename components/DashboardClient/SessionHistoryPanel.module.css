@@ -204,9 +204,8 @@
 }
 
 .noticeBanner {
-  padding: 6px 0 6px 12px;
+  padding: 6px 0;
   border: none;
-  border-left: 3px solid #10b981;
   border-radius: 0;
   background: transparent;
   color: #10b981;
@@ -328,8 +327,8 @@
 }
 
 .sessionCardCurrent {
-  border-left: 2px solid var(--foreground);
-  padding-left: 14px;
+  border-left: none;
+  padding-left: 0;
 }
 
 .sessionTop {

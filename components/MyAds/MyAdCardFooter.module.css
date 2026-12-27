@@ -217,7 +217,7 @@
   display: none;
   position: absolute;
   bottom: calc(100% + 8px);
-  right: 0;
+  inset-inline-end: 0;
   width: 270px;
   max-width: calc(100vw - 32px);
   padding: 0.75rem 0.85rem;

@@ -4,6 +4,10 @@ import { isAdminEmail, isExemptFromBarriersAndInactivity } from "../adminHelper"
 import { decryptSensitiveField } from "../security/piiCrypto";
 import { isMonetizedFlag } from "../utils/monetizationStatus";
 import { isEmailLikeString } from "../utils/profileDisplay";
+import { isEmailInMutualTargets } from "../ads/mutualTargets";
+import { isAdvertiserAccountBlocked, isMissingColumnError } from "../ads/publisherBlockStatus";
+import { fetchActiveDeactivatedEmailSet } from "../security/deactivatedTombstone";
+import redisConnection, { isRedisReady } from "../redis";
 import type { AdvertiserProfile } from "@/types/ads";
 
 function deriveSafeHandleFromEmail(email: string | null | undefined): string {
@@ -66,6 +70,55 @@ export function sanitizePublicPublisherProfile(
   };
 }
 
+export const PUBLIC_FEED_STRIPPED_FIELDS = [
+  "user_email",
+  "email",
+  "user_id",
+  "mutual_targets",
+  "target_user_emails",
+  "target_behavior_segments",
+  "bid_price",
+  "is_bidded",
+  "is_boosted",
+  "boosted_amount",
+  "boosted_at",
+  "daily_impression_count",
+  "daily_impression_cap",
+  "rollover_balance",
+  "rollover_started_at",
+  "last_reset_date",
+  "is_rollover",
+  "admin_statement",
+  "mutual_impression_count",
+  "broadening_stage",
+  "is_paused",
+  "scheduled_start_at",
+  "scheduled_end_at",
+  "expires_at",
+  "completed_at",
+  "approved_at",
+  "interest",
+  "industry",
+  "behavior",
+  "lifestyle",
+  "personality",
+  "state",
+  "province",
+  "gender",
+  "employment_status",
+  "age_range",
+  "targeting_all",
+  "cost_per_impression",
+  "impressions",
+  "impression_count",
+  "clicks_poll",
+  "bookmark_count",
+  "mutual_adds_count",
+  "views",
+  "is_highest_bidder",
+  "guaranteed_hold_mins",
+] as const;
+
 export function sanitizePublicFeedItems<T extends Record<string, any>>(
   items: T[],
   profilesByKeyOrEmail: Record<string, AdvertiserProfile> = {},
@@ -101,21 +154,32 @@ export function sanitizePublicFeedItems<T extends Record<string, any>>(
       item?.is_own_ad === true ||
       Boolean(viewerLower && rawEmail && rawEmail === viewerLower);
 
+    const hasCpiField =
+      item?.cost_per_impression !== undefined && item?.cost_per_impression !== null;
+    const hasImpressionsField =
+      item?.impressions !== undefined && item?.impressions !== null;
+    const isHighlightItem = Boolean(
+      item?.is_highlight || item?.isHighlightAd || item?.feedType === "highlight"
+    );
+    const isUnpaidByBudget =
+      !isHighlightItem &&
+      ((hasCpiField && Number(item.cost_per_impression) <= 0) ||
+        (hasImpressionsField && Number(item.impressions) <= 0));
+    const normalizedStyle = String(item?.post_style || "standard").toLowerCase().trim();
     const isPlatformPost =
       item?.is_platform_post === true ||
       Boolean(
         item?.is_admin_post ||
           (rawEmail && isAdminEmail(rawEmail)) ||
-          item?.ad_type === "admin_broadcast"
+          item?.ad_type === "admin_broadcast" ||
+          normalizedStyle === "plain" ||
+          normalizedStyle === "branded" ||
+          isUnpaidByBudget
       );
 
-    const rawMutualTargets = Array.isArray(item?.mutual_targets) ? item.mutual_targets : [];
     const isMutualTarget =
       item?.is_mutual_target === true ||
-      Boolean(
-        viewerLower &&
-          rawMutualTargets.some((t: unknown) => String(t || "").toLowerCase().trim() === viewerLower)
-      );
+      Boolean(viewerLower && isEmailInMutualTargets(item?.mutual_targets, viewerLower));
 
     const isMutual =
       item?.is_mutual === true ||
@@ -123,11 +187,9 @@ export function sanitizePublicFeedItems<T extends Record<string, any>>(
       Boolean(rawEmail && mutualSet.has(rawEmail));
 
     const cloned: Record<string, any> = { ...item };
-    delete cloned.user_email;
-    delete cloned.email;
-    delete cloned.mutual_targets;
-    delete cloned.target_user_emails;
-    delete cloned.target_behavior_segments;
+    for (const field of PUBLIC_FEED_STRIPPED_FIELDS) {
+      delete cloned[field];
+    }
     if (pubKey) cloned.publisher_key = pubKey;
 
     const cleanProfile = matchedProfile
@@ -282,18 +344,94 @@ export async function hydratePublisherProfiles(
   }
 
   const missingPublisherEmails = Array.from(emailLookupSet);
-  if (missingPublisherEmails.length === 0) return;
+  const uniqueRequestedLowers = Array.from(lowerRequested);
+  if (missingPublisherEmails.length === 0 && uniqueRequestedLowers.length === 0) return;
 
-  const selectCols =
+  // Check active tombstones (respecting Step 6 rejoined_at via isTombstoneRowActive) + Redis flags
+  // even when profile metadata is already warm in L1.
+  const blockCheckEmails = uniqueRequestedLowers.filter((em) => {
+    const cachedBlk = l1BlockedPublishersCache.get(em);
+    return !cachedBlk || Date.now() >= cachedBlk.expiresAt;
+  });
+
+  const redisBlockedSet = new Set<string>();
+  let tombstoneResult: { set: Set<string>; errored: boolean } = { set: new Set<string>(), errored: false };
+  if (blockCheckEmails.length > 0) {
+    const hasMget = isRedisReady() && typeof (redisConnection as any).mget === "function";
+    const redisFlagKeys = hasMget
+      ? [
+          ...blockCheckEmails.map((e) => `deactivated:${e}`),
+          ...blockCheckEmails.map((e) => `perm_banned:${e}`),
+        ]
+      : [];
+    const [deactRes, redisFlags] = await Promise.all([
+      fetchActiveDeactivatedEmailSet(supabaseReadOnly, blockCheckEmails),
+      hasMget
+        ? Promise.resolve((redisConnection as any).mget(...redisFlagKeys)).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    tombstoneResult = deactRes;
+    if (Array.isArray(redisFlags) && redisFlags.length === redisFlagKeys.length) {
+      const half = blockCheckEmails.length;
+      blockCheckEmails.forEach((em, idx) => {
+        if (redisFlags[idx] || redisFlags[idx + half]) {
+          redisBlockedSet.add(em);
+        }
+      });
+    }
+    const shortBlockExp = Date.now() + 60 * 1000;
+    for (const em of blockCheckEmails) {
+      if (tombstoneResult.set.has(em) || redisBlockedSet.has(em)) {
+        setL1BoundedCache(l1BlockedPublishersCache, em, {
+          blocked: true,
+          expiresAt: shortBlockExp,
+        });
+      }
+    }
+  }
+
+  if (missingPublisherEmails.length === 0) {
+    if (tombstoneResult.errored) {
+      const failSafeExp = Date.now() + 5 * 1000;
+      for (const em of blockCheckEmails) {
+        if (!tombstoneResult.set.has(em) && !redisBlockedSet.has(em)) {
+          setL1BoundedCache(l1BlockedPublishersCache, em, {
+            blocked: true,
+            expiresAt: failSafeExp,
+          });
+        }
+      }
+    } else {
+      const cleanBlockExp = Date.now() + 60 * 1000;
+      for (const em of blockCheckEmails) {
+        if (!tombstoneResult.set.has(em) && !redisBlockedSet.has(em)) {
+          setL1BoundedCache(l1BlockedPublishersCache, em, {
+            blocked: false,
+            expiresAt: cleanBlockExp,
+          });
+        }
+      }
+    }
+    return;
+  }
+
+  const baseSelectCols =
     'email, username, business_name, "firstName", "lastName", "profileImage", gender, bio, location, country, created_at, monetized, monetization_clicks, has_cancelled_monetization, is_career, is_affiliate, affiliate_role, ad_account_status';
+  const selectColsWithBanUntil = `${baseSelectCols}, ad_ban_until`;
 
   let profiles: any[] | null = null;
   let profilesError: any = null;
   try {
-    const res = await supabaseReadOnly
+    let res: any = await supabaseReadOnly
       .from("users")
-      .select(selectCols)
+      .select(selectColsWithBanUntil)
       .in("email", missingPublisherEmails);
+    if (res?.error && isMissingColumnError(res.error)) {
+      res = await supabaseReadOnly
+        .from("users")
+        .select(baseSelectCols)
+        .in("email", missingPublisherEmails);
+    }
     profiles = res?.data ?? null;
     profilesError = res?.error ?? null;
   } catch (err) {
@@ -301,22 +439,36 @@ export async function hydratePublisherProfiles(
   }
 
   const allRows: any[] = !profilesError && Array.isArray(profiles) ? [...profiles] : [];
-  const matchedLowers = new Set(
-    allRows.map((p: any) => String(p?.email || "").toLowerCase().trim()).filter(Boolean)
-  );
-
-  // Case-insensitive fallback omitted: all emails are indexed/stored lowercase and matched via .in() above.
+  const pubExp = Date.now() + 5 * 60 * 1000;
+  const failSafeExp = Date.now() + 5 * 1000;
+  const foundLowers = new Set<string>();
 
   if (allRows.length > 0) {
-    const pubExp = Date.now() + 5 * 60 * 1000;
     allRows.forEach((p: any) => {
       if (p?.email) {
         const lower = String(p.email).toLowerCase().trim();
-        const status = String(p.ad_account_status || "active").toLowerCase().trim();
-        setL1BoundedCache(l1BlockedPublishersCache, lower, {
-          blocked: status === "deactivated" || status === "perm_banned",
-          expiresAt: pubExp,
-        });
+        foundLowers.add(lower);
+        const isBlocked =
+          isAdvertiserAccountBlocked(p) ||
+          tombstoneResult.set.has(lower) ||
+          redisBlockedSet.has(lower);
+        if (isBlocked) {
+          setL1BoundedCache(l1BlockedPublishersCache, lower, {
+            blocked: true,
+            expiresAt: pubExp,
+          });
+        } else if (tombstoneResult.errored) {
+          // Do not cache blocked=false across transient deactivated_users DB errors; fail safely briefly.
+          setL1BoundedCache(l1BlockedPublishersCache, lower, {
+            blocked: true,
+            expiresAt: failSafeExp,
+          });
+        } else {
+          setL1BoundedCache(l1BlockedPublishersCache, lower, {
+            blocked: false,
+            expiresAt: pubExp,
+          });
+        }
         const formatted = formatPublisherProfile(p);
         profilesMap[lower] = formatted;
         setL1BoundedCache(l1PublisherProfilesCache, lower, {
@@ -325,5 +477,16 @@ export async function hydratePublisherProfiles(
         });
       }
     });
+  }
+
+  // Fail safely for missing/errored lookups without caching blocked=false
+  if (profilesError || tombstoneResult.errored) {
+    for (const em of blockCheckEmails) {
+      if (foundLowers.has(em) || tombstoneResult.set.has(em) || redisBlockedSet.has(em)) continue;
+      setL1BoundedCache(l1BlockedPublishersCache, em, {
+        blocked: true,
+        expiresAt: failSafeExp,
+      });
+    }
   }
 }

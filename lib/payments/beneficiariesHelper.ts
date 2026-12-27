@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { formatResolvedRecipientDisplay } from "@/lib/payments/recipientResolver";
 import type { CachedRecipientInfo } from "@/lib/utils/cache";
 import { isDefaultProviderAvatar } from "@/lib/utils/avatar";
@@ -74,6 +75,16 @@ function normalizeEmail(val: unknown): string | null {
   const trimmed = val.trim().toLowerCase();
   if (!trimmed || !EMAIL_RE.test(trimmed)) return null;
   return trimmed;
+}
+
+export function maskCounterpartyEmail(email: string): string {
+  const clean = String(email || "").trim().toLowerCase();
+  const atIdx = clean.indexOf("@");
+  if (atIdx <= 0) return "****";
+  const local = clean.slice(0, atIdx);
+  const domain = clean.slice(atIdx + 1);
+  const maskedLocal = local.length <= 1 ? "*" : `${local[0]}***`;
+  return `${maskedLocal}@${domain}`;
 }
 
 function normalizeHandle(val: unknown): string | null {
@@ -282,16 +293,22 @@ export function aggregateTransferBeneficiaries(params: {
     const createdMs = Date.parse(createdAt);
     const safeMs = Number.isFinite(createdMs) ? createdMs : 0;
 
+    const rawDescription =
+      typeof row.description === "string" && row.description.trim()
+        ? row.description.trim()
+        : `Sent money to ${recordedHandle || "Paayh User"}`;
+    const safeDescription = rawDescription.replace(
+      /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g,
+      (em) => maskCounterpartyEmail(em)
+    );
+
     const item: BeneficiaryTransferItem = {
       id: String(row.id ?? reference ?? `${canonicalKey}_${safeMs}_${totalTransfers}`),
       reference: reference || `trf_${safeMs}`,
       amount: Math.round(amountNum * 100) / 100,
       status: String(row.status || "success").toLowerCase().trim() || "success",
       createdAt,
-      description:
-        typeof row.description === "string" && row.description.trim()
-          ? row.description.trim()
-          : `Sent money to ${recordedHandle || "Paayh User"}`,
+      description: safeDescription,
     };
 
     totalTransfers += 1;
@@ -336,7 +353,8 @@ export function aggregateTransferBeneficiaries(params: {
 
     let displayName = "Paayh User";
     let handle: string | null = acc.recordedHandle;
-    let recipientInput = acc.recordedHandle || acc.email || "";
+    let recipientInput =
+      acc.recordedHandle || (acc.email ? maskCounterpartyEmail(acc.email) : "");
     let avatarUrl: string | null = null;
     let gender: string | null = null;
 
@@ -346,17 +364,18 @@ export function aggregateTransferBeneficiaries(params: {
       // Never fall back to recordedHandle when live profile exists: if profile.username is null,
       // recordedHandle is a synthetic email-prefix handle from execute_p2p_transfer_atomic.
       handle = formatted.handle;
-      recipientInput = formatted.handle || acc.email || "";
+      recipientInput =
+        formatted.handle || (acc.email ? maskCounterpartyEmail(acc.email) : "");
       avatarUrl = normalizeBeneficiaryAvatarUrl(profile.profileImage);
       gender = typeof profile.gender === "string" && profile.gender.trim() ? profile.gender.trim() : null;
     } else if (acc.email) {
       // Without a live profile row, if recordedHandle matches the email local-part it may be
-      // a synthetic handle from execute_p2p_transfer_atomic; always route via acc.email so
-      // username-less accounts never fail or misroute funds to another user.
+      // a synthetic handle from execute_p2p_transfer_atomic; never expose raw counterparty email.
       const isSynthetic = isSyntheticEmailHandle(acc.recordedHandle, acc.email);
       displayName = (!isSynthetic && acc.recordedHandle) || "Verified Paayh User";
       handle = isSynthetic ? null : acc.recordedHandle;
-      recipientInput = (!isSynthetic && acc.recordedHandle) || acc.email;
+      recipientInput =
+        (!isSynthetic && acc.recordedHandle) || maskCounterpartyEmail(acc.email);
     } else if (acc.recordedHandle) {
       displayName = acc.recordedHandle;
       handle = acc.recordedHandle;
@@ -365,8 +384,12 @@ export function aggregateTransferBeneficiaries(params: {
 
     if (!recipientInput) return;
 
+    const publicId = acc.email
+      ? `email:${crypto.createHash("sha256").update(acc.email.toLowerCase().trim()).digest("hex").slice(0, 16)}`
+      : acc.key;
+
     beneficiaries.push({
-      id: acc.key,
+      id: publicId,
       displayName,
       handle,
       recipientInput,

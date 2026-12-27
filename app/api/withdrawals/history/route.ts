@@ -3,8 +3,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import redisConnection from "@/lib/redis";
-import { normalizeReceiptTransaction } from "@/lib/payment/historyHelpers";
+import {
+  normalizeReceiptTransaction,
+  sanitizeCachedStatementPayload,
+} from "@/lib/payment/historyHelpers";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
+import { resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
 
 export const dynamic = "force-dynamic";
 
@@ -45,7 +49,7 @@ export async function GET(req: NextRequest) {
       try {
         const cached = await redisConnection.get(cacheKey);
         if (cached) {
-          return NextResponse.json(JSON.parse(cached), {
+          return NextResponse.json(sanitizeCachedStatementPayload(JSON.parse(cached)), {
             headers: {
               "Cache-Control": "private, max-age=5, stale-while-revalidate=60",
             },
@@ -57,10 +61,13 @@ export async function GET(req: NextRequest) {
     }
 
     // 2. High-Scale Index-Accelerated Database Read (~10ms)
-    const { data: withdrawals, error } = await supabaseReadOnly
+    const userId = await resolveUserIdByEmail(emailLower);
+    const baseQuery = supabaseReadOnly
       .from("payments")
-      .select("id, reference, amount, status, type, description, metadata, created_at")
-      .eq("user_email", emailLower)
+      .select("id, reference, amount, status, type, description, metadata, created_at");
+    const { data: withdrawals, error } = await (
+      userId ? baseQuery.eq("user_id", userId) : baseQuery.eq("user_email", emailLower)
+    )
       .eq("type", "withdrawal")
       .order("created_at", { ascending: false })
       .order("id", { ascending: false })

@@ -386,6 +386,7 @@ describe("1. /api/admin/bookmark-messages GET dedup, exact filters, POST moderat
             upserts.push({ table, payload });
             return { error: null };
           }),
+          insert: vi.fn(async () => ({ error: null })),
         };
         return chain;
       }),
@@ -1167,16 +1168,37 @@ describe("3. Hardened /api/campaigns/report, /api/admin/reports (zero feed:ads:*
           limitCalls.push(n);
           return Promise.resolve({ data: [{ id: "ad-1" }], error: null });
         }),
-        maybeSingle: vi.fn(async () => ({ data: null, error: null })),
+        maybeSingle: vi.fn(async () =>
+          table === "users"
+            ? { data: { id: "u-spam-1", email: "spammer@example.com", ad_account_status: "active" }, error: null }
+            : { data: null, error: null }
+        ),
         update: vi.fn(() => chain),
         delete: vi.fn(() => chain),
+        insert: vi.fn(() => {
+          const insChain: any = {
+            select: vi.fn(() => ({
+              single: vi.fn(async () => ({ data: { id: "trash-1" }, error: null })),
+              maybeSingle: vi.fn(async () => ({ data: { id: "trash-1" }, error: null })),
+            })),
+            then: (resolve: (v: any) => void) =>
+              Promise.resolve({ data: { id: "trash-1" }, error: null }).then(resolve),
+          };
+          return insChain;
+        }),
         upsert: vi.fn(async () => ({ error: null })),
         then: (resolve: (v: any) => void) => Promise.resolve({ error: null }).then(resolve),
       };
       return chain;
     };
 
-    const mockDb = { from: vi.fn((t: string) => createBuilder(t)) };
+    const mockDb = {
+      from: vi.fn((t: string) => createBuilder(t)),
+      rpc: vi.fn(async () => ({
+        data: { success: true, already_perm_banned: false, forfeited: false, forfeited_amount: 0, status: "perm_banned" },
+        error: null,
+      })),
+    };
 
     vi.doMock("@/lib/authHelper", () => ({
       verifyAdminUser: vi.fn(async () => ({ email: "admin@paayh.com" })),
@@ -1203,6 +1225,7 @@ describe("3. Hardened /api/campaigns/report, /api/admin/reports (zero feed:ads:*
     }));
     vi.doMock("@/lib/utils/cache", () => ({
       evictAdFromL1FeedCaches: vi.fn(),
+      invalidateAllHighlights: vi.fn(async () => {}),
       invalidateCachedProfile: vi.fn(async () => {}),
     }));
     vi.doMock("@/lib/security/adminGuard", () => ({
@@ -1268,11 +1291,31 @@ describe("4. Static codebase invariant scan: ZERO .ilike( / .ilike. queries", ()
     const allFiles = [...appFiles, ...libFiles, ...edgeFiles];
     expect(allFiles.length).toBeGreaterThan(50);
 
+    // Narrow allowlist for exact-value (zero `%` wildcard) `.not.ilike.` filters required
+    // so PostgREST matches PostgreSQL `predtest.c` partial-index predicates in the live
+    // migration `supabase/migrations/20261226140000_auto_restore_withdrawal_indexes_rec1.sql`.
+    const EXACT_NOT_ILIKE_PARTIAL_INDEX_ALLOWLIST = new Map<string, Set<string>>([
+      [
+        "lib/services/payoutAutoRestoreService.ts",
+        new Set([
+          '.or("metadata->>gateway_status.is.null,metadata->>gateway_status.not.ilike.success")',
+          '.or("metadata->>security_status.is.null,metadata->>security_status.not.ilike.expired_restored");',
+        ]),
+      ],
+    ]);
+
     const violations: string[] = [];
     for (const filePath of allFiles) {
+      const rel = path.relative(REPO_ROOT, filePath).replace(/\\/g, "/");
       const content = fs.readFileSync(filePath, "utf8");
-      if (/\.ilike\s*\(|\.ilike\./i.test(content)) {
-        violations.push(path.relative(REPO_ROOT, filePath));
+      const lines = content.split(/\r?\n/);
+      const allowedLines = EXACT_NOT_ILIKE_PARTIAL_INDEX_ALLOWLIST.get(rel);
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (!/\.ilike\s*\(|\.ilike\./i.test(line)) continue;
+        const trimmed = line.trim();
+        if (allowedLines?.has(trimmed) && !trimmed.includes("%")) continue;
+        violations.push(`${rel}:${i + 1}: ${trimmed}`);
       }
     }
 

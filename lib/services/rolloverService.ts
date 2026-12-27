@@ -100,6 +100,18 @@ async function evictCachesForTransitionedAds(ads: TransitionedRolloverAd[]): Pro
     await redisConnection
       .del(...detailKeys, "campaigns:shared_pool:v1")
       .catch(() => {});
+    try {
+      const { evictAdFromRedisCategoryPools } = await import("../feed/categoryPoolKeys");
+      await Promise.allSettled(
+        ads.map((ad) =>
+          evictAdFromRedisCategoryPools(redisConnection, String(ad.id), {
+            adType: (ad as any).ad_type,
+            isAdminPost: Boolean((ad as any).is_admin_post),
+            country: (ad as any).country,
+          })
+        )
+      );
+    } catch {}
   }
 
   await Promise.allSettled(

@@ -10,10 +10,12 @@ export interface TimeseriesQueryContext {
   values: number[];
   counts: number[];
   trackEntityActivity: (rawTs: unknown, val: number) => void;
+  markDegraded?: () => void;
+  markTruncated?: () => void;
 }
 
 export const AD_TS_PRIMARY_COLS =
-  "id, user_email, ad_type, is_admin_post, is_bidded, bid_price, cost_per_impression, total_cost, boosted_amount, impressions, seen, impression_count, created_at, completed_at";
+  "id, user_email, ad_type, is_admin_post, is_bidded, bid_price, cost_per_impression, total_cost, boosted_amount, impressions, impression_count, campaign_days, created_at, completed_at";
 export const AD_TS_FALLBACK_COLS = [
   "id, user_email, ad_type, is_admin_post, is_bidded, bid_price, cost_per_impression, total_cost, boosted_amount, impressions, impression_count, created_at, completed_at",
   "id, user_email, ad_type, is_admin_post, cost_per_impression, total_cost, boosted_amount, impressions, impression_count, created_at, completed_at",
@@ -90,11 +92,12 @@ export async function queryImpressionsByAdIds(
   selectPrimary: string,
   selectFallback: string | undefined,
   windowStartIso: string | null,
-  maxRowsPerBatch: number
+  maxRowsPerBatch: number,
+  onError?: (err: unknown) => void
 ): Promise<Array<Record<string, any>>> {
   if (adIds.length === 0) return [];
   const capped = adIds.slice(0, 2500);
-  const batchSize = 500;
+  const batchSize = 100;
   const batches: string[][] = [];
   for (let i = 0; i < capped.length; i += batchSize) {
     batches.push(capped.slice(i, i + batchSize));
@@ -109,7 +112,8 @@ export async function queryImpressionsByAdIds(
         "last_viewed_at",
         windowStartIso,
         (q) => q.in("ad_id", chunk),
-        maxRowsPerBatch
+        maxRowsPerBatch,
+        { onError }
       )
     )
   );
@@ -124,9 +128,13 @@ export async function safeBoundedQuery(
   tsCol: string | null,
   windowStartIso: string | null,
   extraFilter?: (q: any) => any,
-  maxRows: number = 20000
+  maxRows: number = 20000,
+  options?: { onError?: (err: unknown) => void }
 ): Promise<Array<Record<string, any>>> {
-  if (!dbClient || typeof dbClient.from !== "function") return [];
+  if (!dbClient || typeof dbClient.from !== "function") {
+    options?.onError?.(new Error("db_unavailable"));
+    return [];
+  }
   const runSelect = async (cols: string) => {
     let q = dbClient.from(table).select(cols);
     if (tsCol && windowStartIso && typeof q.gte === "function") {
@@ -154,9 +162,13 @@ export async function safeBoundedQuery(
         res.error.code === "42703" || String(res.error.message || "").includes("does not exist");
       if (!isMissingCol) break;
     }
-    if (res?.error || !Array.isArray(res?.data)) return [];
+    if (res?.error || !Array.isArray(res?.data)) {
+      options?.onError?.(res?.error || new Error(`invalid_query_response:${table}`));
+      return [];
+    }
     return res.data;
-  } catch {
+  } catch (err) {
+    options?.onError?.(err);
     return [];
   }
 }

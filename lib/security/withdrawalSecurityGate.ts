@@ -32,6 +32,7 @@ const RESTRICTED_ACCOUNT_STATUSES = new Set([
   "banned",
   "perm_banned",
   "temp_blocked",
+  "temp_banned",
   "suspended",
   "deactivated",
 ]);
@@ -150,13 +151,12 @@ function isStrictProd(): boolean {
 }
 
 function getGateSigningSecret(): string {
-  const s =
-    process.env.WITHDRAWAL_GATE_SECRET ||
-    process.env.PII_ENCRYPTION_KEY ||
-    process.env.EARN_TOKEN_SECRET ||
-    process.env.AUTH0_SECRET ||
-    (process.env.NODE_ENV !== "production" ? "xea-dev-withdrawal-gate-secret" : "");
-  return String(s || "").trim();
+  const dedicated = String(process.env.WITHDRAWAL_GATE_SECRET || "").trim();
+  if (dedicated) return dedicated;
+  // Never reuse cross-domain secrets (PII_ENCRYPTION_KEY / EARN_TOKEN_SECRET / AUTH0_SECRET).
+  // In strict production, fail closed when WITHDRAWAL_GATE_SECRET is missing.
+  if (isStrictProd()) return "";
+  return "xea-dev-withdrawal-gate-secret";
 }
 
 function getS2SSecret(): string {
@@ -423,6 +423,15 @@ export async function updateWithdrawalCapConfig(params: {
     return { success: false, error: "Admin email is required." };
   }
 
+  if (
+    typeof params.hourlyCapNgn !== "number" ||
+    !Number.isFinite(params.hourlyCapNgn)
+  ) {
+    return {
+      success: false,
+      error: `hourlyCapNgn must be a finite number between ${MIN_WITHDRAWAL_CAP_NGN} and ${MAX_WITHDRAWAL_CAP_NGN}.`,
+    };
+  }
   const hourly = roundMoney(params.hourlyCapNgn);
   if (!Number.isFinite(hourly) || hourly < MIN_WITHDRAWAL_CAP_NGN || hourly > MAX_WITHDRAWAL_CAP_NGN) {
     return {
@@ -433,6 +442,12 @@ export async function updateWithdrawalCapConfig(params: {
 
   let daily: number | null = null;
   if (params.dailyCapNgn !== undefined && params.dailyCapNgn !== null) {
+    if (typeof params.dailyCapNgn !== "number" || !Number.isFinite(params.dailyCapNgn)) {
+      return {
+        success: false,
+        error: `dailyCapNgn must be a finite number between ${MIN_WITHDRAWAL_CAP_NGN} and ${MAX_WITHDRAWAL_CAP_NGN}.`,
+      };
+    }
     daily = roundMoney(params.dailyCapNgn);
     if (!Number.isFinite(daily) || daily < MIN_WITHDRAWAL_CAP_NGN || daily > MAX_WITHDRAWAL_CAP_NGN) {
       return {
@@ -450,6 +465,12 @@ export async function updateWithdrawalCapConfig(params: {
 
   let instantMax: number | null = null;
   if (params.instantMaxNgn !== undefined && params.instantMaxNgn !== null) {
+    if (typeof params.instantMaxNgn !== "number" || !Number.isFinite(params.instantMaxNgn)) {
+      return {
+        success: false,
+        error: `instantMaxNgn must be a finite number between ${MIN_WITHDRAWAL_CAP_NGN} and ${MAX_WITHDRAWAL_CAP_NGN}.`,
+      };
+    }
     instantMax = roundMoney(params.instantMaxNgn);
     if (
       !Number.isFinite(instantMax) ||
@@ -459,6 +480,12 @@ export async function updateWithdrawalCapConfig(params: {
       return {
         success: false,
         error: `instantMaxNgn must be between ${MIN_WITHDRAWAL_CAP_NGN} and ${MAX_WITHDRAWAL_CAP_NGN}.`,
+      };
+    }
+    if (instantMax > hourly) {
+      return {
+        success: false,
+        error: "instantMaxNgn must be less than or equal to hourlyCapNgn.",
       };
     }
   }
@@ -744,14 +771,24 @@ async function evaluateGateDirectFallback(params: {
     reasons.push("System circuit breaker is currently paused");
   }
 
-  // Deactivated check
+  // Deactivated check (ignore rows marked rejoined_at IS NOT NULL unless permanently banned)
   if (decision !== "block") {
-    const { data: deact, error: deactErr } = await supabaseAdmin
+    const { isMissingTombstoneColumnError, isTombstoneRowActive } = await import(
+      "./deactivatedTombstone"
+    );
+    let deactRes: any = await supabaseAdmin
       .from("deactivated_users")
-      .select("email")
+      .select("email, reason, rejoined_at")
       .eq("email", email)
       .maybeSingle();
-    if (!deactErr && deact) {
+    if (deactRes?.error && isMissingTombstoneColumnError(deactRes.error, "rejoined_at")) {
+      deactRes = await supabaseAdmin
+        .from("deactivated_users")
+        .select("email, reason")
+        .eq("email", email)
+        .maybeSingle();
+    }
+    if (!deactRes?.error && deactRes?.data && isTombstoneRowActive(deactRes.data)) {
       decision = "block";
       code = "ACCOUNT_DEACTIVATED";
       riskScore = 100;

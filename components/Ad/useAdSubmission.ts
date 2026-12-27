@@ -43,6 +43,104 @@ export interface UseAdSubmissionProps {
   onDraftClear?: () => void;
 }
 
+/**
+ * Parses comma-formatted price strings safely (e.g. "1,500" -> 1500, "25,000" -> 25000).
+ * Rejects malformed or negative strings instead of truncating via parseFloat("1,500") -> 1.
+ */
+export function parseFormattedProductPrice(raw: unknown): number | null {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) && raw >= 0 ? raw : null;
+  }
+  if (typeof raw !== "string") return null;
+  const cleaned = raw
+    .trim()
+    .replace(/^[\u20a6$]\s*/, "")
+    .replace(/,/g, "")
+    .replace(/\s+/g, "");
+  if (!cleaned || !/^\d+(?:\.\d+)?$/.test(cleaned)) return null;
+  const parsed = Number(cleaned);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function stableHashString(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= ch + (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+  return `${input.length}:${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
+}
+
+export function computeAdSubmissionIntentSig(params: {
+  editingId: string | null;
+  adType: string;
+  totalCost: number;
+  costPerImpression: number;
+  isBiddingEnabled: boolean;
+  bidPrice: number;
+  isAiContent: boolean;
+  paymentMethod: "card" | "wallet";
+  formSelections: AdFormSelections;
+}): string {
+  const { formSelections: f } = params;
+  const filesMeta = Array.isArray(f.adMediaFiles)
+    ? f.adMediaFiles.map((file) => ({
+        name: file?.name || "",
+        size: Number(file?.size || 0),
+        type: file?.type || "",
+        lastModified: Number((file as File)?.lastModified || 0),
+      }))
+    : [];
+  const canonical = JSON.stringify({
+    editingId: params.editingId || "new",
+    adType: params.adType || "",
+    totalCost: params.totalCost,
+    costPerImpression: params.costPerImpression,
+    isBiddingEnabled: Boolean(params.isBiddingEnabled),
+    bidPrice: params.isBiddingEnabled ? params.bidPrice : null,
+    isAiContent: Boolean(params.isAiContent),
+    paymentMethod: params.paymentMethod,
+    adContent: f.adContent || "",
+    impressions: f.impressions,
+    campaignDays: f.campaignDays,
+    userFrequencyCap: f.userFrequencyCap,
+    scheduledStartAt: f.scheduledStartAt || null,
+    targetingAll: Boolean(f.targetingAll),
+    country: f.country || null,
+    state: f.state || null,
+    province: f.province || null,
+    targetLocations: f.targetLocations || [],
+    gender: f.gender || null,
+    ageRange: f.ageRange || [],
+    employmentStatus: f.employmentStatus || null,
+    industry: f.industry || [],
+    interest: f.interest || [],
+    lifestyle: f.lifestyle || [],
+    behavior: f.behavior || [],
+    personality: f.personality || [],
+    adMediaType: f.adMediaType || "",
+    existingMedia: f.existingMedia || null,
+    filesMeta,
+    adActionButtons: f.adActionButtons || [],
+    actionDetails: f.actionDetails || {},
+    pollQuestion: f.pollQuestion || null,
+    pollOptions: f.pollOptions || [],
+    productName: f.productName || null,
+    productPrice: f.productPrice || null,
+    productCtaType: f.productCtaType || null,
+    productCtaLink: f.productCtaLink || null,
+    displayMutualButton: f.displayMutualButton ?? true,
+    allowBookmark: f.allowBookmark !== false,
+    customSponsorName: f.customSponsorName || null,
+    customSponsorHandle: f.customSponsorHandle || null,
+  });
+  return `ad_${stableHashString(canonical)}`;
+}
+
 export function useAdSubmission({
   session,
   isAdmin,
@@ -151,7 +249,17 @@ export function useAdSubmission({
 
     inFlightRef.current = true;
     setIsSubmitting(true);
-    const intentSig = `${editingId || "new"}|${adType}|${totalCost}|${(formSelections.adContent || "").slice(0, 64)}`;
+    const intentSig = computeAdSubmissionIntentSig({
+      editingId,
+      adType,
+      totalCost,
+      costPerImpression,
+      isBiddingEnabled,
+      bidPrice,
+      isAiContent,
+      paymentMethod,
+      formSelections,
+    });
     if (!idempotencyRef.current || idempotencyRef.current.sig !== intentSig) {
       idempotencyRef.current = { sig: intentSig, key: `ad_sub_${crypto.randomUUID()}` };
     }
@@ -185,22 +293,33 @@ export function useAdSubmission({
             const DIRECT_VIDEO_THRESHOLD_BYTES = 4 * 1024 * 1024;
             if (optimizedFile.size > DIRECT_VIDEO_THRESHOLD_BYTES) {
               const durationSeconds = await new Promise<number>((resolve) => {
+                let settled = false;
+                let objUrl: string | null = null;
+                let timer: ReturnType<typeof setTimeout> | null = null;
+                const finish = (dur: number) => {
+                  if (settled) return;
+                  settled = true;
+                  if (timer !== null) clearTimeout(timer);
+                  if (objUrl) {
+                    try {
+                      URL.revokeObjectURL(objUrl);
+                    } catch {}
+                  }
+                  resolve(dur);
+                };
                 try {
-                  const objUrl = URL.createObjectURL(optimizedFile);
+                  objUrl = URL.createObjectURL(optimizedFile);
                   const probe = document.createElement("video");
                   probe.preload = "metadata";
+                  timer = setTimeout(() => finish(0), 5000);
                   probe.onloadedmetadata = () => {
                     const dur = Number.isFinite(probe.duration) && probe.duration > 0 ? probe.duration : 1;
-                    URL.revokeObjectURL(objUrl);
-                    resolve(dur);
+                    finish(dur);
                   };
-                  probe.onerror = () => {
-                    URL.revokeObjectURL(objUrl);
-                    resolve(0);
-                  };
+                  probe.onerror = () => finish(0);
                   probe.src = objUrl;
                 } catch {
-                  resolve(0);
+                  finish(0);
                 }
               });
 
@@ -210,6 +329,7 @@ export function useAdSubmission({
                 body: JSON.stringify({
                   bucket: "ad-media",
                   fileName: uniqueFileName,
+                  contentType: file.type || undefined,
                   durationSeconds,
                   fileSizeBytes: optimizedFile.size,
                 }),
@@ -225,10 +345,28 @@ export function useAdSubmission({
                 .from("ad-media")
                 .uploadToSignedUrl(signVidJson.path, signVidJson.token, optimizedFile, {
                   cacheControl: "3600",
-                  contentType: file.type || "video/mp4",
+                  contentType: signVidJson.expectedContentType || file.type || "video/mp4",
                 });
               if (directVidErr) {
                 throw new Error(directVidErr.message || "Failed to upload video to storage.");
+              }
+              if (signVidJson.verificationRequired) {
+                const verifyRes = await fetch("/api/campaigns/upload-video-url", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    action: "verify",
+                    bucket: "ad-media",
+                    path: signVidJson.path,
+                  }),
+                });
+                const verifyJson = await verifyRes.json().catch(() => null);
+                if (!verifyRes.ok || !verifyJson?.verified) {
+                  throw new Error(
+                    verifyJson?.error || "Uploaded video failed server verification (max 180 seconds, 50MB)."
+                  );
+                }
+                return (verifyJson.publicUrl || signVidJson.publicUrl) as string;
               }
               return signVidJson.publicUrl as string;
             }
@@ -381,7 +519,10 @@ export function useAdSubmission({
             customSponsorName: formSelections.customSponsorName || null,
             customSponsorHandle: formSelections.customSponsorHandle || null,
             productName: adType === "product_sales" ? formSelections.productName : null,
-            productPrice: adType === "product_sales" ? parseFloat(formSelections.productPrice) : null,
+            productPrice:
+              adType === "product_sales"
+                ? parseFormattedProductPrice(formSelections.productPrice)
+                : null,
             productCtaType: sanitizedCtas.productCtaLink ? sanitizedCtas.productCtaType : null,
             productCtaLink: sanitizedCtas.productCtaLink || null,
             isAiContent: isAiContent,

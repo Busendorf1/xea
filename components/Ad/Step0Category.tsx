@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import { getAdCategoryLabel, getLocalizedAdFloorRate } from "@/lib/utils/currency";
 import { adRates } from "./types";
 import baseStyles from "./page.module.css";
@@ -30,13 +31,14 @@ export default function Step0Category({
   formatCurrency,
   country,
 }: Step0CategoryProps) {
+  const { t } = useI18n();
   const selectedName = getAdCategoryLabel(adType);
   const selectedRate = getLocalizedAdFloorRate(adType, country);
 
   return (
     <div className={styles.modernSectionCard}>
       <div className={styles.modernSectionHeader}>
-        <span className={styles.modernSectionTitle}>Category</span>
+        <span className={styles.modernSectionTitle}>{t("ad.categoryHeading", "Category")}</span>
         <span className={styles.modernSectionBadge}>
           {selectedName} · {formatCurrency(selectedRate)}/attn
         </span>

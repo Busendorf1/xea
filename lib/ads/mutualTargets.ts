@@ -10,6 +10,14 @@ function parseRawMutualEntries(raw: unknown): unknown[] {
   if (typeof raw !== "string") return [];
   const trimmed = raw.trim();
   if (!trimmed) return [];
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) return parsed;
+    } catch {
+      // Fall through to Postgres array / CSV parsing
+    }
+  }
   // Support PostgreSQL array literal syntax e.g. "{a@b.com,\"c@d.com\"}" as well as CSV strings
   const unwrapped =
     trimmed.startsWith("{") && trimmed.endsWith("}")

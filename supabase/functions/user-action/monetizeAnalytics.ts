@@ -1,8 +1,11 @@
-import { jsonResponse } from "../_shared/cors.ts";
+import { errorResponse, jsonResponse } from "../_shared/cors.ts";
+import { checkEdgeRateLimit, upstashPipeline } from "../_shared/rateLimit.ts";
+import { primeUserIdCacheEdge, resolveUserIdByEmailEdge } from "../_shared/userIdResolver.ts";
 
 const VALID_RANGES = new Set(["1H", "24H", "7D", "30D", "1Y", "ALL"]);
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const BASE_MONETIZED_SHARE = 0.51;
+const BASE_MONETIZED_SHARE = 0.492;
+const ANALYTICS_CACHE_TTL_SEC = 25; // Matches Web L2_REDIS_TTL_SECONDS for shared cache key
 
 function pad2(n: number): string {
   return String(n).padStart(2, "0");
@@ -106,59 +109,225 @@ async function safeArr(promise: Promise<any>): Promise<Array<Record<string, any>
   }
 }
 
+function nextUtcDayStartIso(dayStr: string): string {
+  const ms = Date.parse(`${dayStr}T00:00:00.000Z`);
+  return new Date(ms + 86_400_000).toISOString();
+}
+
 export async function handleGetMonetizationAnalyticsEdge(
   // deno-lint-ignore no-explicit-any
   supabase: any,
   cleanEmail: string,
   body: Record<string, unknown>,
 ): Promise<Response> {
+  const emailLower = String(cleanEmail || "").trim().toLowerCase();
+  const rl = await checkEdgeRateLimit(`monetize_analytics:${emailLower}`, 60, 60);
+  if (!rl.allowed) {
+    return errorResponse("Too many requests. Please wait a moment.", 429, {
+      retryAfter: rl.retryAfter,
+    });
+  }
   const rawRange = String(body?.range || "7D").trim().toUpperCase();
   const range = VALID_RANGES.has(rawRange) ? rawRange : "7D";
+  const skipCache =
+    body?.forceRefresh === true ||
+    body?.forceRefresh === "1" ||
+    body?.forceRefresh === "true" ||
+    body?.refresh === true ||
+    body?.refresh === "1" ||
+    body?.refresh === "true";
+  const cacheKey = `monetize:analytics:v1:${emailLower}:${range}`;
+
+  if (!skipCache) {
+    try {
+      const cachedRes = await upstashPipeline([["GET", cacheKey]], 1200).catch(() => null);
+      const rawCached = cachedRes?.[0]?.result;
+      if (typeof rawCached === "string" && rawCached) {
+        const parsed = JSON.parse(rawCached);
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          parsed.success === true &&
+          parsed.range === range &&
+          Array.isArray(parsed.points)
+        ) {
+          return jsonResponse(parsed);
+        }
+      }
+    } catch {
+      // Graceful fallback when Redis is unavailable or cached JSON is malformed
+    }
+  }
+
   const nowMs = Date.now();
   const spec = buildBuckets(range, nowMs);
   const windowStartIso = range === "ALL" ? null : new Date(spec.windowStartMs).toISOString();
+  const windowStartDay = windowStartIso ? windowStartIso.slice(0, 10) : null;
 
-  let impQ = supabase
-    .from("ad_impressions")
-    .select("user_email, view_count, total_focus_seconds, total_earned, last_viewed_at")
-    .eq("user_email", cleanEmail)
-    .order("last_viewed_at", { ascending: false })
-    .limit(5000);
-  let ctaQ = supabase
-    .from("ad_cta_clicks")
-    .select("user_email, click_count, last_clicked_at")
-    .eq("user_email", cleanEmail)
-    .order("last_clicked_at", { ascending: false })
-    .limit(5000);
-  let payQ = supabase
-    .from("payments")
-    .select("user_email, amount, status, type, created_at")
-    .eq("user_email", cleanEmail)
-    .in("type", ["earning", "earn", "ad_earning", "poll_earning"])
-    .order("created_at", { ascending: false })
-    .limit(5000);
-
-  if (windowStartIso) {
-    impQ = impQ.gte("last_viewed_at", windowStartIso);
-    ctaQ = ctaQ.gte("last_clicked_at", windowStartIso);
-    payQ = payQ.gte("created_at", windowStartIso);
+  // For multi-day ranges, read compact O(days) rollup rows from user_monetization_daily first.
+  // Pre-migration historical users with 0 rows fall back cleanly; partial transition-day rows
+  // blend strictly disjoint raw history `< earliestRollupDayT00:00:00.000Z` with zero double-count.
+  const rollupLimit = range === "ALL" ? 2000 : 400;
+  let rollupQ = supabase
+    .from("user_monetization_daily")
+    .select("user_email, day_date, time_spent_seconds, clicks_count, cta_clicks_count, amount_earned_ngn")
+    .eq("user_email", emailLower)
+    .order("day_date", { ascending: false })
+    .limit(rollupLimit);
+  if (windowStartDay) {
+    rollupQ = rollupQ.gte("day_date", windowStartDay);
   }
 
-  const [userRows, impRows, ctaRows, payRows, marketRpc] = await Promise.all([
+  const fetchUserRowWithAdmin = async () => {
+    const primary = await supabase
+      .from("users")
+      .select("id, email, monetized, monetization_clicks, has_cancelled_monetization, is_career, is_affiliate, is_admin")
+      .eq("email", emailLower)
+      .limit(2);
+    if (
+      primary?.error &&
+      (String((primary.error as { code?: unknown }).code || "") === "42703" ||
+        String((primary.error as { code?: unknown }).code || "") === "PGRST204")
+    ) {
+      return supabase
+        .from("users")
+        .select("id, email, monetized, monetization_clicks, has_cancelled_monetization, is_career, is_affiliate")
+        .eq("email", emailLower)
+        .limit(2);
+    }
+    return primary;
+  };
+
+  const [userRows, adminRoleRows, dailyRollupRows, marketRpc] = await Promise.all([
+    safeArr(fetchUserRowWithAdmin()),
     safeArr(
       supabase
-        .from("users")
-        .select("email, monetized, monetization_clicks, has_cancelled_monetization, is_career, is_affiliate")
-        .eq("email", cleanEmail)
-        .limit(2),
+        .from("admin_roles")
+        .select("email")
+        .eq("email", emailLower)
+        .eq("is_active", true)
+        .limit(1),
     ),
-    safeArr(impQ),
-    safeArr(ctaQ),
-    safeArr(payQ),
+    range === "1H" || range === "24H" ? Promise.resolve([]) : safeArr(rollupQ),
     Promise.resolve(supabase.rpc("get_industry_attention_prices")).catch(() => null),
   ]);
 
+  const matchingRollupRows =
+    range === "1H" || range === "24H"
+      ? []
+      : dailyRollupRows.filter(
+          (r) => String(r?.user_email || "").trim().toLowerCase() === emailLower,
+        );
+  let earliestRollupDay = "";
+  let latestRollupDay = "";
+  for (const r of matchingRollupRows) {
+    const d = String(r?.day_date || "").slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(d)) {
+      if (!earliestRollupDay || d < earliestRollupDay) earliestRollupDay = d;
+      if (!latestRollupDay || d > latestRollupDay) latestRollupDay = d;
+    }
+  }
+  const todayDay = new Date(nowMs).toISOString().slice(0, 10);
+  const useDailyRollups = matchingRollupRows.length > 0 && Boolean(earliestRollupDay);
+  const needPreRollupRaw =
+    !useDailyRollups ||
+    windowStartDay === null ||
+    earliestRollupDay > windowStartDay;
+  // Scan live post-rollup days (strictly after latestRollupDay through today) so recent activity is never invisible
+  const needPostRollupRaw = useDailyRollups && Boolean(latestRollupDay) && latestRollupDay < todayDay;
+  const preRollupEndIso =
+    useDailyRollups && needPreRollupRaw ? `${earliestRollupDay}T00:00:00.000Z` : null;
+  const preRollupEndMs = preRollupEndIso ? Date.parse(preRollupEndIso) : null;
+  const postRollupStartIso =
+    needPostRollupRaw ? nextUtcDayStartIso(latestRollupDay) : null;
+  const postRollupStartMs = postRollupStartIso ? Date.parse(postRollupStartIso) : null;
+
+  let impRows: Array<Record<string, unknown>> = [];
+  let ctaRows: Array<Record<string, unknown>> = [];
+  let payRows: Array<Record<string, unknown>> = [];
+
+  if (needPreRollupRaw || needPostRollupRaw) {
+    const userId = await resolveUserIdByEmailEdge(supabase, emailLower);
+    const buildRawWindowQueries = (startIso: string | null, endIso: string | null) => {
+      let impQ = supabase
+        .from("ad_impressions")
+        .select("user_email, view_count, total_focus_seconds, total_earned, last_viewed_at");
+      impQ = (userId ? impQ.eq("user_id", userId) : impQ.eq("user_email", emailLower))
+        .order("last_viewed_at", { ascending: false })
+        .limit(5000);
+      let ctaQ = supabase
+        .from("ad_cta_clicks")
+        .select("user_email, click_count, last_clicked_at");
+      ctaQ = (userId ? ctaQ.eq("user_id", userId) : ctaQ.eq("user_email", emailLower))
+        .order("last_clicked_at", { ascending: false })
+        .limit(5000);
+      let payQ = supabase
+        .from("payments")
+        .select("user_email, amount, status, type, created_at");
+      payQ = (userId ? payQ.eq("user_id", userId) : payQ.eq("user_email", emailLower))
+        .in("type", ["earning", "earn", "ad_earning", "poll_earning"])
+        .order("created_at", { ascending: false })
+        .limit(5000);
+
+      if (startIso) {
+        impQ = impQ.gte("last_viewed_at", startIso);
+        ctaQ = ctaQ.gte("last_clicked_at", startIso);
+        payQ = payQ.gte("created_at", startIso);
+      }
+      if (endIso) {
+        if (typeof impQ.lt === "function") impQ = impQ.lt("last_viewed_at", endIso);
+        if (typeof ctaQ.lt === "function") ctaQ = ctaQ.lt("last_clicked_at", endIso);
+        if (typeof payQ.lt === "function") payQ = payQ.lt("created_at", endIso);
+      }
+      return { impQ, ctaQ, payQ };
+    };
+
+    const filterByBounds = (
+      rows: Array<Record<string, unknown>>,
+      tsKey: string,
+      minMs: number | null,
+      maxMsExclusive: number | null,
+    ) =>
+      rows.filter((r) => {
+        const ms = Date.parse(String(r?.[tsKey] || ""));
+        if (!Number.isFinite(ms)) return false;
+        if (minMs !== null && ms < minMs) return false;
+        if (maxMsExclusive !== null && ms >= maxMsExclusive) return false;
+        return true;
+      });
+
+    const tasks: Array<Promise<Array<Record<string, unknown>>>> = [];
+    if (needPreRollupRaw) {
+      const pre = buildRawWindowQueries(windowStartIso, preRollupEndIso);
+      const minMs = windowStartIso ? Date.parse(windowStartIso) : null;
+      tasks.push(
+        safeArr(pre.impQ).then((r) => filterByBounds(r, "last_viewed_at", minMs, preRollupEndMs)),
+        safeArr(pre.ctaQ).then((r) => filterByBounds(r, "last_clicked_at", minMs, preRollupEndMs)),
+        safeArr(pre.payQ).then((r) => filterByBounds(r, "created_at", minMs, preRollupEndMs)),
+      );
+    }
+    if (needPostRollupRaw) {
+      const post = buildRawWindowQueries(postRollupStartIso, null);
+      tasks.push(
+        safeArr(post.impQ).then((r) => filterByBounds(r, "last_viewed_at", postRollupStartMs, null)),
+        safeArr(post.ctaQ).then((r) => filterByBounds(r, "last_clicked_at", postRollupStartMs, null)),
+        safeArr(post.payQ).then((r) => filterByBounds(r, "created_at", postRollupStartMs, null)),
+      );
+    }
+    const results = await Promise.all(tasks);
+    if (needPreRollupRaw && needPostRollupRaw) {
+      impRows = [...results[0], ...results[3]];
+      ctaRows = [...results[1], ...results[4]];
+      payRows = [...results[2], ...results[5]];
+    } else {
+      [impRows, ctaRows, payRows] = results;
+    }
+  }
+
   let avg20sNgn = 76;
+  if (userRows[0]?.id) {
+    primeUserIdCacheEdge(emailLower, String(userRows[0].id));
+  }
   // deno-lint-ignore no-explicit-any
   const mData = (marketRpc as any)?.data;
   if (Array.isArray(mData) && mData.length > 0) {
@@ -173,22 +342,56 @@ export async function handleGetMonetizationAnalyticsEdge(
     }
     if (wTot > 0 && wSum > 0) avg20sNgn = round2(wSum / wTot);
   }
-  const worthPerSecondNgn = round2(avg20sNgn / 20);
+  // Match Web 6-decimal precision (avoids ±₦12,960/mo rounding drift vs round2)
+  const worthPerSecondNgn = Number((avg20sNgn / 20).toFixed(6));
 
   const uRow = userRows[0] || null;
   const hasCancelled = isMonetizedFlagEdge(uRow?.has_cancelled_monetization);
+  const isExplicitlyDisabled =
+    String(uRow?.monetized ?? "").trim().toLowerCase() === "no";
   const clicksCountU = Math.max(0, Number(uRow?.monetization_clicks || 0));
-  const isExempt = Boolean(uRow?.is_career || uRow?.is_affiliate);
+  const isExempt = Boolean(
+    uRow?.is_career || uRow?.is_affiliate || uRow?.is_admin || adminRoleRows.length > 0,
+  );
   const isMonetized =
-    !hasCancelled && (isExempt || isMonetizedFlagEdge(uRow?.monetized) || clicksCountU >= 500);
+    !hasCancelled &&
+    !isExplicitlyDisabled &&
+    (isExempt || isMonetizedFlagEdge(uRow?.monetized) || clicksCountU >= 500);
 
   const timeBuckets = new Array<number>(spec.buckets.length).fill(0);
   const clicksBuckets = new Array<number>(spec.buckets.length).fill(0);
   const ctaBuckets = new Array<number>(spec.buckets.length).fill(0);
-  const earnedBuckets = new Array<number>(spec.buckets.length).fill(0);
+  const rollupEarnedBuckets = new Array<number>(spec.buckets.length).fill(0);
+  const rawPayEarnedBuckets = new Array<number>(spec.buckets.length).fill(0);
+  const hasRawPayEarnByBucket = new Array<boolean>(spec.buckets.length).fill(false);
   const impEarnBuckets = new Array<number>(spec.buckets.length).fill(0);
 
+  if (useDailyRollups) {
+    for (const r of matchingRollupRows) {
+      const dayStr = String(r?.day_date || "").slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dayStr)) continue;
+      const idx = findIdx(range, spec, `${dayStr}T12:00:00Z`);
+      if (idx < 0) continue;
+      timeBuckets[idx] += Math.max(0, Number(r.time_spent_seconds || 0));
+      clicksBuckets[idx] += Math.max(0, Number(r.clicks_count || 0));
+      ctaBuckets[idx] += Math.max(0, Number(r.cta_clicks_count || 0));
+      rollupEarnedBuckets[idx] = round2(
+        rollupEarnedBuckets[idx] + Math.max(0, Number(r.amount_earned_ngn || 0)),
+      );
+    }
+  }
+
+  const isInDisjointRawWindow = (rawTs: unknown): boolean => {
+    if (!useDailyRollups) return true;
+    const tsMs = Date.parse(String(rawTs || ""));
+    if (!Number.isFinite(tsMs)) return false;
+    const inPre = preRollupEndMs !== null && tsMs < preRollupEndMs;
+    const inPost = postRollupStartMs !== null && tsMs >= postRollupStartMs;
+    return inPre || inPost;
+  };
+
   for (const imp of impRows) {
+    if (!isInDisjointRawWindow(imp.last_viewed_at)) continue;
     const idx = findIdx(range, spec, imp.last_viewed_at);
     if (idx < 0) continue;
     const views = Math.max(1, Number(imp.view_count || 1));
@@ -198,18 +401,19 @@ export async function handleGetMonetizationAnalyticsEdge(
     if (ie > 0) impEarnBuckets[idx] = round2(impEarnBuckets[idx] + ie);
   }
   for (const cta of ctaRows) {
+    if (!isInDisjointRawWindow(cta.last_clicked_at)) continue;
     const idx = findIdx(range, spec, cta.last_clicked_at);
     if (idx >= 0) ctaBuckets[idx] += Math.max(1, Number(cta.click_count || 1));
   }
-  let hasPayEarn = false;
   for (const p of payRows) {
     if (String(p.status || "").toLowerCase() !== "success") continue;
+    if (!isInDisjointRawWindow(p.created_at)) continue;
     const amt = Math.max(0, Number(p.amount || 0));
     if (amt <= 0) continue;
     const idx = findIdx(range, spec, p.created_at);
     if (idx >= 0) {
-      hasPayEarn = true;
-      earnedBuckets[idx] = round2(earnedBuckets[idx] + amt);
+      hasRawPayEarnByBucket[idx] = true;
+      rawPayEarnedBuckets[idx] = round2(rawPayEarnedBuckets[idx] + amt);
     }
   }
 
@@ -225,9 +429,10 @@ export async function handleGetMonetizationAnalyticsEdge(
     const ctaClicks = Math.round(ctaBuckets[i]);
     const mins = secs / 60;
     const amountNgn = isMonetized
-      ? hasPayEarn
-        ? round2(earnedBuckets[i])
-        : round2(impEarnBuckets[i])
+      ? round2(
+          rollupEarnedBuckets[i] +
+            (hasRawPayEarnByBucket[i] ? rawPayEarnedBuckets[i] : impEarnBuckets[i]),
+        )
       : round2(secs * worthPerSecondNgn * BASE_MONETIZED_SHARE);
 
     totalTimeSpentSeconds += secs;
@@ -253,7 +458,7 @@ export async function handleGetMonetizationAnalyticsEdge(
   const scatterBase = nonZero.length > 0 ? nonZero : points.slice(-12);
   const totalMins = totalTimeSpentSeconds / 60;
 
-  return jsonResponse({
+  const payload = {
     success: true,
     range,
     baseCurrency: "NGN",
@@ -261,7 +466,7 @@ export async function handleGetMonetizationAnalyticsEdge(
     isMonetized,
     hasCancelled,
     worthPerSecondNgn,
-    basePayoutSharePct: 51,
+    basePayoutSharePct: 49.2,
     totals: {
       totalTimeSpentSeconds,
       totalAmountNgn,
@@ -289,5 +494,12 @@ export async function handleGetMonetizationAnalyticsEdge(
         clicks: p.clicks,
         ctaClicks: p.ctaClicks,
       })),
-  });
+  };
+
+  await upstashPipeline(
+    [["SET", cacheKey, JSON.stringify(payload), "EX", ANALYTICS_CACHE_TTL_SEC]],
+    1200,
+  ).catch(() => null);
+
+  return jsonResponse(payload);
 }

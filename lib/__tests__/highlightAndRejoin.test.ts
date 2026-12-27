@@ -155,10 +155,15 @@ describe("Deactivated Account Re-Join vs Permanent Ban", () => {
       ilike: vi.fn().mockReturnThis(),
       eq: vi.fn().mockResolvedValue({ error: null }),
     };
-    const deleteDeactChain = {
+    const deleteDeactSpy = vi.fn(() => ({
+      eq: vi.fn().mockReturnThis(),
+      not: vi.fn().mockResolvedValue({ error: null }),
+    }));
+    const updateDeactChain = {
       eq: vi.fn().mockReturnThis(),
       not: vi.fn().mockResolvedValue({ error: null }),
     };
+    const updateDeactSpy = vi.fn(() => updateDeactChain);
 
     vi.doMock("../redis", () => ({
       default: {
@@ -168,6 +173,7 @@ describe("Deactivated Account Re-Join vs Permanent Ban", () => {
         }),
         set: vi.fn().mockResolvedValue("OK"),
         del: delSpy,
+        srem: vi.fn().mockResolvedValue(1),
       },
       isRedisReady: vi.fn().mockReturnValue(true),
     }));
@@ -181,18 +187,25 @@ describe("Deactivated Account Re-Join vs Permanent Ban", () => {
               select: vi.fn().mockReturnThis(),
               eq: vi.fn().mockReturnThis(),
               maybeSingle: vi.fn().mockResolvedValue({
-                data: { email: "returning@example.com", reason: "user_deactivated" },
+                data: {
+                  email: "returning@example.com",
+                  reason: "user_deactivated",
+                  rejoined_at: null,
+                  rejoined_count: 0,
+                },
                 error: null,
               }),
-              delete: vi.fn(() => deleteDeactChain),
+              update: updateDeactSpy,
+              delete: deleteDeactSpy,
             };
           }
           if (table === "users") {
             return {
               select: vi.fn().mockReturnThis(),
+              eq: vi.fn().mockReturnThis(),
               ilike: vi.fn().mockReturnThis(),
               maybeSingle: vi.fn().mockResolvedValue({
-                data: { ad_account_status: "deactivated" },
+                data: { id: "u-ret-1", ad_account_status: "deactivated" },
                 error: null,
               }),
               delete: vi.fn(() => deleteUsersChain),
@@ -214,6 +227,8 @@ describe("Deactivated Account Re-Join vs Permanent Ban", () => {
     expect(await isEmailPermanentlyBanned("returning@example.com")).toBe(false);
     const rejoinResult = await clearSelfDeactivationForRejoin("returning@example.com");
     expect(rejoinResult).toEqual({ allowed: true, permanentlyBanned: false });
+    expect(updateDeactSpy).toHaveBeenCalled();
+    expect(deleteDeactSpy).not.toHaveBeenCalled();
     expect(delSpy).toHaveBeenCalledWith("deactivated:returning@example.com");
   });
 });

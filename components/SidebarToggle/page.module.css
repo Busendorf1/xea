@@ -26,8 +26,10 @@
 .menuButtonGroup {
   position: absolute;
   top: calc(100% + 8px);
-  right: 0;
+  inset-inline-end: 0;
   min-width: 200px;
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
   background-color: var(--card-bg);
   border: 1px solid var(--card-border);
   border-radius: 12px;
@@ -112,9 +114,10 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  margin: 2px 0 4px 10px;
-  padding-left: 10px;
-  border-left: 1px solid var(--divider-hairline, var(--card-border));
+  margin-block: 2px 4px;
+  margin-inline-start: 10px;
+  padding-inline-start: 10px;
+  border-inline-start: 1px solid var(--divider-hairline, var(--card-border));
 }
 
 .termsSubLink {

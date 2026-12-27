@@ -1,8 +1,12 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
+import { readLocationSkippedForViewer } from "@/lib/utils/scopedClientStorage";
 
-export function useFeedToastAndLocation(onLocationVerifiedRefresh: () => void) {
+export function useFeedToastAndLocation(
+  onLocationVerifiedRefresh: () => void,
+  userEmail?: string | null
+) {
   const [isMobile, setIsMobile] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -11,9 +15,7 @@ export function useFeedToastAndLocation(onLocationVerifiedRefresh: () => void) {
 
   const [locationSkipped, setLocationSkipped] = useState<boolean>(() => {
     if (typeof window !== "undefined") {
-      try {
-        return sessionStorage.getItem("paayh_location_skipped") === "true";
-      } catch {}
+      return readLocationSkippedForViewer(userEmail);
     }
     return false;
   });
@@ -42,9 +44,7 @@ export function useFeedToastAndLocation(onLocationVerifiedRefresh: () => void) {
   }, [showTimedToast]);
 
   useEffect(() => {
-    try {
-      setLocationSkipped(sessionStorage.getItem("paayh_location_skipped") === "true");
-    } catch {}
+    setLocationSkipped(readLocationSkippedForViewer(userEmail));
     const onSkipped = () => setLocationSkipped(true);
     const onVerified = () => {
       setLocationSkipped(false);
@@ -57,7 +57,7 @@ export function useFeedToastAndLocation(onLocationVerifiedRefresh: () => void) {
       window.removeEventListener("paayh:location_skipped", onSkipped);
       window.removeEventListener("paayh:location_verified", onVerified);
     };
-  }, []);
+  }, [userEmail]);
 
   useEffect(() => {
     const checkMobile = () => {

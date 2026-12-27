@@ -190,6 +190,97 @@
 .reportMetaRow {
   margin-top: 0.25rem;
   color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.rollupWrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.kpiStrip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+  gap: 0.6rem;
+}
+
+.kpiCard {
+  padding: 0.7rem 0.85rem;
+  border-radius: 10px;
+  border: 1px solid var(--card-border);
+  background-color: var(--card-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.kpiLabel {
+  font-size: var(--font-size-2xs);
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.kpiValue {
+  font-size: var(--font-size-base);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+}
+
+.rollupGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.75rem;
+}
+
+.rollupPanel {
+  padding: 0.75rem 0.85rem;
+  border-radius: 10px;
+  border: 1px solid var(--card-border);
+  background-color: var(--card-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.rollupPanelTitle {
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  color: var(--foreground);
+}
+
+.rollupList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.rollupRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: var(--font-size-xs);
+}
+
+.rollupRowLabel {
+  color: var(--foreground);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rollupRowMeta {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.rollupEmpty {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
 }
 
 .segmentsRow {

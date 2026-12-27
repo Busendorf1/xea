@@ -116,9 +116,15 @@ export function parseEditAdPayload(
   const rawBidNgn = isBiddedAd
     ? Number(ad.bid_price || ad.cost_per_impression || 0)
     : 0;
+  const explicitCurrency = String(
+    ad.currency ?? ad.bid_currency ?? data.currency ?? ""
+  )
+    .trim()
+    .toUpperCase();
+  const isBidStoredInNgn = explicitCurrency !== "USD";
   const resolvedLocalBid =
     isBiddedAd && rawBidNgn > 0
-      ? isUsdUser && rawBidNgn >= 15
+      ? isUsdUser && isBidStoredInNgn
         ? convertNgnToUsd(rawBidNgn)
         : rawBidNgn
       : 0;

@@ -1,7 +1,8 @@
 "use client";
 
-import React from "react";
+import React, { useMemo } from "react";
 import { AnimatePresence } from "framer-motion";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import FormStepProgress from "@/components/ui/FormStepProgress";
 import NoticeModal from "@/components/MyAds/NoticeModal";
 import { globalFormatCurrency } from "./newsCurrencyHelper";
@@ -24,6 +25,17 @@ type NewsProps = {
 };
 
 export default function News({ session, initialProfile }: NewsProps) {
+  const { t } = useI18n();
+  const translatedSteps = useMemo(
+    () => [
+      t("highlight.stepMedia", NEWS_STEPS[0]),
+      t("highlight.stepTitle", NEWS_STEPS[1]),
+      t("highlight.stepContent", NEWS_STEPS[2]),
+      t("highlight.stepTargeting", NEWS_STEPS[3]),
+      t("highlight.stepPreview", NEWS_STEPS[4]),
+    ],
+    [t]
+  );
   const composer = useNewsComposer(session, initialProfile);
   const {
     isAdmin,
@@ -79,6 +91,7 @@ export default function News({ session, initialProfile }: NewsProps) {
     pendingLimitReached,
     adAccountRestriction,
     userProfile,
+    billingCountry,
     handleMediaChange,
     handleInitiateSubmit,
     canNavigateToStep,
@@ -93,7 +106,7 @@ export default function News({ session, initialProfile }: NewsProps) {
   return (
     <div className={styles.pageWrapper}>
       <FormStepProgress
-        steps={NEWS_STEPS}
+        steps={translatedSteps}
         currentStep={step}
         onStepClick={(idx) => {
           if (canNavigateToStep(idx)) {
@@ -104,7 +117,7 @@ export default function News({ session, initialProfile }: NewsProps) {
       />
 
       <div className={styles.headerRow}>
-        <h1>{editingId ? "Edit Highlight" : "New Highlight"}</h1>
+        <h1>{editingId ? t("highlight.editHighlight", "Edit Highlight") : t("highlight.newHighlight", "New Highlight")}</h1>
         {editingId ? (
           <button
             type="button"
@@ -118,7 +131,7 @@ export default function News({ session, initialProfile }: NewsProps) {
             }}
             className={styles.headerActionBtn}
           >
-            Cancel Edit
+            {t("highlight.cancelEdit", "Cancel Edit")}
           </button>
         ) : hasDraft ? (
           <button
@@ -127,7 +140,7 @@ export default function News({ session, initialProfile }: NewsProps) {
             onClick={discardDraft}
             className={styles.headerActionBtn}
           >
-            Discard Draft
+            {t("common.discardDraft", "Discard Draft")}
           </button>
         ) : null}
       </div>
@@ -135,7 +148,7 @@ export default function News({ session, initialProfile }: NewsProps) {
       {pendingLimitReached && !editingId && <PendingLimitBanner />}
 
       {isLoadingEdit && (
-        <div className={styles.statusAlert}>Loading highlight details for editing…</div>
+        <div className={styles.statusAlert}>{t("highlight.loadingEdit", "Loading highlight details for editing…")}</div>
       )}
 
       {stepError && <div className={styles.errorAlert} role="alert">{stepError}</div>}
@@ -189,7 +202,7 @@ export default function News({ session, initialProfile }: NewsProps) {
               setInterest={setInterest}
               country={country}
               setCountry={setCountry}
-              billingCountry={userProfile?.country || country}
+              billingCountry={billingCountry}
               state={state}
               setState={setState}
               province={province}
@@ -208,7 +221,7 @@ export default function News({ session, initialProfile }: NewsProps) {
               setBidPrice={setBidPrice}
               highestBid={highestBid}
               formatCurrency={(amount) =>
-                globalFormatCurrency(amount, userProfile?.country || country, { convertFromNgn: true })
+                globalFormatCurrency(amount, billingCountry, { convertFromNgn: true })
               }
               setStep={setStep}
             />
@@ -222,7 +235,7 @@ export default function News({ session, initialProfile }: NewsProps) {
               title={title}
               content={content}
               country={country}
-              billingCountry={userProfile?.country || country}
+              billingCountry={billingCountry}
               state={state}
               campaignDays={campaignDays}
               highlightType={highlightType}

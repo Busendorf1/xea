@@ -122,7 +122,7 @@ describe("Web Feed: 20s timer, focus lock, audio lock, verification UI, mutual h
     const adCardSrc = readRepoFile("components/ui/AdCard.tsx");
     expect(adCardSrc).not.toMatch(/import\s*\{[^}]*\bEye\b[^}]*\}\s*from\s*"lucide-react"/);
     expect(adCardSrc).not.toContain("<Eye ");
-    expect(adCardSrc).toContain("<span>Tap to reveal ad</span>");
+    expect(adCardSrc).toContain('<span>{t("engage.revealAd", "Tap to reveal ad")}</span>');
     expect(adCardSrc).toContain("<Lock size={13}");
   });
 

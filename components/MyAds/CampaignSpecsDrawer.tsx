@@ -13,18 +13,25 @@ import {
   Phone,
   MessageSquare,
   Globe,
+  Share2,
   Mail,
   BarChart2,
 } from "lucide-react";
 import { formatCurrency } from "@/lib/utils/currency";
 import { Ad, parseTargetingList, formatAgeRange, parseMyAdPollBreakdown } from "./types";
 import { getCampaignSpend, getTotalAdClicks } from "./adUtils";
+import {
+  MODERATION_BOOST_FREEZE_THRESHOLD,
+  isBoostFrozenByReports,
+} from "@/lib/ads/moderationConstants";
 import styles from "./CampaignSpecsDrawer.module.css";
 
 interface CampaignSpecsDrawerProps {
   ad: Ad;
+  userCountry?: string | null;
   isOpen: boolean;
   reportsCount: number;
+  hasEscalatedReport?: boolean;
   dismissalsCount: number;
   advertiserBlockCount: number;
   daysInfo: { remaining: number; isRollover: boolean; rolloverDays: number };
@@ -32,12 +39,15 @@ interface CampaignSpecsDrawerProps {
 
 export default function CampaignSpecsDrawer({
   ad,
+  userCountry = null,
   isOpen,
   reportsCount,
+  hasEscalatedReport = false,
   dismissalsCount,
   advertiserBlockCount,
   daysInfo,
 }: CampaignSpecsDrawerProps) {
+  const pricingCountry = userCountry || null;
   const geoText = ad.country ? `${ad.country}${ad.state ? ` • ${ad.state}` : ""}${ad.province ? ` • ${ad.province}` : ""}` : "Global Delivery";
   const ageRangeText = formatAgeRange(ad.age_range);
 
@@ -58,6 +68,7 @@ export default function CampaignSpecsDrawer({
   const phoneClicks = ad.clicks_phone || 0;
   const whatsappClicks = ad.clicks_whatsapp || 0;
   const websiteClicks = ad.clicks_website || 0;
+  const shareClicks = ad.clicks_share || 0;
   const emailClicks = ad.clicks_email || 0;
   const productCtaClicks = ad.clicks_product_cta || 0;
   const iosClicks = ad.clicks_ios || 0;
@@ -92,15 +103,15 @@ export default function CampaignSpecsDrawer({
               <span className={styles.specLabel}>Total Campaign Budget</span>
               <span className={styles.specVal}>
                 {ad.is_admin_post
-                  ? `${formatCurrency(0, ad.country, { convertFromNgn: true })} (Platform)`
-                  : formatCurrency(totalBudget, ad.country, { convertFromNgn: true })}
+                  ? `${formatCurrency(0, pricingCountry, { convertFromNgn: true })} (Platform)`
+                  : formatCurrency(totalBudget, pricingCountry, { convertFromNgn: true })}
               </span>
             </div>
 
             <div className={styles.specItem}>
               <span className={styles.specLabel}>Daily Budget Rate</span>
               <span className={styles.specVal}>
-                {formatCurrency(dailyBudgetRate, ad.country, { convertFromNgn: true })} / day
+                {formatCurrency(dailyBudgetRate, pricingCountry, { convertFromNgn: true })} / day
               </span>
             </div>
 
@@ -128,17 +139,22 @@ export default function CampaignSpecsDrawer({
 
             <div className={styles.specItem}>
               <span className={styles.specLabel}>Ad Health &amp; Shield Report</span>
-              <span className={`${styles.specVal} ${reportsCount > 0 ? styles.specValRed : styles.specValGreen}`}>
-                {reportsCount > 0 ? (
-                  <>
-                    <AlertTriangle size={13} color="#ef4444" /> {reportsCount} Reports ({dismissalsCount} Dismissals)
-                  </>
-                ) : (
-                  <>
-                    <CheckCircle2 size={13} color="#10b981" /> Clean ({dismissalsCount} Dismissals, {advertiserBlockCount} Account Blocks)
-                  </>
-                )}
-              </span>
+              {isBoostFrozenByReports(reportsCount, hasEscalatedReport) ? (
+                <span className={`${styles.specVal} ${styles.specValRed}`}>
+                  <AlertTriangle size={13} color="#ef4444" />{" "}
+                  {hasEscalatedReport
+                    ? `Escalated Hold — Boost Frozen${reportsCount > 0 ? ` (${reportsCount} Pending, ${dismissalsCount} Dismissals)` : ` (${dismissalsCount} Dismissals)`}`
+                    : `${reportsCount} Distinct Reports — Boost Frozen (${dismissalsCount} Dismissals)`}
+                </span>
+              ) : reportsCount > 0 ? (
+                <span className={`${styles.specVal} ${styles.specValAmber}`}>
+                  <AlertTriangle size={13} color="#d97706" /> {reportsCount}/{MODERATION_BOOST_FREEZE_THRESHOLD} Pending Reports — Boost Available ({dismissalsCount} Dismissals)
+                </span>
+              ) : (
+                <span className={`${styles.specVal} ${styles.specValGreen}`}>
+                  <CheckCircle2 size={13} color="#10b981" /> Clean ({dismissalsCount} Dismissals, {advertiserBlockCount} Account Blocks)
+                </span>
+              )}
             </div>
 
             <div className={styles.specItem}>
@@ -348,6 +364,9 @@ export default function CampaignSpecsDrawer({
                 <Globe size={13} /> Website: <strong>{websiteClicks.toLocaleString()}</strong>
               </span>
               <span className={styles.clickBreakdownItem}>
+                <Share2 size={13} /> Share: <strong>{shareClicks.toLocaleString()}</strong>
+              </span>
+              <span className={styles.clickBreakdownItem}>
                 <Mail size={13} /> Email: <strong>{emailClicks.toLocaleString()}</strong>
               </span>
               <span className={styles.clickBreakdownItem}>
@@ -368,7 +387,7 @@ export default function CampaignSpecsDrawer({
               </span>
             </div>
             <p className={styles.clickBreakdownNote}>
-              Bookmarks disable Earn+, Seen, Mutual+, and view verification. Bookmark views do not record seen views or rewards; bookmark button channels cap at 2x per 8h by default and 2x of the X frequency cap. Normal feed views and counts run without the 8h rule.
+              Bookmarks disable Earn+, Seen, Mutual+, and view verification. Bookmark views do not record seen views or rewards; each bookmark CTA button channel is recorded once per user per ad per 90 days (1x per 90d unique cap) and still respects the standard 8h protection cap. Normal feed views and CTA clicks follow the standard 8h protection cap.
             </p>
           </div>
 

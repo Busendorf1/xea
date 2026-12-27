@@ -1,5 +1,15 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import crypto from "node:crypto";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { NextRequest } from "next/server";
+
+const TEST_SEEN_SECRET = "test-seen-secret-key-32-chars-minimum";
+
+function signTestSeenToken(adId: string, email: string, servedAt: number): string {
+  return crypto
+    .createHmac("sha256", TEST_SEEN_SECRET)
+    .update(`${adId}:${email.toLowerCase().trim()}:${servedAt}`)
+    .digest("hex");
+}
 
 function makeJsonReq(url: string, method = "POST", body?: Record<string, unknown>) {
   return new NextRequest(url, {
@@ -10,9 +20,18 @@ function makeJsonReq(url: string, method = "POST", body?: Record<string, unknown
 }
 
 describe("Monetization (500 Clicks/Seen) & ATW Milestone Notifications", () => {
+  const prevEarnSecret = process.env.EARN_TOKEN_SECRET;
   beforeEach(() => {
     vi.resetModules();
     vi.clearAllMocks();
+    process.env.EARN_TOKEN_SECRET = TEST_SEEN_SECRET;
+  });
+  afterEach(() => {
+    if (prevEarnSecret === undefined) {
+      delete process.env.EARN_TOKEN_SECRET;
+    } else {
+      process.env.EARN_TOKEN_SECRET = prevEarnSecret;
+    }
   });
 
   it("POST /api/seen awaits monetization unlock notification at 500 clicks, works even when liveVal hits 500 ahead of rpcCount, and evicts L1 notification cache", async () => {
@@ -60,7 +79,7 @@ describe("Monetization (500 Clicks/Seen) & ATW Milestone Notifications", () => {
       getAuthenticatedEmail: vi.fn(async () => "Creator@Paayh.com"),
       isAdminEmail: vi.fn(() => false),
     }));
-    vi.doMock("@/lib/env", () => ({ env: { NODE_ENV: "test" } }));
+    vi.doMock("@/lib/env", () => ({ env: { NODE_ENV: "test", EARN_TOKEN_SECRET: TEST_SEEN_SECRET } }));
     vi.doMock("@/lib/clickhouse", () => ({ streamImpressionsToClickHouse: vi.fn(async () => {}) }));
     vi.doMock("@/lib/impressionBuffer", () => ({ recordCoalescedAdSeen: vi.fn(async () => 11) }));
     vi.doMock("@/lib/webhookDispatcher", () => ({
@@ -148,8 +167,13 @@ describe("Monetization (500 Clicks/Seen) & ATW Milestone Notifications", () => {
     }));
 
     const { POST } = await import("../../app/api/seen/route");
+    const servedAt500 = Date.now();
     const res = await POST(
-      makeJsonReq("http://localhost:3000/api/seen", "POST", { adId: "ad-500" })
+      makeJsonReq("http://localhost:3000/api/seen", "POST", {
+        adId: "ad-500",
+        servedAt: servedAt500,
+        token: signTestSeenToken("ad-500", "creator@paayh.com", servedAt500),
+      })
     );
     const json = await res.json();
 
@@ -209,7 +233,7 @@ describe("Monetization (500 Clicks/Seen) & ATW Milestone Notifications", () => {
       getAuthenticatedEmail: vi.fn(async () => "tierup@paayh.com"),
       isAdminEmail: vi.fn(() => false),
     }));
-    vi.doMock("@/lib/env", () => ({ env: { NODE_ENV: "test" } }));
+    vi.doMock("@/lib/env", () => ({ env: { NODE_ENV: "test", EARN_TOKEN_SECRET: TEST_SEEN_SECRET } }));
     vi.doMock("@/lib/clickhouse", () => ({ streamImpressionsToClickHouse: vi.fn(async () => {}) }));
     vi.doMock("@/lib/impressionBuffer", () => ({ recordCoalescedAdSeen: vi.fn(async () => 22) }));
     vi.doMock("@/lib/webhookDispatcher", () => ({
@@ -288,8 +312,13 @@ describe("Monetization (500 Clicks/Seen) & ATW Milestone Notifications", () => {
     }));
 
     const { POST } = await import("../../app/api/seen/route");
+    const servedAt1000 = Date.now();
     const res = await POST(
-      makeJsonReq("http://localhost:3000/api/seen", "POST", { adId: "ad-1000" })
+      makeJsonReq("http://localhost:3000/api/seen", "POST", {
+        adId: "ad-1000",
+        servedAt: servedAt1000,
+        token: signTestSeenToken("ad-1000", "tierup@paayh.com", servedAt1000),
+      })
     );
     const json = await res.json();
 
@@ -487,7 +516,7 @@ describe("Monetization (500 Clicks/Seen) & ATW Milestone Notifications", () => {
       getAuthenticatedEmail: vi.fn(async () => "syncuser@paayh.com"),
       isAdminEmail: vi.fn(() => false),
     }));
-    vi.doMock("@/lib/env", () => ({ env: { NODE_ENV: "test" } }));
+    vi.doMock("@/lib/env", () => ({ env: { NODE_ENV: "test", EARN_TOKEN_SECRET: TEST_SEEN_SECRET } }));
     vi.doMock("@/lib/affiliateEngine", () => ({ flushPendingAffiliateYield: vi.fn(async () => 0) }));
     vi.doMock("@/lib/webhookDispatcher", () => ({
       dispatchNotificationWebhook: vi.fn(async () => {}),

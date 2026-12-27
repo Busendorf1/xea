@@ -51,6 +51,9 @@ export function useMyAdsDashboard(session: Session) {
   const [sortBy, setSortBy] = useState<SortOption>("newest");
 
   const [reportsMap, setReportsMap] = useState<Record<string, number>>(() => initialCached?.reportsMap || {});
+  const [escalatedReportsMap, setEscalatedReportsMap] = useState<Record<string, boolean>>(
+    () => initialCached?.escalatedReportsMap || {}
+  );
   const [dismissalsMap, setDismissalsMap] = useState<Record<string, number>>(() => initialCached?.dismissalsMap || {});
   const [advertiserBlockCount, setAdvertiserBlockCount] = useState<number>(() => initialCached?.advertiserBlockCount || 0);
   const [bookmarkRestriction, setBookmarkRestriction] = useState<BookmarkRestrictionInfo | null>(
@@ -93,7 +96,9 @@ export function useMyAdsDashboard(session: Session) {
 
   const requestSeqRef = useRef(0);
   const silentInFlightRef = useRef(false);
+  const nonSilentInFlightCountRef = useRef(0);
   const lastSilentFetchAtRef = useRef(0);
+  const lastAppliedCampaignsDataRef = useRef<any>(initialCached ?? null);
   const hasLoadedExtraPagesRef = useRef(false);
   const inFlightActionRef = useRef<Set<string>>(new Set());
   const loadMoreInFlightRef = useRef(false);
@@ -117,14 +122,20 @@ export function useMyAdsDashboard(session: Session) {
   }, [hasCompletedCountdown]);
 
   const fetchAds = useCallback(
-    async (bypassCache: boolean = false, silent: boolean = false) => {
+    async (
+      bypassCache: boolean = false,
+      silent: boolean = false,
+      options?: { revalidate?: boolean }
+    ) => {
       const email = session?.user?.email;
       if (!email) return;
 
-      if (silent && silentInFlightRef.current) return;
+      if (silent && (silentInFlightRef.current || nonSilentInFlightCountRef.current > 0)) return;
+      lastSilentFetchAtRef.current = Date.now();
       if (silent) {
         silentInFlightRef.current = true;
-        lastSilentFetchAtRef.current = Date.now();
+      } else {
+        nonSilentInFlightCountRef.current += 1;
       }
 
       const seq = ++requestSeqRef.current;
@@ -134,7 +145,9 @@ export function useMyAdsDashboard(session: Session) {
       }
 
       try {
-        const campaignsRes = await fetchUserCampaignsShared(email, bypassCache);
+        const campaignsRes = options
+          ? await fetchUserCampaignsShared(email, bypassCache, options)
+          : await fetchUserCampaignsShared(email, bypassCache);
         if (seq !== requestSeqRef.current) return;
 
         if (!campaignsRes) {
@@ -143,6 +156,14 @@ export function useMyAdsDashboard(session: Session) {
         if (campaignsRes.error) {
           throw new Error(campaignsRes.error);
         }
+
+        // Honor 304 Not Modified (same cached object reference) on background silent polls
+        // without wiping UI state or triggering needless re-renders.
+        if (silent && !bypassCache && campaignsRes === lastAppliedCampaignsDataRef.current) {
+          setErrorMessage((prev) => (prev === null ? prev : null));
+          return;
+        }
+        lastAppliedCampaignsDataRef.current = campaignsRes;
 
         const reviewData: Ad[] = campaignsRes.adsQueue || [];
         const activeData: Ad[] = campaignsRes.adsActive || [];
@@ -172,6 +193,7 @@ export function useMyAdsDashboard(session: Session) {
         });
 
         setReportsMap(campaignsRes.reportsMap || {});
+        setEscalatedReportsMap(campaignsRes.escalatedReportsMap || {});
         setDismissalsMap(campaignsRes.dismissalsMap || {});
         setAdvertiserBlockCount(campaignsRes.advertiserBlockCount || 0);
         setBookmarkRestriction(campaignsRes.bookmarkRestriction ?? null);
@@ -214,6 +236,8 @@ export function useMyAdsDashboard(session: Session) {
       } finally {
         if (silent) {
           silentInFlightRef.current = false;
+        } else {
+          nonSilentInFlightCountRef.current = Math.max(0, nonSilentInFlightCountRef.current - 1);
         }
         if (seq === requestSeqRef.current) {
           setLoading(false);
@@ -243,13 +267,13 @@ export function useMyAdsDashboard(session: Session) {
       if (typeof document !== "undefined" && document.visibilityState !== "visible") {
         return;
       }
-      void fetchAds(true, true);
+      void fetchAds(false, true, { revalidate: true });
     }, 30_000);
 
     const triggerVisibleSilentRefresh = () => {
       if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
       if (Date.now() - lastSilentFetchAtRef.current < 5_000) return;
-      void fetchAds(true, true);
+      void fetchAds(false, true, { revalidate: true });
     };
 
     if (typeof window !== "undefined") {
@@ -284,14 +308,34 @@ export function useMyAdsDashboard(session: Session) {
         throw new Error(data?.error || `Failed to load more campaigns (${res.status})`);
       }
       hasLoadedExtraPagesRef.current = true;
-      if (Array.isArray(data.adsQueue)) {
+      if (Array.isArray(data.adsQueue) && data.adsQueue.length > 0) {
         setReviewAds((prev) => mergeUniqueById(prev, mergeMonotonicAdMetrics(prev, data.adsQueue)));
       }
-      if (Array.isArray(data.adsActive)) {
+      if (Array.isArray(data.adsActive) && data.adsActive.length > 0) {
         setActiveAds((prev) => mergeUniqueById(prev, mergeMonotonicAdMetrics(prev, data.adsActive)));
       }
-      setNextCursor(data.adsNextCursor ?? data.nextCursor ?? null);
-      setHasMore(Boolean(data.adsHasMore ?? data.hasMore));
+      if (data.reportsMap && typeof data.reportsMap === "object" && Object.keys(data.reportsMap).length > 0) {
+        setReportsMap((prev) => ({ ...prev, ...data.reportsMap }));
+      }
+      if (
+        data.escalatedReportsMap &&
+        typeof data.escalatedReportsMap === "object" &&
+        Object.keys(data.escalatedReportsMap).length > 0
+      ) {
+        setEscalatedReportsMap((prev) => ({ ...prev, ...data.escalatedReportsMap }));
+      }
+      if (data.dismissalsMap && typeof data.dismissalsMap === "object" && Object.keys(data.dismissalsMap).length > 0) {
+        setDismissalsMap((prev) => ({ ...prev, ...data.dismissalsMap }));
+      }
+      const returnedCursor = data.adsNextCursor ?? data.nextCursor ?? null;
+      const returnedHasMore = Boolean(data.adsHasMore ?? data.hasMore);
+      if (returnedCursor && returnedCursor === nextCursor) {
+        setNextCursor(null);
+        setHasMore(false);
+      } else {
+        setNextCursor(returnedCursor);
+        setHasMore(Boolean(returnedHasMore && returnedCursor));
+      }
       setErrorMessage(null);
     } catch (err: any) {
       setNoticeModal({
@@ -329,7 +373,6 @@ export function useMyAdsDashboard(session: Session) {
     reviewAds,
     activeAds,
     setReviewAds,
-    setActiveAds,
     setActiveTab,
     setNoticeModal,
     setUserWalletBalance,
@@ -536,6 +579,7 @@ export function useMyAdsDashboard(session: Session) {
     sortBy,
     setSortBy,
     reportsMap,
+    escalatedReportsMap,
     dismissalsMap,
     advertiserBlockCount,
     bookmarkRestriction,

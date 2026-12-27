@@ -48,6 +48,7 @@ export async function checkIsUserAgent(
   isBanned: boolean;
   bannedUntil: string | null;
   banReason: string | null;
+  lookupFailed?: boolean;
 }> {
   const cleanEmail = email.toLowerCase().trim();
   const bypassCache = Boolean(options?.bypassCache);
@@ -115,17 +116,44 @@ export async function checkIsUserAgent(
       .eq("email", cleanEmail)
       .maybeSingle();
 
-    if (!error && data) {
+    if (!error) {
       row = data;
     } else {
+      const errCode = String((error as any)?.code || "").toUpperCase();
+      const errMsg = String((error as any)?.message || "").toLowerCase();
+      const isMissingBanCol =
+        errCode === "42703" ||
+        errCode === "PGRST204" ||
+        ((errMsg.includes("does not exist") || errMsg.includes("could not find")) &&
+          errMsg.includes("agent_ban"));
+      if (!isMissingBanCol) {
+        console.error("❌ checkIsUserAgent DB lookup failed (never failing open):", error);
+        return {
+          isAgent: false,
+          registeredAt: null,
+          isBanned: false,
+          bannedUntil: null,
+          banReason: null,
+          lookupFailed: true,
+        };
+      }
       const fallback = await supabaseAdmin
         .from("users")
         .select("is_agent, agent_registered_at")
         .eq("email", cleanEmail)
         .maybeSingle();
-      if (!fallback.error && fallback.data) {
-        row = fallback.data;
+      if (fallback.error) {
+        console.error("❌ checkIsUserAgent fallback DB lookup failed:", fallback.error);
+        return {
+          isAgent: false,
+          registeredAt: null,
+          isBanned: false,
+          bannedUntil: null,
+          banReason: null,
+          lookupFailed: true,
+        };
       }
+      row = fallback.data;
     }
 
     if (row) {
@@ -148,7 +176,17 @@ export async function checkIsUserAgent(
     if (bypassCache) {
       memoryAgentFlags.delete(cleanEmail);
     }
-  } catch {}
+  } catch (err) {
+    console.error("❌ checkIsUserAgent unexpected error:", err);
+    return {
+      isAgent: false,
+      registeredAt: null,
+      isBanned: false,
+      bannedUntil: null,
+      banReason: null,
+      lookupFailed: true,
+    };
+  }
 
   return { isAgent: false, registeredAt: null, isBanned: false, bannedUntil: null, banReason: null };
 }
@@ -163,6 +201,15 @@ export async function registerUserAsAgent(email: string): Promise<{
 }> {
   const cleanEmail = email.toLowerCase().trim();
   const banStatus = await checkIsUserAgent(cleanEmail, { bypassCache: true });
+  if (banStatus.lookupFailed) {
+    return {
+      success: false,
+      statusCode: 503,
+      referralCode: "",
+      registeredAt: "",
+      error: "Something went wrong, please try again.",
+    };
+  }
   if (banStatus.isBanned) {
     return {
       success: false,
@@ -175,7 +222,19 @@ export async function registerUserAsAgent(email: string): Promise<{
 
   // Short-circuit cleanly if user is already an active agent (never resend upline notification or overwrite code)
   if (banStatus.isAgent) {
-    const existingCode = await ensureUserReferralCode(cleanEmail);
+    let existingCode = "";
+    try {
+      existingCode = await ensureUserReferralCode(cleanEmail);
+    } catch (codeErr) {
+      console.error("❌ Failed to ensure existing agent referral code:", codeErr);
+      return {
+        success: false,
+        statusCode: 500,
+        referralCode: "",
+        registeredAt: "",
+        error: "Something went wrong, please try again.",
+      };
+    }
     return {
       success: true,
       alreadyAgent: true,
@@ -276,9 +335,19 @@ export async function registerUserAsAgent(email: string): Promise<{
     };
   }
 
-  const referralCode = String(updatedRow?.referral_code || assignedCode || generateRandomReferralCode())
+  const referralCode = String(updatedRow?.referral_code || assignedCode || "")
     .toUpperCase()
     .trim();
+  if (!referralCode) {
+    console.error("❌ Agent registration succeeded without a persisted referral code:", cleanEmail);
+    return {
+      success: false,
+      statusCode: 500,
+      referralCode: "",
+      registeredAt: "",
+      error: "Something went wrong, please try again.",
+    };
+  }
   l1MissedCodeCache.delete(referralCode);
   memoryAgentFlags.set(cleanEmail, { isAgent: true, registeredAt: effectiveRegisteredAt });
   memoryCodeToEmail.set(referralCode, cleanEmail);

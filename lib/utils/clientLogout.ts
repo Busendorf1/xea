@@ -1,6 +1,9 @@
 "use client";
 
 import { clearWebBookmarkClientCache } from "@/lib/hooks/useBookmarks";
+import { clearHighlightsClientCache } from "@/lib/highlights/highlightClientCache";
+import { clearClientSyncState } from "@/lib/sync/clientSyncCoordinator";
+import { clearScopedAndLegacyUserStorage } from "@/lib/utils/scopedClientStorage";
 
 const PRESERVED_LOCAL_KEYS = new Set(["theme", "paayh_theme", "paayh_last_member_count_v1"]);
 
@@ -34,9 +37,27 @@ export function clearClientAuthCaches(): void {
   if (typeof window === "undefined") return;
 
   try {
+    clearClientSyncState();
+  } catch {
+    // ignore app sync coordinator reset errors
+  }
+
+  try {
     clearWebBookmarkClientCache();
   } catch {
     // ignore in-memory bookmark reset errors
+  }
+
+  try {
+    clearHighlightsClientCache();
+  } catch {
+    // ignore scoped highlight cache reset errors
+  }
+
+  try {
+    clearScopedAndLegacyUserStorage();
+  } catch {
+    // ignore scoped client storage reset errors
   }
 
   try {
@@ -82,25 +103,92 @@ export function clearClientAuthCaches(): void {
   }
 }
 
+export type LogoutScope = "device" | "global";
+export type LogoutEndReason = "signout" | "expired_24h" | "inactive_1h" | "revoked";
+
+export function mapSessionCodeToLogoutReason(code?: unknown): LogoutEndReason {
+  const clean = String(code || "").toUpperCase().trim();
+  if (clean === "SESSION_EXPIRED") return "expired_24h";
+  if (clean === "SESSION_INACTIVE") return "inactive_1h";
+  if (clean === "SESSION_REVOKED") return "revoked";
+  return "signout";
+}
+
+async function performScopedLogout(options: {
+  scope: LogoutScope;
+  reason: LogoutEndReason;
+  returnTo?: string;
+}): Promise<void> {
+  if (typeof window === "undefined") return;
+  const scope: LogoutScope = options.scope === "device" ? "device" : "global";
+  const reason: LogoutEndReason = options.reason || "signout";
+  const rawReturnTo = options.returnTo ?? "/";
+  const safeReturnTo =
+    rawReturnTo.startsWith("/") && !rawReturnTo.startsWith("//") ? rawReturnTo : "/";
+  const qs =
+    scope === "device"
+      ? `?scope=device&reason=${encodeURIComponent(reason)}`
+      : "";
+  let directLogoutUrl: string | null = null;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const res = await fetch(`/auth/logout${qs}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scope, reason, returnTo: safeReturnTo }),
+      credentials: "include",
+      signal: controller.signal,
+    }).catch(() => null);
+    clearTimeout(timer);
+    if (res?.ok) {
+      const data = await res.json().catch(() => null);
+      const candidate = typeof data?.logoutUrl === "string" ? data.logoutUrl.trim() : "";
+      if (candidate) {
+        try {
+          const parsed = new URL(candidate, window.location.origin);
+          if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+            directLogoutUrl = parsed.toString();
+          }
+        } catch {
+          directLogoutUrl = null;
+        }
+      }
+    }
+  } catch {
+    // Proceed with client wipe & fallback redirect below
+  }
+  clearClientAuthCaches();
+  if (directLogoutUrl) {
+    // Single round-trip: POST /auth/logout already revoked session & cleared cookies; go straight to Auth0 logout / returnTo
+    window.location.replace(directLogoutUrl);
+    return;
+  }
+  const redirectParams = new URLSearchParams();
+  if (scope === "device") {
+    redirectParams.set("scope", "device");
+    redirectParams.set("reason", reason);
+  }
+  redirectParams.set("returnTo", safeReturnTo);
+  window.location.replace(`/auth/logout?${redirectParams.toString()}`);
+}
+
+/**
+ * Triggers single-device logout (POST /auth/logout?scope=device), clears all local
+ * client caches/storage/cookies, and replaces location with /auth/logout?scope=device
+ * so only the current browser session ends without logging out other devices.
+ */
+export async function performDeviceLogout(
+  returnTo: string = "/",
+  reason: LogoutEndReason = "signout"
+): Promise<void> {
+  return performScopedLogout({ scope: "device", reason, returnTo });
+}
+
 /**
  * Triggers server-side global multi-device revocation (POST /auth/logout), clears all
  * client caches/storage/cookies, and replaces location with /auth/logout to finish Auth0 sign-out.
  */
 export async function performGlobalLogout(returnTo: string = "/"): Promise<void> {
-  if (typeof window === "undefined") return;
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
-    await fetch("/auth/logout", {
-      method: "POST",
-      credentials: "include",
-      signal: controller.signal,
-    }).catch(() => {});
-    clearTimeout(timer);
-  } catch {
-    // Proceed with client wipe & redirect regardless
-  }
-  clearClientAuthCaches();
-  const safeReturnTo = returnTo.startsWith("/") && !returnTo.startsWith("//") ? returnTo : "/";
-  window.location.replace(`/auth/logout?returnTo=${encodeURIComponent(safeReturnTo)}`);
+  return performScopedLogout({ scope: "global", reason: "signout", returnTo });
 }

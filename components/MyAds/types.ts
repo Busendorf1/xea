@@ -60,6 +60,7 @@ export type Ad = {
   clicks_phone?: number | null;
   clicks_whatsapp?: number | null;
   clicks_website?: number | null;
+  clicks_share?: number | null;
   clicks_email?: number | null;
   clicks_product_cta?: number | null;
   clicks_ios?: number | null;

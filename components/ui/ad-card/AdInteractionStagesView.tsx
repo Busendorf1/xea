@@ -13,6 +13,7 @@ import styles from "./AdCardInteraction.module.css";
 import EarningCooldownNotice from "../EarningCooldownNotice";
 import type { Ad } from "../AdCard";
 import { ATTEND_TIMER_SECONDS, type ChallengeType } from "./useInteractionChallenges";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 
 export function FraudInterceptedNotice({
   containerRef,
@@ -21,6 +22,7 @@ export function FraudInterceptedNotice({
   containerRef: React.RefObject<HTMLDivElement | null>;
   pohNotice: string | null;
 }) {
+  const { t } = useI18n();
   return (
     <div
       ref={containerRef}
@@ -34,7 +36,7 @@ export function FraudInterceptedNotice({
         title={pohNotice || "Verification blocked due to automated or invalid interaction."}
       >
         <span className={`${styles.cooldownNoticeText} ${styles.verificationErrorInline}`}>
-          <span>Verification blocked</span>
+          <span>{t("engage.blocked", "Verification blocked")}</span>
         </span>
       </div>
     </div>
@@ -106,6 +108,7 @@ export function AdInteractionStagesView({
   onClickEarn,
   onClickMutual,
 }: AdInteractionStagesViewProps) {
+  const { t } = useI18n();
   const ringCircleRef = useRef<SVGCircleElement | null>(null);
   const holdBarRef = useRef<HTMLDivElement | null>(null);
 
@@ -162,7 +165,7 @@ export function AdInteractionStagesView({
               <Lock size={9} className={styles.lockIcon} />
             </div>
           </div>
-          <span className={styles.countdownText}>{`Verify in ${secondsLeft}s`}</span>
+          <span className={styles.countdownText}>{`${t("engage.verifyIn", "Verify in")} ${secondsLeft}s`}</span>
         </div>
       )}
 
@@ -179,10 +182,12 @@ export function AdInteractionStagesView({
               onMouseUp={onEndHold}
               onMouseLeave={onEndHold}
               onTouchEnd={onEndHold}
+              onTouchCancel={onEndHold}
+              onPointerCancel={onEndHold}
             >
               <div ref={holdBarRef} className={styles.holdProgressBar} />
               <span className={styles.holdBtnText}>
-                {holdProgress > 0 ? "Holding..." : "Hold 2s to Verify"}
+                {holdProgress > 0 ? t("engage.holding", "Holding...") : t("engage.holdToVerify", "Hold 2s to Verify")}
               </span>
             </button>
           )}
@@ -190,9 +195,9 @@ export function AdInteractionStagesView({
           {challengeType === "tap" && (
             <button type="button" className={styles.tapBtn} onClick={onTap}>
               <span className={styles.tapBtnText}>
-                {tapCount === 0 && "Tap 3x to Verify"}
-                {tapCount === 1 && "Tap 2x more"}
-                {tapCount === 2 && "Tap 1x more!"}
+                {tapCount === 0 && t("engage.tap3", "Tap 3x to Verify")}
+                {tapCount === 1 && t("engage.tap2", "Tap 2x more")}
+                {tapCount === 2 && t("engage.tap1", "Tap 1x more!")}
               </span>
               <div className={styles.tapIndicatorRow}>
                 {[1, 2, 3].map((num) => (
@@ -230,7 +235,8 @@ export function AdInteractionStagesView({
       )}
 
       {stage === "unlocked" && (
-        <div className={styles.unlockedRow}>
+        <div className={styles.unlockedColumn}>
+          <div className={styles.unlockedRow}>
           {isCooldownActive && !isMutualAd ? (
             <EarningCooldownNotice
               cooldownUntil={activeCooldownUntil}
@@ -249,7 +255,7 @@ export function AdInteractionStagesView({
                 onClick={onClickSeen}
                 title="Mark ad as seen"
               >
-                Seen
+                {t("engage.seen", "Seen")}
               </Button>
 
               {requiresPollVote ? (
@@ -261,7 +267,7 @@ export function AdInteractionStagesView({
                   title="Vote on the poll to unlock earning"
                 >
                   <Lock size={11} strokeWidth={2} />
-                  <span>Vote to earn</span>
+                  <span>{t("engage.voteToEarn", "Vote to earn")}</span>
                 </button>
               ) : isMonetizedUser && !isMutualAd ? (
                 <Button
@@ -275,7 +281,7 @@ export function AdInteractionStagesView({
                   onClick={onClickEarn}
                   title="Claim attention reward"
                 >
-                  {successAction === "earn" ? "Earned" : "Earn+"}
+                  {successAction === "earn" ? t("engage.earned", "Earned") : t("engage.earn", "Earn+")}
                 </Button>
               ) : null}
 
@@ -295,7 +301,7 @@ export function AdInteractionStagesView({
                   onClick={onClickMutual}
                   title="Add advertiser to mutuals"
                 >
-                  {successAction === "mutual" ? "Added" : "Mutual+"}
+                  {successAction === "mutual" ? t("engage.added", "Added") : t("engage.mutual", "Mutual+")}
                 </Button>
               )}
 
@@ -315,6 +321,14 @@ export function AdInteractionStagesView({
                   </div>
                 ))}
             </>
+          )}
+          </div>
+          {successAction === "earn" && !isCooldownActive && !isMutualAd && (
+            <span className={styles.postEarnPrompt} role="status">
+              {ad.allow_bookmark !== false
+                ? t("engage.likedBookmarkPrompt", "Liked it? Bookmark or act now.")
+                : t("engage.likedActPrompt", "Liked it? Act now.")}
+            </span>
           )}
         </div>
       )}

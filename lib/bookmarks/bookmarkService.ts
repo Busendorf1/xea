@@ -1,6 +1,8 @@
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
+import { primeUserIdCache, resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
 import { hydratePublisherProfiles, sanitizePublicFeedItems } from "@/lib/feed/publisherProfiles";
+import { AD_SELECT_FIELDS, AD_SELECT_FIELDS_FALLBACK } from "@/lib/feed/feedCaches";
 import { hydrateFeedPollAndStyleMetadata } from "@/lib/feed/pollVoteCache";
 import { signAdImpressionToken } from "@/lib/targeting/tokensAndGeo";
 import { computeCampaignBroadeningPlan } from "@/lib/targetingEngine";
@@ -28,7 +30,10 @@ import { getPitchStateMapForBuyer, type BuyerPitchSummary } from "./pitchService
 export {
   type BookmarkSummary,
   type BookmarkMessageSummary,
+  bookmarkIdsCacheKey,
+  checkBookmarkedAdIdsForUser,
   invalidateBookmarkSummaryCache,
+  summaryCacheKey,
   getBookmarkSummaryForUser,
   toggleBookmarkForUser,
 } from "./bookmarkSummaryAndToggle";
@@ -36,10 +41,18 @@ export {
 export {
   sendBookmarkSalesMessage,
   clearAdBookmarks,
+  resolveBaseBookmarkCounts,
   overlayCampaignBookmarkCounts,
 } from "./bookmarkCampaignActions";
 
 const AD_DETAIL_CACHE_TTL_SEC = 180;
+const BOOKMARK_AD_SELECT_FIELDS = `${AD_SELECT_FIELDS}, admin_statement, bookmark_count, last_bookmark_message, last_bookmark_message_at`;
+const BOOKMARK_AD_SELECT_FIELDS_FALLBACK = `${AD_SELECT_FIELDS}, bookmark_count`;
+
+function isMissingColumnError(err: { code?: unknown; message?: unknown } | null | undefined): boolean {
+  if (!err) return false;
+  return err.code === "42703" || /does not exist|schema cache/i.test(String(err.message || ""));
+}
 
 interface BookmarkPageCursor {
   sortTs: string;
@@ -83,11 +96,16 @@ function encodeBookmarkCursor(sortTs: string, adId: string): string {
 
 async function markBookmarksViewed(
   emailLower: string,
+  fallbackTotalBookmarks?: number,
   fallbackBookmarkedAdIds?: string[]
 ): Promise<void> {
   if (isRedisReady()) {
     await bufferUserBookmarkLastViewed(emailLower).catch(() => false);
-    await updateBookmarkSummaryViewedCache(emailLower, fallbackBookmarkedAdIds).catch(() => {});
+    await updateBookmarkSummaryViewedCache(
+      emailLower,
+      fallbackTotalBookmarks,
+      fallbackBookmarkedAdIds
+    ).catch(() => {});
     return;
   }
 
@@ -178,7 +196,7 @@ export async function getBookmarkedFeedForUser(
       Promise.resolve(
         supabaseReadOnly
           .from("users")
-          .select("mutuals, bookmarks_last_viewed_at")
+          .select("id, mutuals, bookmarks_last_viewed_at")
           .eq("email", emailLower)
           .maybeSingle()
       ).catch((err) => ({ data: null, error: err })),
@@ -189,11 +207,25 @@ export async function getBookmarkedFeedForUser(
       viewerRes = (await Promise.resolve(
         supabaseReadOnly
           .from("users")
-          .select("mutuals")
+          .select("id, mutuals")
           .eq("email", emailLower)
           .maybeSingle()
       ).catch(() => ({ data: null, error: null }))) as { data: any; error: any };
     }
+    const viewerUuid =
+      typeof viewerRes?.data?.id === "string" && UUID_REGEX.test(viewerRes.data.id.trim())
+        ? viewerRes.data.id.trim().toLowerCase()
+        : null;
+    if (viewerUuid) {
+      primeUserIdCache(emailLower, viewerUuid);
+    }
+    let resolvedUserId: string | null | undefined = viewerUuid ?? undefined;
+    const getEffectiveUserId = async (): Promise<string | null> => {
+      if (resolvedUserId === undefined) {
+        resolvedUserId = await resolveUserIdByEmail(emailLower);
+      }
+      return resolvedUserId;
+    };
 
     let usedRpc = false;
     let rawPageRows: BookmarkPageRow[] = [];
@@ -212,10 +244,13 @@ export async function getBookmarkedFeedForUser(
       }));
     } else if (!rpcRes?.error || isMissingRpcError(rpcRes.error)) {
       // Safe fallback to ad_bookmarks select if migration RPC is not applied or mocked as null
+      const effectiveUserId = await getEffectiveUserId();
       let bmQuery: any = supabaseReadOnly
         .from("ad_bookmarks")
-        .select("ad_id, created_at")
-        .eq("user_email", emailLower);
+        .select("ad_id, created_at");
+      bmQuery = effectiveUserId
+        ? bmQuery.eq("user_id", effectiveUserId)
+        : bmQuery.eq("user_email", emailLower);
       if (cursor?.sortTs && typeof bmQuery.lt === "function") {
         bmQuery = bmQuery.lt("created_at", cursor.sortTs);
       }
@@ -254,7 +289,7 @@ export async function getBookmarkedFeedForUser(
 
     if (pageRows.length === 0) {
       if (markViewed && !cursor) {
-        await markBookmarksViewed(emailLower, []);
+        await markBookmarksViewed(emailLower, 0, []);
       }
       return emptyResult;
     }
@@ -327,16 +362,25 @@ export async function getBookmarkedFeedForUser(
       return hitMap;
     };
 
+    let impFallbackQuery: any = !redisReady
+      ? supabaseReadOnly
+          .from("ad_impressions")
+          .select("ad_id, view_count, total_earned")
+      : null;
+    if (impFallbackQuery) {
+      const effectiveUserId = await getEffectiveUserId();
+      impFallbackQuery = effectiveUserId
+        ? impFallbackQuery.eq("user_id", effectiveUserId)
+        : impFallbackQuery.eq("user_email", emailLower);
+    }
+
     const [cachedAdMap, redisSeenHits, redisEarnedHits, impressionsRes, pendingMessagesMap, pitchMap] =
       await Promise.all([
         readCachedAds(pageAdIds),
         checkRedisMembership(`seen:ads:${emailLower}`, pageAdIds),
         checkRedisMembership(`earned:ads:${emailLower}`, pageAdIds),
-        !redisReady
-          ? supabaseReadOnly
-              .from("ad_impressions")
-              .select("ad_id, view_count, total_earned")
-              .eq("user_email", emailLower)
+        impFallbackQuery
+          ? impFallbackQuery
               .in("ad_id", pageAdIds)
               .limit(500)
           : Promise.resolve({ data: null }),
@@ -350,10 +394,20 @@ export async function getBookmarkedFeedForUser(
 
     const missedIds = pageAdIds.filter((id) => !cachedAdMap.has(id));
     if (missedIds.length > 0) {
-      const { data: missedAds, error: missedErr } = await supabaseReadOnly
-        .from("addsactive")
-        .select("*")
-        .in("id", missedIds);
+      const fetchMissedAds = (cols: string): Promise<{ data: any[] | null; error: any }> =>
+        Promise.resolve((supabaseReadOnly.from("addsactive") as any).select(cols).in("id", missedIds));
+
+      let missedRes = await fetchMissedAds(BOOKMARK_AD_SELECT_FIELDS);
+      if (isMissingColumnError(missedRes.error)) {
+        missedRes = await fetchMissedAds(BOOKMARK_AD_SELECT_FIELDS_FALLBACK);
+      }
+      if (isMissingColumnError(missedRes.error)) {
+        missedRes = await fetchMissedAds(AD_SELECT_FIELDS);
+      }
+      if (isMissingColumnError(missedRes.error)) {
+        missedRes = await fetchMissedAds(AD_SELECT_FIELDS_FALLBACK);
+      }
+      const { data: missedAds, error: missedErr } = missedRes;
 
       if (missedErr) {
         recordBookmarkDbFailure(missedErr);
@@ -528,7 +582,11 @@ export async function getBookmarkedFeedForUser(
     });
 
     if (markViewed && !cursor) {
-      await markBookmarksViewed(emailLower, !hasMore ? bookmarkedAdIds : undefined);
+      await markBookmarksViewed(
+        emailLower,
+        !hasMore ? bookmarkedAdIds.length : undefined,
+        !hasMore ? bookmarkedAdIds : undefined
+      );
     }
 
     const lastPageRow = pageRows[pageRows.length - 1];

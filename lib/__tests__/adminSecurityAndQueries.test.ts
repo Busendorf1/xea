@@ -393,7 +393,7 @@ describe("Admin Security, Queries & Cache Fixes", () => {
     }
   });
 
-  it("handleAdAccountAction(perm_banned) zeros balance and records forfeited_balances", async () => {
+  it("handleAdAccountAction(perm_banned) delegates balance forfeiture to atomic perm_ban_user_atomic RPC without FLAGGED log pollution", async () => {
     const { handleAdAccountAction } = await import("../admin/adminUserSecurityActions");
 
     mockDbHandlers["users"] = () => ({
@@ -406,6 +406,21 @@ describe("Admin Security, Queries & Cache Fixes", () => {
       },
       error: null,
     });
+    mockRpc.mockResolvedValueOnce({
+      data: {
+        success: true,
+        already_perm_banned: false,
+        email: "banned@example.com",
+        status: "perm_banned",
+        previous_status: "active",
+        previous_balance: 2500,
+        forfeited: true,
+        forfeited_amount: 2500,
+        forfeiture_id: "forf-uuid-1",
+        reference: "PERM-BAN-FORFEIT-uperm1-abc123",
+      },
+      error: null,
+    });
 
     const res = await handleAdAccountAction("admin@paayh.com", "u-perm-1", {
       adStatus: "perm_banned",
@@ -413,16 +428,28 @@ describe("Admin Security, Queries & Cache Fixes", () => {
     });
 
     expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.forfeited).toBe(true);
+    expect(body.forfeitedAmount).toBe(2500);
+    expect(body.forfeitureId).toBe("forf-uuid-1");
 
+    expect(mockRpc).toHaveBeenCalledWith(
+      "perm_ban_user_atomic",
+      expect.objectContaining({
+        p_admin_email: "admin@paayh.com",
+        p_user_id: "u-perm-1",
+        p_reason: "Fraud policy violation",
+      })
+    );
+
+    // Must NOT perform non-atomic balance=0 update or write FLAGGED reconciliation logs
     const userUpd = dbLog.find((e) => e.table === "users" && e.op === "update");
-    expect(userUpd?.data?.ad_account_status).toBe("perm_banned");
-    expect(userUpd?.data?.balance).toBe(0);
-
+    expect(userUpd).toBeUndefined();
     const forfeitInsert = dbLog.find((e) => e.table === "forfeited_balances" && e.op === "insert");
-    expect(forfeitInsert).toBeDefined();
-    const row = Array.isArray(forfeitInsert?.data) ? forfeitInsert?.data[0] : forfeitInsert?.data;
-    expect(row.amount).toBe(2500);
-    expect(row.status).toBe("PENDING");
-    expect(String(row.reason)).toContain("Platform Payment Rail & Maintenance Fee");
+    expect(forfeitInsert).toBeUndefined();
+    const reconInsert = dbLog.find(
+      (e) => e.table === "system_reconciliation_logs" && e.op === "insert"
+    );
+    expect(reconInsert).toBeUndefined();
   });
 });

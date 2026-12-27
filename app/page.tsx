@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import { auth0 } from "@/lib/auth0";
 import { redirect } from "next/navigation";
 import { isSessionRevokedByLogout } from "@/lib/authHelper";
@@ -9,7 +10,7 @@ import { extractSharedAdIdFromSearchParams } from "@/lib/utils/adShare";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: "Paayh — Monetize Your Attention",
+  title: "Paayh | Monetize Your Attention",
   description:
     "Connect Promoters seeking guaranteed 20 to 40 second human watch time with Listeners who choose the topics they care about and earn attention rewards.",
   alternates: {
@@ -91,10 +92,13 @@ export default async function Home({
   }
 
   // Guest users visiting https://paayh.com see the dialogue concierge landing experience
+  const nonce = (await headers()).get("x-nonce") || undefined;
   return (
     <>
       <script
         type="application/ld+json"
+        nonce={nonce}
+        suppressHydrationWarning
         dangerouslySetInnerHTML={{ __html: LANDING_JSON_LD }}
       />
       <ModalLandingPage />

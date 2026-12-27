@@ -7,6 +7,26 @@ import type { KinematicVector } from "@/lib/security/kinematicsEvaluator";
 export type ChallengeType = "hold" | "tap";
 
 export const ATTEND_TIMER_SECONDS = 20;
+export const HOLD_DURATION_MS = 2000;
+export const HOLD_TICK_MS = 50;
+export const HOLD_STEP_PCT = 100 / (HOLD_DURATION_MS / HOLD_TICK_MS);
+
+export function resolveEventIsTrusted(
+  e?: React.MouseEvent | React.TouchEvent | React.PointerEvent | Event
+): boolean {
+  if (!e || typeof e !== "object") return false;
+  if (
+    "nativeEvent" in e &&
+    e.nativeEvent &&
+    typeof e.nativeEvent.isTrusted === "boolean"
+  ) {
+    return e.nativeEvent.isTrusted;
+  }
+  if ("isTrusted" in e && typeof e.isTrusted === "boolean") {
+    return e.isTrusted;
+  }
+  return false;
+}
 
 const CHALLENGE_TYPES: ChallengeType[] = ["hold", "tap"];
 
@@ -99,15 +119,23 @@ export function useInteractionChallenges({
       if (stage !== "challenge" || challengeType !== "hold" || isHolding.current) return;
       clearHoldTimer();
       isHolding.current = true;
-      const clientX = e ? ("touches" in e ? e.touches[0].clientX : e.clientX) : 0;
-      const clientY = e ? ("touches" in e ? e.touches[0].clientY : e.clientY) : 0;
-      const isTrusted = e && "isTrusted" in e ? (e as any).isTrusted : true;
+      const clientX = e
+        ? "touches" in e
+          ? (e.touches[0]?.clientX ?? 0)
+          : e.clientX
+        : 0;
+      const clientY = e
+        ? "touches" in e
+          ? (e.touches[0]?.clientY ?? 0)
+          : e.clientY
+        : 0;
+      const isTrusted = resolveEventIsTrusted(e);
       holdCoords.current = { x: clientX, y: clientY };
 
       kinematicsRef.current.start(clientX, clientY, 1.0, "hold", isTrusted);
       holdInterval.current = setInterval(() => {
         kinematicsRef.current.record(holdCoords.current.x, holdCoords.current.y);
-        holdProgressRef.current = Math.min(100, holdProgressRef.current + 5);
+        holdProgressRef.current = Math.min(100, holdProgressRef.current + HOLD_STEP_PCT);
         const currentProgress = holdProgressRef.current;
         setHoldProgress(currentProgress);
 
@@ -120,16 +148,19 @@ export function useInteractionChallenges({
           );
           handleChallengeSuccess();
         }
-      }, 50);
+      }, HOLD_TICK_MS);
     },
     [challengeType, clearHoldTimer, handleChallengeSuccess, stage]
   );
 
   const updateHoldCoords = useCallback((e: React.MouseEvent | React.TouchEvent) => {
     if (!isHolding.current) return;
-    const clientX = "touches" in e ? e.touches[0].clientX : e.clientX;
-    const clientY = "touches" in e ? e.touches[0].clientY : e.clientY;
-    holdCoords.current = { x: clientX, y: clientY };
+    if ("touches" in e) {
+      if (e.touches.length === 0) return;
+      holdCoords.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+      return;
+    }
+    holdCoords.current = { x: e.clientX, y: e.clientY };
   }, []);
 
   const endHold = useCallback(() => {
@@ -144,12 +175,12 @@ export function useInteractionChallenges({
       const now = Date.now();
       const clientX = e ? e.clientX : 0;
       const clientY = e ? e.clientY : 0;
-      const isTrusted = e && "isTrusted" in e ? (e as any).isTrusted : true;
+      const isTrusted = resolveEventIsTrusted(e);
 
       if (tapCountRef.current === 0) {
         kinematicsRef.current.start(clientX, clientY, 1.0, "tap", isTrusted);
       } else {
-        kinematicsRef.current.record(clientX, clientY);
+        kinematicsRef.current.record(clientX, clientY, 1.0, isTrusted);
       }
 
       if (lastTapTime.current > 0 && now - lastTapTime.current < 100) {
@@ -162,7 +193,12 @@ export function useInteractionChallenges({
       setTapCount(currentTap);
 
       if (currentTap >= 3) {
-        recordedTelemetryRef.current = kinematicsRef.current.finish(clientX, clientY);
+        recordedTelemetryRef.current = kinematicsRef.current.finish(
+          clientX,
+          clientY,
+          1.0,
+          isTrusted
+        );
         handleChallengeSuccess();
       }
     },

@@ -1,4 +1,5 @@
 import { computeAtwTierDetails, MAX_ATW_LEVEL } from "./atwEngine.ts";
+import { resolveUserIdByEmailEdge } from "./userIdResolver.ts";
 
 export function parseNumericAtwLevel(tierCode?: string | null): number {
   if (!tierCode || typeof tierCode !== "string") return 1;
@@ -26,10 +27,15 @@ async function insertDeduplicatedEdgeNotification(
 
   try {
     const sinceIso = new Date(Date.now() - lookbackDays * 86400_000).toISOString();
-    const { data: existing } = await supabase
+    const userId = await resolveUserIdByEmailEdge(supabase, emailLower).catch(() => null);
+    const existingBaseQuery = supabase
       .from("notifications")
-      .select("id")
-      .eq("user_email", emailLower)
+      .select("id");
+    const { data: existing } = await (
+      userId
+        ? existingBaseQuery.eq("user_id", userId)
+        : existingBaseQuery.eq("user_email", emailLower)
+    )
       .eq("title", title)
       .gte("created_at", sinceIso)
       .limit(1)
@@ -39,7 +45,14 @@ async function insertDeduplicatedEdgeNotification(
 
     const { error: insertErr } = await supabase
       .from("notifications")
-      .insert([{ user_email: emailLower, title, message }]);
+      .insert([
+        {
+          user_email: emailLower,
+          ...(userId ? { user_id: userId } : {}),
+          title,
+          message,
+        },
+      ]);
 
     if (insertErr) {
       console.warn("⚠️ Edge milestone notification insert failed:", insertErr.message);

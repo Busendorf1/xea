@@ -64,6 +64,8 @@
   padding: 24px;
   max-width: 480px;
   width: 100%;
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
   color: var(--foreground);
   box-shadow: none !important;
   animation: scaleIn 0.2s ease;
@@ -132,6 +134,10 @@
 
 .modalText strong {
   color: var(--foreground);
+}
+
+.modalPinWrap {
+  margin-bottom: 16px;
 }
 
 .modalFieldGroup {

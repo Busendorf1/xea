@@ -7,6 +7,7 @@ export interface BookmarkRestrictionStatus {
   restrictedUntil: string | null;
   reason: string | null;
   message?: string;
+  unavailable?: boolean;
 }
 
 export const BOOKMARK_RESTRICT_KEY_PREFIX = "bookmark:restrict:";
@@ -184,6 +185,16 @@ export async function getBookmarkRestrictionStatus(
 
   try {
     if (!supabaseReadOnly || typeof supabaseReadOnly.from !== "function") {
+      if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
+        return {
+          restricted: true,
+          permanent: false,
+          restrictedUntil: null,
+          unavailable: true,
+          reason: "Bookmark access temporarily unavailable while verifying account status.",
+          message: "Bookmark access temporarily unavailable. Please try again in a moment.",
+        };
+      }
       return { ...UNRESTRICTED_STATUS };
     }
 
@@ -199,7 +210,9 @@ export async function getBookmarkRestrictionStatus(
           restricted: true,
           permanent: false,
           restrictedUntil: null,
+          unavailable: true,
           reason: "Bookmark access temporarily unavailable while verifying account status.",
+          message: "Bookmark access temporarily unavailable. Please try again in a moment.",
         };
       }
       return { ...UNRESTRICTED_STATUS };
@@ -231,7 +244,14 @@ export async function getBookmarkRestrictionStatus(
     }
     return status;
   } catch {
-    return { ...UNRESTRICTED_STATUS };
+    return {
+      restricted: true,
+      permanent: false,
+      restrictedUntil: null,
+      unavailable: true,
+      reason: "Bookmark access temporarily unavailable while verifying account status.",
+      message: "Bookmark access temporarily unavailable. Please try again in a moment.",
+    };
   }
 }
 

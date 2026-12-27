@@ -406,22 +406,46 @@ export const sendMoneySchema = z.object({
     .max(1_000_000_000, "Transfer limit exceeded"),
 });
 
-export const transferApiSchema = z.object({
-  recipientEmail: z
-    .string()
-    .min(2, "Enter a valid recipient email or username")
-    .max(254, "Recipient identifier is too long")
-    .refine((v) => isValidRecipientEmail(v) || isValidRecipientUsername(v), {
-      message: "Enter a valid email address (e.g. user@example.com) or username (e.g. @username)",
-    }),
-  amount: z
-    .union([z.number(), z.string()])
-    .transform((val) => (typeof val === "string" ? parseFloat(val) : val))
-    .refine((n) => Number.isFinite(n) && n >= 1, "Transfer amount must be at least ₦1"),
-  idempotencyKey: z.string().min(8, "Idempotency key must be at least 8 characters").optional(),
-  pin: z.string().optional(),
-  walletUnlockToken: z.string().max(256).optional(),
-});
+export const transferApiSchema = z
+  .object({
+    recipientEmail: z
+      .string()
+      .max(254, "Recipient identifier is too long")
+      .optional(),
+    beneficiaryReference: z
+      .string()
+      .trim()
+      .min(4, "Invalid beneficiary reference")
+      .max(128, "Invalid beneficiary reference")
+      .regex(/^[a-zA-Z0-9._:-]+$/, "Invalid beneficiary reference")
+      .optional(),
+    amount: z
+      .union([z.number(), z.string()])
+      .transform((val) => (typeof val === "string" ? parseFloat(val) : val))
+      .refine((n) => Number.isFinite(n) && n >= 1, "Transfer amount must be at least ₦1"),
+    idempotencyKey: z.string().min(8, "Idempotency key must be at least 8 characters").optional(),
+    pin: z.string().optional(),
+    walletUnlockToken: z.string().max(256).optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.beneficiaryReference) return;
+    const raw = (data.recipientEmail || "").trim();
+    if (raw.length < 2) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["recipientEmail"],
+        message: "Enter a valid recipient email or username",
+      });
+      return;
+    }
+    if (!isValidRecipientEmail(raw) && !isValidRecipientUsername(raw)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["recipientEmail"],
+        message: "Enter a valid email address (e.g. user@example.com) or username (e.g. @username)",
+      });
+    }
+  });
 export type TransferApiPayload = z.infer<typeof transferApiSchema>;
 
 // ─── Withdrawal Form ─────────────────────────────────────────────────────────
@@ -455,7 +479,6 @@ export const initiateWithdrawalApiSchema = z.object({
     ),
   pin: z.string().optional(),
   walletUnlockToken: z.string().max(256).optional(),
-  turnstileToken: z.string().max(4096).optional(),
   withdrawalAuthToken: z.string().max(512).optional(),
 });
 export type InitiateWithdrawalApiPayload = z.infer<typeof initiateWithdrawalApiSchema>;

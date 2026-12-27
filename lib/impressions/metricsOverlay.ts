@@ -5,6 +5,8 @@ import {
   CanonicalClickType,
   CLICK_BUFFER_REDIS_KEYS,
   CLICK_TYPE_TO_COLUMN,
+  getBufferReadKeys,
+  getBufferRoutedAndLegacyKeys,
   isRedisAvailable,
   l1InFlightClicks,
   l1InFlightHighlightImpressions,
@@ -70,9 +72,12 @@ export async function getPendingImpressionDeltas(
   const result: Record<string, number> = {};
   if (!adIds || adIds.length === 0) return result;
 
+  const cleanAdIds = Array.from(new Set(adIds.map((id) => String(id || "").trim()).filter(Boolean)));
+  if (cleanAdIds.length === 0) return result;
+
   // 1. Overlay L1 pending + in-flight seen counts unless caller already applied overlayPendingBufferedDeltas
   if (options.includeL1 !== false) {
-    for (const id of adIds) {
+    for (const id of cleanAdIds) {
       const l1Delta = (l1PendingSeen.get(id)?.delta || 0) + (l1InFlightSeen.get(id) || 0);
       if (l1Delta > 0) {
         result[id] = (result[id] || 0) + l1Delta;
@@ -80,17 +85,41 @@ export async function getPendingImpressionDeltas(
     }
   }
 
-  // 2. Overlay Redis buffer counts if Redis is ready
+  // 2. Overlay Redis buffer counts routed deterministically to exact shard + legacy key
   if (isRedisAvailable() && redisConnection) {
     try {
-      const redisCounts = await redisConnection.hmget(REDIS_KEY_IMPRESSIONS, ...adIds);
-      if (Array.isArray(redisCounts)) {
-        for (let i = 0; i < adIds.length; i++) {
+      const keyToIds = new Map<string, string[]>();
+      for (const id of cleanAdIds) {
+        for (const sk of getBufferRoutedAndLegacyKeys(REDIS_KEY_IMPRESSIONS, id)) {
+          const list = keyToIds.get(sk);
+          if (list) list.push(id);
+          else keyToIds.set(sk, [id]);
+        }
+      }
+      const ops = Array.from(keyToIds.entries());
+      let rowsByOp: Array<Array<string | null> | null> = [];
+      if (ops.length > 1 && typeof (redisConnection as any).pipeline === "function") {
+        const pipe = (redisConnection as any).pipeline();
+        for (const [sk, ids] of ops) pipe.hmget(sk, ...ids);
+        const pipeRes = (await pipe.exec()) as Array<[Error | null, Array<string | null>]> | null;
+        if (Array.isArray(pipeRes)) {
+          rowsByOp = pipeRes.map(([err, vals]) => (!err && Array.isArray(vals) ? vals : null));
+        }
+      } else {
+        rowsByOp = await Promise.all(
+          ops.map(([sk, ids]) => redisConnection.hmget(sk, ...ids).catch(() => null))
+        );
+      }
+      for (let opIdx = 0; opIdx < ops.length; opIdx++) {
+        const ids = ops[opIdx][1];
+        const redisCounts = rowsByOp[opIdx];
+        if (!Array.isArray(redisCounts)) continue;
+        for (let i = 0; i < ids.length; i++) {
           const raw = redisCounts[i];
           if (raw) {
             const count = parseInt(raw, 10);
             if (!isNaN(count) && count > 0) {
-              result[adIds[i]] = (result[adIds[i]] || 0) + count;
+              result[ids[i]] = (result[ids[i]] || 0) + count;
             }
           }
         }
@@ -111,8 +140,11 @@ export async function getPendingMutualImpressionDeltas(
   const result: Record<string, number> = {};
   if (!adIds || adIds.length === 0) return result;
 
+  const cleanAdIds = Array.from(new Set(adIds.map((id) => String(id || "").trim()).filter(Boolean)));
+  if (cleanAdIds.length === 0) return result;
+
   if (options.includeL1 !== false) {
-    for (const id of adIds) {
+    for (const id of cleanAdIds) {
       const l1Delta =
         (l1PendingMutualSeen.get(id)?.delta || 0) + (l1InFlightMutualSeen.get(id) || 0);
       if (l1Delta > 0) {
@@ -123,14 +155,38 @@ export async function getPendingMutualImpressionDeltas(
 
   if (isRedisAvailable() && redisConnection) {
     try {
-      const redisCounts = await redisConnection.hmget(REDIS_KEY_MUTUAL_IMPRESSIONS, ...adIds);
-      if (Array.isArray(redisCounts)) {
-        for (let i = 0; i < adIds.length; i++) {
+      const keyToIds = new Map<string, string[]>();
+      for (const id of cleanAdIds) {
+        for (const sk of getBufferRoutedAndLegacyKeys(REDIS_KEY_MUTUAL_IMPRESSIONS, id)) {
+          const list = keyToIds.get(sk);
+          if (list) list.push(id);
+          else keyToIds.set(sk, [id]);
+        }
+      }
+      const ops = Array.from(keyToIds.entries());
+      let rowsByOp: Array<Array<string | null> | null> = [];
+      if (ops.length > 1 && typeof (redisConnection as any).pipeline === "function") {
+        const pipe = (redisConnection as any).pipeline();
+        for (const [sk, ids] of ops) pipe.hmget(sk, ...ids);
+        const pipeRes = (await pipe.exec()) as Array<[Error | null, Array<string | null>]> | null;
+        if (Array.isArray(pipeRes)) {
+          rowsByOp = pipeRes.map(([err, vals]) => (!err && Array.isArray(vals) ? vals : null));
+        }
+      } else {
+        rowsByOp = await Promise.all(
+          ops.map(([sk, ids]) => redisConnection.hmget(sk, ...ids).catch(() => null))
+        );
+      }
+      for (let opIdx = 0; opIdx < ops.length; opIdx++) {
+        const ids = ops[opIdx][1];
+        const redisCounts = rowsByOp[opIdx];
+        if (!Array.isArray(redisCounts)) continue;
+        for (let i = 0; i < ids.length; i++) {
           const raw = redisCounts[i];
           if (raw) {
             const count = parseInt(raw, 10);
             if (!isNaN(count) && count > 0) {
-              result[adIds[i]] = (result[adIds[i]] || 0) + count;
+              result[ids[i]] = (result[ids[i]] || 0) + count;
             }
           }
         }
@@ -158,9 +214,12 @@ export async function getPendingClickDeltas(
     result[adId][clickType] = (result[adId][clickType] || 0) + delta;
   };
 
+  const cleanAdIds = Array.from(new Set(adIds.map((id) => String(id || "").trim()).filter(Boolean)));
+  if (cleanAdIds.length === 0) return result;
+
   // 1. Overlay L1 pending + in-flight clicks unless caller already applied overlayPendingBufferedDeltas
   if (options.includeL1 !== false) {
-    for (const id of adIds) {
+    for (const id of cleanAdIds) {
       for (const l1Clicks of [l1PendingClicks.get(id), l1InFlightClicks.get(id)]) {
         if (!l1Clicks) continue;
         for (const [ct, count] of Object.entries(l1Clicks)) {
@@ -172,37 +231,50 @@ export async function getPendingClickDeltas(
     }
   }
 
-  // 2. Overlay Redis click buffer hashes in a single pipeline round-trip (with hmget fallback)
+  // 2. Overlay Redis click buffer hashes routed deterministically to exact shard + legacy key
   if (isRedisAvailable() && redisConnection) {
     try {
-      const clickEntries = Object.entries(CLICK_BUFFER_REDIS_KEYS) as Array<[CanonicalClickType, string]>;
-      let rowsByClickType: Array<Array<string | null> | null> = [];
+      const clickOps: Array<{ clickType: CanonicalClickType; hashKey: string; ids: string[] }> = [];
+      for (const [ct, baseKey] of Object.entries(CLICK_BUFFER_REDIS_KEYS) as Array<[CanonicalClickType, string]>) {
+        const keyToIds = new Map<string, string[]>();
+        for (const id of cleanAdIds) {
+          for (const hashKey of getBufferRoutedAndLegacyKeys(baseKey, id)) {
+            const list = keyToIds.get(hashKey);
+            if (list) list.push(id);
+            else keyToIds.set(hashKey, [id]);
+          }
+        }
+        for (const [hashKey, ids] of keyToIds.entries()) {
+          clickOps.push({ clickType: ct, hashKey, ids });
+        }
+      }
+      let rowsByOp: Array<Array<string | null> | null> = [];
 
       if (typeof (redisConnection as any).pipeline === "function") {
         const pipe = (redisConnection as any).pipeline();
-        for (const [, hashKey] of clickEntries) {
-          pipe.hmget(hashKey, ...adIds);
+        for (const { hashKey, ids } of clickOps) {
+          pipe.hmget(hashKey, ...ids);
         }
         const pipeRes = (await pipe.exec()) as Array<[Error | null, Array<string | null>]> | null;
         if (Array.isArray(pipeRes)) {
-          rowsByClickType = pipeRes.map(([err, vals]) => (!err && Array.isArray(vals) ? vals : null));
+          rowsByOp = pipeRes.map(([err, vals]) => (!err && Array.isArray(vals) ? vals : null));
         }
       } else {
-        rowsByClickType = await Promise.all(
-          clickEntries.map(([, hashKey]) => redisConnection.hmget(hashKey, ...adIds).catch(() => null))
+        rowsByOp = await Promise.all(
+          clickOps.map(({ hashKey, ids }) => redisConnection.hmget(hashKey, ...ids).catch(() => null))
         );
       }
 
-      for (let cIdx = 0; cIdx < clickEntries.length; cIdx++) {
-        const [clickType] = clickEntries[cIdx];
-        const values = rowsByClickType[cIdx];
+      for (let cIdx = 0; cIdx < clickOps.length; cIdx++) {
+        const { clickType, ids } = clickOps[cIdx];
+        const values = rowsByOp[cIdx];
         if (!Array.isArray(values)) continue;
-        for (let i = 0; i < adIds.length; i++) {
+        for (let i = 0; i < ids.length; i++) {
           const raw = values[i];
           if (raw) {
             const count = parseInt(raw, 10);
             if (!isNaN(count) && count > 0) {
-              addDelta(adIds[i], clickType, count);
+              addDelta(ids[i], clickType, count);
             }
           }
         }
@@ -220,9 +292,21 @@ export async function getPendingClickDeltas(
  * so `/myads`, `/api/campaigns`, `/api/campaigns/details`, `/api/admin/campaigns`, and `/api/admin/ad-details`
  * display identical real-time counts with zero lag or flicker.
  */
+export interface PrefetchedCampaignMetricDeltas {
+  pendingImps?: Record<string, number>;
+  pendingMutualImps?: Record<string, number>;
+  pendingClicks?: Record<string, Partial<Record<CanonicalClickType, number>>>;
+  pendingFraud?: Record<string, number>;
+}
+
 export async function overlayPendingCampaignMetrics<T extends Record<string, any>>(
   items: T[],
-  options: { includeFraud?: boolean; includeL1?: boolean; todayUtc?: string } = {}
+  options: {
+    includeFraud?: boolean;
+    includeL1?: boolean;
+    todayUtc?: string;
+    prefetchedDeltas?: PrefetchedCampaignMetricDeltas;
+  } = {}
 ): Promise<T[]> {
   if (!Array.isArray(items) || items.length === 0) return items;
 
@@ -232,18 +316,29 @@ export async function overlayPendingCampaignMetrics<T extends Record<string, any
   const includeL1 = options.includeL1 !== false;
   const includeFraud = options.includeFraud !== false;
   const todayUtc = options.todayUtc || new Date().toISOString().slice(0, 10);
+  const prefetched = options.prefetchedDeltas;
 
   const [pendingImps, pendingMutualImps, pendingClicks, pendingFraud] = await Promise.all([
-    adIds.length > 0 ? getPendingImpressionDeltas(adIds, { includeL1 }).catch(() => ({} as Record<string, number>)) : Promise.resolve({} as Record<string, number>),
-    adIds.length > 0
+    prefetched?.pendingImps !== undefined
+      ? Promise.resolve(prefetched.pendingImps)
+      : adIds.length > 0
+      ? getPendingImpressionDeltas(adIds, { includeL1 }).catch(() => ({} as Record<string, number>))
+      : Promise.resolve({} as Record<string, number>),
+    prefetched?.pendingMutualImps !== undefined
+      ? Promise.resolve(prefetched.pendingMutualImps)
+      : adIds.length > 0
       ? getPendingMutualImpressionDeltas(adIds, { includeL1 }).catch(() => ({} as Record<string, number>))
       : Promise.resolve({} as Record<string, number>),
-    adIds.length > 0
+    prefetched?.pendingClicks !== undefined
+      ? Promise.resolve(prefetched.pendingClicks)
+      : adIds.length > 0
       ? getPendingClickDeltas(adIds, { includeL1 }).catch(
           () => ({} as Record<string, Partial<Record<CanonicalClickType, number>>>)
         )
       : Promise.resolve({} as Record<string, Partial<Record<CanonicalClickType, number>>>),
-    includeFraud && adIds.length > 0
+    prefetched?.pendingFraud !== undefined
+      ? Promise.resolve(prefetched.pendingFraud)
+      : includeFraud && adIds.length > 0
       ? getPendingFraudInterceptedDeltas(adIds).catch(() => ({} as Record<string, number>))
       : Promise.resolve({} as Record<string, number>),
   ]);
@@ -384,13 +479,49 @@ export async function overlayPendingHighlightMetrics<T extends Record<string, an
   });
 }
 
+const GLOBAL_PENDING_HSCAN_COUNT = 200;
+const GLOBAL_PENDING_HSCAN_MAX_ITERATIONS = 25;
+
+async function sumHashValuesBounded(hashKey: string): Promise<number> {
+  let sum = 0;
+  if (typeof (redisConnection as any).hscan === "function") {
+    let cursor = "0";
+    for (let iter = 0; iter < GLOBAL_PENDING_HSCAN_MAX_ITERATIONS; iter++) {
+      const res = await (redisConnection as any)
+        .hscan(hashKey, cursor, "COUNT", GLOBAL_PENDING_HSCAN_COUNT)
+        .catch(() => null);
+      if (!Array.isArray(res) || res.length < 2) break;
+      const nextCursor = String(res[0] ?? "0");
+      const pairs = Array.isArray(res[1]) ? res[1] : [];
+      for (let i = 1; i < pairs.length; i += 2) {
+        const n = parseInt(String(pairs[i]), 10);
+        if (!isNaN(n) && n > 0) sum += n;
+      }
+      if (nextCursor === "0") break;
+      cursor = nextCursor;
+    }
+    return sum;
+  }
+  if (typeof redisConnection.hgetall === "function") {
+    const hash = await redisConnection.hgetall(hashKey).catch(() => null);
+    if (hash && typeof hash === "object") {
+      for (const raw of Object.values(hash)) {
+        const n = parseInt(String(raw), 10);
+        if (!isNaN(n) && n > 0) sum += n;
+      }
+    }
+  }
+  return sum;
+}
+
 /**
  * Aggregates un-flushed L1 + Redis impression, per-channel click, and highlight impression totals
  * for `/api/admin/stats` real-time KPI parity.
  *
  * When `adIds` (or `{ adIds, highlightIds }`) are provided, uses targeted `HMGET` via a single
- * Redis pipeline across only the needed hashes instead of unbounded `HGETALL` over all 12 hashes.
- * Falls back to `HGETALL` only when no specific IDs are passed.
+ * Redis pipeline across only the needed hashes instead of scanning all 12 hashes.
+ * When no specific IDs are passed, uses bounded `HSCAN` batching (`COUNT 200`, capped at 25
+ * iterations per hash) and falls back to `HGETALL` only when `hscan` is unavailable on the client.
  */
 export async function getGlobalPendingMetricsTotals(
   filter?: string[] | { adIds?: string[]; highlightIds?: string[] }
@@ -404,6 +535,7 @@ export async function getGlobalPendingMetricsTotals(
     phone: 0,
     whatsapp: 0,
     website: 0,
+    share: 0,
     email: 0,
     product_cta: 0,
     ios: 0,
@@ -476,19 +608,40 @@ export async function getGlobalPendingMetricsTotals(
           | { kind: "highlights"; hashKey: string; ids: string[] }
           | { kind: "click"; clickType: CanonicalClickType; hashKey: string; ids: string[] };
 
+        const pushRoutedOps = (
+          kind: "impressions" | "highlights" | "click",
+          baseKey: string,
+          ids: string[],
+          clickType?: CanonicalClickType
+        ) => {
+          const keyToIds = new Map<string, string[]>();
+          for (const id of ids) {
+            for (const hashKey of getBufferRoutedAndLegacyKeys(baseKey, id)) {
+              const list = keyToIds.get(hashKey);
+              if (list) list.push(id);
+              else keyToIds.set(hashKey, [id]);
+            }
+          }
+          for (const [hashKey, groupIds] of keyToIds.entries()) {
+            if (kind === "click" && clickType) {
+              ops.push({ kind: "click", clickType, hashKey, ids: groupIds });
+            } else if (kind === "impressions") {
+              ops.push({ kind: "impressions", hashKey, ids: groupIds });
+            } else if (kind === "highlights") {
+              ops.push({ kind: "highlights", hashKey, ids: groupIds });
+            }
+          }
+        };
+
         const ops: TargetedOp[] = [];
         if (cleanAdIds.length > 0) {
-          ops.push({ kind: "impressions", hashKey: REDIS_KEY_IMPRESSIONS, ids: cleanAdIds });
-          for (const [ct, hashKey] of clickEntries) {
-            ops.push({ kind: "click", clickType: ct, hashKey, ids: cleanAdIds });
+          pushRoutedOps("impressions", REDIS_KEY_IMPRESSIONS, cleanAdIds);
+          for (const [ct, baseKey] of clickEntries) {
+            pushRoutedOps("click", baseKey, cleanAdIds, ct);
           }
         }
         if (cleanHighlightIds.length > 0) {
-          ops.push({
-            kind: "highlights",
-            hashKey: REDIS_KEY_HIGHLIGHT_IMPRESSIONS,
-            ids: cleanHighlightIds,
-          });
+          pushRoutedOps("highlights", REDIS_KEY_HIGHLIGHT_IMPRESSIONS, cleanHighlightIds);
         }
 
         let rows: Array<Array<string | null> | null> = [];
@@ -527,33 +680,35 @@ export async function getGlobalPendingMetricsTotals(
           }
         }
       } catch {}
-    } else if (typeof redisConnection.hgetall === "function") {
+    } else if (
+      typeof (redisConnection as any).hscan === "function" ||
+      typeof redisConnection.hgetall === "function"
+    ) {
       try {
-        const [impHash, hlHash, ...clickHashes] = await Promise.all([
-          redisConnection.hgetall(REDIS_KEY_IMPRESSIONS).catch(() => null),
-          redisConnection.hgetall(REDIS_KEY_HIGHLIGHT_IMPRESSIONS).catch(() => null),
-          ...clickEntries.map(([, hashKey]) => redisConnection.hgetall(hashKey).catch(() => null)),
+        const impKeys = getBufferReadKeys(REDIS_KEY_IMPRESSIONS);
+        const hlKeys = getBufferReadKeys(REDIS_KEY_HIGHLIGHT_IMPRESSIONS);
+        const clickOps: Array<{ ct: CanonicalClickType; hashKey: string }> = [];
+        for (const [ct, baseKey] of clickEntries) {
+          for (const hashKey of getBufferReadKeys(baseKey)) {
+            clickOps.push({ ct, hashKey });
+          }
+        }
+        const [impSums, hlSums, clickSums] = await Promise.all([
+          Promise.all(impKeys.map((k) => sumHashValuesBounded(k))),
+          Promise.all(hlKeys.map((k) => sumHashValuesBounded(k))),
+          Promise.all(clickOps.map(({ hashKey }) => sumHashValuesBounded(hashKey))),
         ]);
 
-        if (impHash && typeof impHash === "object") {
-          for (const raw of Object.values(impHash)) {
-            const n = parseInt(String(raw), 10);
-            if (!isNaN(n) && n > 0) pendingImpressions += n;
-          }
+        for (const sum of impSums) {
+          if (sum > 0) pendingImpressions += sum;
         }
-        if (hlHash && typeof hlHash === "object") {
-          for (const raw of Object.values(hlHash)) {
-            const n = parseInt(String(raw), 10);
-            if (!isNaN(n) && n > 0) pendingHighlightImpressions += n;
-          }
+        for (const sum of hlSums) {
+          if (sum > 0) pendingHighlightImpressions += sum;
         }
-        clickEntries.forEach(([ct], idx) => {
-          const hash = clickHashes[idx];
-          if (hash && typeof hash === "object") {
-            for (const raw of Object.values(hash)) {
-              const n = parseInt(String(raw), 10);
-              if (!isNaN(n) && n > 0) pendingClicksByType[ct] += n;
-            }
+        clickOps.forEach(({ ct }, idx) => {
+          const sum = clickSums[idx];
+          if (sum > 0) {
+            pendingClicksByType[ct] += sum;
           }
         });
       } catch {}

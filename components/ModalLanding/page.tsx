@@ -27,6 +27,10 @@ import {
   AD_UNAVAILABLE_MESSAGE,
   extractSharedAdIdFromSearchParams,
 } from "@/lib/utils/adShare";
+import {
+  clearPendingSharedAdId,
+  writePendingSharedAdId,
+} from "@/lib/utils/scopedClientStorage";
 
 export default function ModalLandingPage() {
   const { theme, setTheme } = useTheme();
@@ -57,7 +61,7 @@ export default function ModalLandingPage() {
       let urlDirty = false;
       const sharedId = extractSharedAdIdFromSearchParams(url.searchParams);
       if (sharedId) {
-        localStorage.setItem("sharedAdId", sharedId);
+        writePendingSharedAdId(sharedId);
         url.searchParams.delete("sharedAdId");
         url.searchParams.delete("adId");
         url.searchParams.delete("blurb");
@@ -66,7 +70,7 @@ export default function ModalLandingPage() {
       }
 
       if (url.searchParams.get("adStatus") === "unavailable") {
-        localStorage.removeItem("sharedAdId");
+        clearPendingSharedAdId();
         url.searchParams.delete("adStatus");
         urlDirty = true;
         setAdNotice(AD_UNAVAILABLE_MESSAGE);
@@ -92,8 +96,15 @@ export default function ModalLandingPage() {
     try {
       const refParam = new URLSearchParams(window.location.search).get("ref")?.trim();
       if (refParam) {
-        localStorage.setItem("paayh_ref_code", refParam);
-        document.cookie = `paayh_ref_code=${encodeURIComponent(refParam)}; path=/; max-age=2592000; SameSite=Lax`;
+        if (/^[a-zA-Z0-9_.@-]{1,64}$/.test(refParam)) {
+          const secureFlag = window.location?.protocol === "https:" ? "; Secure" : "";
+          localStorage.setItem("paayh_ref_code", refParam);
+          document.cookie = `paayh_ref_code=${encodeURIComponent(refParam)}; path=/; max-age=2592000; SameSite=Lax${secureFlag}`;
+        } else {
+          const secureFlag = window.location?.protocol === "https:" ? "; Secure" : "";
+          localStorage.removeItem("paayh_ref_code");
+          document.cookie = `paayh_ref_code=; path=/; max-age=0; SameSite=Lax${secureFlag}`;
+        }
       }
     } catch {}
     if (typeof document !== "undefined" && document.cookie.includes("paayh_active_tab=")) {

@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth0 } from "@/lib/auth0";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
-import { env } from "@/lib/env";
 import {
   getEarnTokenCandidateSecrets,
   getEarnTokenSecret,
@@ -10,14 +9,13 @@ import {
   verifyHmacSignature,
 } from "../../../../lib/targetingEngine";
 
-const MAX_AD_SESSION_MS = 7_200_000; // 2 hours (matches /api/earn window)
+const MAX_AD_SESSION_MS = 1_800_000; // 30 minutes (aligned with /api/seen, /api/campaigns/click & Edge view_start)
 const FUTURE_SKEW_MS = 60000;
-const MAX_CLIENT_DEBOUNCE_MS = 2500;
 
 /**
  * POST /api/feed/view-start
- * Stateless, zero-Redis endpoint called after a 2.5s scroll debounce to mint
- * a per-card HMAC-signed `viewToken` anchored to `viewStartedAt`.
+ * Stateless, zero-Redis endpoint called when a card enters active view to mint
+ * a per-card HMAC-signed `viewToken` anchored to the server-authoritative `now`.
  */
 export async function POST(request: NextRequest) {
   try {
@@ -41,10 +39,6 @@ export async function POST(request: NextRequest) {
     const adId = String(body?.adId || body?.ad_id || "").trim();
     const token = String(body?.token || "").trim();
     const servedAtRaw = body?.servedAt ?? body?.served_at;
-    const rawDebounce = Number(body?.debounceMs ?? body?.debounce_ms ?? 0);
-    const clampedDebounceMs = Number.isFinite(rawDebounce)
-      ? Math.min(MAX_CLIENT_DEBOUNCE_MS, Math.max(0, Math.round(rawDebounce)))
-      : 0;
 
     if (!adId || !token || servedAtRaw === undefined || servedAtRaw === null) {
       return NextResponse.json(
@@ -67,7 +61,7 @@ export async function POST(request: NextRequest) {
       now - parsedServedAt > MAX_AD_SESSION_MS
     ) {
       return NextResponse.json(
-        { error: "Feed session expired. Please refresh your feed." },
+        { error: "Feed session expired. Please refresh your feed.", code: "TOKEN_EXPIRED" },
         { status: 403 }
       );
     }
@@ -94,8 +88,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 100% stateless timestamp anchored safely inside [parsedServedAt, now]
-    const viewStartedAt = Math.max(parsedServedAt, now - clampedDebounceMs);
+    // 100% server-authoritative timestamp — never allow client debounceMs backdating
+    const viewStartedAt = now;
     const viewToken = signAdViewStartToken(adId, emailKey, viewStartedAt, String(servedAtRaw));
     return NextResponse.json({
       success: true,

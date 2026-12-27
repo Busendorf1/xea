@@ -1,5 +1,6 @@
 import { CanonicalClickType, CLICK_TYPE_TO_COLUMN } from "../impressionBuffer";
 import { getCampaignDeliveryCounts } from "../clickhouse";
+import { getMutualTargetCount } from "./mutualTargets";
 
 export interface CampaignAnalyticsPoint {
   date: string;
@@ -65,177 +66,239 @@ export function computeAdSpendMetrics(item: Record<string, any> | null | undefin
   };
 }
 
-function createEmptyBucketMap(dates: string[]): Map<string, { views: number; clicks: number }> {
-  const map = new Map<string, { views: number; clicks: number }>();
+interface DailyBucketCounts {
+  paidViews: number;
+  mutualViews: number;
+  clicks: number;
+}
+
+function createEmptyBucketMap(dates: string[]): Map<string, DailyBucketCounts> {
+  const map = new Map<string, DailyBucketCounts>();
   for (const date of dates) {
-    map.set(date, { views: 0, clicks: 0 });
+    map.set(date, { paidViews: 0, mutualViews: 0, clicks: 0 });
   }
   return map;
 }
 
-function allocateClicksToBuckets(
-  dates: string[],
-  bucketMap: Map<string, { views: number; clicks: number }>,
-  totalClicks: number,
-  pendingClicksToday: number,
-  todayUtc: string
-): void {
-  if (totalClicks <= 0) return;
-  const todayBucket = bucketMap.get(todayUtc)!;
-  const bucketedViewsTotal = dates.reduce((sum, d) => sum + (bucketMap.get(d)?.views || 0), 0);
-  const liveTodayClicks = Math.min(totalClicks, pendingClicksToday);
-  const distributableClicks = Math.max(0, totalClicks - liveTodayClicks);
-
-  if (bucketedViewsTotal > 0 && distributableClicks > 0) {
-    let assigned = 0;
-    for (const date of dates) {
-      const b = bucketMap.get(date)!;
-      const share = Math.floor((distributableClicks * b.views) / bucketedViewsTotal);
-      b.clicks += share;
-      assigned += share;
-    }
-    const remainder = distributableClicks - assigned;
-    if (remainder > 0) {
-      todayBucket.clicks += remainder;
-    }
-  } else {
-    todayBucket.clicks += distributableClicks;
-  }
-  todayBucket.clicks += liveTodayClicks;
-}
-
 function bucketsToSeries(
   dates: string[],
-  bucketMap: Map<string, { views: number; clicks: number }>
+  bucketMap: Map<string, DailyBucketCounts>
 ): CampaignAnalyticsPoint[] {
   return dates.map((date) => {
     const b = bucketMap.get(date)!;
-    const ctr = b.views > 0 ? Number(((b.clicks / b.views) * 100).toFixed(2)) : 0;
+    const views = b.paidViews + b.mutualViews;
+    const ctr = views > 0 ? Number(((b.clicks / views) * 100).toFixed(2)) : 0;
     return {
       date,
-      views: b.views,
+      views,
       clicks: b.clicks,
       ctr,
     };
   });
 }
 
-/**
- * Builds 14-day UTC time-series analytics (`analyticsSeries`, per-ad `adAnalyticsMap`) and
- * summary KPIs (`analyticsSummary`) for `/api/campaigns`, combining bounded `ad_impressions`
- * rows with live campaign/Redis deltas.
- */
-export async function buildCampaignAnalyticsPayload(params: {
-  supabase: any;
-  adIds: string[];
-  adsQueue: Array<Record<string, any>>;
-  adsActive: Array<Record<string, any>>;
-  pendingImpressionDeltas?: Record<string, number>;
-  pendingClickDeltas?: Record<string, Partial<Record<CanonicalClickType, number>>>;
-}): Promise<{
-  analyticsSeries: CampaignAnalyticsPoint[];
-  analyticsSummary: CampaignAnalyticsSummary;
-  adAnalyticsMap: Record<string, CampaignAnalyticsPoint[]>;
-}> {
-  const now = new Date();
+interface DailyStatsBucketRow {
+  ad_id?: string | null;
+  day?: string | null;
+  stat_date?: string | null;
+  views?: number | string | null;
+  mutual_views?: number | string | null;
+  clicks?: number | string | null;
+  clicks_share?: number | string | null;
+}
+
+export interface CampaignAnalyticsDailyRow {
+  ad_id: string;
+  date: string;
+  paidViews: number;
+  mutualViews: number;
+  clicks: number;
+}
+
+export interface CampaignAnalyticsSnapshot {
+  dates: string[];
+  windowStartDate: string;
+  clickhouseDeliveryCounts: Record<string, number>;
+  dailyRows: CampaignAnalyticsDailyRow[];
+}
+
+function buildUtcDateWindow(now: Date = new Date()): {
+  todayUtc: string;
+  dates: string[];
+  windowStartDate: string;
+  windowStartIso: string;
+  dateSet: Set<string>;
+} {
   const todayUtc = now.toISOString().slice(0, 10);
   const dates: string[] = [];
   for (let offset = 13; offset >= 0; offset--) {
     const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - offset));
     dates.push(d.toISOString().slice(0, 10));
   }
-  const windowStartIso = `${dates[0]}T00:00:00.000Z`;
+  const windowStartDate = dates[0];
+  return {
+    todayUtc,
+    dates,
+    windowStartDate,
+    windowStartIso: `${windowStartDate}T00:00:00.000Z`,
+    dateSet: new Set(dates),
+  };
+}
 
-  const bucketMap = createEmptyBucketMap(dates);
-  const perAdBucketMap = new Map<string, Map<string, { views: number; clicks: number }>>();
-  const perAdHasDbRows = new Set<string>();
-
-  let hasDbImpressionRows = false;
+/**
+ * Fetches the ClickHouse `ad_daily_stats` rollup delivery counts (no `FINAL`,
+ * falling back to `ad_impressions_v2 FINAL` only on `UNKNOWN_TABLE`) and Postgres 14-day
+ * `(ad_id, stat_date)` rollup snapshot once so Redis cache HITs can reuse it
+ * without hammering ClickHouse or Postgres while still overlaying live deltas.
+ */
+export async function fetchCampaignAnalyticsSnapshot(params: {
+  supabase: any;
+  adIds: string[];
+  now?: Date;
+}): Promise<CampaignAnalyticsSnapshot> {
+  const { dates, windowStartDate, windowStartIso, dateSet } = buildUtcDateWindow(params.now);
   let clickhouseDeliveryCounts: Record<string, number> = {};
+  const dailyRows: CampaignAnalyticsDailyRow[] = [];
 
   if (params.adIds.length > 0) {
+    const uniqueAdIds = Array.from(
+      new Set(params.adIds.map((id) => String(id || "").trim()).filter(Boolean))
+    );
+
     // Fast ClickHouse primary delivery count reader (non-blocking fail-open)
     const chPromise =
       typeof getCampaignDeliveryCounts === "function"
-        ? getCampaignDeliveryCounts(params.adIds).catch(() => ({} as Record<string, number>))
+        ? getCampaignDeliveryCounts(uniqueAdIds).catch(() => ({} as Record<string, number>))
         : Promise.resolve({} as Record<string, number>);
 
-    // 500M+ Scale Fast Path: aggregate daily views in Postgres via RPC (zero 5,000-row truncation),
-    // falling back to chunked ad_impressions if the migration hasn't been applied yet.
-    const pgPromise = (async () => {
-      if (typeof params.supabase?.rpc === "function") {
-        try {
-          const { data: rpcBuckets, error: rpcErr } = await params.supabase.rpc(
-            "get_campaign_daily_impression_buckets",
-            {
-              p_ad_ids: params.adIds.slice(0, 500),
-              p_window_start: windowStartIso,
-            }
-          );
-          if (!rpcErr && Array.isArray(rpcBuckets)) {
-            return rpcBuckets.map((r: any) => ({
-              ad_id: r?.ad_id,
-              view_count: Number(r?.views || 0),
-              last_viewed_at: r?.day,
-            }));
-          }
-        } catch {}
+    // 500M+ Scale Fast Path: read real (ad_id, stat_date) daily view & click rollups via RPC,
+    // falling back to direct `ad_daily_stats` reads (never legacy `ad_impressions.last_viewed_at`).
+    // Chunk size 50 keeps max rows per request at 50 * 14 = 700 <= PostgREST's 1,000-row default cap.
+    const pgPromise = (async (): Promise<DailyStatsBucketRow[]> => {
+      if (uniqueAdIds.length === 0) return [];
+      const RPC_CHUNK_SIZE = 50;
+      const chunks: string[][] = [];
+      for (let i = 0; i < uniqueAdIds.length; i += RPC_CHUNK_SIZE) {
+        chunks.push(uniqueAdIds.slice(i, i + RPC_CHUNK_SIZE));
       }
 
-      if (!params.supabase?.from) return [] as any[];
-      const CHUNK_SIZE = 200;
-      const chunks: string[][] = [];
-      for (let i = 0; i < params.adIds.length; i += CHUNK_SIZE) {
-        chunks.push(params.adIds.slice(i, i + CHUNK_SIZE));
+      if (typeof params.supabase?.rpc === "function") {
+        try {
+          const rpcResults = await Promise.all(
+            chunks.map(async (adIdChunk) => {
+              const { data: rpcBuckets, error: rpcErr } = await params.supabase.rpc(
+                "get_campaign_daily_stats_buckets",
+                {
+                  p_ad_ids: adIdChunk,
+                  p_window_start: windowStartIso,
+                }
+              );
+              if (rpcErr || !Array.isArray(rpcBuckets)) {
+                throw rpcErr || new Error("Invalid get_campaign_daily_stats_buckets response");
+              }
+              return rpcBuckets as DailyStatsBucketRow[];
+            })
+          );
+          return rpcResults.flat();
+        } catch {
+          // Fall through to direct ad_daily_stats table read if RPC not yet deployed
+        }
       }
-      const perChunkLimit = Math.max(500, Math.floor(5000 / Math.max(1, chunks.length)));
+
+      if (!params.supabase?.from) return [];
+      const TABLE_CHUNK_SIZE = 50;
+      const tableChunks: string[][] = [];
+      for (let i = 0; i < uniqueAdIds.length; i += TABLE_CHUNK_SIZE) {
+        tableChunks.push(uniqueAdIds.slice(i, i + TABLE_CHUNK_SIZE));
+      }
       const chunkResults = await Promise.all(
-        chunks.map(async (adIdChunk) => {
+        tableChunks.map(async (adIdChunk) => {
           try {
-            const { data } = await params.supabase
-              .from("ad_impressions")
-              .select("ad_id, view_count, last_viewed_at, created_at")
+            const { data, error } = await params.supabase
+              .from("ad_daily_stats")
+              .select("ad_id, stat_date, views, mutual_views, clicks, clicks_share")
               .in("ad_id", adIdChunk)
-              .gte("last_viewed_at", windowStartIso)
-              .limit(perChunkLimit);
-            return Array.isArray(data) ? data : [];
+              .gte("stat_date", windowStartDate)
+              .limit(adIdChunk.length * 14);
+            if (error || !Array.isArray(data)) return [] as DailyStatsBucketRow[];
+            return data as DailyStatsBucketRow[];
           } catch {
-            return [];
+            return [] as DailyStatsBucketRow[];
           }
         })
       );
       return chunkResults.flat();
     })();
 
-    const [chRes, impRows] = await Promise.all([chPromise, pgPromise]);
+    const [chRes, rawDailyRows] = await Promise.all([chPromise, pgPromise]);
     clickhouseDeliveryCounts = chRes || {};
 
-    if (Array.isArray(impRows) && impRows.length > 0) {
-      for (const row of impRows) {
-        const ts = row?.last_viewed_at || row?.created_at;
-        if (!ts) continue;
-        const dateKey = String(ts).slice(0, 10);
-        const bucket = bucketMap.get(dateKey);
-        if (!bucket) continue;
-        const views = Math.max(0, Number(row.view_count ?? 1));
-        if (views > 0) {
-          bucket.views += views;
-          hasDbImpressionRows = true;
+    if (Array.isArray(rawDailyRows) && rawDailyRows.length > 0) {
+      for (const row of rawDailyRows) {
+        const adId = row?.ad_id ? String(row.ad_id).trim() : "";
+        const rawDate = row?.day || row?.stat_date;
+        if (!adId || !rawDate) continue;
+        const dateKey = String(rawDate).slice(0, 10);
+        if (!dateSet.has(dateKey)) continue;
 
-          const adId = row?.ad_id ? String(row.ad_id) : "";
-          if (adId) {
-            let adMap = perAdBucketMap.get(adId);
-            if (!adMap) {
-              adMap = createEmptyBucketMap(dates);
-              perAdBucketMap.set(adId, adMap);
-            }
-            const adBucket = adMap.get(dateKey);
-            if (adBucket) {
-              adBucket.views += views;
-              perAdHasDbRows.add(adId);
-            }
-          }
-        }
+        const paidViews = Math.max(0, Number(row.views || 0));
+        const mutualViews = Math.max(0, Number(row.mutual_views || 0));
+        const clicks = Math.max(0, Number(row.clicks || 0));
+        if (paidViews <= 0 && mutualViews <= 0 && clicks <= 0) continue;
+
+        dailyRows.push({
+          ad_id: adId,
+          date: dateKey,
+          paidViews,
+          mutualViews,
+          clicks,
+        });
+      }
+    }
+  }
+
+  return {
+    dates,
+    windowStartDate,
+    clickhouseDeliveryCounts,
+    dailyRows,
+  };
+}
+
+/**
+ * Pure synchronous assembler that combines a cached `CampaignAnalyticsSnapshot`
+ * with live unflushed Redis/L1 deltas for `todayUtc` only. Zero DB/ClickHouse/Redis I/O.
+ */
+export function buildCampaignAnalyticsFromSnapshot(params: {
+  snapshot: CampaignAnalyticsSnapshot;
+  adsQueue: Array<Record<string, any>>;
+  adsActive: Array<Record<string, any>>;
+  pendingImpressionDeltas?: Record<string, number>;
+  pendingMutualImpressionDeltas?: Record<string, number>;
+  pendingClickDeltas?: Record<string, Partial<Record<CanonicalClickType, number>>>;
+  now?: Date;
+}): {
+  analyticsSeries: CampaignAnalyticsPoint[];
+  analyticsSummary: CampaignAnalyticsSummary;
+  adAnalyticsMap: Record<string, CampaignAnalyticsPoint[]>;
+} {
+  const { todayUtc, dates, dateSet } = buildUtcDateWindow(params.now);
+  const perAdBucketMap = new Map<string, Map<string, DailyBucketCounts>>();
+  const clickhouseDeliveryCounts = params.snapshot?.clickhouseDeliveryCounts || {};
+
+  if (Array.isArray(params.snapshot?.dailyRows)) {
+    for (const row of params.snapshot.dailyRows) {
+      if (!row?.ad_id || !row?.date || !dateSet.has(row.date)) continue;
+      let adMap = perAdBucketMap.get(row.ad_id);
+      if (!adMap) {
+        adMap = createEmptyBucketMap(dates);
+        perAdBucketMap.set(row.ad_id, adMap);
+      }
+      const adBucket = adMap.get(row.date);
+      if (adBucket) {
+        adBucket.paidViews += Math.max(0, Number(row.paidViews || 0));
+        adBucket.mutualViews += Math.max(0, Number(row.mutualViews || 0));
+        adBucket.clicks += Math.max(0, Number(row.clicks || 0));
       }
     }
   }
@@ -245,7 +308,7 @@ export async function buildCampaignAnalyticsPayload(params: {
   const seenCampaignIds = new Set<string>();
   for (const ad of [...params.adsActive, ...params.adsQueue]) {
     if (!ad) continue;
-    const adId = ad.id ? String(ad.id) : "";
+    const adId = ad.id ? String(ad.id).trim() : "";
     if (adId) {
       if (seenCampaignIds.has(adId)) continue;
       seenCampaignIds.add(adId);
@@ -253,15 +316,15 @@ export async function buildCampaignAnalyticsPayload(params: {
     dedupedCampaigns.push(ad);
   }
 
+  const totalBucketMap = createEmptyBucketMap(dates);
   let totalSpend = 0;
   let totalViews = 0;
   let totalClicks = 0;
-  let todayActiveDailyViews = 0;
   const adAnalyticsMap: Record<string, CampaignAnalyticsPoint[]> = {};
 
   for (const ad of dedupedCampaigns) {
     if (!ad) continue;
-    const adId = ad.id ? String(ad.id) : "";
+    const adId = ad.id ? String(ad.id).trim() : "";
     const { total_spend, total_clicks } = computeAdSpendMetrics(ad);
     const chViews = adId ? Math.max(0, Number(clickhouseDeliveryCounts[adId] || 0)) : 0;
     const paidViews = Math.max(0, Number(ad.impression_count ?? ad.seen ?? 0));
@@ -271,64 +334,52 @@ export async function buildCampaignAnalyticsPayload(params: {
     totalViews += adViews;
     totalClicks += total_clicks;
 
-    const resetDate = ad.last_reset_date ? String(ad.last_reset_date).slice(0, 10) : todayUtc;
+    const resetDate = ad.last_reset_date ? String(ad.last_reset_date).slice(0, 10) : "";
     const rawAdTodayDailyViews = resetDate === todayUtc ? Math.max(0, Number(ad.daily_impression_count || 0)) : 0;
     const adPendingViews = adId ? Math.max(0, Number(params.pendingImpressionDeltas?.[adId] || 0)) : 0;
-    const adTodayEffectiveViews = ad._pendingMetricsOverlaid
+    const adPendingMutualViews = adId ? Math.max(0, Number(params.pendingMutualImpressionDeltas?.[adId] || 0)) : 0;
+    const adTodayEffectivePaidViews = ad._pendingMetricsOverlaid
       ? Math.max(rawAdTodayDailyViews, adPendingViews)
       : rawAdTodayDailyViews + adPendingViews;
-    todayActiveDailyViews += adTodayEffectiveViews;
 
+    let adPendingClicks = 0;
     if (adId) {
-      const adBuckets = perAdBucketMap.get(adId) || createEmptyBucketMap(dates);
-      const adTodayBucket = adBuckets.get(todayUtc)!;
-      let adPendingClicks = 0;
       const adPendingClickObj = params.pendingClickDeltas?.[adId];
       if (adPendingClickObj) {
         for (const c of Object.values(adPendingClickObj)) {
           adPendingClicks += Math.max(0, Number(c || 0));
         }
       }
+    }
 
-      if (!perAdHasDbRows.has(adId) && adViews > 0) {
-        adTodayBucket.views = Math.max(adTodayBucket.views, adTodayEffectiveViews, adViews);
-      } else {
-        adTodayBucket.views = Math.max(adTodayBucket.views, adTodayEffectiveViews);
-      }
+    const adBuckets = (adId ? perAdBucketMap.get(adId) : undefined) || createEmptyBucketMap(dates);
+    const adTodayBucket = adBuckets.get(todayUtc)!;
+    // Merge live unflushed deltas strictly into todayUtc, keeping paid & mutual views separate
+    // so daily_impression_count never masks mutual views and stale mutual deltas obey the mutual cap.
+    adTodayBucket.paidViews = Math.max(adTodayBucket.paidViews + adPendingViews, adTodayEffectivePaidViews);
+    const mutualCap = getMutualTargetCount(ad);
+    adTodayBucket.mutualViews =
+      mutualCap > 0
+        ? ad._pendingMetricsOverlaid
+          ? Math.min(mutualCap, adTodayBucket.mutualViews + adPendingMutualViews)
+          : adTodayBucket.mutualViews + Math.min(adPendingMutualViews, Math.max(0, mutualCap - mutualViews))
+        : adTodayBucket.mutualViews + adPendingMutualViews;
+    adTodayBucket.clicks += adPendingClicks;
 
-      allocateClicksToBuckets(dates, adBuckets, total_clicks, adPendingClicks, todayUtc);
+    for (const date of dates) {
+      const ab = adBuckets.get(date)!;
+      const tb = totalBucketMap.get(date)!;
+      tb.paidViews += ab.paidViews;
+      tb.mutualViews += ab.mutualViews;
+      tb.clicks += ab.clicks;
+    }
+
+    if (adId) {
       adAnalyticsMap[adId] = bucketsToSeries(dates, adBuckets);
     }
   }
 
-  let pendingViewsToday = 0;
-  if (params.pendingImpressionDeltas) {
-    for (const v of Object.values(params.pendingImpressionDeltas)) {
-      pendingViewsToday += Math.max(0, Number(v || 0));
-    }
-  }
-
-  let pendingClicksToday = 0;
-  if (params.pendingClickDeltas) {
-    for (const perType of Object.values(params.pendingClickDeltas)) {
-      if (!perType) continue;
-      for (const c of Object.values(perType)) {
-        pendingClicksToday += Math.max(0, Number(c || 0));
-      }
-    }
-  }
-
-  const todayBucket = bucketMap.get(todayUtc)!;
-  if (!hasDbImpressionRows && totalViews > 0) {
-    todayBucket.views = Math.max(todayBucket.views, todayActiveDailyViews, pendingViewsToday, totalViews);
-  } else {
-    todayBucket.views = Math.max(todayBucket.views, todayActiveDailyViews, pendingViewsToday);
-  }
-
-  // Attribute campaign clicks across active 14-day view buckets while guaranteeing today reflects live/pending clicks
-  allocateClicksToBuckets(dates, bucketMap, totalClicks, pendingClicksToday, todayUtc);
-
-  const analyticsSeries = bucketsToSeries(dates, bucketMap);
+  const analyticsSeries = bucketsToSeries(dates, totalBucketMap);
 
   const roundedSpend = Number(totalSpend.toFixed(2));
   const analyticsSummary: CampaignAnalyticsSummary = {
@@ -341,4 +392,37 @@ export async function buildCampaignAnalyticsPayload(params: {
   };
 
   return { analyticsSeries, analyticsSummary, adAnalyticsMap };
+}
+
+/**
+ * Builds 14-day UTC time-series analytics (`analyticsSeries`, per-ad `adAnalyticsMap`) and
+ * summary KPIs (`analyticsSummary`) for `/api/campaigns`, combining real `(ad_id, stat_date)`
+ * daily rollup rows from `public.ad_daily_stats` with live unflushed Redis/L1 deltas for
+ * `todayUtc` only. Never fabricates historical daily curves or smears lifetime clicks across days.
+ */
+export async function buildCampaignAnalyticsPayload(params: {
+  supabase: any;
+  adIds: string[];
+  adsQueue: Array<Record<string, any>>;
+  adsActive: Array<Record<string, any>>;
+  pendingImpressionDeltas?: Record<string, number>;
+  pendingMutualImpressionDeltas?: Record<string, number>;
+  pendingClickDeltas?: Record<string, Partial<Record<CanonicalClickType, number>>>;
+}): Promise<{
+  analyticsSeries: CampaignAnalyticsPoint[];
+  analyticsSummary: CampaignAnalyticsSummary;
+  adAnalyticsMap: Record<string, CampaignAnalyticsPoint[]>;
+}> {
+  const snapshot = await fetchCampaignAnalyticsSnapshot({
+    supabase: params.supabase,
+    adIds: params.adIds,
+  });
+  return buildCampaignAnalyticsFromSnapshot({
+    snapshot,
+    adsQueue: params.adsQueue,
+    adsActive: params.adsActive,
+    pendingImpressionDeltas: params.pendingImpressionDeltas,
+    pendingMutualImpressionDeltas: params.pendingMutualImpressionDeltas,
+    pendingClickDeltas: params.pendingClickDeltas,
+  });
 }

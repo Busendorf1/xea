@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useTransition, useRef, useCallback } from "react";
-import supabase from "@/lib/utils/db";
+import { subscribeUserBroadcast } from "@/lib/realtime/userBroadcastHub";
 import styles from "./page.module.css";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
 import { isExemptFromBarriersAndInactivity } from "@/lib/adminHelper";
@@ -10,6 +10,8 @@ import { useI18n } from "@/lib/i18n/I18nProvider";
 import {
   postCancelMonetization,
   postResumeMonetization,
+  isMonetizeCancelPinError,
+  shouldClearCancelPin,
   dispatchMonetizationStatusChanged,
   startHoldTimer,
   resolveInitialMonetizeState,
@@ -39,6 +41,7 @@ type MonetizeProps = {
   session: Session;
   initialMonetized?: boolean;
   initialHasCancelled?: boolean;
+  initialMonetizationDisabled?: boolean;
   initialClicks?: number;
   initialAtwTier?: string;
   userCountry?: string | null;
@@ -48,6 +51,7 @@ export default function Monetize({
   session,
   initialMonetized,
   initialHasCancelled,
+  initialMonetizationDisabled,
   initialClicks,
   initialAtwTier,
   userCountry,
@@ -58,11 +62,13 @@ export default function Monetize({
   const isExempt = isExemptFromBarriersAndInactivity(email);
 
   const hasCancelledRef = useRef<boolean>(false);
+  const monetizationDisabledRef = useRef<boolean>(false);
   const [initialState] = useState(() =>
     resolveInitialMonetizeState({
       isExempt,
       initialMonetized,
       initialHasCancelled,
+      initialMonetizationDisabled,
       initialClicks,
       initialAtwTier,
       initialCache: readInitialMonetizeCache(email),
@@ -72,20 +78,26 @@ export default function Monetize({
   const [hasResolved, setHasResolved] = useState(initialState.hasResolved);
   const [hasCancelled, setHasCancelled] = useState(initialState.hasCancelled);
   hasCancelledRef.current = hasCancelled;
+  const [monetizationDisabled, setMonetizationDisabled] = useState(
+    initialState.monetizationDisabled
+  );
+  monetizationDisabledRef.current = monetizationDisabled;
   const [isMonetized, setIsMonetized] = useState(initialState.isMonetized);
   const [attentionScore, setAttentionScore] = useState<number>(initialState.attentionScore);
   const [clicksCount, setClicksCount] = useState(initialState.clicksCount);
   const [atwTier, setAtwTier] = useState(initialState.atwTier);
 
-  const [clicksRemaining, setClicksRemaining] = useState(() =>
-    computeAtwTierDetails(clicksCount, atwTier, isExempt, attentionScore).clicksRemaining
-  );
-
   const [daysInactive, setDaysInactive] = useState(0);
   const [showCancelModal, setShowCancelModal] = useState(false);
   const [confirmEmailInput, setConfirmEmailInput] = useState("");
+  const [pinInput, setPinInput] = useState("");
+  const [pinError, setPinError] = useState("");
+  const [hasPinOverride, setHasPinOverride] = useState<boolean | null>(null);
   const [isSubmittingCancel, setIsSubmittingCancel] = useState(false);
   const [cancelError, setCancelError] = useState("");
+  const pinInputRef = useRef<string>("");
+  pinInputRef.current = pinInput;
+  const cancelInFlightRef = useRef<boolean>(false);
 
   // Live refs so event listeners, broadcasts, and polls never read stale closures
   const isMonetizedRef = useRef<boolean>(isMonetized);
@@ -203,6 +215,12 @@ export default function Monetize({
               ? data.clicksRemaining
               : details.clicksRemaining;
           const isCancelled = Boolean(data.hasCancelled);
+          const isAdminDisabled = Boolean(
+            data.monetizationDisabled ||
+              data.monetization_disabled ||
+              (typeof data.monetized === "string" &&
+                data.monetized.trim().toLowerCase() === "no")
+          );
           const serverMonetizedFlag =
             typeof data.isMonetized === "boolean"
               ? data.isMonetized
@@ -210,17 +228,19 @@ export default function Monetize({
               ? data.monetized
               : undefined;
 
-          const resolvedMonetized = isCancelled
-            ? false
-            : Boolean(
-                isExempt ||
-                  data.isUnlimited ||
-                  (typeof serverMonetizedFlag === "boolean"
-                    ? serverMonetizedFlag
-                    : details.effectiveClicks >= 500)
-              );
+          const resolvedMonetized =
+            isCancelled || isAdminDisabled
+              ? false
+              : Boolean(
+                  isExempt ||
+                    data.isUnlimited ||
+                    (typeof serverMonetizedFlag === "boolean"
+                      ? serverMonetizedFlag
+                      : details.effectiveClicks >= 500)
+                );
 
           hasCancelledRef.current = isCancelled;
+          monetizationDisabledRef.current = isAdminDisabled;
           isMonetizedRef.current = resolvedMonetized;
           clicksCountRef.current = resolvedClicks;
           attentionScoreRef.current = resolvedScore;
@@ -228,9 +248,9 @@ export default function Monetize({
 
           startTransition(() => {
             setHasCancelled(isCancelled);
+            setMonetizationDisabled(isAdminDisabled);
             setIsMonetized(resolvedMonetized);
             setClicksCount(resolvedClicks);
-            setClicksRemaining(resolvedRemaining);
             setAttentionScore(resolvedScore);
             setAtwTier(details.tierCode);
             setDaysInactive(serverDaysInactive);
@@ -239,6 +259,7 @@ export default function Monetize({
 
           persistCache({
             hasCancelled: isCancelled,
+            monetizationDisabled: isAdminDisabled,
             isMonetized: resolvedMonetized,
             clicksCount: resolvedClicks,
             clicksRemaining: resolvedRemaining,
@@ -258,18 +279,6 @@ export default function Monetize({
     [email, isExempt, persistCache]
   );
 
-  const startHold = () => {
-    if (isSubmittingCancel) return;
-    setHoldProgress(0);
-    holdIntervalRef.current = startHoldTimer(
-      (progress) => setHoldProgress(progress),
-      () => {
-        holdIntervalRef.current = null;
-        void executeCancel({ holdConfirmed: true });
-      }
-    );
-  };
-
   const cancelHold = () => {
     if (holdIntervalRef.current) {
       clearInterval(holdIntervalRef.current);
@@ -278,39 +287,114 @@ export default function Monetize({
     setHoldProgress(0);
   };
 
-  const executeCancel = async (payload: { confirmEmail?: string; holdConfirmed?: boolean }) => {
+  const resetCancelModalState = () => {
+    cancelHold();
+    setConfirmEmailInput("");
+    setPinInput("");
+    pinInputRef.current = "";
+    setPinError("");
+    setCancelError("");
+    setHasPinOverride(null);
+  };
+
+  const startHold = () => {
+    if (isSubmittingCancel || cancelInFlightRef.current) return;
+    const cleanPin = pinInputRef.current.trim();
+    if (!/^\d{4}$/.test(cleanPin)) {
+      setPinError("Enter your 4-digit Wallet PIN first.");
+      setCancelError("");
+      return;
+    }
+    cancelHold();
+    setHoldProgress(0);
+    holdIntervalRef.current = startHoldTimer(
+      (progress) => setHoldProgress(progress),
+      () => {
+        holdIntervalRef.current = null;
+        void executeCancel({ holdConfirmed: true, pin: pinInputRef.current.trim() });
+      }
+    );
+  };
+
+  const executeCancel = async (payload: {
+    confirmEmail?: string;
+    holdConfirmed?: boolean;
+    pin?: string;
+    walletUnlockToken?: string;
+  }) => {
+    if (cancelInFlightRef.current || isSubmittingCancel) return;
+    cancelHold();
+    const cleanPin = String(payload.pin ?? pinInputRef.current ?? "")
+      .replace(/\D/g, "")
+      .slice(0, 4);
+    const cleanToken =
+      typeof payload.walletUnlockToken === "string" ? payload.walletUnlockToken.trim() : "";
+    if (!cleanToken && !/^\d{4}$/.test(cleanPin)) {
+      setPinError("Enter your 4-digit Wallet PIN to cancel monetization.");
+      setCancelError("");
+      return;
+    }
+
+    cancelInFlightRef.current = true;
     setIsSubmittingCancel(true);
     setCancelError("");
+    setPinError("");
     try {
-      const result = await postCancelMonetization(payload);
+      const result = await postCancelMonetization({
+        ...payload,
+        ...(cleanToken ? { walletUnlockToken: cleanToken } : { pin: cleanPin }),
+      });
       if (!result.ok) {
-        setCancelError(result.error);
+        if (shouldClearCancelPin(result)) {
+          setPinInput("");
+          pinInputRef.current = "";
+        }
+        if (result.code === "PIN_NOT_SET" || result.code === "NO_PIN") {
+          setHasPinOverride(false);
+        }
+        if (isMonetizeCancelPinError(result)) {
+          setPinError(result.error);
+          setCancelError("");
+        } else {
+          setCancelError(result.error);
+          setPinError("");
+        }
         return;
       }
+      const nextTier = isExempt ? "Unlimited" : "ATW1";
+      const nextRemaining = isExempt ? 0 : 500;
       setShowCancelModal(false);
-      setConfirmEmailInput("");
-      setHoldProgress(0);
+      resetCancelModalState();
       etagRef.current = null;
       hasCancelledRef.current = true;
       isMonetizedRef.current = false;
+      clicksCountRef.current = 0;
+      attentionScoreRef.current = 0.1;
+      atwTierRef.current = nextTier;
       setHasCancelled(true);
       setIsMonetized(false);
+      setClicksCount(0);
+      setAttentionScore(0.1);
+      setAtwTier(nextTier);
+      setDaysInactive(0);
       persistCache({
         hasCancelled: true,
+        monetizationDisabled: monetizationDisabledRef.current,
         isMonetized: false,
-        clicksCount: clicksCountRef.current,
-        clicksRemaining,
-        atwTier: atwTierRef.current,
-        attentionScore: attentionScoreRef.current,
-        daysInactive,
+        clicksCount: 0,
+        clicksRemaining: nextRemaining,
+        atwTier: nextTier,
+        attentionScore: 0.1,
+        daysInactive: 0,
       });
       dispatchMonetizationStatusChanged({
         isMonetized: false,
         hasCancelled: true,
         clicksCount: 0,
       });
-      void fetchStatus({ force: true });
+      void fetchStatus({ force: true, allowReset: true });
     } finally {
+      cancelInFlightRef.current = false;
       setIsSubmittingCancel(false);
     }
   };
@@ -326,18 +410,20 @@ export default function Monetize({
       const nextTier = isExempt ? "Unlimited" : "ATW1";
       etagRef.current = null;
       hasCancelledRef.current = false;
+      monetizationDisabledRef.current = false;
       isMonetizedRef.current = Boolean(isExempt);
       clicksCountRef.current = 0;
       attentionScoreRef.current = 0.1;
       atwTierRef.current = nextTier;
       setHasCancelled(false);
+      setMonetizationDisabled(false);
       setIsMonetized(Boolean(isExempt));
       setClicksCount(0);
-      setClicksRemaining(500);
       setAttentionScore(0.1);
       setAtwTier(nextTier);
       persistCache({
         hasCancelled: false,
+        monetizationDisabled: false,
         isMonetized: Boolean(isExempt),
         clicksCount: 0,
         clicksRemaining: 500,
@@ -374,10 +460,19 @@ export default function Monetize({
       totalClicks?: number,
       isMon?: boolean,
       tier?: string,
-      score?: number
+      score?: number,
+      incomingDisabled?: boolean
     ) => {
       if (typeof totalClicks === "number") {
         const currentCancelled = hasCancelledRef.current;
+        const currentDisabled =
+          typeof incomingDisabled === "boolean"
+            ? incomingDisabled
+            : monetizationDisabledRef.current;
+        monetizationDisabledRef.current = currentDisabled;
+        if (typeof incomingDisabled === "boolean") {
+          setMonetizationDisabled(incomingDisabled);
+        }
         const monotonicClicks = Math.max(totalClicks, clicksCountRef.current);
         const nextScore = typeof score === "number" ? score : attentionScoreRef.current;
         const details = computeAtwTierDetails(
@@ -391,23 +486,28 @@ export default function Monetize({
         atwTierRef.current = details.tierCode;
 
         setClicksCount(monotonicClicks);
-        setClicksRemaining(details.clicksRemaining);
         if (typeof score === "number") setAttentionScore(score);
         setAtwTier(details.tierCode);
 
-        const finalMon = currentCancelled
-          ? false
-          : Boolean(
-              isExempt || (typeof isMon === "boolean" ? isMon : details.effectiveClicks >= 500)
-            );
-        if (finalMon) {
+        const finalMon =
+          currentCancelled || currentDisabled
+            ? false
+            : Boolean(
+                isExempt || (typeof isMon === "boolean" ? isMon : details.effectiveClicks >= 500)
+              );
+        if (currentCancelled || currentDisabled) {
+          isMonetizedRef.current = false;
+          setIsMonetized(false);
+        } else if (finalMon) {
           isMonetizedRef.current = true;
           setIsMonetized(true);
         }
 
         persistCache({
           hasCancelled: currentCancelled,
-          isMonetized: currentCancelled ? false : finalMon || isMonetizedRef.current,
+          monetizationDisabled: currentDisabled,
+          isMonetized:
+            currentCancelled || currentDisabled ? false : finalMon || isMonetizedRef.current,
           clicksCount: monotonicClicks,
           clicksRemaining: details.clicksRemaining,
           atwTier: details.tierCode,
@@ -420,17 +520,32 @@ export default function Monetize({
     const handleClickIncrement = (e: Event) => {
       const customEvent = e as CustomEvent;
       const totalClicks = customEvent.detail?.totalClicks;
+      const incomingDisabled =
+        typeof customEvent.detail?.monetizationDisabled === "boolean"
+          ? customEvent.detail.monetizationDisabled
+          : typeof customEvent.detail?.monetization_disabled === "boolean"
+          ? customEvent.detail.monetization_disabled
+          : undefined;
       if (typeof totalClicks === "number") {
         applyRealtimeClicks(
           totalClicks,
           customEvent.detail?.isMonetized,
           customEvent.detail?.atwTier,
-          customEvent.detail?.attentionWorthScore
+          customEvent.detail?.attentionWorthScore,
+          incomingDisabled
         );
       } else {
         const delta = Number(customEvent.detail?.delta ?? 1);
         if (!Number.isFinite(delta) || delta === 0) return;
         const currentCancelled = hasCancelledRef.current;
+        const currentDisabled =
+          typeof incomingDisabled === "boolean"
+            ? incomingDisabled
+            : monetizationDisabledRef.current;
+        monetizationDisabledRef.current = currentDisabled;
+        if (typeof incomingDisabled === "boolean") {
+          setMonetizationDisabled(incomingDisabled);
+        }
         const next = Math.max(0, clicksCountRef.current + delta);
         const details = computeAtwTierDetails(
           next,
@@ -441,17 +556,21 @@ export default function Monetize({
         clicksCountRef.current = next;
         atwTierRef.current = details.tierCode;
         setClicksCount(next);
-        setClicksRemaining(details.clicksRemaining);
         setAtwTier(details.tierCode);
-        if (!currentCancelled && (details.effectiveClicks >= 500 || isExempt)) {
+        if (currentCancelled || currentDisabled) {
+          isMonetizedRef.current = false;
+          setIsMonetized(false);
+        } else if (details.effectiveClicks >= 500 || isExempt) {
           isMonetizedRef.current = true;
           setIsMonetized(true);
         }
         persistCache({
           hasCancelled: currentCancelled,
-          isMonetized: currentCancelled
-            ? false
-            : isMonetizedRef.current || details.effectiveClicks >= 500 || isExempt,
+          monetizationDisabled: currentDisabled,
+          isMonetized:
+            currentCancelled || currentDisabled
+              ? false
+              : isMonetizedRef.current || details.effectiveClicks >= 500 || isExempt,
           clicksCount: next,
           clicksRemaining: details.clicksRemaining,
           atwTier: details.tierCode,
@@ -465,20 +584,28 @@ export default function Monetize({
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("xea:click-increment", handleClickIncrement);
 
-    let realtimeChannel: any = null;
-    if (email) {
-      const emailKey = email.toLowerCase().trim();
-      const userTopic = `realtime:user:${emailKey.replace(/[^a-zA-Z0-9]/g, "_")}`;
-      realtimeChannel = supabase
-        .channel(userTopic)
-        .on("broadcast", { event: "monetization_updated" }, (msg: any) => {
-          const p = msg?.payload;
+    const unsubscribeBroadcast = email
+      ? subscribeUserBroadcast(email, "monetization_updated", (msg) => {
+          const p = msg?.payload as Record<string, any> | undefined;
           if (p && typeof p.clicksCount === "number") {
-            applyRealtimeClicks(p.clicksCount, p.isMonetized, p.atwTier, p.attentionWorthScore);
+            const bcastDisabled =
+              typeof p.monetized === "string" && p.monetized.trim().toLowerCase() === "no"
+                ? true
+                : p.monetizationDisabled === true || p.monetization_disabled === true
+                ? true
+                : p.monetizationDisabled === false || p.monetization_disabled === false
+                ? false
+                : undefined;
+            applyRealtimeClicks(
+              p.clicksCount,
+              p.isMonetized,
+              p.atwTier,
+              p.attentionWorthScore,
+              bcastDisabled
+            );
           }
         })
-        .subscribe();
-    }
+      : () => {};
 
     const interval = setInterval(() => {
       if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
@@ -486,14 +613,16 @@ export default function Monetize({
     }, 60000);
 
     return () => {
+      if (holdIntervalRef.current) {
+        clearInterval(holdIntervalRef.current);
+        holdIntervalRef.current = null;
+      }
       abortControllerRef.current?.abort();
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("xea:click-increment", handleClickIncrement);
       clearInterval(interval);
-      if (realtimeChannel) {
-        supabase.removeChannel(realtimeChannel).catch(() => {});
-      }
+      unsubscribeBroadcast();
     };
   }, [email, isExempt, fetchStatus, persistCache]);
 
@@ -516,6 +645,7 @@ export default function Monetize({
         <div className={styles.contentGrid}>
           <MonetizeStatusCard
             hasCancelled={hasCancelled}
+            monetizationDisabled={monetizationDisabled}
             isMonetized={isMonetized}
             isUnlimited={tierDetails.isUnlimited}
             isMaxTier={tierDetails.isMaxTier}
@@ -525,13 +655,31 @@ export default function Monetize({
             clicksPercent={tierDetails.clicksPercent}
             isResuming={isResuming}
             onResume={handleResumeMonetization}
-            onOpenCancel={() => setShowCancelModal(true)}
+            onOpenCancel={() => {
+              resetCancelModalState();
+              setShowCancelModal(true);
+            }}
           />
 
           {showCancelModal && (
             <MonetizeCancelModal
               confirmEmailInput={confirmEmailInput}
               setConfirmEmailInput={setConfirmEmailInput}
+              pinInput={pinInput}
+              setPinInput={(val) => {
+                setPinInput(val);
+                pinInputRef.current = val;
+                if (pinError) setPinError("");
+                if (cancelError) setCancelError("");
+                if (val.trim().length < 4) cancelHold();
+              }}
+              pinError={pinError}
+              hasPinOverride={hasPinOverride}
+              onPinSetupSuccess={() => {
+                setHasPinOverride(true);
+                setPinError("");
+                setCancelError("");
+              }}
               holdProgress={holdProgress}
               isSubmittingCancel={isSubmittingCancel}
               cancelError={cancelError}
@@ -539,10 +687,9 @@ export default function Monetize({
               startHold={startHold}
               cancelHold={cancelHold}
               onClose={() => {
-                cancelHold();
+                if (isSubmittingCancel) return;
+                resetCancelModalState();
                 setShowCancelModal(false);
-                setCancelError("");
-                setConfirmEmailInput("");
               }}
               onExecuteCancel={executeCancel}
             />
@@ -550,6 +697,7 @@ export default function Monetize({
 
           <MonetizeProgressCard
             hasCancelled={hasCancelled}
+            monetizationDisabled={monetizationDisabled}
             isUnlimited={tierDetails.isUnlimited}
             isMaxTier={tierDetails.isMaxTier}
             clicksCount={clicksCount}

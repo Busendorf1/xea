@@ -33,6 +33,7 @@ import {
   acquireWalletLockWithToken,
   releaseWalletLock,
 } from "@/lib/security/rateLimiter";
+import { getTrustedClientIpFromHeaders } from "@/lib/security/clientIp";
 import {
   recordLiveTransferDelta,
   runAutomatedDiscrepancyCheck,
@@ -102,34 +103,58 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
-    const { recipientEmail, amount: amountNum, idempotencyKey, pin, walletUnlockToken } = parsed.data;
+    const { recipientEmail, beneficiaryReference, amount: amountNum, idempotencyKey, pin, walletUnlockToken } = parsed.data;
 
     const cleanSender = senderEmail.toLowerCase().trim();
 
     // Verify Sender 4-Digit Wallet PIN (fail closed when unset) & 24h PIN-reset security hold
     const senderPinRes = await supabaseAdmin
       .from("users")
-      .select("username, wallet_pin_hash, passphrase, security_hold_until")
+      .select("id, username, wallet_pin_hash, passphrase, security_hold_until, wallet_pin_failed_attempts, wallet_pin_locked_until")
       .eq("email", cleanSender)
       .maybeSingle();
     let senderPinData = senderPinRes.data;
-    const senderPinErr = senderPinRes.error;
+    let senderPinErr = senderPinRes.error;
+    let senderHasLockCols = !senderPinErr;
 
     if (
       senderPinErr &&
       (senderPinErr.code === "42703" ||
-        String(senderPinErr.message || "").includes("wallet_pin_hash") ||
+        String(senderPinErr.message || "").includes("wallet_pin_") ||
         String(senderPinErr.message || "").includes("security_hold_until"))
     ) {
+      senderHasLockCols = false;
+      const errMsg = String(senderPinErr.message || "").toLowerCase();
+      const missingPinHash = errMsg.includes("wallet_pin_hash");
+      const missingHold = errMsg.includes("security_hold_until");
+      const fbCols = [
+        "id",
+        "username",
+        ...(missingPinHash ? [] : ["wallet_pin_hash"]),
+        "passphrase",
+        ...(missingHold ? [] : ["security_hold_until"]),
+      ].join(", ");
       const fb = await supabaseAdmin
         .from("users")
-        .select("username, passphrase")
+        .select(fbCols)
         .eq("email", cleanSender)
         .maybeSingle();
       senderPinData = fb.data as any;
+      senderPinErr = fb.error;
+      if (senderPinErr && senderPinErr.code === "42703") {
+        const fbMin = await supabaseAdmin
+          .from("users")
+          .select("id, username, passphrase")
+          .eq("email", cleanSender)
+          .maybeSingle();
+        senderPinData = fbMin.data as any;
+        senderPinErr = fbMin.error;
+      }
     }
 
-    const dbHasHoldColumn = !senderPinErr && Boolean(senderPinData);
+    const dbHasHoldColumn = Boolean(
+      !senderPinErr && senderPinData && "security_hold_until" in senderPinData
+    );
     const { resolveActiveSecurityHold } = await import("@/lib/security/securityHoldHelper");
     const holdStatus = await resolveActiveSecurityHold({
       emailLower: cleanSender,
@@ -148,11 +173,27 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const storedPinHash = resolveStoredWalletPinHash(senderPinData);
+    const directPinHash =
+      typeof senderPinData?.wallet_pin_hash === "string"
+        ? senderPinData.wallet_pin_hash.trim()
+        : "";
     const pinCheck = await verifyTransactionPin({
       email: cleanSender,
       pin,
       walletUnlockToken,
-      storedPinHash: resolveStoredWalletPinHash(senderPinData),
+      storedPinHash,
+      usePassphraseFallback: Boolean(storedPinHash && !directPinHash),
+      userId: (senderPinData as any)?.id ? String((senderPinData as any).id) : null,
+      dbLockState:
+        senderHasLockCols &&
+        senderPinData &&
+        ("wallet_pin_failed_attempts" in senderPinData || "wallet_pin_locked_until" in senderPinData)
+          ? {
+              wallet_pin_failed_attempts: (senderPinData as any).wallet_pin_failed_attempts,
+              wallet_pin_locked_until: (senderPinData as any).wallet_pin_locked_until,
+            }
+          : undefined,
     });
 
     if (!pinCheck.valid) {
@@ -168,9 +209,37 @@ export async function POST(req: NextRequest) {
     }
 
     // 1. Verify Recipient Account Existence (Sub-millisecond Read-Through Cache + O(log N) B-Tree/RPC)
+    let effectiveRecipientInput = (recipientEmail || "").trim();
+    if (beneficiaryReference) {
+      const { data: priorTransferRow } = await supabaseAdmin
+        .from("payments")
+        .select("metadata, user_email, type, status")
+        .eq("reference", beneficiaryReference)
+        .eq("user_email", cleanSender)
+        .eq("type", "transfer_sent")
+        .eq("status", "success")
+        .maybeSingle();
+      const meta = (priorTransferRow?.metadata || {}) as Record<string, any>;
+      const resolvedPriorEmail = String(
+        meta.recipient_email || meta.recipientEmail || meta.counterparty_email || ""
+      )
+        .trim()
+        .toLowerCase();
+      if (!resolvedPriorEmail || !resolvedPriorEmail.includes("@")) {
+        return NextResponse.json(
+          {
+            error: "Saved beneficiary reference could not be verified. Please enter the recipient's username or email.",
+            code: "RECIPIENT_NOT_FOUND",
+          },
+          { status: 404 }
+        );
+      }
+      effectiveRecipientInput = resolvedPriorEmail;
+    }
+
     const recipientRes = await resolveTransferRecipientAccount({
       dbClient: supabaseAdmin,
-      rawInput: recipientEmail,
+      rawInput: effectiveRecipientInput,
     });
     if (!recipientRes.ok) {
       return NextResponse.json(
@@ -242,9 +311,10 @@ export async function POST(req: NextRequest) {
     const amountKobo = Math.round(amountNum * 100);
 
     // 3. Strict Mandatory Client Idempotency Lock Check (Replay Protection + Payload Hash Binding)
-    const reqHeaderKey = req.headers.get("x-idempotency-key");
-    clientKey = (idempotencyKey || reqHeaderKey || "").trim();
-    if (!clientKey || clientKey.length < 8) {
+    const reqHeaderKey = (req.headers.get("x-idempotency-key") || "").trim();
+    const bodyIdemKey = typeof idempotencyKey === "string" ? idempotencyKey.trim() : "";
+    clientKey = bodyIdemKey || reqHeaderKey;
+    if (!clientKey || clientKey.length < 8 || clientKey.length > 128 || !/^[a-zA-Z0-9._:-]+$/.test(clientKey)) {
       return NextResponse.json(
         { error: "Missing or invalid 'x-idempotency-key' header. Financial transactions require a unique client idempotency key." },
         { status: 400 }
@@ -322,7 +392,16 @@ export async function POST(req: NextRequest) {
         }
       }
       if (collisions >= 5) {
-        await freezeUserAccount(cleanSender, "Automated Security Hold: Repeated concurrent wallet mutex collision attack detected", 24);
+        await freezeUserAccount(
+          cleanSender,
+          "Automated Security Hold: Repeated concurrent wallet mutex collision attack detected",
+          24,
+          "SYSTEM_SECURITY_MONITOR",
+          {
+            ip: getTrustedClientIpFromHeaders(req.headers) || "unknown",
+            userAgent: req.headers.get("user-agent") || null,
+          }
+        );
         return NextResponse.json(
           { error: "Suspicious concurrent transaction volume detected. Account placed on temporary security hold." },
           { status: 423 }
@@ -367,7 +446,11 @@ export async function POST(req: NextRequest) {
     // Locks both user rows in deterministic ORDER BY id ASC FOR UPDATE, verifies wallet_atomic_ops idempotency,
     // enforces negative-balance/20%-cap/security-hold guards, and commits debit/credit + both payments rows +
     // ledger_entries + both notifications atomically.
-    const reference = rawIdempotency.startsWith("trf_") ? rawIdempotency : `trf_${rawIdempotency}`;
+    const reference = `trf_${cryptoMod
+      .createHash("sha256")
+      .update(`${cleanSender}:${rawIdempotency}`)
+      .digest("hex")
+      .slice(0, 24)}`;
 
     const { data: rpcResult, error: rpcError } = await supabaseAdmin.rpc("execute_p2p_transfer_atomic", {
       p_sender_email: cleanSender,
@@ -398,12 +481,14 @@ export async function POST(req: NextRequest) {
     if (!rpcResult || rpcResult.success === false) {
       const code = String(rpcResult?.code || "");
       const status =
-        code === "ALREADY_PROCESSED" || code === "DUPLICATE_TRANSFER"
+        code === "ALREADY_PROCESSED" || code === "DUPLICATE_TRANSFER" || code === "IDEMPOTENCY_CONFLICT"
           ? 409
+          : code === "LOCK_TIMEOUT"
+          ? 503
           : code === "SECURITY_HOLD" || code === "ACCOUNT_RESTRICTED" || code === "ACCOUNT_FROZEN"
           ? 403
           : 400;
-      if (status !== 409) {
+      if (status !== 409 && status !== 503) {
         await releaseIdempotencyIfOwned();
       }
       const rawRpcErr = String(rpcResult?.error || "Transfer execution failed. Operation rejected.");
@@ -472,9 +557,29 @@ export async function POST(req: NextRequest) {
       console.warn("⚠️ BullMQ paymentQueue enqueue warning:", queueErr);
     }
 
-    // 10. Record In-Flight Live Delta & Real-Time Discrepancy Check
+    // 10. Record In-Flight Live Delta & Throttled Real-Time Discrepancy Check (at most once per 60s fleet-wide)
     await recordLiveTransferDelta(amountKobo);
-    runAutomatedDiscrepancyCheck().catch(() => {});
+    if (safeIsRedisReady() && typeof (redisConnection as any).set === "function") {
+      const reqIp = getTrustedClientIpFromHeaders(req.headers) || "unknown";
+      const reqUserAgent = req.headers.get("user-agent") || null;
+      void (async () => {
+        try {
+          const acquired = await redisConnection.set(
+            "lock:discrepancy_check:throttle",
+            "1",
+            "EX",
+            60,
+            "NX"
+          );
+          if (acquired === "OK" || acquired === 1) {
+            await runAutomatedDiscrepancyCheck({
+              ip: reqIp,
+              userAgent: reqUserAgent,
+            });
+          }
+        } catch {}
+      })();
+    }
 
     // Record Paayh platform fee (₦10 NGN / $0.01 USD) for Admin Overview revenue tracking
     void import("@/lib/payment/platformFeeService")

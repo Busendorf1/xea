@@ -10,6 +10,12 @@ import {
   resolveHighlightBrandKey,
   sortHighlightsByBidAndRecency,
 } from "@/lib/highlights/highlightLifecycle";
+import { getHighlightsClientCacheKey } from "@/lib/highlights/highlightClientCache";
+import {
+  FEED_HL_EXPOSURE_LEGACY_KEY,
+  getFeedHighlightExposureKey,
+} from "@/lib/utils/scopedClientStorage";
+import { subscribeAppSync } from "@/lib/sync/clientSyncCoordinator";
 
 interface RawHighlightItem extends HighlightLike {
   id: string;
@@ -43,10 +49,12 @@ interface RawHighlightItem extends HighlightLike {
   is_ai_content?: boolean;
   impression_count?: number;
   views?: number;
+  impression_token?: string | null;
+  impressionToken?: string | null;
 }
 
 const HIGHLIGHTS_CACHE_TTL_MS = 5 * 60 * 1000;
-export const FEED_HIGHLIGHT_EXPOSURE_STORAGE_KEY = "paayh_feed_hl_exposure_24h_v1";
+export const FEED_HIGHLIGHT_EXPOSURE_STORAGE_KEY = FEED_HL_EXPOSURE_LEGACY_KEY;
 export const ROLLING_24H_MS = 24 * 60 * 60 * 1000;
 
 interface StoredAdExposure {
@@ -130,7 +138,8 @@ function pruneExposurePayload(raw: unknown, nowMs: number): {
 }
 
 export function readFeedHighlightExposure24h(
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  viewerEmail?: string | null
 ): FeedHighlightExposureSnapshot {
     const empty: FeedHighlightExposureSnapshot = {
     adIds: [],
@@ -141,12 +150,15 @@ export function readFeedHighlightExposure24h(
   };
   if (typeof window === "undefined" || !window.localStorage) return empty;
   try {
-    const rawStr = window.localStorage.getItem(FEED_HIGHLIGHT_EXPOSURE_STORAGE_KEY);
+    // Discard legacy unscoped key so a prior account's exposure never bleeds across sessions
+    window.localStorage.removeItem(FEED_HIGHLIGHT_EXPOSURE_STORAGE_KEY);
+    const storageKey = getFeedHighlightExposureKey(viewerEmail);
+    const rawStr = window.localStorage.getItem(storageKey);
     if (!rawStr) return empty;
     const parsed = JSON.parse(rawStr);
     const { payload, changed } = pruneExposurePayload(parsed, nowMs);
     if (changed) {
-      window.localStorage.setItem(FEED_HIGHLIGHT_EXPOSURE_STORAGE_KEY, JSON.stringify(payload));
+      window.localStorage.setItem(storageKey, JSON.stringify(payload));
     }
     const brandSeenCounts24h: Record<string, number> = {};
     for (const h of payload.highlights) {
@@ -166,15 +178,18 @@ export function readFeedHighlightExposure24h(
 
 export function markFeedHighlightSeen24h(
   item: Record<string, any> | null | undefined,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  viewerEmail?: string | null
 ): FeedHighlightExposureSnapshot {
   if (!item || !item.id || typeof window === "undefined" || !window.localStorage) {
-    return readFeedHighlightExposure24h(nowMs);
+    return readFeedHighlightExposure24h(nowMs, viewerEmail);
   }
   try {
     const id = String(item.id).trim();
-    if (!id) return readFeedHighlightExposure24h(nowMs);
-    const rawStr = window.localStorage.getItem(FEED_HIGHLIGHT_EXPOSURE_STORAGE_KEY);
+    if (!id) return readFeedHighlightExposure24h(nowMs, viewerEmail);
+    window.localStorage.removeItem(FEED_HIGHLIGHT_EXPOSURE_STORAGE_KEY);
+    const storageKey = getFeedHighlightExposureKey(viewerEmail);
+    const rawStr = window.localStorage.getItem(storageKey);
     const parsed = rawStr ? JSON.parse(rawStr) : {};
     const { payload } = pruneExposurePayload(parsed, nowMs);
     const brandKey = resolveHighlightBrandKey(item);
@@ -192,28 +207,32 @@ export function markFeedHighlightSeen24h(
         ads: payload.ads,
         highlights: payload.highlights.slice(-300),
       };
-      window.localStorage.setItem(FEED_HIGHLIGHT_EXPOSURE_STORAGE_KEY, JSON.stringify(trimmed));
+      window.localStorage.setItem(storageKey, JSON.stringify(trimmed));
     }
-    return readFeedHighlightExposure24h(nowMs);
+    return readFeedHighlightExposure24h(nowMs, viewerEmail);
   } catch {
-    return readFeedHighlightExposure24h(nowMs);
+    return readFeedHighlightExposure24h(nowMs, viewerEmail);
   }
 }
 
 export function recordFeedHighlightExposure24h(
   items: Array<Record<string, any>>,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  viewerEmail?: string | null
 ): FeedHighlightExposureSnapshot {
   if (typeof window === "undefined" || !window.localStorage || !Array.isArray(items) || items.length === 0) {
-    return readFeedHighlightExposure24h(nowMs);
+    return readFeedHighlightExposure24h(nowMs, viewerEmail);
   }
   try {
-    const rawStr = window.localStorage.getItem(FEED_HIGHLIGHT_EXPOSURE_STORAGE_KEY);
+    window.localStorage.removeItem(FEED_HIGHLIGHT_EXPOSURE_STORAGE_KEY);
+    const storageKey = getFeedHighlightExposureKey(viewerEmail);
+    const rawStr = window.localStorage.getItem(storageKey);
     const parsed = rawStr ? JSON.parse(rawStr) : {};
     const { payload } = pruneExposurePayload(parsed, nowMs);
 
     const existingAdMap = new Map<string, number>(payload.ads.map((a) => [a.id, a.ts]));
     const nextHighlights = [...payload.highlights];
+    const seenBatchHighlightIds = new Set<string>();
 
     for (const item of items) {
       if (!item || !item.id) continue;
@@ -223,6 +242,9 @@ export function recordFeedHighlightExposure24h(
         item.is_highlight || item.isHighlightAd || item.feedType === "highlight"
       );
       if (isHighlightItem) {
+        // Deduplicate duplicate highlight entries within the same batch call by id
+        if (seenBatchHighlightIds.has(id)) continue;
+        seenBatchHighlightIds.add(id);
         const brandKey = resolveHighlightBrandKey(item);
         nextHighlights.push({ id, brandKey, ts: nowMs });
       } else {
@@ -238,7 +260,7 @@ export function recordFeedHighlightExposure24h(
         .slice(-500),
       highlights: nextHighlights.slice(-300),
     };
-    window.localStorage.setItem(FEED_HIGHLIGHT_EXPOSURE_STORAGE_KEY, JSON.stringify(nextPayload));
+    window.localStorage.setItem(storageKey, JSON.stringify(nextPayload));
 
     const brandSeenCounts24h: Record<string, number> = {};
     for (const h of nextPayload.highlights) {
@@ -252,7 +274,7 @@ export function recordFeedHighlightExposure24h(
       highlights: nextPayload.highlights,
     };
   } catch {
-    return readFeedHighlightExposure24h(nowMs);
+    return readFeedHighlightExposure24h(nowMs, viewerEmail);
   }
 }
 
@@ -261,13 +283,17 @@ export function mapRawHighlightsToAds(data: RawHighlightItem[] | undefined | nul
   const nowMs = Date.now();
   // Strictly allow ONLY `feed`-tier highlights into the feed.
   // `status` highlights (₦1,000 tier) remain in the Status/Highlights tray only.
-  const feedHighlights = data
-    .filter(
-      (item) =>
-        normalizeHighlightType(item?.highlight_type) === "feed" &&
-        isHighlightCurrentlyActive(item, nowMs)
-    )
-    .sort(sortHighlightsByBidAndRecency);
+  const filteredHighlights = data.filter(
+    (item) =>
+      normalizeHighlightType(item?.highlight_type) === "feed" &&
+      isHighlightCurrentlyActive(item, nowMs)
+  );
+  const hasBidMetadata = filteredHighlights.some(
+    (item) => item?.bid_price !== undefined || item?.is_bidded !== undefined
+  );
+  const feedHighlights = hasBidMetadata
+    ? filteredHighlights.sort(sortHighlightsByBidAndRecency)
+    : filteredHighlights;
 
   const eligible = feedHighlights.filter((item) => {
     const count = item.user_render_count || 0;
@@ -332,6 +358,9 @@ export function mapRawHighlightsToAds(data: RawHighlightItem[] | undefined | nul
       is_ai_content: Boolean(item.is_ai_content),
       impression_count: Math.max(0, Number(item.impression_count ?? item.views ?? 0)),
       impressions: 0,
+      ...(item.impression_token || item.impressionToken
+        ? { impression_token: String(item.impression_token || item.impressionToken).trim() }
+        : {}),
     } as unknown as Ad;
   });
 }
@@ -369,14 +398,16 @@ export function extractHighlightsPayload(rawJson: unknown): {
 export function useFeedHighlights(
   isMobile: boolean,
   initialHighlights?: any[],
-  initialHighlightProfiles?: Record<string, AdvertiserProfile>
+  initialHighlightProfiles?: Record<string, AdvertiserProfile>,
+  userEmail?: string | null
 ) {
+  const feedCacheKey = getHighlightsClientCacheKey("feed", userEmail);
   const [highlightProfiles, setHighlightProfiles] = useState<Record<string, AdvertiserProfile>>(() => {
     const ssrProfiles = normalizeProfilesMap(initialHighlightProfiles);
     if (Object.keys(ssrProfiles).length > 0) return ssrProfiles;
     if (typeof window !== "undefined") {
       try {
-        const cached = sessionStorage.getItem("paayh_highlights_cache");
+        const cached = sessionStorage.getItem(feedCacheKey);
         if (cached) {
           const parsed = JSON.parse(cached);
           const isFresh = parsed?.timestamp && Date.now() - Number(parsed.timestamp) <= HIGHLIGHTS_CACHE_TTL_MS;
@@ -402,7 +433,7 @@ export function useFeedHighlights(
     }
     if (typeof window !== "undefined") {
       try {
-        const cached = sessionStorage.getItem("paayh_highlights_cache");
+        const cached = sessionStorage.getItem(feedCacheKey);
         if (cached) {
           const parsed = JSON.parse(cached);
           const isFresh = parsed?.timestamp && Date.now() - Number(parsed.timestamp) <= HIGHLIGHTS_CACHE_TTL_MS;
@@ -414,6 +445,27 @@ export function useFeedHighlights(
     }
     return [];
   });
+
+  const prevFeedCacheKeyRef = useRef<string>(feedCacheKey);
+  useEffect(() => {
+    if (prevFeedCacheKeyRef.current !== feedCacheKey) {
+      prevFeedCacheKeyRef.current = feedCacheKey;
+      try {
+        const cached = typeof window !== "undefined" ? sessionStorage.getItem(feedCacheKey) : null;
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          const isFresh = parsed?.timestamp && Date.now() - Number(parsed.timestamp) <= HIGHLIGHTS_CACHE_TTL_MS;
+          if (isFresh && Array.isArray(parsed?.items)) {
+            setHighlights(mapRawHighlightsToAds(parsed.items));
+            setHighlightProfiles(normalizeProfilesMap(parsed.profiles));
+            return;
+          }
+        }
+      } catch {}
+      setHighlights([]);
+      setHighlightProfiles({});
+    }
+  }, [feedCacheKey]);
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -433,10 +485,20 @@ export function useFeedHighlights(
   const lastUserInterestsRef = useRef<string[]>([]);
   const exposureSnapshotRef = useRef<FeedHighlightExposureSnapshot | null>(null);
   if (exposureSnapshotRef.current === null) {
-    exposureSnapshotRef.current = readFeedHighlightExposure24h();
+    exposureSnapshotRef.current = readFeedHighlightExposure24h(Date.now(), userEmail);
   }
   const sessionRecordedAdIdsRef = useRef<Set<string>>(new Set());
   const sessionRecordedHlIdsRef = useRef<Set<string>>(new Set());
+  const prevExposureViewerRef = useRef<string>(feedCacheKey);
+
+  useEffect(() => {
+    if (prevExposureViewerRef.current !== feedCacheKey) {
+      prevExposureViewerRef.current = feedCacheKey;
+      sessionRecordedAdIdsRef.current = new Set();
+      sessionRecordedHlIdsRef.current = new Set();
+      exposureSnapshotRef.current = readFeedHighlightExposure24h(Date.now(), userEmail);
+    }
+  }, [feedCacheKey, userEmail]);
 
   useEffect(() => {
     return () => {
@@ -457,9 +519,9 @@ export function useFeedHighlights(
     abortRef.current = controller;
     try {
       setHasFetched(true);
-      exposureSnapshotRef.current = readFeedHighlightExposure24h();
+      exposureSnapshotRef.current = readFeedHighlightExposure24h(Date.now(), userEmail);
       const interestsQuery = resolvedInterests.join(",");
-      const response = await fetch(`/api/highlights?interests=${encodeURIComponent(interestsQuery)}`, {
+      const response = await fetch(`/api/highlights?interests=${encodeURIComponent(interestsQuery)}&type=feed`, {
         signal: controller.signal,
         credentials: "same-origin",
         ...(forceRefresh ? { cache: "no-store" as const } : {}),
@@ -475,7 +537,7 @@ export function useFeedHighlights(
         if (typeof window !== "undefined" && items.length > 0) {
           try {
             sessionStorage.setItem(
-              "paayh_highlights_cache",
+              feedCacheKey,
               JSON.stringify({ items, profiles, timestamp: Date.now() })
             );
           } catch {}
@@ -485,7 +547,28 @@ export function useFeedHighlights(
       if ((e as Error)?.name === "AbortError") return;
       console.error("❌ useFeedHighlights error:", e);
     }
-  }, []);
+  }, [feedCacheKey, userEmail]);
+
+  const fetchHighlightsRef = useRef(fetchHighlights);
+  fetchHighlightsRef.current = fetchHighlights;
+  const lastHighlightsPoolVersionRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    lastHighlightsPoolVersionRef.current = null;
+    if (!userEmail) return;
+    return subscribeAppSync(userEmail, (snapshot, meta) => {
+      if (meta.status !== 200 || !snapshot?.highlights) return;
+      const nextVer = String(snapshot.highlights.version || "0");
+      if (
+        lastHighlightsPoolVersionRef.current !== null &&
+        lastHighlightsPoolVersionRef.current !== nextVer &&
+        lastUserInterestsRef.current.length > 0
+      ) {
+        void fetchHighlightsRef.current(lastUserInterestsRef.current, true);
+      }
+      lastHighlightsPoolVersionRef.current = nextVer;
+    });
+  }, [userEmail]);
 
   const buildDisplayFeed = useCallback(
     (ads: Ad[]) => {
@@ -493,7 +576,7 @@ export function useFeedHighlights(
         return ads;
       }
 
-      const exposure = exposureSnapshotRef.current || readFeedHighlightExposure24h();
+      const exposure = exposureSnapshotRef.current || readFeedHighlightExposure24h(Date.now(), userEmail);
       const currentBatchAdIds = new Set(ads.map((a) => String(a?.id || "")).filter(Boolean));
       const priorAdsSeenIn24h = exposure.adIds.filter((id) => !currentBatchAdIds.has(id)).length;
 
@@ -512,7 +595,7 @@ export function useFeedHighlights(
         return true;
       });
     },
-    [highlights]
+    [highlights, userEmail]
   );
 
   const recordFeedExposure = useCallback((displayItems: Array<Ad | Record<string, any>>) => {
@@ -530,6 +613,14 @@ export function useFeedHighlights(
       if (isHighlightItem) {
         if (sessionRecordedHlIdsRef.current.has(id)) continue;
         sessionRecordedHlIdsRef.current.add(id);
+        // Coordinate with HighlightCard's markFeedHighlightSeen24h: skip if already recorded within cooldown window
+        const snap = readFeedHighlightExposure24h(Date.now(), userEmail);
+        const retargetCap = clampDailyRetargetCap((item as any).daily_retarget_cap ?? 3);
+        const dedupWindowMs = Math.floor(ROLLING_24H_MS / retargetCap);
+        const alreadyRecordedRecently = Boolean(
+          snap.highlights?.some((h) => h.id === id && Math.abs(Date.now() - h.ts) < dedupWindowMs)
+        );
+        if (alreadyRecordedRecently) continue;
         toRecord.push(item as Record<string, any>);
       } else {
         if (sessionRecordedAdIdsRef.current.has(id)) continue;
@@ -538,9 +629,9 @@ export function useFeedHighlights(
       }
     }
     if (toRecord.length > 0) {
-      recordFeedHighlightExposure24h(toRecord);
+      recordFeedHighlightExposure24h(toRecord, Date.now(), userEmail);
     }
-  }, []);
+  }, [userEmail]);
 
   return {
     highlights,

@@ -8,6 +8,7 @@ import {
   readUserCampaignsSyncCache,
   mergeMonotonicAdMetrics,
 } from "@/lib/campaignsClient";
+import { subscribeAppSync } from "@/lib/sync/clientSyncCoordinator";
 
 interface UseCampaignsOptions {
   email?: string | null;
@@ -22,6 +23,9 @@ export function useCampaigns({ email, autoPollIntervalMs = 0 }: UseCampaignsOpti
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<boolean>(false);
   const [reportsMap, setReportsMap] = useState<Record<string, number>>(() => initialCached?.reportsMap || {});
+  const [escalatedReportsMap, setEscalatedReportsMap] = useState<Record<string, boolean>>(
+    () => initialCached?.escalatedReportsMap || {}
+  );
   const [dismissalsMap, setDismissalsMap] = useState<Record<string, number>>(() => initialCached?.dismissalsMap || {});
   const [advertiserBlockCount, setAdvertiserBlockCount] = useState<number>(() => initialCached?.advertiserBlockCount || 0);
 
@@ -63,6 +67,7 @@ export function useCampaigns({ email, autoPollIntervalMs = 0 }: UseCampaignsOpti
 
         // Use analytics bundled in /api/campaigns when present; fallback to /api/campaigns/analytics only if missing
         let repMap: Record<string, number> | undefined = campaignsRes.reportsMap;
+        let escMap: Record<string, boolean> | undefined = campaignsRes.escalatedReportsMap;
         let disMap: Record<string, number> | undefined = campaignsRes.dismissalsMap;
         let blkCount: number | undefined = campaignsRes.advertiserBlockCount;
 
@@ -77,12 +82,14 @@ export function useCampaigns({ email, autoPollIntervalMs = 0 }: UseCampaignsOpti
           if (seq !== requestSeqRef.current) return;
           if (analyticsRes && analyticsRes.success) {
             repMap = analyticsRes.reportsMap || {};
+            escMap = analyticsRes.escalatedReportsMap || {};
             disMap = analyticsRes.dismissalsMap || {};
             blkCount = analyticsRes.advertiserBlockCount || 0;
           }
         }
 
         if (repMap) setReportsMap(repMap);
+        if (escMap) setEscalatedReportsMap(escMap);
         if (disMap) setDismissalsMap(disMap);
         if (typeof blkCount === "number") setAdvertiserBlockCount(blkCount);
 
@@ -119,13 +126,24 @@ export function useCampaigns({ email, autoPollIntervalMs = 0 }: UseCampaignsOpti
     };
   }, [fetchAds]);
 
+  const lastCampaignsVersionRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (autoPollIntervalMs <= 0 || !email) return;
-    const interval = setInterval(() => {
-      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
-      void fetchAds(true, true);
-    }, autoPollIntervalMs);
-    return () => clearInterval(interval);
+    lastCampaignsVersionRef.current = null;
+    // Participate in the single consolidated jittered ETag /api/sync coordinator
+    // and only refetch /api/campaigns when counts/version actually change.
+    return subscribeAppSync(email, (snapshot, meta) => {
+      if (meta.status !== 200 || !snapshot?.campaigns) return;
+      const nextVersion = snapshot.campaigns.version;
+      if (
+        lastCampaignsVersionRef.current !== null &&
+        lastCampaignsVersionRef.current !== nextVersion
+      ) {
+        void fetchAds(true, true);
+      }
+      lastCampaignsVersionRef.current = nextVersion;
+    });
   }, [email, fetchAds, autoPollIntervalMs]);
 
   return {
@@ -135,6 +153,7 @@ export function useCampaigns({ email, autoPollIntervalMs = 0 }: UseCampaignsOpti
     refreshing,
     error,
     reportsMap,
+    escalatedReportsMap,
     dismissalsMap,
     advertiserBlockCount,
     setReviewAds,

@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import CustomSelect from "@/components/ui/CustomSelect";
 import { AdFormSelections } from "./types";
 import styles from "./page.module.css";
@@ -37,6 +38,12 @@ export default function Step2DemographicsCard({
   setFormSelections,
   toggleEmploymentStatus,
 }: Step2DemographicsCardProps) {
+  const { t } = useI18n();
+  const genderLabels: Record<string, string> = {
+    "": t("ad.genderAll", "All"),
+    male: t("ad.genderMale", "Male"),
+    female: t("ad.genderFemale", "Female"),
+  };
   const currentEmploymentList = Array.isArray(formSelections.employmentStatus)
     ? formSelections.employmentStatus
     : formSelections.employmentStatus
@@ -46,7 +53,7 @@ export default function Step2DemographicsCard({
   return (
     <div className={styles.modernSectionCard}>
       <div className={styles.modernSectionHeader}>
-        <span className={styles.modernSectionTitle}>Demographics</span>
+        <span className={styles.modernSectionTitle}>{t("ad.demographics", "Demographics")}</span>
         <span className={styles.modernSectionBadge}>
           {formSelections.ageRange[0]}–{formSelections.ageRange[1]} yrs ·{" "}
           {formSelections.gender
@@ -58,7 +65,7 @@ export default function Step2DemographicsCard({
       <div className={styles.modernSectionBody}>
         <div className={step2Styles.compactFormGrid2}>
           <div className={styles.formGroup}>
-            <label className={styles.fieldLabelBold}>Gender</label>
+            <label className={styles.fieldLabelBold}>{t("ad.gender", "Gender")}</label>
             <div className={step2Styles.genderSegmentGroup}>
               {GENDER_OPTIONS.map((g) => {
                 const isSelected = formSelections.gender === g.value;
@@ -76,7 +83,7 @@ export default function Step2DemographicsCard({
                       isSelected ? step2Styles.genderSegmentBtnActive : ""
                     }`}
                   >
-                    <span>{g.label}</span>
+                    <span>{genderLabels[g.value] || g.label}</span>
                   </button>
                 );
               })}
@@ -88,7 +95,7 @@ export default function Step2DemographicsCard({
               <label
                 className={`${step2Styles.ageRangeLabel} ${styles.fieldLabelBold}`}
               >
-                Min Age
+                {t("ad.minAge", "Min Age")}
               </label>
               <CustomSelect
                 value={String(formSelections.ageRange[0])}
@@ -103,14 +110,14 @@ export default function Step2DemographicsCard({
                   });
                 }}
                 options={AGE_OPTIONS}
-                placeholder="Min Age"
+                placeholder={t("ad.minAge", "Min Age")}
               />
             </div>
             <div className={step2Styles.ageRangeField}>
               <label
                 className={`${step2Styles.ageRangeLabel} ${styles.fieldLabelBold}`}
               >
-                Max Age
+                {t("ad.maxAge", "Max Age")}
               </label>
               <CustomSelect
                 value={String(formSelections.ageRange[1])}
@@ -125,7 +132,7 @@ export default function Step2DemographicsCard({
                   });
                 }}
                 options={AGE_OPTIONS}
-                placeholder="Max Age"
+                placeholder={t("ad.maxAge", "Max Age")}
               />
             </div>
           </div>
@@ -133,7 +140,7 @@ export default function Step2DemographicsCard({
 
         <div className={styles.formGroup}>
           <label className={styles.fieldLabelBold}>
-            Employment Status (max 4)
+            {t("ad.employmentStatus", "Employment Status (max 4)")}
           </label>
           <div className={step2Styles.checkboxGroup}>
             {EMPLOYMENT_OPTIONS.map((option) => {

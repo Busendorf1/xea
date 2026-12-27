@@ -9,9 +9,14 @@ import {
   validateAndComputeAdPricingEdge,
   validatePollPayloadEdge,
 } from "../_shared/adPricing.ts";
+import {
+  evictAdFromRedisCategoryPoolsEdge,
+  invalidateUserCampaignsCacheEdge,
+} from "../_shared/categoryPool.ts";
 import { errorResponse, isAdminEmail, jsonResponse, sanitizeCsvArray } from "../_shared/cors.ts";
 import { validateSafeMediaUrl, validateSafeUrl } from "../_shared/urlValidation.ts";
 import { normalizePhoneToE164Edge } from "../_shared/phoneFormat.ts";
+import { evictAdFromEdgeL1FeedCaches } from "./feedAds.ts";
 import { ensureActiveAdvertiser, checkCampaignQueueLimitEdge } from "./manageShared.ts";
 
 export async function handleSubmitAd(
@@ -78,18 +83,25 @@ export async function handleSubmitAd(
   const isAdmin = isAdminEmail(cleanEmail);
   let wasCompleted = false;
   let isActiveEdit = false;
+  let activeAdForPreserve: Record<string, unknown> | null = null;
   let resolvedOwnerEmail = cleanEmail;
+  let prevCountry: string | null = null;
 
   if (editingId) {
     const [{ data: activeRow }, { data: draftRow }, { data: completedRow }] = await Promise.all([
-      supabase.from("addsactive").select("id, user_email").eq("id", editingId).maybeSingle(),
-      supabase.from("adds").select("id, user_email").eq("id", editingId).maybeSingle(),
-      supabase.from("completed_ads").select("id, user_email").eq("id", editingId).maybeSingle(),
+      supabase
+        .from("addsactive")
+        .select("id, user_email, country, total_cost, boosted_amount, is_boosted, boosted_at, impressions, cost_per_impression, campaign_days")
+        .eq("id", editingId)
+        .maybeSingle(),
+      supabase.from("adds").select("id, user_email, country").eq("id", editingId).maybeSingle(),
+      supabase.from("completed_ads").select("id, user_email, country").eq("id", editingId).maybeSingle(),
     ]);
     const ownerRow = activeRow || draftRow || completedRow;
     if (!ownerRow) {
       return errorResponse("Referenced campaign for editing was not found.", 404);
     }
+    prevCountry = typeof ownerRow.country === "string" ? ownerRow.country : null;
     const existingOwner = String(ownerRow.user_email || "").toLowerCase().trim();
     if (existingOwner && existingOwner !== cleanEmail && !isAdmin) {
       return errorResponse("You do not own the campaign specified by editingId.", 403);
@@ -98,6 +110,7 @@ export async function handleSubmitAd(
       resolvedOwnerEmail = existingOwner;
     }
     isActiveEdit = Boolean(activeRow);
+    activeAdForPreserve = activeRow || null;
     wasCompleted = Boolean(completedRow && !activeRow);
   }
 
@@ -208,6 +221,22 @@ export async function handleSubmitAd(
   const cpi = pricing.canonicalRateNgn;
   const totalCost = pricing.canonicalTotalCostNgn;
   const isBidded = pricing.isBidded;
+  let isBudgetIncreased = false;
+  if (isActiveEdit && activeAdForPreserve) {
+    const activeFundedTotal =
+      Math.max(0, Number(activeAdForPreserve.total_cost || 0) || 0) +
+      Math.max(0, Number(activeAdForPreserve.boosted_amount || 0) || 0);
+    const activeImps = Number(activeAdForPreserve.impressions || 0);
+    const activeCpi = Number(activeAdForPreserve.cost_per_impression || 0);
+    const activeDays = Number(activeAdForPreserve.campaign_days || 1);
+    const specsIncreased =
+      impressions > activeImps ||
+      cpi > activeCpi + 0.01 ||
+      campaignDays > activeDays;
+    isBudgetIncreased =
+      totalCost > activeFundedTotal + 0.01 &&
+      (specsIncreased || activeFundedTotal <= 0);
+  }
 
   const rawAge = src?.age_range ?? src?.ageRange ?? src?.age ?? null;
   const normalizedAgeRange = Array.isArray(rawAge)
@@ -315,19 +344,31 @@ export async function handleSubmitAd(
     ad_action_buttons: normalizedActionButtons.length > 0 ? normalizedActionButtons : null,
     action_phone: (() => {
       const raw = src?.action_phone ?? src?.actionPhone;
-      return raw ? normalizePhoneToE164Edge(String(raw)) || null : null;
+      return raw ? normalizePhoneToE164Edge(String(raw), { defaultCountry: userCountry }) || null : null;
     })(),
     action_whatsapp: (() => {
       const raw = src?.action_whatsapp ?? src?.actionWhatsapp;
-      return raw ? normalizePhoneToE164Edge(String(raw)) || null : null;
+      return raw ? normalizePhoneToE164Edge(String(raw), { defaultCountry: userCountry }) || null : null;
     })(),
     action_website: ctaCheck.sanitized,
     action_email: src?.action_email ?? src?.actionEmail ?? null,
     action_ios: iosCheck.sanitized,
     action_android: androidCheck.sanitized,
     action_watch_now: watchNowCheck.sanitized,
-    product_cta_type: src?.product_cta_type ?? src?.productCtaType ?? null,
-    product_cta_link: prodCtaCheck.sanitized,
+    product_cta_type: (() => {
+      const raw = typeof (src?.product_cta_type ?? src?.productCtaType) === "string"
+        ? String(src?.product_cta_type ?? src?.productCtaType).trim()
+        : "";
+      if (!raw || raw.toLowerCase() === "none") return null;
+      const knownLongCtas = new Set(["Learn More", "Visit Website"]);
+      return knownLongCtas.has(raw) ? raw : raw.slice(0, 10);
+    })(),
+    product_cta_link: (() => {
+      const rawType = typeof (src?.product_cta_type ?? src?.productCtaType) === "string"
+        ? String(src?.product_cta_type ?? src?.productCtaType).trim().toLowerCase()
+        : "";
+      return rawType === "none" ? null : prodCtaCheck.sanitized;
+    })(),
     poll_question: pollValidation.hasPoll ? pollValidation.pollQuestion : null,
     poll_options: pollValidation.hasPoll ? pollValidation.pollOptions : [],
     poll_vote_counts: pollValidation.hasPoll
@@ -361,12 +402,25 @@ export async function handleSubmitAd(
     cost_per_impression: cpi,
     bid_price: isBidded ? cpi : null,
     is_bidded: isBidded,
-    total_cost: totalCost,
+    total_cost:
+      isActiveEdit && !isBudgetIncreased && activeAdForPreserve
+        ? Math.max(0, Number(activeAdForPreserve.total_cost || 0) || 0)
+        : totalCost,
+    ...(isActiveEdit && !isBudgetIncreased && activeAdForPreserve
+      ? {
+          boosted_amount: Math.max(0, Number(activeAdForPreserve.boosted_amount || 0) || 0),
+          is_boosted: Boolean(
+            activeAdForPreserve.is_boosted ||
+              Number(activeAdForPreserve.boosted_amount || 0) > 0,
+          ),
+          ...(activeAdForPreserve.boosted_at
+            ? { boosted_at: activeAdForPreserve.boosted_at }
+            : {}),
+        }
+      : {}),
     is_admin_post: isAdmin,
     admin_statement: "Status: Pending review",
     is_paused: false,
-    broadening_stage: 0,
-    is_rollover: false,
     ...(wasCompleted
       ? {
           completed_at: null,
@@ -383,10 +437,17 @@ export async function handleSubmitAd(
           clicks_watch_now: 0,
           clicks_read_more: 0,
           clicks_poll: 0,
+          broadening_stage: 0,
+          is_rollover: false,
           rollover_started_at: null,
           rollover_notified_at: null,
         }
-      : {}),
+      : !editingId
+        ? {
+            broadening_stage: 0,
+            is_rollover: false,
+          }
+        : {}),
     ...(src?.scheduled_start_at || src?.scheduledStartAt
       ? { scheduled_start_at: String(src?.scheduled_start_at ?? src?.scheduledStartAt) }
       : {}),
@@ -395,6 +456,8 @@ export async function handleSubmitAd(
       : {}),
     ...(isActiveEdit && editingId ? { editing_id: editingId } : {}),
     status: "pending_review",
+    approved_at: null,
+    payment_status: isActiveEdit && !isBudgetIncreased ? "active_edit" : "unpaid",
   };
 
   const writeAd = async (row: Record<string, unknown>) =>
@@ -405,29 +468,33 @@ export async function handleSubmitAd(
   let { data: inserted, error } = await writeAd(payload);
 
   if (error && /column .* does not exist/i.test(error.message || "")) {
+    const errMsg = String(error.message || "").toLowerCase();
     const fallbackPayload = { ...payload };
-    delete fallbackPayload.editing_id;
-    delete fallbackPayload.hls_url;
-    delete fallbackPayload.title;
-    delete fallbackPayload.clicks_product_cta;
-    delete fallbackPayload.mutual_impression_count;
-    delete fallbackPayload.clicks_ios;
-    delete fallbackPayload.clicks_android;
-    delete fallbackPayload.clicks_watch_now;
-    delete fallbackPayload.clicks_read_more;
-    delete fallbackPayload.clicks_poll;
-    if (!pollValidation.hasPoll) {
+    if (errMsg.includes("editing_id")) delete fallbackPayload.editing_id;
+    if (errMsg.includes("approved_at")) delete fallbackPayload.approved_at;
+    if (errMsg.includes("payment_status")) delete fallbackPayload.payment_status;
+    if (errMsg.includes("status") && !errMsg.includes("payment_status")) delete fallbackPayload.status;
+    if (errMsg.includes("hls_url")) delete fallbackPayload.hls_url;
+    if (errMsg.includes("title")) delete fallbackPayload.title;
+    if (errMsg.includes("clicks_product_cta")) delete fallbackPayload.clicks_product_cta;
+    if (errMsg.includes("mutual_impression_count")) delete fallbackPayload.mutual_impression_count;
+    if (errMsg.includes("clicks_ios")) delete fallbackPayload.clicks_ios;
+    if (errMsg.includes("clicks_android")) delete fallbackPayload.clicks_android;
+    if (errMsg.includes("clicks_watch_now")) delete fallbackPayload.clicks_watch_now;
+    if (errMsg.includes("clicks_read_more")) delete fallbackPayload.clicks_read_more;
+    if (errMsg.includes("clicks_poll")) delete fallbackPayload.clicks_poll;
+    if (!pollValidation.hasPoll && errMsg.includes("poll_")) {
       delete fallbackPayload.poll_question;
       delete fallbackPayload.poll_options;
       delete fallbackPayload.poll_vote_counts;
       delete fallbackPayload.poll_total_votes;
     }
     if (safePostStyle === "standard") {
-      delete fallbackPayload.post_style;
-      delete fallbackPayload.custom_brand_name;
-      delete fallbackPayload.custom_logo_url;
+      if (errMsg.includes("post_style")) delete fallbackPayload.post_style;
+      if (errMsg.includes("custom_brand_name")) delete fallbackPayload.custom_brand_name;
+      if (errMsg.includes("custom_logo_url")) delete fallbackPayload.custom_logo_url;
     }
-    delete fallbackPayload.allow_bookmark;
+    if (errMsg.includes("allow_bookmark")) delete fallbackPayload.allow_bookmark;
     const retry = await writeAd(fallbackPayload);
     inserted = retry.data;
     error = retry.error;
@@ -448,6 +515,33 @@ export async function handleSubmitAd(
     let delCompleted = supabase.from("completed_ads").delete().eq("id", editingId);
     if (!isAdmin) delCompleted = delCompleted.eq("user_email", cleanEmail);
     await delCompleted;
+  }
+
+  if (editingId) {
+    evictAdFromEdgeL1FeedCaches(editingId);
+    // Omit adType when editing so pools are evicted even if category changed,
+    // and include both old and new country keys so relocated ads are evicted.
+    const countriesToEvict = [prevCountry, cleanCountry]
+      .filter((c): c is string => Boolean(c && c.trim()))
+      .join(",");
+    await evictAdFromRedisCategoryPoolsEdge(editingId, {
+      country: countriesToEvict || null,
+    });
+  }
+  try {
+    await supabase.from("notifications").insert([
+      {
+        user_email: resolvedOwnerEmail,
+        title: editingId ? "Ad In Review" : "Ad Submitted",
+        message: editingId
+          ? "Your updated ad is in review. Pay to publish once approved."
+          : "Your ad is in review. Once approved, pay in My Ads to go live.",
+      },
+    ]);
+  } catch {}
+  await invalidateUserCampaignsCacheEdge(resolvedOwnerEmail);
+  if (resolvedOwnerEmail !== cleanEmail) {
+    await invalidateUserCampaignsCacheEdge(cleanEmail);
   }
 
   return jsonResponse({ success: true, ad: inserted });

@@ -87,18 +87,25 @@ describe("Bookmark API routes & scale invariants", () => {
     });
 
     const fromMock = vi.fn((table: string) => {
+      let inFilterIds: string[] | null = null;
+      const allBookmarkRows = [
+        { ad_id: "11111111-1111-4111-8111-111111111111", created_at: "2026-12-06T00:00:00Z" },
+        { ad_id: "22222222-2222-4222-8222-222222222222", created_at: "2026-12-06T00:00:00Z" },
+      ];
       const chain: any = {
         select: vi.fn(() => chain),
         eq: vi.fn(() => chain),
-        in: vi.fn(() => chain),
+        in: vi.fn((_col: string, ids: string[]) => {
+          inFilterIds = Array.isArray(ids) ? ids.map(String) : null;
+          return chain;
+        }),
         order: vi.fn(() => chain),
         limit: vi.fn(() => {
           if (table === "ad_bookmarks") {
             return Promise.resolve({
-              data: [
-                { ad_id: "11111111-1111-4111-8111-111111111111", created_at: "2026-12-06T00:00:00Z" },
-                { ad_id: "22222222-2222-4222-8222-222222222222", created_at: "2026-12-06T00:00:00Z" },
-              ],
+              data: inFilterIds
+                ? allBookmarkRows.filter((r) => inFilterIds!.includes(r.ad_id))
+                : allBookmarkRows,
               error: null,
             });
           }
@@ -122,6 +129,14 @@ describe("Bookmark API routes & scale invariants", () => {
           error: null,
         })),
         then: (resolve: any) => {
+          if (table === "ad_bookmarks") {
+            return Promise.resolve({
+              data: inFilterIds
+                ? allBookmarkRows.filter((r) => inFilterIds!.includes(r.ad_id))
+                : allBookmarkRows,
+              error: null,
+            }).then(resolve);
+          }
           if (table === "addsactive") {
             return Promise.resolve({
               data: [
@@ -188,7 +203,21 @@ describe("Bookmark API routes & scale invariants", () => {
     expect(summaryRes.status).toBe(200);
     const summaryJson = await summaryRes.json();
     expect(summaryJson.unreadCount).toBe(2);
-    expect(summaryJson.bookmarkedAdIds).toEqual(["11111111-1111-4111-8111-111111111111"]);
+    expect(summaryJson.totalBookmarks).toBe(1);
+    expect(summaryJson.bookmarkedAdIds).toBeUndefined();
+
+    const scopedSummaryRes = await GET(
+      new NextRequest(
+        "http://localhost/api/bookmarks?mode=summary&adIds=11111111-1111-4111-8111-111111111111,33333333-3333-4333-8333-333333333333"
+      )
+    );
+    expect(scopedSummaryRes.status).toBe(200);
+    const scopedSummaryJson = await scopedSummaryRes.json();
+    expect(scopedSummaryJson.bookmarkedAdIds).toEqual(["11111111-1111-4111-8111-111111111111"]);
+    expect(scopedSummaryJson.bookmarkedMap).toEqual({
+      "11111111-1111-4111-8111-111111111111": true,
+      "33333333-3333-4333-8333-333333333333": false,
+    });
 
     // Full feed omits expired ad 2222... and clears unread badge
     const feedRes = await GET(new NextRequest("http://localhost/api/bookmarks"));
@@ -227,6 +256,8 @@ describe("Bookmark API routes & scale invariants", () => {
     const fromMock = vi.fn(() => ({
       select: vi.fn().mockReturnThis(),
       eq: vi.fn().mockReturnThis(),
+      order: vi.fn().mockReturnThis(),
+      maybeSingle: vi.fn(async () => ({ data: null, error: null })),
       limit: vi.fn(async () => ({ data: [], error: null })),
     }));
 
@@ -246,6 +277,7 @@ describe("Bookmark API routes & scale invariants", () => {
     }));
     vi.doMock("@/lib/utils/cache", () => ({
       invalidateCachedUserCampaigns: vi.fn(async () => {}),
+      registerL1FeedEvictionHandler: vi.fn(),
     }));
 
     const { POST } = await import("../../app/api/campaigns/bookmark-message/route");
@@ -287,7 +319,7 @@ describe("Mutual visibility, Earn 403/retry loop fixes, and Web UI wiring", () =
     const dashboardSsr = fs.readFileSync(path.join(root, "lib/getUserProfileForDashboard.ts"), "utf8");
     const edgeFeed = fs.readFileSync(path.join(root, "supabase/functions/campaigns-action/feedAds.ts"), "utf8");
 
-    expect(feedRoute).toContain("monetized, mutuals");
+    expect(feedRoute).toContain("monetized, monetization_clicks, has_cancelled_monetization, mutuals");
     expect(profileRoute).toContain("mutuals, mutual_count");
     expect(dashboardSsr).toContain("mutuals,");
     expect(dashboardSsr).toContain("earned:ads:");
@@ -521,7 +553,7 @@ describe("Mutual visibility, Earn 403/retry loop fixes, and Web UI wiring", () =
         recordFraudIntercepted: vi.fn(async () => {}),
       }));
       vi.doMock("@/lib/security/kinematicsEvaluator", () => ({
-        evaluateKinematics: vi.fn(() => ({ score: 1, isBot: false })),
+        evaluateKinematics: vi.fn(() => ({ isHuman: true, score: 1, reasons: [] })),
       }));
       vi.doMock("@/lib/admin/marketTelemetryBuffer", () => ({
         bufferAdCtaClick: vi.fn(async () => {}),
@@ -554,8 +586,10 @@ describe("Mutual visibility, Earn 403/retry loop fixes, and Web UI wiring", () =
       }));
 
       const { POST } = await import("@/app/api/campaigns/click/route");
-      const makeClick = (source?: string) =>
-        new NextRequest("http://localhost:3000/api/campaigns/click", {
+      let clickSeq = 0;
+      const makeClick = (source?: string) => {
+        const n = clickSeq++;
+        return new NextRequest("http://localhost:3000/api/campaigns/click", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -563,9 +597,14 @@ describe("Mutual visibility, Earn 403/retry loop fixes, and Web UI wiring", () =
             clickType: "website",
             token,
             servedAt,
+            telemetry: [
+              { x: 120 + n * 40, y: 340 + n * 25, t: 0, p: 0.5, mode: "tap" },
+              { x: 121 + n * 40, y: 341 + n * 25, t: 85 + n * 35, p: 0.52, mode: "tap" },
+            ],
             ...(source ? { source, isBookmarkView: source === "bookmark" } : {}),
           }),
         });
+      };
 
       // 1 & 2: Normal feed clicks run without the 8h rule (never consume bookmark 8h quota)
       const f1 = await (await POST(makeClick("feed"))).json();
@@ -608,6 +647,10 @@ describe("Mutual visibility, Earn 403/retry loop fixes, and Web UI wiring", () =
           clickType: "website",
           token: freshToken,
           servedAt: freshServedAt,
+          telemetry: [
+            { x: 300, y: 420, t: 0, p: 0.5, mode: "tap" },
+            { x: 302, y: 422, t: 92, p: 0.53, mode: "tap" },
+          ],
           source: "bookmark",
           isBookmarkView: true,
         }),
@@ -643,6 +686,7 @@ describe("Mutual visibility, Earn 403/retry loop fixes, and Web UI wiring", () =
       vi.doMock("@/lib/utils/cache", () => ({
         evictAdFromL1FeedCaches: evictL1Spy,
         invalidateCachedUserCampaigns: invalidateUserSpy,
+        registerL1FeedEvictionHandler: vi.fn(),
       }));
       vi.doMock("@/lib/redis", () => ({
         default: { del: vi.fn(async () => 1) },
@@ -748,7 +792,12 @@ describe("Mutual visibility, Earn 403/retry loop fixes, and Web UI wiring", () =
     expect(middlewareSrc).toContain('pathname.startsWith("/api/bookmarks")');
     expect(middlewareSrc).toContain('pathname.startsWith("/api/campaigns/bookmark-message")');
     expect(publisherProfilesSrc).toContain("MAX_L1_PUBLISHER_CACHE_ENTRIES = 5000");
-    expect(feedRouteSrc).toContain("isBookmarkDbCircuitOpen");
+    const bookmarkSummarySrc = fs.readFileSync(
+      path.join(root, "lib/bookmarks/bookmarkSummaryAndToggle.ts"),
+      "utf8"
+    );
+    expect(feedRouteSrc).toContain("checkBookmarkedAdIdsForUser");
+    expect(bookmarkSummarySrc).toContain("isBookmarkDbCircuitOpen");
     expect(feedRouteSrc).toContain("is_bookmarked");
 
     expect(useBookmarksSrc).toContain('"If-None-Match"');
@@ -756,7 +805,8 @@ describe("Mutual visibility, Earn 403/retry loop fixes, and Web UI wiring", () =
     expect(useBookmarksSrc).toContain("getNextBookmarkPollDelayMs");
     expect(useBookmarksSrc).toContain("resolveIsAdBookmarked");
     expect(useBookmarksSrc).toContain("totalBookmarks");
-    expect(useDashboardSyncSrc).toContain("BOOKMARK_SUMMARY_POLL_MS = 60_000");
+    expect(useDashboardSyncSrc).toContain("subscribeAppSync");
+    expect(useDashboardSyncSrc).toContain("applyCompactBookmarkSummaryFromSync");
     expect(bookmarksFeedSrc).toContain("/api/bookmarks?limit=20");
     expect(bookmarksFeedSrc).toContain("BookmarksLoadMoreFooter");
     expect(bookmarksStatesSrc).toContain("Load More Bookmarks");

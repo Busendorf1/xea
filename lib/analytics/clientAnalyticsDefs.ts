@@ -173,6 +173,9 @@ export interface ClientListenerAnalytics {
     base16s: number;
     bonus24s: number;
     max32s: number;
+    base20s?: number;
+    bonus30s?: number;
+    max40s?: number;
   };
   verifiedAttentionSeconds: number;
   verifiedViews: number;

@@ -1,13 +1,25 @@
+import crypto from "crypto";
 import { Worker, Job } from "bullmq";
 import supabaseAdmin from "../utils/dbAdmin";
 import { invalidateCachedProfile } from "../utils/cache";
-import { streamImpressionsToClickHouse } from "../clickhouse";
+import { streamCtaClicksToClickHouse, streamImpressionsToClickHouse } from "../clickhouse";
 import { BULLMQ_IDLE_POLL_OPTIONS, attachWorkerQuotaBackoff, connectionOptions, FeedJobData } from "./config";
 
 interface JobItem {
   job: Job<FeedJobData>;
   resolve: () => void;
   reject: (err: Error) => void;
+}
+
+function buildFeedEventId(prefix: string, item: JobItem): string {
+  const adId = String(item.job.data?.adId || "").trim();
+  const hasJobId =
+    item.job.id !== undefined && item.job.id !== null && String(item.job.id).trim() !== "";
+  const rawKey = hasJobId
+    ? `job:${String(item.job.id).trim()}`
+    : `compound:${item.job.data?.type || ""}|${adId}|${String(item.job.data?.email || "").toLowerCase().trim()}|${item.job.data?.clickType || ""}|${item.job.timestamp ?? ""}`;
+  const digest = crypto.createHash("sha256").update(rawKey).digest("hex").slice(0, 32);
+  return `${prefix}_${adId}_${digest}`;
 }
 
 let pendingJobs: JobItem[] = [];
@@ -34,6 +46,13 @@ export const flushBatch = async (): Promise<void> => {
     const seens = currentBatch.filter((j) => j.job.data.type === "seen");
     const actions = currentBatch.filter((j) => j.job.data.type === "action-click");
     const failedJobIds = new Set<string>();
+    const failedItems = new Set<JobItem>();
+    const markFailed = (item: JobItem) => {
+      failedItems.add(item);
+      if (item.job.id) failedJobIds.add(item.job.id);
+    };
+    const succeededOnly = <T extends JobItem>(items: T[]): T[] =>
+      items.filter((item) => !failedItems.has(item) && !(item.job.id && failedJobIds.has(item.job.id)));
 
     if (seens.length > 0) {
       await Promise.all(
@@ -46,19 +65,23 @@ export const flushBatch = async (): Promise<void> => {
             if (seenErr) throw seenErr;
           } catch (err: unknown) {
             console.error(`❌ Error recording ad seen for ${s.job.data?.adId}:`, (err as Error)?.message || err);
-            if (s.job.id) failedJobIds.add(s.job.id);
+            markFailed(s);
           }
         })
       );
 
-      streamImpressionsToClickHouse(
-        seens.map((s) => ({
-          ad_id: s.job.data.adId,
-          user_email: s.job.data.email,
-          cost_per_impression: 0,
-          interaction_type: "view",
-        }))
-      ).catch((err) => console.warn("⚠️ Worker ClickHouse stream (seen) warning:", err));
+      const succeededSeens = succeededOnly(seens);
+      if (succeededSeens.length > 0) {
+        await streamImpressionsToClickHouse(
+          succeededSeens.map((s) => ({
+            event_id: buildFeedEventId("view", s),
+            ad_id: s.job.data.adId,
+            user_email: s.job.data.email,
+            cost_per_impression: 0,
+            interaction_type: "view",
+          }))
+        ).catch((err) => console.warn("⚠️ Worker ClickHouse stream (seen) warning:", err));
+      }
     }
 
     if (earns.length > 0) {
@@ -83,20 +106,24 @@ export const flushBatch = async (): Promise<void> => {
               if (earnErr) throw earnErr;
             } catch (err: unknown) {
               console.error(`❌ Error handling earn click for ${e.job.data?.adId}:`, (err as Error)?.message || err);
-              if (e.job.id) failedJobIds.add(e.job.id);
+              markFailed(e);
             }
           })
         );
       }
 
-      streamImpressionsToClickHouse(
-        earns.map((e) => ({
-          ad_id: e.job.data.adId,
-          user_email: e.job.data.email,
-          cost_per_impression: 0,
-          interaction_type: "view",
-        }))
-      ).catch((err) => console.warn("⚠️ Worker ClickHouse stream (earn) warning:", err));
+      const succeededEarns = succeededOnly(earns);
+      if (succeededEarns.length > 0) {
+        await streamImpressionsToClickHouse(
+          succeededEarns.map((e) => ({
+            event_id: buildFeedEventId("earn", e),
+            ad_id: e.job.data.adId,
+            user_email: e.job.data.email,
+            cost_per_impression: 0,
+            interaction_type: "earn_claim",
+          }))
+        ).catch((err) => console.warn("⚠️ Worker ClickHouse stream (earn) warning:", err));
+      }
     }
 
     if (mutuals.length > 0) {
@@ -110,19 +137,23 @@ export const flushBatch = async (): Promise<void> => {
             if (mutualErr) throw mutualErr;
           } catch (err: unknown) {
             console.error(`❌ Error handling mutual click for ${m.job.data?.adId}:`, (err as Error)?.message || err);
-            if (m.job.id) failedJobIds.add(m.job.id);
+            markFailed(m);
           }
         })
       );
 
-      streamImpressionsToClickHouse(
-        mutuals.map((m) => ({
-          ad_id: m.job.data.adId,
-          user_email: m.job.data.email,
-          cost_per_impression: 0,
-          interaction_type: "mutual",
-        }))
-      ).catch((err) => console.warn("⚠️ Worker ClickHouse stream (mutual) warning:", err));
+      const succeededMutuals = succeededOnly(mutuals);
+      if (succeededMutuals.length > 0) {
+        await streamImpressionsToClickHouse(
+          succeededMutuals.map((m) => ({
+            event_id: buildFeedEventId("mutual", m),
+            ad_id: m.job.data.adId,
+            user_email: m.job.data.email,
+            cost_per_impression: 0,
+            interaction_type: "mutual_view",
+          }))
+        ).catch((err) => console.warn("⚠️ Worker ClickHouse stream (mutual) warning:", err));
+      }
     }
 
     if (actions.length > 0) {
@@ -136,19 +167,23 @@ export const flushBatch = async (): Promise<void> => {
             if (clickErr) throw clickErr;
           } catch (err: unknown) {
             console.error(`❌ Error incrementing ad click for ${act.job.data?.adId}:`, (err as Error)?.message || err);
-            if (act.job.id) failedJobIds.add(act.job.id);
+            markFailed(act);
           }
         })
       );
 
-      streamImpressionsToClickHouse(
-        actions.map((act) => ({
-          ad_id: act.job.data?.adId,
-          user_email: act.job.data?.email,
-          cost_per_impression: 0,
-          interaction_type: act.job.data?.clickType || "website",
-        }))
-      ).catch((err) => console.warn("⚠️ Worker ClickHouse stream (action) warning:", err));
+      const succeededActions = succeededOnly(actions);
+      if (succeededActions.length > 0) {
+        await streamCtaClicksToClickHouse(
+          succeededActions.map((act) => ({
+            event_id: buildFeedEventId("cta", act),
+            ad_id: act.job.data?.adId,
+            user_email: act.job.data?.email,
+            click_type: act.job.data?.clickType || "website",
+            click_delta: 1,
+          }))
+        ).catch((err) => console.warn("⚠️ Worker ClickHouse stream (action) warning:", err));
+      }
     }
 
     const emailClickCounts = new Map<string, number>();
@@ -277,6 +312,7 @@ export const flushBatch = async (): Promise<void> => {
                 "queue:dlq:dead_letter_events",
                 failedItem.job.id!,
                 JSON.stringify({
+                  queueName: "feed-events",
                   name: failedItem.job.name,
                   data: failedItem.job.data,
                   failedAt: new Date().toISOString(),
@@ -290,8 +326,8 @@ export const flushBatch = async (): Promise<void> => {
     }
 
     currentBatch.forEach((j) => {
-      if (j.job.id && failedJobIds.has(j.job.id)) {
-        j.reject(new Error(`Batch interaction failed for job ${j.job.id}`));
+      if (failedItems.has(j) || (j.job.id && failedJobIds.has(j.job.id))) {
+        j.reject(new Error(`Batch interaction failed for job ${j.job.id ?? j.job.data?.adId ?? "unknown"}`));
       } else {
         j.resolve();
       }
@@ -352,6 +388,7 @@ feedWorker.on("failed", async (job, err) => {
         job.id || `job_${Date.now()}`,
         JSON.stringify({
           id: job.id,
+          queueName: "feed-events",
           name: job.name,
           data: job.data,
           failedReason: err.message,

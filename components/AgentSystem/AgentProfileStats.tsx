@@ -93,28 +93,30 @@ export function AgentProfileStats({
       {modalOpen &&
         typeof document !== "undefined" &&
         createPortal(
-          <AgentNetworkModal
-            data={data}
-            initialTab={initialModalTab}
-            actionLoading={actionLoading}
-            activeActionKey={activeActionKey}
-            feedback={feedback}
-            formatCurrency={fmt}
-            onClose={() => setModalOpen(false)}
-            onTriggerOptOut={triggerOptOutAction}
-            onRegisterAgent={registerAgent}
-            onRefresh={refreshNetwork}
-            onLoadMoreInvites={loadMoreInvites}
-            loadingMore={loadingMore}
-            onNavigateToAgentPage={() => {
-              setModalOpen(false);
-              if (onSelectTab) {
-                onSelectTab("agent");
-              } else if (typeof window !== "undefined") {
-                window.location.href = "/agent";
-              }
-            }}
-          />,
+          <div className="notranslate" translate="no" lang="en" dir="ltr">
+            <AgentNetworkModal
+              data={data}
+              initialTab={initialModalTab}
+              actionLoading={actionLoading}
+              activeActionKey={activeActionKey}
+              feedback={feedback}
+              formatCurrency={fmt}
+              onClose={() => setModalOpen(false)}
+              onTriggerOptOut={triggerOptOutAction}
+              onRegisterAgent={registerAgent}
+              onRefresh={refreshNetwork}
+              onLoadMoreInvites={loadMoreInvites}
+              loadingMore={loadingMore}
+              onNavigateToAgentPage={() => {
+                setModalOpen(false);
+                if (onSelectTab) {
+                  onSelectTab("agent");
+                } else if (typeof window !== "undefined") {
+                  window.location.href = "/agent";
+                }
+              }}
+            />
+          </div>,
           document.body
         )}
     </>

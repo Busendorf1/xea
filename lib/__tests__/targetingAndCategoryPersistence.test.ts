@@ -256,7 +256,7 @@ describe("Targeting & Category Persistence + Matching Regression", () => {
         highlightData: {
           title: "Tech Summit Lagos",
           content: "Join builders and founders across Lagos this weekend.",
-          image_url: "https://example.com/banner.jpg",
+          image_url: "https://cdn.paayh.com/news/banner.jpg",
           category: "Tech",
           country: "Nigeria",
           state: "Lagos",
@@ -289,6 +289,11 @@ describe("Targeting & Category Persistence + Matching Regression", () => {
       from: vi.fn((table: string) => {
         if (table === "addsactive" || table === "newsactive") {
           return {
+            select: vi.fn(() => ({
+              eq: vi.fn(() => ({
+                maybeSingle: async () => ({ data: null, error: null }),
+              })),
+            })),
             upsert: vi.fn((rows: any[]) => ({
               select: async () => ({ data: rows, error: null }),
             })),
@@ -391,6 +396,7 @@ describe("Targeting & Category Persistence + Matching Regression", () => {
     });
     expect(hlRes?.status).toBe(200);
     expect(invalidateHighlightsCalls.length).toBe(1);
-    expect(scanPatterns).toContain("highlights:*");
+    // O(1) version bump in invalidateAllHighlights replaces O(N) Redis SCAN highlights:*
+    expect(scanPatterns).not.toContain("highlights:*");
   });
 });

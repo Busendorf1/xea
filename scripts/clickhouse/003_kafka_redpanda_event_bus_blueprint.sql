@@ -1,0 +1,222 @@
+-- ==============================================================================
+-- ClickHouse Kafka / Redpanda Event Bus Ingestion Blueprint (Recommendation #32)
+--
+-- STATUS: COMMENTED BLUEPRINT ONLY (NOT auto-executed).
+-- Do NOT execute until Kafka / Redpanda brokers, topics, ACLs, and
+-- `EVENT_BUS_MODE=http_proxy` + `EVENT_BUS_HTTP_URL` are provisioned.
+--
+-- Prerequisites:
+--   1. Rec #20 tables already exist (`001_analytics_and_archive_schema.sql` and
+--      `002_replacing_mergetree_and_payments_archive_order.sql`):
+--        - default.ad_impressions_v2   ReplacingMergeTree(event_ver)
+--        - default.ad_cta_clicks       ReplacingMergeTree(event_ver)
+--        - default.traffic_geo_daily   ReplacingMergeTree(event_ver)
+--   2. Broker topics created with replication factor >= 3 and retention >= 7d:
+--        - xea.analytics.impressions.v1  (partition key: ad_id)
+--        - xea.analytics.cta_clicks.v1   (partition key: ad_id)
+--        - xea.analytics.traffic_geo.v1  (partition key: day_date:country_code)
+--   3. Envelope contract emitted by `lib/analytics/eventBusAdapter.ts`:
+--        {
+--          "event_id": "<deterministic uuid/id>",
+--          "event_ver": <monotonic uint64>,
+--          "schema_version": 1,
+--          "topic": "impressions" | "ctaClicks" | "trafficGeo",
+--          "kafka_topic": "xea.analytics.<stream>.v1",
+--          "partition_key": "<ad_id or day_date:country_code>",
+--          "emitted_at": "<ISO-8601 UTC>",
+--          "payload": { ... normalized row without raw user_email PII ... }
+--        }
+--
+-- Replace `<REDPANDA_BROKERS>` (e.g. 'redpanda-1.internal:9092,redpanda-2.internal:9092')
+-- and uncomment statements sequentially when cutting over from `EVENT_BUS_MODE=redis_queue`.
+-- ==============================================================================
+
+-- ------------------------------------------------------------------------------
+-- 1. Dead-Letter Queue (DLQ) table for malformed envelopes or schema mismatches
+-- ------------------------------------------------------------------------------
+-- CREATE TABLE IF NOT EXISTS default.event_bus_dlq
+-- (
+--     ingested_at  DateTime64(3, 'UTC') DEFAULT now64(3),
+--     source_topic LowCardinality(String),
+--     kafka_offset UInt64,
+--     raw_message  String,
+--     error_msg    String
+-- )
+-- ENGINE = MergeTree()
+-- PARTITION BY toYYYYMM(ingested_at)
+-- ORDER BY (source_topic, ingested_at)
+-- TTL toDate(ingested_at) + INTERVAL 30 DAY DELETE;
+
+-- ------------------------------------------------------------------------------
+-- 2. Impressions stream -> default.ad_impressions_v2 (ReplacingMergeTree(event_ver))
+--    Target columns match Rec #20 verbatim:
+--      event_id, event_ver, event_time, event_date, ad_id, user_hash,
+--      cost_per_impression, interaction_type, device_type, country, count_delta
+-- ------------------------------------------------------------------------------
+-- CREATE TABLE IF NOT EXISTS default.kafka_ad_impressions_v1
+-- (
+--     event_id       String,
+--     event_ver      UInt64,
+--     schema_version UInt16,
+--     topic          String,
+--     kafka_topic    String,
+--     partition_key  String,
+--     emitted_at     String,
+--     payload        String
+-- )
+-- ENGINE = Kafka
+-- SETTINGS
+--     kafka_broker_list = '<REDPANDA_BROKERS>',
+--     kafka_topic_list = 'xea.analytics.impressions.v1',
+--     kafka_group_name = 'clickhouse_impressions_v1_cg',
+--     kafka_format = 'JSONEachRow',
+--     kafka_num_consumers = 4,
+--     kafka_max_block_size = 65536,
+--     kafka_handle_error_mode = 'stream',
+--     input_format_json_read_objects_as_strings = 1;
+--
+-- CREATE MATERIALIZED VIEW IF NOT EXISTS default.mv_kafka_ad_impressions_v2
+-- TO default.ad_impressions_v2
+-- AS
+-- SELECT
+--     event_id,
+--     event_ver,
+--     parseDateTime64BestEffortOrZero(JSONExtractString(payload, 'event_time'), 3, 'UTC') AS event_time,
+--     toDate(parseDateTime64BestEffortOrZero(JSONExtractString(payload, 'event_date'), 0, 'UTC')) AS event_date,
+--     JSONExtractString(payload, 'ad_id') AS ad_id,
+--     JSONExtractString(payload, 'user_hash') AS user_hash,
+--     JSONExtractFloat(payload, 'cost_per_impression') AS cost_per_impression,
+--     JSONExtractString(payload, 'interaction_type') AS interaction_type,
+--     coalesce(nullIf(JSONExtractString(payload, 'device_type'), ''), 'unknown') AS device_type,
+--     coalesce(nullIf(JSONExtractString(payload, 'country'), ''), 'NG') AS country,
+--     greatest(toUInt32(1), JSONExtractUInt(payload, 'count_delta')) AS count_delta
+-- FROM default.kafka_ad_impressions_v1
+-- WHERE length(_error) = 0
+--   AND length(event_id) > 0
+--   AND length(JSONExtractString(payload, 'ad_id')) > 0
+--   AND length(JSONExtractString(payload, 'user_hash')) > 0
+--   AND toDate(parseDateTime64BestEffortOrZero(JSONExtractString(payload, 'event_date'), 0, 'UTC')) > toDate('1970-01-01');
+--
+-- CREATE MATERIALIZED VIEW IF NOT EXISTS default.mv_kafka_ad_impressions_dlq
+-- TO default.event_bus_dlq
+-- AS
+-- SELECT
+--     now64(3) AS ingested_at,
+--     'xea.analytics.impressions.v1' AS source_topic,
+--     _offset AS kafka_offset,
+--     _raw_message AS raw_message,
+--     _error AS error_msg
+-- FROM default.kafka_ad_impressions_v1
+-- WHERE length(_error) > 0;
+
+-- ------------------------------------------------------------------------------
+-- 3. CTA clicks stream -> default.ad_cta_clicks (ReplacingMergeTree(event_ver))
+--    Target columns match Rec #20 verbatim:
+--      event_id, event_ver, event_time, event_date, ad_id, user_hash,
+--      click_type, click_delta
+-- ------------------------------------------------------------------------------
+-- CREATE TABLE IF NOT EXISTS default.kafka_ad_cta_clicks_v1
+-- (
+--     event_id       String,
+--     event_ver      UInt64,
+--     schema_version UInt16,
+--     topic          String,
+--     kafka_topic    String,
+--     partition_key  String,
+--     emitted_at     String,
+--     payload        String
+-- )
+-- ENGINE = Kafka
+-- SETTINGS
+--     kafka_broker_list = '<REDPANDA_BROKERS>',
+--     kafka_topic_list = 'xea.analytics.cta_clicks.v1',
+--     kafka_group_name = 'clickhouse_cta_clicks_v1_cg',
+--     kafka_format = 'JSONEachRow',
+--     kafka_num_consumers = 2,
+--     kafka_max_block_size = 65536,
+--     kafka_handle_error_mode = 'stream',
+--     input_format_json_read_objects_as_strings = 1;
+--
+-- CREATE MATERIALIZED VIEW IF NOT EXISTS default.mv_kafka_ad_cta_clicks
+-- TO default.ad_cta_clicks
+-- AS
+-- SELECT
+--     event_id,
+--     event_ver,
+--     parseDateTime64BestEffortOrZero(JSONExtractString(payload, 'event_time'), 3, 'UTC') AS event_time,
+--     toDate(parseDateTime64BestEffortOrZero(JSONExtractString(payload, 'event_date'), 0, 'UTC')) AS event_date,
+--     JSONExtractString(payload, 'ad_id') AS ad_id,
+--     JSONExtractString(payload, 'user_hash') AS user_hash,
+--     JSONExtractString(payload, 'click_type') AS click_type,
+--     greatest(toUInt32(1), JSONExtractUInt(payload, 'click_delta')) AS click_delta
+-- FROM default.kafka_ad_cta_clicks_v1
+-- WHERE length(_error) = 0
+--   AND length(event_id) > 0
+--   AND length(JSONExtractString(payload, 'ad_id')) > 0
+--   AND length(JSONExtractString(payload, 'user_hash')) > 0
+--   AND toDate(parseDateTime64BestEffortOrZero(JSONExtractString(payload, 'event_date'), 0, 'UTC')) > toDate('1970-01-01');
+--
+-- CREATE MATERIALIZED VIEW IF NOT EXISTS default.mv_kafka_ad_cta_clicks_dlq
+-- TO default.event_bus_dlq
+-- AS
+-- SELECT
+--     now64(3) AS ingested_at,
+--     'xea.analytics.cta_clicks.v1' AS source_topic,
+--     _offset AS kafka_offset,
+--     _raw_message AS raw_message,
+--     _error AS error_msg
+-- FROM default.kafka_ad_cta_clicks_v1
+-- WHERE length(_error) > 0;
+
+-- ------------------------------------------------------------------------------
+-- 4. Traffic geo daily rollups -> default.traffic_geo_daily (ReplacingMergeTree(event_ver))
+--    Target columns match 000 / 007 verbatim:
+--      day_date, country_code, city, visits, event_ver
+-- ------------------------------------------------------------------------------
+-- CREATE TABLE IF NOT EXISTS default.kafka_traffic_geo_daily_v1
+-- (
+--     event_id       String,
+--     event_ver      UInt64,
+--     schema_version UInt16,
+--     topic          String,
+--     kafka_topic    String,
+--     partition_key  String,
+--     emitted_at     String,
+--     payload        String
+-- )
+-- ENGINE = Kafka
+-- SETTINGS
+--     kafka_broker_list = '<REDPANDA_BROKERS>',
+--     kafka_topic_list = 'xea.analytics.traffic_geo.v1',
+--     kafka_group_name = 'clickhouse_traffic_geo_v1_cg',
+--     kafka_format = 'JSONEachRow',
+--     kafka_num_consumers = 1,
+--     kafka_max_block_size = 16384,
+--     kafka_handle_error_mode = 'stream',
+--     input_format_json_read_objects_as_strings = 1;
+--
+-- CREATE MATERIALIZED VIEW IF NOT EXISTS default.mv_kafka_traffic_geo_daily
+-- TO default.traffic_geo_daily
+-- AS
+-- SELECT
+--     toDateOrZero(JSONExtractString(payload, 'day_date')) AS day_date,
+--     coalesce(nullIf(JSONExtractString(payload, 'country_code'), ''), 'XX') AS country_code,
+--     JSONExtractString(payload, 'city') AS city,
+--     toUInt64(JSONExtractUInt(payload, 'visits')) AS visits,
+--     if(event_ver > 0, event_ver, toUnixTimestamp64Milli(now64(3))) AS event_ver
+-- FROM default.kafka_traffic_geo_daily_v1
+-- WHERE length(_error) = 0
+--   AND toDateOrZero(JSONExtractString(payload, 'day_date')) > toDate('1970-01-01')
+--   AND JSONExtractUInt(payload, 'visits') > 0;
+--
+-- CREATE MATERIALIZED VIEW IF NOT EXISTS default.mv_kafka_traffic_geo_daily_dlq
+-- TO default.event_bus_dlq
+-- AS
+-- SELECT
+--     now64(3) AS ingested_at,
+--     'xea.analytics.traffic_geo.v1' AS source_topic,
+--     _offset AS kafka_offset,
+--     _raw_message AS raw_message,
+--     _error AS error_msg
+-- FROM default.kafka_traffic_geo_daily_v1
+-- WHERE length(_error) > 0;

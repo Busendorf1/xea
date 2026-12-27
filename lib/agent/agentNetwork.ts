@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import {
@@ -9,6 +10,7 @@ import {
   UplineAgentInfo,
 } from "./agentTypes";
 import {
+  getRedisValuesClusterSafe,
   memoryAgentFlags,
   memoryReferralEdges,
   l1NetworkCache,
@@ -28,6 +30,56 @@ export { bindUserToAgentByCode, fetchUserDisplayMap };
 const SAFE_EMAIL_FOR_OR_FILTER = /^[^\s@,'"%()]+@[^\s@,'"%()]+$/;
 const STRICT_ISO_TIMESTAMP_RE =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
+const AGENT_SHARD_FLUSH_COOLDOWN_SECONDS = 30;
+const AGENT_SHARD_FLUSH_COOLDOWN_MS = AGENT_SHARD_FLUSH_COOLDOWN_SECONDS * 1000;
+const MAX_SHARD_FLUSH_L1_ENTRIES = 5000;
+const l1ShardFlushCooldown = new Map<string, number>();
+
+function deriveOpaqueInviteId(rowId: string | undefined, refEmail: string): string {
+  const cleanId = String(rowId || "").trim();
+  if (cleanId) return cleanId;
+  const secret = String(process.env.PII_ENCRYPTION_KEY || process.env.AUTH0_SECRET || "").trim();
+  if (secret) {
+    return `inv_${crypto
+      .createHmac("sha256", secret)
+      .update(`invite:${refEmail.toLowerCase().trim()}`)
+      .digest("hex")
+      .slice(0, 24)}`;
+  }
+  return `inv_${crypto.createHash("sha256").update(`invite:${refEmail.toLowerCase().trim()}`).digest("hex").slice(0, 24)}`;
+}
+
+export async function acquireAgentShardFlushSlot(cleanEmail: string): Promise<boolean> {
+  const now = Date.now();
+  if (isRedisReady() && typeof (redisConnection as any)?.set === "function") {
+    try {
+      const res = await redisConnection.set(
+        `agent:shard_flush_cd:${cleanEmail}`,
+        "1",
+        "EX",
+        AGENT_SHARD_FLUSH_COOLDOWN_SECONDS,
+        "NX"
+      );
+      if (res === "OK" || res === 1 || res === true) {
+        return true;
+      }
+      if (res === null) {
+        return false;
+      }
+    } catch {}
+  }
+
+  const prevExp = l1ShardFlushCooldown.get(cleanEmail);
+  if (prevExp && prevExp > now) {
+    return false;
+  }
+  if (l1ShardFlushCooldown.size >= MAX_SHARD_FLUSH_L1_ENTRIES) {
+    const oldest = l1ShardFlushCooldown.keys().next().value;
+    if (oldest) l1ShardFlushCooldown.delete(oldest);
+  }
+  l1ShardFlushCooldown.set(cleanEmail, now + AGENT_SHARD_FLUSH_COOLDOWN_MS);
+  return true;
+}
 
 export function encodeInviteCursor(createdAt: string, refereeEmail: string): string {
   return `${createdAt}::${refereeEmail.toLowerCase().trim()}`;
@@ -109,6 +161,17 @@ export async function getAgentNetworkData(
       .eq("email", cleanEmail)
       .maybeSingle();
     if (!primary.error) return primary;
+    const errCode = String((primary.error as any)?.code || "").toUpperCase();
+    const errMsg = String((primary.error as any)?.message || "").toLowerCase();
+    const isMissingBanCol =
+      errCode === "42703" ||
+      errCode === "PGRST204" ||
+      ((errMsg.includes("does not exist") || errMsg.includes("could not find")) &&
+        errMsg.includes("agent_ban"));
+    if (!isMissingBanCol) {
+      console.error("❌ fetchSingleUserMeta DB lookup failed (never stripping agent_banned_until):", primary.error);
+      return primary;
+    }
     return readDb
       .from("users")
       .select("referral_code, is_agent, agent_registered_at, mutual_count, mutuals, agent_invites_count, agent_total_earned")
@@ -116,26 +179,32 @@ export async function getAgentNetworkData(
       .maybeSingle();
   };
 
-  const [dlRes, upRes, userMutualRes, flushRes, banRaw] = await Promise.all([
+  const [dlRes, upRes, userMutualRes, banRaw] = await Promise.all([
     downlineQuery
       .order("created_at", { ascending: false })
       .order("referee_email", { ascending: false })
       .limit(pageLimit + 1),
     readDb.from("referrals").select("*").eq("referee_email", cleanEmail).maybeSingle(),
     fetchSingleUserMeta(),
-    typeof (supabaseAdmin as any)?.rpc === "function"
-      ? Promise.resolve(
-          (supabaseAdmin as any).rpc("flush_agent_commission_shards_atomic", {
-            p_target_email: cleanEmail,
-          })
-        ).catch(() => null)
-      : Promise.resolve(null),
     isRedisReady()
       ? redisConnection.get(`agent:ban:${cleanEmail}`).catch(() => null)
       : Promise.resolve(null),
   ]);
 
   const userRow: any = userMutualRes?.data || null;
+  let flushRes: any = null;
+  const shouldAttemptShardFlush =
+    Boolean(userRow?.is_agent) || Number(userRow?.agent_invites_count || 0) > 0;
+  if (shouldAttemptShardFlush && typeof (supabaseAdmin as any)?.rpc === "function") {
+    const canFlush = await acquireAgentShardFlushSlot(cleanEmail);
+    if (canFlush) {
+      flushRes = await Promise.resolve(
+        (supabaseAdmin as any).rpc("flush_agent_commission_shards_atomic", {
+          p_target_email: cleanEmail,
+        })
+      ).catch(() => null);
+    }
+  }
   let redisBanData: any = null;
   if (banRaw) {
     try {
@@ -175,7 +244,7 @@ export async function getAgentNetworkData(
 
   const referralCode = userRow?.referral_code
     ? String(userRow.referral_code).toUpperCase().trim()
-    : await ensureUserReferralCode(cleanEmail);
+    : await ensureUserReferralCode(cleanEmail).catch(() => "");
 
   const flushedAmt = Number((flushRes as any)?.data?.credited || 0);
   if (flushedAmt > 0 && userRow) {
@@ -212,6 +281,7 @@ export async function getAgentNetworkData(
     }
 
     downlineMap.set(refEmail, {
+      id: row.id ? String(row.id) : undefined,
       referrerEmail: cleanEmail,
       refereeEmail: refEmail,
       commissionRate: Number(row.commission_rate) || 0.01,
@@ -298,7 +368,7 @@ export async function getAgentNetworkData(
       const pageEmails = Array.from(downlineMap.keys());
       const [rawEdges, rawUp] = await Promise.all([
         pageEmails.length > 0
-          ? redisConnection.mget(pageEmails.map((m) => `agent:edge:${m}`)).catch(() => [])
+          ? getRedisValuesClusterSafe(pageEmails.map((m) => `agent:edge:${m}`)).catch(() => [])
           : Promise.resolve([]),
         redisConnection.get(`agent:edge:${cleanEmail}`).catch(() => null),
       ]);
@@ -313,6 +383,7 @@ export async function getAgentNetworkData(
             const existing = downlineMap.get(parsed.refereeEmail);
             downlineMap.set(parsed.refereeEmail, {
               ...parsed,
+              id: existing?.id || parsed.id,
               totalCommissionEarned: Math.max(
                 existing?.totalCommissionEarned || 0,
                 parsed.totalCommissionEarned || 0
@@ -378,6 +449,7 @@ export async function getAgentNetworkData(
 
     invites.push({
       id: prof.username,
+      inviteId: deriveOpaqueInviteId(edge.id, refEmail),
       refereeKey: refEmail,
       email: refEmail,
       refereeEmail: refEmail,

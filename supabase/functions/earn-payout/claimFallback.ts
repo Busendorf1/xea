@@ -1,6 +1,7 @@
 import { computeAtwTierDetails } from "../_shared/atwEngine.ts";
 import { AFFILIATE_EMAILS, errorResponse, jsonResponse } from "../_shared/cors.ts";
 import { checkAndInsertEdgeMilestoneNotifications } from "../_shared/milestoneNotifications.ts";
+import { primeUserIdCacheEdge, resolveUserIdByEmailEdge } from "../_shared/userIdResolver.ts";
 import { archiveExhaustedAd } from "./tokenAndArchive.ts";
 import { computeCampaignBroadeningPlanEdge } from "../_shared/targetingRank.ts";
 import {
@@ -12,12 +13,23 @@ export interface FallbackEarningPaymentContext {
   adId: string;
   cleanEmail: string;
   adOwnerEmail: string;
+  senderUserId?: string | null;
+  recipientUserId?: string | null;
+  recipientBalanceKobo?: number | null;
   brandName: string;
   categoryKey: string;
   isBidded: boolean;
   isPoll: boolean;
   rawCpi: number;
   netCredited: number;
+}
+
+export interface FallbackRecordedPayment {
+  reference: string;
+  metadata: Record<string, unknown>;
+  brandName: string;
+  categoryLabel: string;
+  sourceLabel: string;
 }
 
 async function rollbackEdgeAdImpressionSlot(
@@ -76,28 +88,49 @@ async function rollbackEdgeAdImpressionRecord(
   params: {
     adId: string;
     cleanEmail: string;
+    userId?: string | null;
     existingImp: Record<string, unknown> | null | undefined;
     nowIso: string;
+    progressAlreadyCounted?: boolean;
+    hasEarnCols?: boolean;
+    rawEarnedCount?: number;
   },
 ): Promise<void> {
   try {
     if (params.existingImp?.id) {
-      await supabase
-        .from("ad_impressions")
-        .update({
-          view_count: Number(params.existingImp.view_count || 0),
-          today_view_count: Number(params.existingImp.today_view_count || 0),
-          last_viewed_at: params.existingImp.last_viewed_at ?? null,
-        })
-        .eq("id", params.existingImp.id)
-        .eq("last_viewed_at", params.nowIso);
+      const rbPayload: Record<string, unknown> = {
+        ...(params.progressAlreadyCounted
+          ? {}
+          : {
+              view_count: Number(params.existingImp.view_count || 0),
+              today_view_count: Number(params.existingImp.today_view_count || 0),
+              last_viewed_at: params.existingImp.last_viewed_at ?? null,
+            }),
+        ...(params.hasEarnCols
+          ? {
+              last_earned_at: params.existingImp.last_earned_at ?? null,
+              earned_count: Number(params.rawEarnedCount ?? params.existingImp.earned_count ?? 0),
+              today_earned_count: Number(params.existingImp.today_earned_count || 0),
+            }
+          : {}),
+      };
+      if (Object.keys(rbPayload).length > 0) {
+        await supabase
+          .from("ad_impressions")
+          .update(rbPayload)
+          .eq("id", params.existingImp.id)
+          .eq(params.hasEarnCols ? "last_earned_at" : "last_viewed_at", params.nowIso);
+      }
     } else {
-      await supabase
+      let delImpQuery = supabase
         .from("ad_impressions")
         .delete()
-        .eq("ad_id", params.adId)
-        .eq("user_email", params.cleanEmail)
-        .eq("view_count", 1)
+        .eq("ad_id", params.adId);
+      delImpQuery = params.userId
+        ? delImpQuery.eq("user_id", params.userId)
+        : delImpQuery.eq("user_email", params.cleanEmail);
+      await delImpQuery
+        .eq("view_count", params.progressAlreadyCounted ? 0 : 1)
         .eq("last_viewed_at", params.nowIso);
     }
   } catch (err) {
@@ -116,7 +149,14 @@ export async function executeDirectDbEarnFallback(params: {
   targetImpressions: number;
   rawCpi: number;
   earnedRate: number;
-  onRecordPayment: (ctx: FallbackEarningPaymentContext) => Promise<void>;
+  progressAlreadyCounted?: boolean;
+  onRecordPayment: (ctx: FallbackEarningPaymentContext) => Promise<FallbackRecordedPayment | void>;
+  onFinalizePayment?: (finalizeCtx: {
+    recorded: FallbackRecordedPayment | null;
+    grossAmountNgn: number;
+    netAmountNgn: number;
+    agentCommissionDeducted: number;
+  }) => Promise<void>;
 }): Promise<Response> {
   const {
     supabase,
@@ -127,7 +167,9 @@ export async function executeDirectDbEarnFallback(params: {
     targetImpressions,
     rawCpi,
     earnedRate,
+    progressAlreadyCounted = false,
     onRecordPayment,
+    onFinalizePayment,
   } = params;
 
   const { data: user, error: userErr } = await supabase
@@ -139,6 +181,14 @@ export async function executeDirectDbEarnFallback(params: {
     .maybeSingle();
 
   if (userErr || !user) return errorResponse("User profile not found.", 404);
+  if (user.id) {
+    primeUserIdCacheEdge(cleanEmail, String(user.id));
+  }
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const earnerUserId =
+    typeof user.id === "string" && UUID_RE.test(user.id.trim())
+      ? user.id.trim().toLowerCase()
+      : await resolveUserIdByEmailEdge(supabase, cleanEmail);
 
   if (
     user.ad_account_status === "deactivated" ||
@@ -210,17 +260,61 @@ export async function executeDirectDbEarnFallback(params: {
   }
 
   const freqCap = Math.max(1, Number(adRow.user_frequency_cap ?? adRow.frequency_cap ?? 1));
-  const { data: existingImp } = await supabase
-    .from("ad_impressions")
-    .select("id, view_count, today_view_count, last_viewed_at")
-    .eq("ad_id", adId)
-    .eq("user_email", cleanEmail)
-    .maybeSingle();
+  const buildImpSelect = (cols: string) => {
+    let q = supabase.from("ad_impressions").select(cols).eq("ad_id", adId);
+    q = earnerUserId ? q.eq("user_id", earnerUserId) : q.eq("user_email", cleanEmail);
+    return q.maybeSingle();
+  };
+  let impQueryRes = await buildImpSelect(
+    "id, view_count, today_view_count, last_viewed_at, earned_count, today_earned_count, last_earned_at, total_earned",
+  );
+  const isMissingEarnColErr = (err: unknown): boolean => {
+    if (!err || typeof err !== "object") return false;
+    const rec = err as Record<string, unknown>;
+    const code = String(rec.code || "");
+    const msg = String(rec.message || "").toLowerCase();
+    return (
+      code === "42703" ||
+      code === "PGRST204" ||
+      msg.includes("last_earned_at") ||
+      msg.includes("earned_count") ||
+      msg.includes("does not exist")
+    );
+  };
+  let hasEarnCols = !impQueryRes?.error;
+  if (impQueryRes?.error && isMissingEarnColErr(impQueryRes.error)) {
+    hasEarnCols = false;
+    impQueryRes = await buildImpSelect(
+      "id, view_count, today_view_count, last_viewed_at, total_earned",
+    );
+    if (impQueryRes?.error && isMissingEarnColErr(impQueryRes.error)) {
+      impQueryRes = await buildImpSelect(
+        "id, view_count, today_view_count, last_viewed_at",
+      );
+    }
+  }
+  const existingImp = impQueryRes?.data as Record<string, unknown> | null | undefined;
 
   const existingViews = Number(existingImp?.view_count || 0);
+  const rawEarnedCount = Number(existingImp?.earned_count || 0);
+  const rawTotalEarned = Number(existingImp?.total_earned || 0);
+  const rawLastEarnedAt = existingImp?.last_earned_at || null;
+  const effectiveLastEarnedAt =
+    rawLastEarnedAt || (rawTotalEarned > 0 ? existingImp?.last_viewed_at || null : null);
+  const hasPriorEarn = Boolean(
+    rawLastEarnedAt || rawEarnedCount > 0 || (existingViews > 0 && rawTotalEarned > 0),
+  );
+  const effectiveEarnedCount =
+    rawEarnedCount > 0
+      ? rawEarnedCount
+      : rawLastEarnedAt
+      ? Math.max(1, existingViews)
+      : existingViews > 0 && rawTotalEarned > 0
+      ? Math.max(1, existingViews)
+      : 0;
   const edgePlan = computeCampaignBroadeningPlanEdge({ ...adRow, id: String(adRow.id ?? adId) });
   const effCap = Math.max(freqCap, edgePlan.effectiveUserCap);
-  if (existingViews >= effCap) {
+  if (effectiveEarnedCount >= effCap) {
     return jsonResponse(
       {
         success: false,
@@ -261,11 +355,16 @@ export async function executeDirectDbEarnFallback(params: {
   }
 
   const todayUtc = new Date().toISOString().slice(0, 10);
-  const lastDate = existingImp?.last_viewed_at ? String(existingImp.last_viewed_at).slice(0, 10) : "";
-  const todayViews = lastDate === todayUtc ? Number(existingImp?.today_view_count || 0) : 0;
+  const lastEarnDate = effectiveLastEarnedAt ? String(effectiveLastEarnedAt).slice(0, 10) : "";
+  const todayEarns =
+    lastEarnDate === todayUtc
+      ? Number(existingImp?.today_earned_count || 0) > 0
+        ? Number(existingImp?.today_earned_count || 0)
+        : Number(existingImp?.today_view_count || 0)
+      : 0;
   const dailyCap = Math.max(1, edgePlan.dailyUserCap);
 
-  if (existingViews > 0 && todayViews >= dailyCap) {
+  if (hasPriorEarn && todayEarns >= dailyCap) {
     return jsonResponse(
       {
         success: false,
@@ -279,8 +378,8 @@ export async function executeDirectDbEarnFallback(params: {
     );
   }
 
-  if (existingViews > 0 && existingImp?.last_viewed_at) {
-    const lastMs = new Date(String(existingImp.last_viewed_at)).getTime();
+  if (hasPriorEarn && effectiveLastEarnedAt) {
+    const lastMs = new Date(String(effectiveLastEarnedAt)).getTime();
     const spacingMs = edgePlan.minSpacingMs;
     const elapsedMs = Date.now() - lastMs;
     if (Number.isFinite(lastMs) && elapsedMs + 120_000 < spacingMs) {
@@ -297,68 +396,105 @@ export async function executeDirectDbEarnFallback(params: {
     }
   }
 
-  const nextImpCount = currentImpCount + 1;
+  const nextImpCount = progressAlreadyCounted ? currentImpCount : currentImpCount + 1;
   const previousImpCount = adRow.impression_count == null ? null : currentImpCount;
   const previousCompletedAt = adRow.completed_at ?? null;
-  const isNowExhausted = targetImpressions > 0 && nextImpCount >= targetImpressions;
+  const isNowExhausted = !progressAlreadyCounted && targetImpressions > 0 && nextImpCount >= targetImpressions;
   const nowIso = new Date().toISOString();
-  let adUpdQuery = supabase
-    .from("addsactive")
-    .update({
-      impression_count: nextImpCount,
-      completed_at: isNowExhausted ? nowIso : adRow.completed_at,
-    })
-    .eq("id", adId);
-  adUpdQuery = adRow.impression_count == null
-    ? adUpdQuery.is("impression_count", null)
-    : adUpdQuery.eq("impression_count", currentImpCount);
-  const { data: updatedAd, error: adUpdErr } = await adUpdQuery.select("id").maybeSingle();
+  if (!progressAlreadyCounted) {
+    let adUpdQuery = supabase
+      .from("addsactive")
+      .update({
+        impression_count: nextImpCount,
+        completed_at: isNowExhausted ? nowIso : adRow.completed_at,
+      })
+      .eq("id", adId);
+    adUpdQuery = adRow.impression_count == null
+      ? adUpdQuery.is("impression_count", null)
+      : adUpdQuery.eq("impression_count", currentImpCount);
+    const { data: updatedAd, error: adUpdErr } = await adUpdQuery.select("id").maybeSingle();
 
-  if (adUpdErr || !updatedAd) {
-    return jsonResponse(
-      { success: false, code: "CONCURRENT_CLAIM", error: "Impression slot claimed concurrently. Please refresh." },
-      409,
-    );
+    if (adUpdErr || !updatedAd) {
+      return jsonResponse(
+        { success: false, code: "CONCURRENT_CLAIM", error: "Impression slot claimed concurrently. Please refresh." },
+        409,
+      );
+    }
   }
 
   const todayIso = nowIso.slice(0, 10);
   const lastDay = existingImp?.last_viewed_at ? String(existingImp.last_viewed_at).slice(0, 10) : "";
+  const nextTodayEarns = lastEarnDate === todayIso ? todayEarns + 1 : 1;
+  const nextEarnedCount = Math.max(rawEarnedCount, effectiveEarnedCount) + 1;
   let impWriteErr: unknown = null;
   if (existingImp?.id) {
-    const res = await supabase
-      .from("ad_impressions")
-      .update({
-        view_count: existingViews + 1,
-        today_view_count: lastDay === todayIso ? Number(existingImp.today_view_count || 0) + 1 : 1,
-        last_viewed_at: nowIso,
-      })
-      .eq("id", existingImp.id)
-      .eq("view_count", existingViews)
-      .select("id")
-      .maybeSingle();
+    const impPatch: Record<string, unknown> = {
+      ...(progressAlreadyCounted
+        ? {}
+        : {
+            view_count: existingViews + 1,
+            today_view_count: lastDay === todayIso ? Number(existingImp.today_view_count || 0) + 1 : 1,
+            last_viewed_at: nowIso,
+          }),
+      ...(hasEarnCols
+        ? {
+            last_earned_at: nowIso,
+            earned_count: nextEarnedCount,
+            today_earned_count: nextTodayEarns,
+          }
+        : {}),
+    };
+    const res =
+      Object.keys(impPatch).length > 0
+        ? await supabase
+            .from("ad_impressions")
+            .update(impPatch)
+            .eq("id", existingImp.id)
+            .eq("view_count", existingViews)
+            .select("id")
+            .maybeSingle()
+        : { data: { id: existingImp.id }, error: null };
     impWriteErr = res?.error ?? (!res?.data ? new Error("CONCURRENT_IMPRESSION_UPDATE") : null);
   } else {
     const res = await supabase.from("ad_impressions").insert([
-      { ad_id: adId, user_email: cleanEmail, view_count: 1, today_view_count: 1, last_viewed_at: nowIso },
+      {
+        ad_id: adId,
+        user_email: cleanEmail,
+        ...(earnerUserId ? { user_id: earnerUserId } : {}),
+        view_count: progressAlreadyCounted ? 0 : 1,
+        today_view_count: progressAlreadyCounted ? 0 : 1,
+        last_viewed_at: nowIso,
+        ...(hasEarnCols
+          ? {
+              last_earned_at: nowIso,
+              earned_count: 1,
+              today_earned_count: 1,
+            }
+          : {}),
+      },
     ]);
     impWriteErr = res?.error ?? null;
   }
 
   if (impWriteErr) {
-    await rollbackEdgeAdImpressionSlot(supabase, {
-      adId,
-      previousImpCount,
-      previousCompletedAt,
-      claimedImpCount: nextImpCount,
-      targetImpressions,
-    });
+    if (!progressAlreadyCounted) {
+      await rollbackEdgeAdImpressionSlot(supabase, {
+        adId,
+        previousImpCount,
+        previousCompletedAt,
+        claimedImpCount: nextImpCount,
+        targetImpressions,
+      });
+    }
     return jsonResponse(
       { success: false, code: "CONCURRENT_CLAIM", error: "Impression slot claimed concurrently. Please refresh." },
       409,
     );
   }
 
-  const nextClicks = Number(user.monetization_clicks || 0) + 1;
+  const nextClicks = progressAlreadyCounted
+    ? Number(user.monetization_clicks || 0)
+    : Number(user.monetization_clicks || 0) + 1;
   const atwAfter = computeAtwTierDetails({
     email: cleanEmail,
     clicks: nextClicks,
@@ -407,14 +543,27 @@ export async function executeDirectDbEarnFallback(params: {
 
   if (casErr || !casUpdatedUser) {
     await Promise.all([
-      rollbackEdgeAdImpressionRecord(supabase, { adId, cleanEmail, existingImp, nowIso }),
-      rollbackEdgeAdImpressionSlot(supabase, {
-        adId,
-        previousImpCount,
-        previousCompletedAt,
-        claimedImpCount: nextImpCount,
-        targetImpressions,
-      }),
+          rollbackEdgeAdImpressionRecord(supabase, {
+      adId,
+      cleanEmail,
+      userId: earnerUserId,
+      existingImp,
+      nowIso,
+      progressAlreadyCounted,
+      hasEarnCols,
+      rawEarnedCount,
+    }),
+      ...(!progressAlreadyCounted
+        ? [
+            rollbackEdgeAdImpressionSlot(supabase, {
+              adId,
+              previousImpCount,
+              previousCompletedAt,
+              claimedImpCount: nextImpCount,
+              targetImpressions,
+            }),
+          ]
+        : []),
     ]);
     if (casErr) {
       return jsonResponse(
@@ -436,34 +585,10 @@ export async function executeDirectDbEarnFallback(params: {
     );
   }
 
-  const fbMilestoneRes = await checkAndInsertEdgeMilestoneNotifications(supabase, {
-    email: cleanEmail,
-    prevClicks: Number(user.monetization_clicks || 0),
-    prevMonetized: currentlyMonetized,
-    prevAtwTier: user.atw_tier,
-    nextClicks,
-    nextMonetized: nextMonetized === "true",
-    nextAtwTier: atwAfter.tier,
-    attentionWorthScore: user.attention_worth_score,
-    isExempt,
-    hasCancelled,
-  });
-
-  if (currentlyMonetized && netCredited > 0) {
-    await Promise.resolve(
-      supabase.rpc("credit_affiliate_platform_share_atomic", {
-        p_raw_cpi: rawCpi,
-        p_ad_id: adId,
-        p_earner_email: cleanEmail,
-      }),
-    ).catch(() => {});
-  }
-
-  if (isNowExhausted) {
-    await archiveExhaustedAd(supabase, adRow, nextImpCount);
-  }
-
+  // MANDATORY statement + balanced double-entry ledger writes BEFORE side effects
+  let recordedFallbackPayment: FallbackRecordedPayment | null = null;
   if (netCredited > 0) {
+    let ledgerFailure: unknown = null;
     try {
       const adOwnerEmail = String(adRow.user_email || "").toLowerCase().trim();
       let brandName =
@@ -473,21 +598,28 @@ export async function executeDirectDbEarnFallback(params: {
         (typeof adRow.custom_sponsor_name === "string" && !/^enc:v[12]:/.test(adRow.custom_sponsor_name)
           ? adRow.custom_sponsor_name.trim()
           : "");
-      if (!brandName && adOwnerEmail) {
+      let ownerUserId: string | null = null;
+      if (adOwnerEmail) {
         const { data: advRow } = await supabase
           .from("users")
-          .select('business_name, "firstName", username')
+          .select('id, business_name, "firstName", username')
           .eq("email", adOwnerEmail)
           .maybeSingle();
         if (advRow) {
-          brandName =
-            (advRow.business_name && !/^enc:v[12]:/.test(String(advRow.business_name))
-              ? String(advRow.business_name).trim()
-              : "") ||
-            (advRow.firstName && !/^enc:v[12]:/.test(String(advRow.firstName))
-              ? String(advRow.firstName).trim()
-              : "") ||
-            (advRow.username ? String(advRow.username).replace(/^@+/, "").trim() : "");
+          ownerUserId = advRow.id ? String(advRow.id) : null;
+          if (ownerUserId) {
+            primeUserIdCacheEdge(adOwnerEmail, ownerUserId);
+          }
+          if (!brandName) {
+            brandName =
+              (advRow.business_name && !/^enc:v[12]:/.test(String(advRow.business_name))
+                ? String(advRow.business_name).trim()
+                : "") ||
+              (advRow.firstName && !/^enc:v[12]:/.test(String(advRow.firstName))
+                ? String(advRow.firstName).trim()
+                : "") ||
+              (advRow.username ? String(advRow.username).replace(/^@+/, "").trim() : "");
+          }
         }
       }
       if (!brandName) {
@@ -519,10 +651,13 @@ export async function executeDirectDbEarnFallback(params: {
       }
 
       const categoryKey = String(adRow.ad_type || "business").toLowerCase().trim() || "business";
-      await onRecordPayment({
+      const recRes = await onRecordPayment({
         adId,
         cleanEmail,
         adOwnerEmail,
+        senderUserId: ownerUserId,
+        recipientUserId: user.id ? String(user.id) : null,
+        recipientBalanceKobo: Math.round(nextBalance * 100),
         brandName,
         categoryKey,
         isBidded,
@@ -530,17 +665,154 @@ export async function executeDirectDbEarnFallback(params: {
         rawCpi,
         netCredited,
       });
-    } catch {}
+      if (recRes && typeof recRes === "object" && typeof recRes.reference === "string") {
+        recordedFallbackPayment = recRes;
+      }
+    } catch (payErr) {
+      ledgerFailure = payErr;
+    }
+
+    if (ledgerFailure) {
+      console.error("Edge fallback payment/ledger insert failed; rolling back earn credit:", ledgerFailure);
+      const rollbackUserPatch: Record<string, unknown> = {
+        balance: user.balance,
+        monetization_clicks: user.monetization_clicks,
+        atw_tier: user.atw_tier,
+        monetized: user.monetized,
+      };
+      if (nextMonetized === "true" && !currentlyMonetized) {
+        rollbackUserPatch.monetized_at = null;
+      }
+      await Promise.all([
+        Promise.resolve(
+          supabase
+            .from("users")
+            .update(rollbackUserPatch)
+            .eq("id", user.id)
+            .eq("balance", nextBalance)
+            .eq("monetization_clicks", nextClicks),
+        ).catch((rbErr) => console.error("Failed to roll back user balance:", rbErr)),
+            rollbackEdgeAdImpressionRecord(supabase, {
+      adId,
+      cleanEmail,
+      userId: earnerUserId,
+      existingImp,
+      nowIso,
+      progressAlreadyCounted,
+      hasEarnCols,
+      rawEarnedCount,
+    }),
+        ...(!progressAlreadyCounted
+          ? [
+              rollbackEdgeAdImpressionSlot(supabase, {
+                adId,
+                previousImpCount,
+                previousCompletedAt,
+                claimedImpCount: nextImpCount,
+                targetImpressions,
+              }),
+            ]
+          : []),
+      ]);
+      return jsonResponse(
+        {
+          success: false,
+          code: "LEDGER_INSERT_FAILED",
+          error: "Unable to record earning statement right now. Please retry.",
+        },
+        503,
+      );
+    }
   }
+
+  const fbMilestoneRes = await checkAndInsertEdgeMilestoneNotifications(supabase, {
+    email: cleanEmail,
+    prevClicks: Number(user.monetization_clicks || 0),
+    prevMonetized: currentlyMonetized,
+    prevAtwTier: user.atw_tier,
+    nextClicks,
+    nextMonetized: nextMonetized === "true",
+    nextAtwTier: atwAfter.tier,
+    attentionWorthScore: user.attention_worth_score,
+    isExempt,
+    hasCancelled,
+  });
+
+  let finalNetCredited = netCredited;
+  let finalNextBalance = nextBalance;
+  let uplineAgentEmail: string | null = null;
+  let agentCommissionDeducted = 0;
+  if (currentlyMonetized && netCredited > 0) {
+    try {
+      const { data: commRes, error: commErr } = await supabase.rpc(
+        "apply_agent_commission_atomic",
+        {
+          p_earner_email: cleanEmail,
+          p_gross_amount: netCredited,
+          p_ad_id: adId,
+        },
+      );
+      if (!commErr && commRes?.applied) {
+        const deducted = Number(commRes.deducted ?? 0);
+        if (Number.isFinite(deducted) && deducted > 0) {
+          agentCommissionDeducted = deducted;
+        }
+        const commNet = Number(commRes.net_earner_amount);
+        if (Number.isFinite(commNet) && commNet >= 0) {
+          finalNetCredited = commNet;
+        }
+        const commBal = Number(commRes.earner_new_balance);
+        if (Number.isFinite(commBal) && commBal >= 0) {
+          finalNextBalance = commBal;
+        }
+        if (typeof commRes.agent1_email === "string" && commRes.agent1_email.trim()) {
+          uplineAgentEmail = commRes.agent1_email.toLowerCase().trim();
+        }
+      }
+    } catch {
+      // Non-blocking agent commission parity
+    }
+    await Promise.resolve(
+      supabase.rpc("credit_affiliate_platform_share_atomic", {
+        p_raw_cpi: rawCpi,
+        p_ad_id: adId,
+        p_earner_email: cleanEmail,
+      }),
+    ).catch(() => {});
+  }
+
+  // Finalize statement row (when agent commission deducted) & chained HMAC seal AFTER commission settles
+  if (onFinalizePayment && recordedFallbackPayment) {
+    try {
+      await onFinalizePayment({
+        recorded: recordedFallbackPayment,
+        grossAmountNgn: netCredited,
+        netAmountNgn: finalNetCredited,
+        agentCommissionDeducted,
+      });
+    } catch (finErr) {
+      console.error("Edge fallback payment finalization error:", finErr);
+    }
+  }
+
+  if (isNowExhausted) {
+    await archiveExhaustedAd(supabase, adRow, nextImpCount);
+  }
+
+  const fbViews = progressAlreadyCounted ? Math.max(1, existingViews) : existingViews + 1;
+  const fbMaxCap = Math.max(effCap, Number(edgePlan.maxPossibleUserCap ?? effCap));
 
   return jsonResponse({
     success: true,
     code: "EARN_SUCCESS",
-    amount: netCredited,
-    net_credited: netCredited,
+    amount: finalNetCredited,
+    net_credited: finalNetCredited,
     raw_earn_rate: earnedRate,
     capped: isCapped,
-    balance: nextBalance,
+    views: fbViews,
+    cap: effCap,
+    maxCap: fbMaxCap,
+    balance: finalNextBalance,
     clicks: nextClicks,
     atw_tier: atwAfter.tier,
     atw_level: atwAfter.tierLevel,
@@ -548,5 +820,7 @@ export async function executeDirectDbEarnFallback(params: {
     attention_worth_score: atwAfter.score,
     monetized: nextMonetized === "true",
     milestoneNotified: fbMilestoneRes.monetizationNotified || fbMilestoneRes.atwNotified,
+    ...(agentCommissionDeducted > 0 ? { agent_commission_deducted: agentCommissionDeducted } : {}),
+    ...(uplineAgentEmail ? { upline_agent_email: uplineAgentEmail } : {}),
   });
 }

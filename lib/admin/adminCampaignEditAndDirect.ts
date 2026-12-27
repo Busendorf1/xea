@@ -35,6 +35,54 @@ const MIGRATION_NEW_AD_COLUMNS = [
   "target_user_emails",
 ] as const;
 
+const ADMIN_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+function validateAdminActionEmail(
+  raw: unknown
+): { ok: true; email: string | null } | { ok: false; error: string } {
+  if (raw === null || raw === undefined) return { ok: true, email: null };
+  const trimmed = String(raw).trim();
+  if (!trimmed) return { ok: true, email: null };
+  if (hasAdminScriptInjection(trimmed)) {
+    return { ok: false, error: "Action email contains disallowed script tags." };
+  }
+  if (trimmed.length > 254 || !ADMIN_EMAIL_RE.test(trimmed)) {
+    return { ok: false, error: "Action email must be a valid email address." };
+  }
+  return { ok: true, email: trimmed.toLowerCase() };
+}
+
+function checkTextFieldsForScriptInjection(
+  fields: ReadonlyArray<readonly [unknown, string]>
+): string | null {
+  for (const [val, label] of fields) {
+    if (typeof val === "string" && hasAdminScriptInjection(val)) {
+      return `${label} contains disallowed script or HTML tags.`;
+    }
+  }
+  return null;
+}
+
+function checkPollOptionsForScriptInjection(rawOptions: unknown): string | null {
+  let options: unknown[] = [];
+  if (Array.isArray(rawOptions)) {
+    options = rawOptions;
+  } else if (typeof rawOptions === "string" && rawOptions.trim()) {
+    try {
+      const parsed = JSON.parse(rawOptions);
+      if (Array.isArray(parsed)) options = parsed;
+    } catch {
+      return null;
+    }
+  }
+  for (const opt of options) {
+    if (typeof opt === "string" && hasAdminScriptInjection(opt)) {
+      return "Poll options contain disallowed script or HTML tags.";
+    }
+  }
+  return null;
+}
+
 export function isUndefinedColumnError(err: any): boolean {
   if (!err) return false;
   const msg = String(err.message || err.details || "");
@@ -80,6 +128,95 @@ export async function handleSaveAdEdit(
 
   const normalizedEditPayload: Record<string, any> = { ...payload };
 
+  const editScriptErr =
+    checkTextFieldsForScriptInjection([
+      [normalizedEditPayload.ad_content, "Ad content"],
+      [normalizedEditPayload.product_name, "Product name"],
+      [normalizedEditPayload.custom_brand_name, "Custom brand name"],
+      [normalizedEditPayload.custom_sponsor_name, "Custom sponsor name"],
+      [normalizedEditPayload.custom_sponsor_handle, "Custom sponsor handle"],
+      [normalizedEditPayload.poll_question, "Poll question"],
+      [normalizedEditPayload.admin_statement, "Admin statement"],
+    ]) || checkPollOptionsForScriptInjection(normalizedEditPayload.poll_options);
+  if (editScriptErr) {
+    return NextResponse.json({ error: editScriptErr }, { status: 400 });
+  }
+
+  if (normalizedEditPayload.impressions !== undefined && normalizedEditPayload.impressions !== null) {
+    const n = Number(normalizedEditPayload.impressions);
+    if (!Number.isFinite(n) || !Number.isInteger(n) || n < 10 || n > 50_000_000) {
+      return NextResponse.json(
+        { error: "Impressions must be an integer between 10 and 50,000,000." },
+        { status: 400 }
+      );
+    }
+  }
+  if (normalizedEditPayload.campaign_days !== undefined && normalizedEditPayload.campaign_days !== null) {
+    const n = Number(normalizedEditPayload.campaign_days);
+    if (!Number.isFinite(n) || !Number.isInteger(n) || n < 1 || n > 365) {
+      return NextResponse.json(
+        { error: "Campaign days must be an integer between 1 and 365." },
+        { status: 400 }
+      );
+    }
+  }
+  if (
+    normalizedEditPayload.daily_impression_cap !== undefined &&
+    normalizedEditPayload.daily_impression_cap !== null
+  ) {
+    const n = Number(normalizedEditPayload.daily_impression_cap);
+    if (!Number.isFinite(n) || !Number.isInteger(n) || n < 1 || n > 50_000_000) {
+      return NextResponse.json(
+        { error: "Daily impression cap must be an integer between 1 and 50,000,000." },
+        { status: 400 }
+      );
+    }
+  }
+  if (
+    normalizedEditPayload.user_frequency_cap !== undefined &&
+    normalizedEditPayload.user_frequency_cap !== null
+  ) {
+    const n = Number(normalizedEditPayload.user_frequency_cap);
+    if (!Number.isFinite(n) || !Number.isInteger(n) || n < 1 || n > 1000) {
+      return NextResponse.json(
+        { error: "User frequency cap must be an integer between 1 and 1,000." },
+        { status: 400 }
+      );
+    }
+  }
+
+  if (normalizedEditPayload.action_phone !== undefined) {
+    const rawPhone = normalizedEditPayload.action_phone === null
+      ? ""
+      : String(normalizedEditPayload.action_phone).trim();
+    if (!rawPhone) {
+      normalizedEditPayload.action_phone = null;
+    } else {
+      const check = validatePhoneNumberInput(rawPhone, { label: "phone number" });
+      if (!check.ok) return NextResponse.json({ error: check.error }, { status: 400 });
+      normalizedEditPayload.action_phone = check.e164;
+    }
+  }
+
+  if (normalizedEditPayload.action_whatsapp !== undefined) {
+    const rawWa = normalizedEditPayload.action_whatsapp === null
+      ? ""
+      : String(normalizedEditPayload.action_whatsapp).trim();
+    if (!rawWa) {
+      normalizedEditPayload.action_whatsapp = null;
+    } else {
+      const check = validatePhoneNumberInput(rawWa, { label: "WhatsApp number" });
+      if (!check.ok) return NextResponse.json({ error: check.error }, { status: 400 });
+      normalizedEditPayload.action_whatsapp = check.e164;
+    }
+  }
+
+  if (normalizedEditPayload.action_email !== undefined) {
+    const emailRes = validateAdminActionEmail(normalizedEditPayload.action_email);
+    if (!emailRes.ok) return NextResponse.json({ error: emailRes.error }, { status: 400 });
+    normalizedEditPayload.action_email = emailRes.email;
+  }
+
   if (normalizedEditPayload.post_style !== undefined) {
     normalizedEditPayload.post_style = normalizeAdminPostStyle(
       normalizedEditPayload.post_style,
@@ -93,6 +230,18 @@ export async function handleSaveAdEdit(
     normalizedEditPayload.custom_sponsor_name = brand;
   }
 
+  if (normalizedEditPayload.custom_sponsor_name !== undefined && normalizedEditPayload.custom_brand_name === undefined) {
+    normalizedEditPayload.custom_sponsor_name = sanitizeAdminBrandName(
+      normalizedEditPayload.custom_sponsor_name
+    );
+  }
+
+  if (normalizedEditPayload.custom_sponsor_handle !== undefined) {
+    normalizedEditPayload.custom_sponsor_handle = sanitizeAdminBrandName(
+      normalizedEditPayload.custom_sponsor_handle
+    );
+  }
+
   if (normalizedEditPayload.custom_logo_url !== undefined) {
     const logoRes = sanitizeAdminExternalUrl(
       normalizedEditPayload.custom_logo_url,
@@ -103,6 +252,51 @@ export async function handleSaveAdEdit(
     }
     normalizedEditPayload.custom_logo_url = logoRes.url;
     normalizedEditPayload.custom_sponsor_logo = logoRes.url;
+  }
+
+  if (normalizedEditPayload.custom_sponsor_logo !== undefined && normalizedEditPayload.custom_logo_url === undefined) {
+    const sponsorLogoRes = sanitizeAdminExternalUrl(
+      normalizedEditPayload.custom_sponsor_logo,
+      "Custom Sponsor Logo URL"
+    );
+    if (!sponsorLogoRes.ok) {
+      return NextResponse.json({ error: sponsorLogoRes.error }, { status: 400 });
+    }
+    normalizedEditPayload.custom_sponsor_logo = sponsorLogoRes.url;
+  }
+
+  if (normalizedEditPayload.target_behavior_segments !== undefined) {
+    const segs = sanitizeBehavioralSegments(normalizedEditPayload.target_behavior_segments);
+    normalizedEditPayload.target_behavior_segments = segs.length > 0 ? segs : null;
+  }
+
+  if (normalizedEditPayload.target_user_emails !== undefined) {
+    const emails = parseTargetEmailsInput(normalizedEditPayload.target_user_emails);
+    normalizedEditPayload.target_user_emails = emails.length > 0 ? emails : null;
+  }
+
+  if (normalizedEditPayload.product_price !== undefined) {
+    const rawPrice = normalizedEditPayload.product_price;
+    if (
+      rawPrice === null ||
+      (typeof rawPrice === "string" && rawPrice.trim() === "")
+    ) {
+      normalizedEditPayload.product_price = null;
+    } else if (typeof rawPrice === "boolean" || (typeof rawPrice !== "number" && typeof rawPrice !== "string")) {
+      return NextResponse.json(
+        { error: "Product price must be a non-negative number." },
+        { status: 400 }
+      );
+    } else {
+      const priceNum = Number(rawPrice);
+      if (!Number.isFinite(priceNum) || priceNum < 0) {
+        return NextResponse.json(
+          { error: "Product price must be a non-negative number." },
+          { status: 400 }
+        );
+      }
+      normalizedEditPayload.product_price = priceNum;
+    }
   }
 
   for (const [urlKey, label] of [
@@ -167,7 +361,10 @@ export async function handleSaveAdEdit(
     supabaseAdmin.from("adds").update(fieldsToUpdate).eq("id", id).select("user_email").maybeSingle(),
   ]);
 
-  if (activeRes.error && isUndefinedColumnError(activeRes.error)) {
+  if (
+    (activeRes.error && isUndefinedColumnError(activeRes.error)) ||
+    (pendingRes.error && isUndefinedColumnError(pendingRes.error))
+  ) {
     if ("allow_bookmark" in fieldsToUpdate) {
       const withoutBookmarkFields = { ...fieldsToUpdate };
       delete withoutBookmarkFields.allow_bookmark;
@@ -178,7 +375,10 @@ export async function handleSaveAdEdit(
         ]);
       }
     }
-    if (activeRes.error && isUndefinedColumnError(activeRes.error)) {
+    if (
+      (activeRes.error && isUndefinedColumnError(activeRes.error)) ||
+      (pendingRes.error && isUndefinedColumnError(pendingRes.error))
+    ) {
       const fallbackFields = { ...fieldsToUpdate };
       for (const col of MIGRATION_NEW_AD_COLUMNS) delete fallbackFields[col];
       if (Object.keys(fallbackFields).length > 0) {
@@ -190,9 +390,13 @@ export async function handleSaveAdEdit(
     }
   }
 
-  if (activeRes.error && pendingRes.error) {
+  if (activeRes.error || pendingRes.error) {
     console.error("❌ Error updating ad:", activeRes.error, pendingRes.error);
     return NextResponse.json({ error: "Failed to update ad campaign" }, { status: 500 });
+  }
+
+  if (!activeRes?.data && !pendingRes?.data) {
+    return NextResponse.json({ error: "Ad not found" }, { status: 404 });
   }
 
   if (activeRes?.data) {
@@ -244,6 +448,16 @@ export async function handleDirectPostAd(
       { error: "Ad content contains disallowed script or HTML tags." },
       { status: 400 }
     );
+  }
+  const directScriptErr =
+    checkTextFieldsForScriptInjection([
+      [payload.product_name, "Product name"],
+      [payload.custom_brand_name ?? payload.customBrandName ?? payload.custom_sponsor_name, "Custom brand name"],
+      [payload.custom_sponsor_handle, "Custom sponsor handle"],
+      [payload.poll_question ?? payload.pollQuestion, "Poll question"],
+    ]) || checkPollOptionsForScriptInjection(payload.poll_options ?? payload.pollOptions);
+  if (directScriptErr) {
+    return NextResponse.json({ error: directScriptErr }, { status: 400 });
   }
 
   const safeImpressions = Math.min(
@@ -366,7 +580,11 @@ export async function handleDirectPostAd(
       }
       actionWhatsapp = check.e164;
     }
-    const actionEmail = payload.action_email ? String(payload.action_email).trim() || null : null;
+    const emailRes = validateAdminActionEmail(payload.action_email);
+    if (!emailRes.ok) {
+      return NextResponse.json({ error: emailRes.error }, { status: 400 });
+    }
+    const actionEmail = emailRes.email;
 
     const requestedButtons = Array.isArray(payload.ad_action_buttons)
       ? payload.ad_action_buttons.map((b: any) => String(b || "").trim().toLowerCase()).filter(Boolean)
@@ -397,12 +615,32 @@ export async function handleDirectPostAd(
     normalizedInput.product_name = payload.product_name
       ? String(payload.product_name).trim().slice(0, 80) || null
       : null;
-    normalizedInput.product_price =
-      payload.product_price !== undefined &&
-      payload.product_price !== null &&
-      String(payload.product_price).trim() !== ""
-        ? Number(payload.product_price) || null
-        : null;
+    const rawDirectPrice = payload.product_price;
+    if (
+      rawDirectPrice !== undefined &&
+      rawDirectPrice !== null &&
+      !(typeof rawDirectPrice === "string" && rawDirectPrice.trim() === "")
+    ) {
+      if (
+        typeof rawDirectPrice === "boolean" ||
+        (typeof rawDirectPrice !== "number" && typeof rawDirectPrice !== "string")
+      ) {
+        return NextResponse.json(
+          { error: "Product price must be a non-negative number." },
+          { status: 400 }
+        );
+      }
+      const priceNum = Number(rawDirectPrice);
+      if (!Number.isFinite(priceNum) || priceNum < 0) {
+        return NextResponse.json(
+          { error: "Product price must be a non-negative number." },
+          { status: 400 }
+        );
+      }
+      normalizedInput.product_price = priceNum;
+    } else {
+      normalizedInput.product_price = null;
+    }
     normalizedInput.poll_question = pollCheck.poll_question;
     normalizedInput.poll_options = pollCheck.poll_options;
     normalizedInput.poll_vote_counts = pollCheck.poll_vote_counts;
@@ -418,7 +656,8 @@ export async function handleDirectPostAd(
   }
 
   const cleanAd = pickAllowedFields(normalizedInput, ALLOWED_DIRECT_AD_FIELDS);
-  cleanAd.user_email = String(cleanAd.user_email || adminEmail).toLowerCase().trim();
+  // Security: always bind direct admin ad attribution to the authenticated admin
+  cleanAd.user_email = adminEmail.toLowerCase().trim();
 
   const adRecord: Record<string, any> = {
     ...cleanAd,

@@ -3,6 +3,8 @@ import { getAuthenticatedEmail } from "@/lib/authHelper";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { getCachedUserCampaignAnalytics, setCachedUserCampaignAnalytics } from "@/lib/utils/cache";
 import { getPendingFraudInterceptedDeltas } from "@/lib/security/fraudTelemetry";
+import { resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
+import { aggregateModerationReportsByAd } from "@/lib/ads/moderationConstants";
 
 export const dynamic = "force-dynamic";
 
@@ -12,6 +14,7 @@ const NO_STORE_HEADERS = {
 
 export async function GET(req: NextRequest) {
   const reportsMap: Record<string, number> = {};
+  const escalatedReportsMap: Record<string, boolean> = {};
   const dismissalsMap: Record<string, number> = {};
   const fraudInterceptedMap: Record<string, number> = {};
   let advertiserBlockCount = 0;
@@ -53,6 +56,10 @@ export async function GET(req: NextRequest) {
     const seventyTwoHoursAgo = new Date(Date.now() - 72 * 60 * 60 * 1000).toISOString();
 
     // 2. Fetch all user ad IDs across review queue, active, and recently completed campaigns in parallel
+    const userId = await resolveUserIdByEmail(emailLower);
+    const activeAdsQuery = supabaseAdmin
+      .from("addsactive")
+      .select("id, fraud_intercepted_count");
     const [pendingAdsRes, activeAdsRes, completedAdsRes] = await Promise.all([
       supabaseAdmin
         .from("adds")
@@ -60,10 +67,7 @@ export async function GET(req: NextRequest) {
         .eq("user_email", emailLower)
         .order("created_at", { ascending: false })
         .limit(100),
-      supabaseAdmin
-        .from("addsactive")
-        .select("id, fraud_intercepted_count")
-        .eq("user_email", emailLower)
+      (userId ? activeAdsQuery.eq("user_id", userId) : activeAdsQuery.eq("user_email", emailLower))
         .order("created_at", { ascending: false })
         .limit(100),
       supabaseAdmin
@@ -112,6 +116,7 @@ export async function GET(req: NextRequest) {
     if (adIds.length > 0 && !modRpcRes?.error && modRpcRes?.data && typeof modRpcRes.data === "object") {
       const rawReports = (modRpcRes.data as any).reportsMap || {};
       const rawDismissals = (modRpcRes.data as any).dismissalsMap || {};
+      const rawEscalated = (modRpcRes.data as any).escalatedReportsMap || {};
       for (const [k, v] of Object.entries(rawReports)) {
         const cnt = Math.max(0, Number(v || 0));
         if (k && cnt > 0) reportsMap[k] = cnt;
@@ -120,18 +125,56 @@ export async function GET(req: NextRequest) {
         const cnt = Math.max(0, Number(v || 0));
         if (k && cnt > 0) dismissalsMap[k] = cnt;
       }
+      for (const [k, v] of Object.entries(rawEscalated)) {
+        if (k && v) escalatedReportsMap[k] = true;
+      }
     } else if (adIds.length > 0) {
+      const fetchAllModerationRows = async (
+        table: "ad_reports" | "blocked_ads",
+        selectCols: string
+      ): Promise<{ rows: any[]; truncated: boolean }> => {
+        const pageSize = 1000;
+        const maxPages = 50;
+        const rows: any[] = [];
+        let truncated = false;
+        for (let page = 0; page < maxPages; page++) {
+          const from = page * pageSize;
+          const to = from + pageSize - 1;
+          const q: any = supabaseAdmin.from(table).select(selectCols).in("ad_id", adIds);
+          const res =
+            typeof q.range === "function"
+              ? await q.range(from, to)
+              : await q.limit(5000);
+          if (res?.error) break;
+          const batch = Array.isArray(res?.data) ? res.data : [];
+          rows.push(...batch);
+          if (typeof q.range !== "function") {
+            if (batch.length >= 5000) truncated = true;
+            break;
+          }
+          if (batch.length < pageSize) break;
+          if (page === maxPages - 1) truncated = true;
+        }
+        return { rows, truncated };
+      };
       const [reportsRes, blockedAdsRes] = await Promise.all([
-        supabaseAdmin.from("ad_reports").select("ad_id").in("ad_id", adIds).limit(5000),
-        supabaseAdmin.from("blocked_ads").select("ad_id").in("ad_id", adIds).limit(5000),
+        fetchAllModerationRows("ad_reports", "id, ad_id, status, reporter_email"),
+        fetchAllModerationRows("blocked_ads", "ad_id"),
       ]);
-      if (reportsRes.data) {
-        reportsRes.data.forEach((r: { ad_id?: string }) => {
-          if (r.ad_id) reportsMap[r.ad_id] = (reportsMap[r.ad_id] || 0) + 1;
+      if (reportsRes.truncated || blockedAdsRes.truncated) {
+        console.warn("[campaigns/analytics] Moderation fallback count hit pagination ceiling", {
+          emailLower,
+          reportsTruncated: reportsRes.truncated,
+          blockedTruncated: blockedAdsRes.truncated,
         });
       }
-      if (blockedAdsRes.data) {
-        blockedAdsRes.data.forEach((b: { ad_id?: string }) => {
+      if (reportsRes.rows.length > 0) {
+        const aggregated = aggregateModerationReportsByAd(reportsRes.rows);
+        Object.assign(reportsMap, aggregated.reportsMap);
+        Object.assign(escalatedReportsMap, aggregated.escalatedReportsMap);
+      }
+      if (blockedAdsRes.rows.length > 0) {
+        blockedAdsRes.rows.forEach((b: { ad_id?: string }) => {
           if (b.ad_id) dismissalsMap[b.ad_id] = (dismissalsMap[b.ad_id] || 0) + 1;
         });
       }
@@ -144,6 +187,7 @@ export async function GET(req: NextRequest) {
     const basePayload = {
       success: true,
       reportsMap,
+      escalatedReportsMap,
       dismissalsMap,
       advertiserBlockCount,
       fraudInterceptedMap: { ...fraudInterceptedMap },
@@ -177,6 +221,7 @@ export async function GET(req: NextRequest) {
       {
         success: true,
         reportsMap,
+        escalatedReportsMap,
         dismissalsMap,
         advertiserBlockCount,
         fraudInterceptedMap,

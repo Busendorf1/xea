@@ -1,6 +1,33 @@
 // lib/payment/processPaymentHighlights.ts
+import crypto from "crypto";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
-import redisConnection, { isRedisReady } from "@/lib/redis";
+import redisConnection, { isRedisReady, scanDeletePattern } from "@/lib/redis";
+import { resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
+import {
+  ACTIVE_HIGHLIGHT_PRESERVED_SELECT_COLS,
+  isMissingColumnSelectError,
+  isMissingRpcFunctionError,
+  mergeActiveHighlightEditCounters,
+} from "../ads/activeEditMerge";
+import { validateTrustedMediaUrl } from "@/lib/security/mediaUrlValidation";
+
+function parseOptionalIsoTimestamp(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.toLowerCase() === "immediate") return null;
+  const dt = new Date(trimmed);
+  return Number.isNaN(dt.getTime()) ? null : dt.toISOString();
+}
+
+function deriveDeterministicHighlightId(userEmail: string, reference: string): string {
+  const hex = crypto
+    .createHash("sha256")
+    .update(`highlight:${userEmail.toLowerCase().trim()}:${reference.trim()}`)
+    .digest("hex");
+  const versionNibble = "4";
+  const variantNibble = ((parseInt(hex[16], 16) & 0x3) | 0x8).toString(16);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${versionNibble}${hex.slice(13, 16)}-${variantNibble}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
 
 export async function sendIdempotentNotification(
   userEmail: string,
@@ -9,11 +36,14 @@ export async function sendIdempotentNotification(
 ) {
   try {
     const cleanEmail = userEmail.toLowerCase().trim();
+    const userId = await resolveUserIdByEmail(cleanEmail);
     const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString();
-    const { data: recent } = await supabaseAdmin
+    const recentQuery = supabaseAdmin
       .from("notifications")
-      .select("id")
-      .eq("user_email", cleanEmail)
+      .select("id");
+    const { data: recent } = await (
+      userId ? recentQuery.eq("user_id", userId) : recentQuery.eq("user_email", cleanEmail)
+    )
       .eq("title", title)
       .gte("created_at", fiveMinutesAgo)
       .limit(1);
@@ -21,6 +51,7 @@ export async function sendIdempotentNotification(
     if (!recent || recent.length === 0) {
       const notifRow = {
         user_email: cleanEmail,
+        ...(userId ? { user_id: userId } : {}),
         title,
         message,
         created_at: new Date().toISOString(),
@@ -57,18 +88,32 @@ export async function processPublishHighlightPayment(
     throw fetchErr;
   }
 
+  let targetActiveHlId = String(highlightId);
   if (!hlToPublish) {
     // Retry-safe check: if already moved to newsactive by an earlier partial attempt, continue cleanly
-    const { data: alreadyActiveHl } = await supabaseAdmin
+    const retryTargetId = String(
+      mergedMetadata.editing_id || mergedMetadata.editingId || highlightId
+    ).trim();
+    let { data: alreadyActiveHl } = await supabaseAdmin
       .from("newsactive")
       .select("id")
-      .eq("id", highlightId)
+      .eq("id", retryTargetId)
       .eq("user_email", user_email)
       .maybeSingle();
+    if (!alreadyActiveHl && retryTargetId !== String(highlightId)) {
+      const fallbackHl = await supabaseAdmin
+        .from("newsactive")
+        .select("id")
+        .eq("id", highlightId)
+        .eq("user_email", user_email)
+        .maybeSingle();
+      alreadyActiveHl = fallbackHl.data;
+    }
 
     if (!alreadyActiveHl) {
       throw new Error("Highlight not found in review queue for publishing");
     }
+    targetActiveHlId = String(alreadyActiveHl.id || retryTargetId);
   } else {
     // Security (C-07): Re-verify moderation approval & 72h window before publishing
     const hlStmt = String(hlToPublish.admin_statement || "");
@@ -108,7 +153,44 @@ export async function processPublishHighlightPayment(
         ? new Date(hlExistingEndMs).toISOString()
         : new Date(hlStartMs + hlDays * 86_400_000).toISOString();
 
-    const activeHl = {
+    const isFreeAdminHl =
+      Boolean(cleanHl.is_admin_post) ||
+      (Number(existingPaymentAmount || 0) <= 0 &&
+        (await import("@/lib/authHelper")).isAdminEmail(user_email));
+    targetActiveHlId = hlToPublish.editing_id
+      ? String(hlToPublish.editing_id).trim()
+      : String(highlightId);
+    let existingActiveHl: Record<string, any> | null = null;
+    if (targetActiveHlId) {
+      let { data: activeHlLookup, error: activeHlLookupErr } = await supabaseAdmin
+        .from("newsactive")
+        .select(ACTIVE_HIGHLIGHT_PRESERVED_SELECT_COLS)
+        .eq("id", targetActiveHlId)
+        .maybeSingle();
+      if (activeHlLookupErr && isMissingColumnSelectError(activeHlLookupErr)) {
+        const fbHlLookup = await supabaseAdmin
+          .from("newsactive")
+          .select("*")
+          .eq("id", targetActiveHlId)
+          .maybeSingle();
+        activeHlLookup = fbHlLookup.data;
+        activeHlLookupErr = fbHlLookup.error;
+      }
+      if (activeHlLookupErr) {
+        throw activeHlLookupErr;
+      }
+      if (activeHlLookup && (activeHlLookup as any).id) {
+        const existingOwner = String((activeHlLookup as any).user_email || "")
+          .toLowerCase()
+          .trim();
+        if (existingOwner && existingOwner !== user_email.toLowerCase().trim()) {
+          throw new Error("Cannot edit another user's active highlight.");
+        }
+        existingActiveHl = activeHlLookup as Record<string, any>;
+      }
+    }
+
+    const baseActiveHl = {
       ...cleanHl,
       admin_statement: null,
       is_paused: false,
@@ -116,31 +198,83 @@ export async function processPublishHighlightPayment(
       campaign_days: hlDays,
       expires_at: hlExpiresIso,
       impression_count: Number(cleanHl.impression_count || 0),
-      ...(Boolean(cleanHl.is_admin_post) || Number(existingPaymentAmount || 0) <= 0
-        ? { is_admin_post: true, bid_price: 0, is_bidded: false }
+      ...(isFreeAdminHl
+        ? { is_admin_post: true, total_cost: 0, boosted_amount: 0, bid_price: 0, is_bidded: false }
         : {}),
     };
 
-    const { error: insertErr } = await supabaseAdmin.from("newsactive").upsert([activeHl]);
+    const activeHl = existingActiveHl
+      ? mergeActiveHighlightEditCounters(baseActiveHl, existingActiveHl, {
+          targetId: targetActiveHlId,
+          isFreeAdmin: isFreeAdminHl,
+        })
+      : baseActiveHl;
+
+    const { error: insertErr } = existingActiveHl
+      ? await supabaseAdmin
+          .from("newsactive")
+          .update(activeHl)
+          .eq("id", targetActiveHlId)
+      : await supabaseAdmin.from("newsactive").upsert([activeHl]);
 
     if (insertErr) {
       console.error("❌ Error activating highlight in newsactive via gateway:", insertErr);
       throw insertErr;
     }
 
-    await supabaseAdmin.from("news").delete().eq("id", highlightId).eq("user_email", user_email);
+    try {
+      const { error: delNewsErr } = await supabaseAdmin
+        .from("news")
+        .delete()
+        .eq("id", highlightId)
+        .eq("user_email", user_email);
+      if (delNewsErr) {
+        console.error(
+          JSON.stringify({
+            level: "error",
+            event: "publish_highlight_draft_delete_failed",
+            highlightId,
+            table: "news",
+            error: delNewsErr?.message || String(delNewsErr),
+            timestamp: new Date().toISOString(),
+          })
+        );
+      }
+    } catch (delNewsThrow: any) {
+      console.error(
+        JSON.stringify({
+          level: "error",
+          event: "publish_highlight_draft_delete_failed",
+          highlightId,
+          table: "news",
+          error: delNewsThrow?.message || String(delNewsThrow),
+          timestamp: new Date().toISOString(),
+        })
+      );
+    }
   }
 
+  let usedInvalidateAll = false;
   try {
     const cacheMod = await import("@/lib/utils/cache");
     if (typeof cacheMod.invalidateAllHighlights === "function") {
       await cacheMod.invalidateAllHighlights().catch(() => {});
+      usedInvalidateAll = true;
     } else {
       await cacheMod.invalidateSharedHighlightsPool?.();
     }
   } catch {}
   if (isRedisReady()) {
-    await redisConnection.del("highlights:active_pool:v3").catch(() => {});
+    const metaKeys = Array.from(
+      new Set([`hl:meta:${targetActiveHlId}`, `hl:meta:${highlightId}`])
+    );
+    await Promise.allSettled([
+      redisConnection.incr("highlights:v4:ver"),
+      redisConnection.del("highlights:active_pool:v3", ...metaKeys),
+      !usedInvalidateAll && typeof scanDeletePattern === "function"
+        ? scanDeletePattern("hl:highest_bid:*").catch(() => 0)
+        : Promise.resolve(),
+    ]);
   }
 
   await sendIdempotentNotification(
@@ -152,7 +286,8 @@ export async function processPublishHighlightPayment(
 
 export async function processHighlightSubmissionPayment(
   mergedMetadata: Record<string, unknown>,
-  user_email: string
+  user_email: string,
+  paymentReference?: string
 ) {
   const {
     title,
@@ -184,16 +319,37 @@ export async function processHighlightSubmissionPayment(
       ? Math.max(1, Math.min(3, Math.floor(Number(rawRetargetCap ?? rawRetargetCapAlt ?? 1))))
       : 1;
 
-  if (typeof image_url === "string" && image_url.trim()) {
-    const cleanImg = image_url.trim();
-    const isSafeHighlightImage =
-      cleanImg.startsWith("/cdn/storage/") ||
-      cleanImg.startsWith("/api/media/") ||
-      /^https:\/\/[a-z0-9.-]+\//i.test(cleanImg);
-    if (!isSafeHighlightImage) {
-      throw new Error("Invalid highlight image URL.");
-    }
+  const imgCheck = validateTrustedMediaUrl(image_url);
+  if (!imgCheck.valid) {
+    throw new Error(imgCheck.error || "Invalid highlight image URL.");
   }
+  const sanitizedImageUrl = imgCheck.sanitized;
+
+  const safeDays = Math.max(1, Math.min(90, Math.floor(Number(campaign_days || 1) || 1)));
+  const scheduledStartIso = parseOptionalIsoTimestamp(
+    (mergedMetadata as any).scheduled_start_at ?? (mergedMetadata as any).scheduledStartAt
+  );
+  const rawScheduledEndIso = parseOptionalIsoTimestamp(
+    (mergedMetadata as any).scheduled_end_at ?? (mergedMetadata as any).scheduledEndAt
+  );
+  const rawExplicitExpiresIso = parseOptionalIsoTimestamp(
+    (mergedMetadata as any).expires_at ?? (mergedMetadata as any).expiresAt
+  );
+  const schedStartMs = scheduledStartIso ? new Date(scheduledStartIso).getTime() : NaN;
+  const baseStartMs =
+    Number.isFinite(schedStartMs) && schedStartMs > Date.now() ? schedStartMs : Date.now();
+  const scheduledEndIso =
+    rawScheduledEndIso && new Date(rawScheduledEndIso).getTime() > baseStartMs
+      ? rawScheduledEndIso
+      : null;
+  const explicitExpiresIso =
+    rawExplicitExpiresIso && new Date(rawExplicitExpiresIso).getTime() > baseStartMs
+      ? rawExplicitExpiresIso
+      : null;
+  const computedExpiresIso =
+    explicitExpiresIso ||
+    scheduledEndIso ||
+    new Date(baseStartMs + safeDays * 86_400_000).toISOString();
 
   if (editingId) {
     // Security (H-8): Never overwrite live `newsactive` directly with unreviewed edited content.
@@ -209,12 +365,12 @@ export async function processHighlightSubmissionPayment(
     const moderatedEditPayload = {
       title,
       content,
-      image_url,
+      image_url: sanitizedImageUrl,
       interest,
       country: country || null,
       state: state || null,
       province: province || null,
-      campaign_days: campaign_days || 1,
+      campaign_days: safeDays,
       highlight_type: hlType,
       daily_retarget_cap: retargetCap,
       broadening_stage: 0,
@@ -223,6 +379,9 @@ export async function processHighlightSubmissionPayment(
       custom_sponsor_name: custom_sponsor_name || null,
       custom_sponsor_handle: custom_sponsor_handle || null,
       is_ai_content: isAiContent,
+      ...(scheduledStartIso ? { scheduled_start_at: scheduledStartIso } : {}),
+      ...(scheduledEndIso ? { scheduled_end_at: scheduledEndIso } : {}),
+      expires_at: computedExpiresIso,
       status: "pending_review",
       admin_statement: null,
       payment_status: existingActive ? "active_edit" : "paid",
@@ -256,16 +415,46 @@ export async function processHighlightSubmissionPayment(
     }
   } else {
     const targetTable = "news";
+    const idempotencyRef = String(
+      paymentReference ||
+        (mergedMetadata as any).reference ||
+        (mergedMetadata as any).idempotency_key ||
+        ""
+    ).trim();
+    const deterministicId = idempotencyRef
+      ? deriveDeterministicHighlightId(user_email, idempotencyRef)
+      : undefined;
+
+    if (deterministicId) {
+      const { data: existingHl } = await supabaseAdmin
+        .from(targetTable)
+        .select("id")
+        .eq("id", deterministicId)
+        .maybeSingle();
+      if (existingHl?.id) {
+        return;
+      }
+      const { data: existingActiveHl } = await supabaseAdmin
+        .from("newsactive")
+        .select("id")
+        .eq("id", deterministicId)
+        .maybeSingle();
+      if (existingActiveHl?.id) {
+        return;
+      }
+    }
+
     const { error: insertError } = await supabaseAdmin.from(targetTable).insert([
       {
+        ...(deterministicId ? { id: deterministicId } : {}),
         title,
         content,
-        image_url,
+        image_url: sanitizedImageUrl,
         interest,
         country: country || null,
         state: state || null,
         province: province || null,
-        campaign_days: campaign_days || 1,
+        campaign_days: safeDays,
         highlight_type: hlType,
         daily_retarget_cap: retargetCap,
         broadening_stage: 0,
@@ -275,10 +464,18 @@ export async function processHighlightSubmissionPayment(
         custom_sponsor_handle: custom_sponsor_handle || null,
         user_email,
         is_ai_content: isAiContent,
+        scheduled_start_at: scheduledStartIso,
+        scheduled_end_at: scheduledEndIso,
+        expires_at: computedExpiresIso,
       },
     ]);
 
     if (insertError) {
+      const code = String((insertError as any)?.code || "");
+      const msg = String((insertError as any)?.message || "").toLowerCase();
+      if (deterministicId && (code === "23505" || msg.includes("duplicate"))) {
+        return;
+      }
       console.error(`❌ Error inserting highlight to ${targetTable} table:`, insertError);
       throw insertError;
     }
@@ -304,6 +501,8 @@ export async function applyHighlightBoostUpdate(params: {
   state: unknown;
   province: unknown;
   interest: unknown;
+  sourceTable?: "newsactive" | "news";
+  reference?: string;
 }) {
   const {
     ad_id,
@@ -318,56 +517,148 @@ export async function applyHighlightBoostUpdate(params: {
     state,
     province,
     interest,
+    sourceTable,
+    reference,
   } = params;
 
-  const currentDays = Math.max(1, Math.min(90, Number(hl.campaign_days || 1)));
   const addedDays = Math.max(0, Math.floor(Number(additional_days || 0)));
-  const createdMs = hl.created_at ? new Date(hl.created_at).getTime() : Date.now();
-  const schedStartMs = hl.scheduled_start_at ? new Date(hl.scheduled_start_at).getTime() : NaN;
-  const startMs =
-    !Number.isNaN(schedStartMs) && schedStartMs > 0
-      ? Math.max(createdMs, schedStartMs)
-      : Number.isNaN(createdMs)
-      ? Date.now()
-      : createdMs;
-  const explicitEndRaw = hl.expires_at || hl.scheduled_end_at;
-  const explicitEndMs = explicitEndRaw ? new Date(explicitEndRaw).getTime() : NaN;
-  const baseExpiryMs = Math.max(
-    Date.now(),
-    !Number.isNaN(explicitEndMs) ? explicitEndMs : 0,
-    startMs + currentDays * 86_400_000
-  );
+  const patch: Record<string, any> = {};
+  if (country !== undefined) patch.country = country;
+  if (state !== undefined) patch.state = state;
+  if (province !== undefined) patch.province = province;
+  if (interest) patch.interest = Array.isArray(interest) ? interest[0] : interest;
 
-  const hlUpdate: Record<string, any> = {
-    is_paused: false,
-    daily_retarget_cap: nextRetargetCap,
-    total_cost: Number((Number(hl.total_cost || 0) + hlBoostPaid).toFixed(2)),
-    is_boosted: true,
-    boosted_amount: Number((Number(hl.boosted_amount || 0) + hlBoostPaid).toFixed(2)),
-    boosted_at: new Date().toISOString(),
-  };
-  if (addedDays > 0) {
-    const nextDays = Math.min(90, currentDays + addedDays);
-    hlUpdate.campaign_days = nextDays;
-    const nextEndIso = new Date(baseExpiryMs + addedDays * 86_400_000).toISOString();
-    hlUpdate.expires_at = nextEndIso;
-    hlUpdate.scheduled_end_at = nextEndIso;
-  } else if (!hl.expires_at) {
-    hlUpdate.expires_at = new Date(baseExpiryMs).toISOString();
+  let usedAtomicRpc = false;
+  if (typeof (supabaseAdmin as any)?.rpc === "function") {
+    const rpcRes = await supabaseAdmin.rpc("apply_highlight_boost_atomic", {
+      p_highlight_id: ad_id,
+      p_user_email: user_email,
+      p_source_table: sourceTable === "news" ? "news" : "newsactive",
+      p_add_days: addedDays,
+      p_boost_amount: Math.max(0, Number(hlBoostPaid || 0)),
+      p_new_bid_price: Math.max(0, Number(effectiveRate || 0)),
+      p_floor_ngn: Math.max(0, Number(hlFloorNgn || 0)),
+      p_is_bidded: effectiveRate > hlFloorNgn || Boolean(hl.is_bidded),
+      p_daily_retarget_cap: nextRetargetCap,
+      p_is_admin_post: Boolean(hl.is_admin_post),
+      p_patch: patch,
+      p_reference: reference || null,
+    });
+    if (!rpcRes?.error) {
+      if (rpcRes?.data && rpcRes.data.success === false) {
+        throw new Error(rpcRes.data.error || "Atomic highlight boost failed");
+      }
+      usedAtomicRpc = true;
+    } else if (!isMissingRpcFunctionError(rpcRes.error, "apply_highlight_boost_atomic")) {
+      throw rpcRes.error;
+    }
   }
-  if (effectiveRate > hlFloorNgn || hl.is_bidded) {
-    hlUpdate.bid_price = Math.max(Number(hl.bid_price || 0), effectiveRate);
-    hlUpdate.is_bidded = effectiveRate > hlFloorNgn || Boolean(hl.is_bidded);
-  }
-  if (country !== undefined) hlUpdate.country = country;
-  if (state !== undefined) hlUpdate.state = state;
-  if (province !== undefined) hlUpdate.province = province;
-  if (interest) hlUpdate.interest = Array.isArray(interest) ? interest[0] : interest;
 
-  await Promise.all([
-    supabaseAdmin.from("news").update(hlUpdate).eq("id", ad_id).eq("user_email", user_email),
-    supabaseAdmin.from("newsactive").update(hlUpdate).eq("id", ad_id).eq("user_email", user_email),
-  ]);
-  const { invalidateAllHighlights } = await import("@/lib/utils/cache");
-  await invalidateAllHighlights().catch(() => {});
+  if (!usedAtomicRpc) {
+    const currentDays = Math.max(1, Math.min(90, Number(hl.campaign_days || 1)));
+    const createdMs = hl.created_at ? new Date(hl.created_at).getTime() : Date.now();
+    const schedStartMs = hl.scheduled_start_at ? new Date(hl.scheduled_start_at).getTime() : NaN;
+    const startMs =
+      !Number.isNaN(schedStartMs) && schedStartMs > 0
+        ? Math.max(createdMs, schedStartMs)
+        : Number.isNaN(createdMs)
+        ? Date.now()
+        : createdMs;
+    const explicitEndRaw = hl.expires_at || hl.scheduled_end_at;
+    const explicitEndMs = explicitEndRaw ? new Date(explicitEndRaw).getTime() : NaN;
+    const baseExpiryMs = Math.max(
+      Date.now(),
+      !Number.isNaN(explicitEndMs) ? explicitEndMs : 0,
+      startMs + currentDays * 86_400_000
+    );
+
+    const hlUpdate: Record<string, any> = {
+      is_paused: false,
+      daily_retarget_cap: nextRetargetCap,
+      ...(hl.is_admin_post
+        ? { total_cost: 0, boosted_amount: 0 }
+        : hlBoostPaid > 0
+        ? {
+            is_boosted: true,
+            boosted_amount: Number((Number(hl.boosted_amount || 0) + hlBoostPaid).toFixed(2)),
+            boosted_at: new Date().toISOString(),
+          }
+        : {}),
+    };
+    if (addedDays > 0) {
+      const nextDays = Math.min(90, currentDays + addedDays);
+      hlUpdate.campaign_days = nextDays;
+      const nextEndIso = new Date(baseExpiryMs + addedDays * 86_400_000).toISOString();
+      hlUpdate.expires_at = nextEndIso;
+      hlUpdate.scheduled_end_at = nextEndIso;
+    } else if (!hl.expires_at) {
+      hlUpdate.expires_at = new Date(baseExpiryMs).toISOString();
+    }
+    if (effectiveRate > hlFloorNgn || hl.is_bidded) {
+      hlUpdate.bid_price = Math.max(Number(hl.bid_price || 0), effectiveRate);
+      hlUpdate.is_bidded = effectiveRate > hlFloorNgn || Boolean(hl.is_bidded);
+    }
+    Object.assign(hlUpdate, patch);
+
+    const primaryTable = sourceTable === "news" ? "news" : "newsactive";
+    const peerTable = primaryTable === "newsactive" ? "news" : "newsactive";
+    const { error: primaryErr } = await supabaseAdmin
+      .from(primaryTable)
+      .update(hlUpdate)
+      .eq("id", ad_id)
+      .eq("user_email", user_email);
+    if (primaryErr) {
+      throw primaryErr;
+    }
+    try {
+      const { error: peerErr } = await supabaseAdmin
+        .from(peerTable)
+        .update(hlUpdate)
+        .eq("id", ad_id)
+        .eq("user_email", user_email);
+      if (peerErr) {
+        console.error(
+          JSON.stringify({
+            level: "error",
+            event: "payment_boost_highlight_peer_update_failed",
+            adId: ad_id,
+            sourceTable: primaryTable,
+            peerTable,
+            error: peerErr?.message || String(peerErr),
+            timestamp: new Date().toISOString(),
+          })
+        );
+      }
+    } catch (peerThrow: any) {
+      console.error(
+        JSON.stringify({
+          level: "error",
+          event: "payment_boost_highlight_peer_update_failed",
+          adId: ad_id,
+          sourceTable: primaryTable,
+          peerTable,
+          error: peerThrow?.message || String(peerThrow),
+          timestamp: new Date().toISOString(),
+        })
+      );
+    }
+  }
+
+  let usedInvalidateAll = false;
+  try {
+    const cacheMod = await import("@/lib/utils/cache");
+    if (typeof cacheMod.invalidateAllHighlights === "function") {
+      await cacheMod.invalidateAllHighlights().catch(() => {});
+      usedInvalidateAll = true;
+    }
+  } catch {}
+  if (isRedisReady()) {
+    await Promise.allSettled([
+      redisConnection.del(`hl:meta:${ad_id}`),
+      !usedInvalidateAll ? redisConnection.incr("highlights:v4:ver") : Promise.resolve(),
+      !usedInvalidateAll && typeof scanDeletePattern === "function"
+        ? scanDeletePattern("hl:highest_bid:*").catch(() => 0)
+        : Promise.resolve(),
+    ]);
+  }
 }

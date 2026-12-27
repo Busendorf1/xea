@@ -127,7 +127,15 @@ export default function AdminMarketIntelligenceTab({
     };
     void loadPulse(false);
     if (pulseGranularity === "seconds") {
-      const id = setInterval(() => void loadPulse(true), 3000);
+      const id = setInterval(() => {
+        if (
+          typeof document !== "undefined" &&
+          (document.hidden === true || document.visibilityState === "hidden")
+        ) {
+          return;
+        }
+        void loadPulse(true);
+      }, 30_000);
       return () => {
         active = false;
         clearInterval(id);

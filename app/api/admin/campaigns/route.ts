@@ -7,6 +7,7 @@ import {
   ADMIN_CAMPAIGNS_CACHE_PREFIX,
   CACHE_TTL_SECONDS,
   adminCampaignActionSchema,
+  getAdminCampaignsCacheVersion,
   normalizeAdminAdRecord,
   sanitizePostgrestSearch,
 } from "@/lib/admin/adminCampaignShared";
@@ -72,7 +73,9 @@ export async function GET(req: NextRequest) {
       cursorCreatedAt && Number.isFinite(Date.parse(cursorCreatedAt))
         ? new Date(cursorCreatedAt).toISOString()
         : "";
-    const cacheKey = `${ADMIN_CAMPAIGNS_CACHE_PREFIX}${tab}:${page}:${limit}:${search.toLowerCase()}:${validCursor}`;
+    const cacheVersion = await getAdminCampaignsCacheVersion();
+    const baseCacheKey = `${ADMIN_CAMPAIGNS_CACHE_PREFIX}${tab}:${page}:${limit}:${search.toLowerCase()}:${validCursor}`;
+    const cacheKey = cacheVersion === "0" ? baseCacheKey : `${baseCacheKey}:v${cacheVersion}`;
 
     let targetTable = "addsactive";
     let isHighlight = false;
@@ -120,11 +123,11 @@ export async function GET(req: NextRequest) {
 
     const ADMIN_CAMPAIGN_AD_COLS =
       tab === "ad-approvals"
-        ? "id, user_email, ad_type, ad_content, ad_media, ad_media_type, ad_media_url, ad_action_buttons, action_phone, action_whatsapp, action_website, action_email, action_ios, action_android, action_watch_now, product_name, product_price, product_cta_type, product_cta_link, poll_question, poll_options, allow_bookmark, post_style, custom_brand_name, custom_logo_url, custom_sponsor_name, custom_sponsor_handle, custom_sponsor_logo, is_admin_post, is_paused, is_bidded, bid_price, cost_per_impression, total_cost, boosted_amount, impressions, daily_impression_cap, user_frequency_cap, industry, interest, country, state, province, gender, age_range, targeting_all, employment_status, lifestyle, behavior, personality, target_behavior_segments, target_user_emails, admin_statement, status, created_at"
-        : "id, user_email, ad_type, ad_content, ad_media, ad_media_type, ad_media_url, ad_action_buttons, action_phone, action_whatsapp, action_website, action_email, action_ios, action_android, action_watch_now, product_name, product_price, product_cta_type, product_cta_link, poll_question, poll_options, poll_vote_counts, poll_total_votes, allow_bookmark, post_style, custom_brand_name, custom_logo_url, custom_sponsor_name, custom_sponsor_handle, custom_sponsor_logo, is_admin_post, is_paused, is_bidded, bid_price, cost_per_impression, total_cost, boosted_amount, impressions, impression_count, daily_impression_cap, user_frequency_cap, industry, interest, country, state, province, gender, age_range, targeting_all, employment_status, lifestyle, behavior, personality, target_behavior_segments, target_user_emails, mutual_adds_count, clicks_phone, clicks_whatsapp, clicks_website, clicks_email, clicks_product_cta, clicks_ios, clicks_android, clicks_watch_now, clicks_read_more, clicks_poll, fraud_intercepted_count, admin_statement, created_at, completed_at";
+        ? "id, user_email, ad_type, ad_content, ad_media, ad_media_type, ad_media_url, ad_action_buttons, action_phone, action_whatsapp, action_website, action_email, action_ios, action_android, action_watch_now, product_name, product_price, product_cta_type, product_cta_link, poll_question, poll_options, allow_bookmark, post_style, custom_brand_name, custom_logo_url, custom_sponsor_name, custom_sponsor_handle, custom_sponsor_logo, is_admin_post, is_paused, is_bidded, bid_price, cost_per_impression, total_cost, boosted_amount, impressions, daily_impression_cap, user_frequency_cap, industry, interest, country, state, province, gender, age_range, targeting_all, employment_status, lifestyle, behavior, personality, target_behavior_segments, target_user_emails, admin_statement, status, payment_status, approved_at, created_at"
+        : "id, user_email, ad_type, ad_content, ad_media, ad_media_type, ad_media_url, ad_action_buttons, action_phone, action_whatsapp, action_website, action_email, action_ios, action_android, action_watch_now, product_name, product_price, product_cta_type, product_cta_link, poll_question, poll_options, poll_vote_counts, poll_total_votes, allow_bookmark, post_style, custom_brand_name, custom_logo_url, custom_sponsor_name, custom_sponsor_handle, custom_sponsor_logo, is_admin_post, is_paused, is_bidded, bid_price, cost_per_impression, total_cost, boosted_amount, impressions, impression_count, daily_impression_cap, user_frequency_cap, industry, interest, country, state, province, gender, age_range, targeting_all, employment_status, lifestyle, behavior, personality, target_behavior_segments, target_user_emails, mutual_adds_count, clicks_phone, clicks_whatsapp, clicks_website, clicks_share, clicks_email, clicks_product_cta, clicks_ios, clicks_android, clicks_watch_now, clicks_read_more, clicks_poll, fraud_intercepted_count, admin_statement, created_at, completed_at";
     const ADMIN_CAMPAIGN_HL_COLS =
       tab === "highlight-approvals"
-        ? "id, user_email, title, content, interest, image_url, country, state, province, post_style, custom_brand_name, custom_logo_url, scheduled_start_at, target_behavior_segments, target_user_emails, is_admin_post, is_paused, is_bidded, bid_price, total_cost, boosted_amount, campaign_days, admin_statement, status, created_at"
+        ? "id, user_email, title, content, interest, image_url, country, state, province, post_style, custom_brand_name, custom_logo_url, scheduled_start_at, target_behavior_segments, target_user_emails, is_admin_post, is_paused, is_bidded, bid_price, total_cost, boosted_amount, campaign_days, admin_statement, status, payment_status, approved_at, created_at"
         : "id, user_email, title, content, interest, image_url, country, state, province, post_style, custom_brand_name, custom_logo_url, scheduled_start_at, target_behavior_segments, target_user_emails, is_admin_post, is_paused, is_bidded, bid_price, total_cost, boosted_amount, campaign_days, impression_count, total_clicks, admin_statement, created_at";
 
     const dbClient = fresh ? supabaseAdmin : (supabaseReadOnly || supabaseAdmin);
@@ -299,7 +302,12 @@ export async function POST(req: NextRequest) {
     if (gate.response) return gate.response;
     const admin = gate.admin;
 
-    const rawBody = await req.json();
+    let rawBody: unknown;
+    try {
+      rawBody = await req.json();
+    } catch {
+      return NextResponse.json({ error: "Malformed JSON request body" }, { status: 400 });
+    }
     const parseResult = adminCampaignActionSchema.safeParse(rawBody);
 
     if (!parseResult.success) {

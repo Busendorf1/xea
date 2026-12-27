@@ -136,6 +136,11 @@ import {
   SECURITY_SIGNAL_DEFINITIONS,
   SECURITY_SIGNAL_TYPES,
   PRESENCE_KEY,
+  PRESENCE_KEY_PREFIX,
+  PRESENCE_SHARD_COUNT,
+  presenceMemberForEmail,
+  getPresenceShardKey,
+  getAllPresenceShardKeys,
 } from "../security/securitySignals";
 
 beforeEach(() => {
@@ -248,34 +253,187 @@ describe("recordSecuritySignal + snapshot", () => {
 });
 
 describe("presence", () => {
-  it("counts distinct online users within windows and prunes stale ones", async () => {
+  it("counts distinct online users across sharded v2 keys, prunes stale entries, and stores zero raw emails", async () => {
+    expect(PRESENCE_KEY).toBe(PRESENCE_KEY_PREFIX);
+    expect(PRESENCE_KEY_PREFIX).toBe("presence:online:v2");
+    expect(PRESENCE_SHARD_COUNT).toBe(16);
+    expect(getAllPresenceShardKeys()).toHaveLength(16);
+
+    const emailA = "a@x.com";
+    const emailB = "b@x.com";
+    const emailC = "c@x.com";
+    const emailD = "d@x.com";
+
     markUserOnline("A@x.com");
-    markUserOnline("a@x.com"); // same user, throttled/normalized
-    markUserOnline("b@x.com");
+    markUserOnline(emailA); // same user, throttled/normalized
+    markUserOnline(emailB);
     markUserOnline("not-an-email");
     markUserOnline(null);
     await new Promise((r) => setTimeout(r, 0));
+
     const now = Date.now();
-    zset(PRESENCE_KEY).set("c@x.com", now - 10 * 60 * 1000); // active 15m, not online
-    zset(PRESENCE_KEY).set("d@x.com", now - 60 * 60 * 1000); // stale
+    const memberC = presenceMemberForEmail(emailC);
+    const memberD = presenceMemberForEmail(emailD);
+    const shardC = getPresenceShardKey(memberC);
+    const shardD = getPresenceShardKey(memberD);
+    zset(shardC).set(memberC, now - 10 * 60 * 1000); // active 15m, not online
+    zset(shardD).set(memberD, now - 60 * 60 * 1000); // stale
+
+    expect(presenceMemberForEmail("A@x.com")).toBe(presenceMemberForEmail(emailA));
+    expect(presenceMemberForEmail("not-an-email")).toBe("");
+    expect(presenceMemberForEmail(null)).toBe("");
+    expect(shardC).toMatch(/^presence:online:v2:\{s(?:[0-9]|1[0-5])\}$/);
+    expect(shardD).toMatch(/^presence:online:v2:\{s(?:[0-9]|1[0-5])\}$/);
+
+    // Assert zero raw emails or legacy v1 keys exist anywhere in Redis presence storage
+    for (const [k, z] of store.zsets.entries()) {
+      expect(k).not.toContain("presence:online:v1");
+      expect(k).toMatch(/^presence:online:v2:\{s(?:[0-9]|1[0-5])\}$/);
+      for (const member of z.keys()) {
+        expect(member).not.toContain("@");
+        for (const raw of [emailA, emailB, emailC, emailD]) {
+          expect(member).not.toContain(raw);
+        }
+      }
+    }
 
     const counts = await getOnlineUserCounts();
     expect(counts.available).toBe(true);
     expect(counts.onlineNow).toBe(2);
     expect(counts.activeLast15m).toBe(3);
-    expect(zset(PRESENCE_KEY).has("d@x.com")).toBe(false);
+    expect(zset(shardD).has(memberD)).toBe(false);
+    expect(zset(shardC).has(memberC)).toBe(true);
   });
 
-  it("tracks online users in memory fallback when Redis is offline and flushes once Redis connects", async () => {
+  it("tracks online users in memory fallback when Redis is offline and flushes to sharded v2 pseudonym keys once Redis connects", async () => {
+    const email = "memuser@x.com";
+    const member = presenceMemberForEmail(email);
+    const shardKey = getPresenceShardKey(member);
+
     state.redisReady = false;
-    markUserOnline("memuser@x.com");
+    markUserOnline(email);
     const memCounts = await getOnlineUserCounts();
     expect(memCounts).toMatchObject({ available: true, storageMode: "memory", onlineNow: 1, activeLast15m: 1 });
+
+    // Heap store also holds zero raw emails
+    const memStore = (globalThis as any).__xeaSecuritySignalsMemStore;
+    expect(memStore.presence.has(email)).toBe(false);
+    expect(memStore.presence.has(member)).toBe(true);
 
     state.connectOnEnsure = true;
     const redisCounts = await getOnlineUserCounts();
     expect(redisCounts).toMatchObject({ available: true, storageMode: "redis", onlineNow: 1, activeLast15m: 1 });
-    expect(zset(PRESENCE_KEY).has("memuser@x.com")).toBe(true);
+    expect(zset(shardKey).has(member)).toBe(true);
+    expect(zset(shardKey).has(email)).toBe(false);
+    for (const [k, z] of store.zsets.entries()) {
+      expect(k).not.toContain("presence:online:v1");
+      expect(k).toMatch(/^presence:online:v2:\{s(?:[0-9]|1[0-5])\}$/);
+      for (const m of z.keys()) {
+        expect(m).not.toContain("@");
+      }
+    }
+  });
+
+  it("rejects malformed email strings and distributes many users across multiple v2 shards", async () => {
+    for (const bad of ["", "   ", "not-an-email", "@", "foo@", "@bar", "a b@c.com", "a@b@c.com", null, undefined]) {
+      expect(presenceMemberForEmail(bad as any)).toBe("");
+      markUserOnline(bad as any);
+    }
+
+    const users = Array.from({ length: 64 }, (_, i) => `user${i}@example.com`);
+    for (const u of users) markUserOnline(u);
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(store.zsets.size).toBeGreaterThan(1);
+    for (const [k, z] of store.zsets.entries()) {
+      expect(k).toMatch(/^presence:online:v2:\{s(?:[0-9]|1[0-5])\}$/);
+      for (const m of z.keys()) {
+        expect(m).toMatch(/^[0-9a-f]{32}$/);
+        expect(m).not.toContain("@");
+      }
+    }
+
+    const counts = await getOnlineUserCounts({ fresh: true });
+    expect(counts).toMatchObject({ available: true, storageMode: "redis", onlineNow: 64, activeLast15m: 64 });
+  });
+
+  it("supports non-pipeline Redis clients for flush, prune, and 16-shard zcount aggregation", async () => {
+    const origPipeline = fake.pipeline;
+    try {
+      state.redisReady = false;
+      markUserOnline("nopipe1@example.com");
+      markUserOnline("nopipe2@example.com");
+
+      delete fake.pipeline;
+      state.redisReady = true;
+
+      const staleMember = presenceMemberForEmail("stale-nopipe@example.com");
+      const staleShard = getPresenceShardKey(staleMember);
+      zset(staleShard).set(staleMember, Date.now() - 60 * 60 * 1000);
+
+      const counts = await getOnlineUserCounts({ fresh: true });
+      expect(counts).toMatchObject({ available: true, storageMode: "redis", onlineNow: 2, activeLast15m: 2 });
+      expect(zset(staleShard).has(staleMember)).toBe(false);
+    } finally {
+      fake.pipeline = origPipeline;
+    }
+  });
+
+  it("falls back to memory on partial/malformed zcount pipeline response and does not falsely mark short flush entries synced", async () => {
+    const origPipeline = fake.pipeline;
+    try {
+      state.redisReady = false;
+      const email1 = "flush1@example.com";
+      const email2 = "flush2@example.com";
+      markUserOnline(email1);
+      markUserOnline(email2);
+
+      // Simulate Redis online with a short flush response (only first item succeeded)
+      // and a failing zcount pipeline entry on shard 0.
+      state.redisReady = true;
+      let callNum = 0;
+      fake.pipeline = () => {
+        const myCall = ++callNum;
+        const ops: Array<() => Promise<unknown>> = [];
+        const p: any = new Proxy(
+          {},
+          {
+            get(_t, prop: string) {
+              if (prop === "exec") {
+                return async () => {
+                  if (myCall === 1) {
+                    // flushPipe: only return result for index 0
+                    return [await ops[0]().then((v) => [null, v])];
+                  }
+                  if (myCall === 2) {
+                    // prunePipe
+                    return Promise.all(ops.map(async (op) => [null, await op()]));
+                  }
+                  // countPipe: inject error on shard 0
+                  const out = await Promise.all(ops.map(async (op) => [null, await op()]));
+                  out[0] = [new Error("shard 0 unavailable"), null];
+                  return out;
+                };
+              }
+              return (...args: unknown[]) => {
+                ops.push(() => fake[prop](...args));
+                return p;
+              };
+            },
+          }
+        );
+        return p;
+      };
+
+      const counts = await getOnlineUserCounts({ fresh: true });
+      expect(counts).toMatchObject({ available: true, storageMode: "memory", onlineNow: 2, activeLast15m: 2 });
+
+      const memStore = (globalThis as any).__xeaSecuritySignalsMemStore;
+      expect(memStore.presence.get(presenceMemberForEmail(email1))?.syncedToRedis).toBe(true);
+      expect(memStore.presence.get(presenceMemberForEmail(email2))?.syncedToRedis).toBe(false);
+    } finally {
+      fake.pipeline = origPipeline;
+    }
   });
 });
 

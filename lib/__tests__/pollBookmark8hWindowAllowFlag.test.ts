@@ -197,7 +197,7 @@ describe("Poll Hydration, Bookmark View Restrictions, 8h Window Caps (2*X), Deta
       recordFraudIntercepted: vi.fn(async () => {}),
     }));
     vi.doMock("@/lib/security/kinematicsEvaluator", () => ({
-      evaluateKinematics: vi.fn(() => ({ score: 1, isBot: false })),
+      evaluateKinematics: vi.fn(() => ({ isHuman: true, score: 1, reasons: [] })),
     }));
     vi.doMock("@/lib/admin/marketTelemetryBuffer", () => ({
       bufferAdCtaClick: vi.fn(async () => {}),
@@ -222,8 +222,10 @@ describe("Poll Hydration, Bookmark View Restrictions, 8h Window Caps (2*X), Deta
 
     const { POST } = await import("@/app/api/campaigns/click/route");
 
-    const makeClickReq = (clickType: string, source?: string) =>
-      new Request("http://localhost:3000/api/campaigns/click", {
+    let clickSeq = 0;
+    const makeClickReq = (clickType: string, source?: string) => {
+      const n = clickSeq++;
+      return new Request("http://localhost:3000/api/campaigns/click", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -231,9 +233,14 @@ describe("Poll Hydration, Bookmark View Restrictions, 8h Window Caps (2*X), Deta
           clickType,
           token,
           servedAt,
+          telemetry: [
+            { x: 100 + n * 40, y: 200 + n * 25, t: 0, p: 0.5, mode: "tap" },
+            { x: 101 + n * 40, y: 202 + n * 25, t: 85 + n * 35, p: 0.52, mode: "tap" },
+          ],
           ...(source ? { source, isBookmarkView: source === "bookmark" } : {}),
         }),
       }) as any;
+    };
 
     // 1. Feed clicks enforce 2*X per 8h (X=1 -> 2 allowed, 3rd capped at 2)
     for (let i = 0; i < 2; i++) {
@@ -342,7 +349,7 @@ describe("Poll Hydration, Bookmark View Restrictions, 8h Window Caps (2*X), Deta
       recordFraudIntercepted: vi.fn(async () => {}),
     }));
     vi.doMock("@/lib/security/kinematicsEvaluator", () => ({
-      evaluateKinematics: vi.fn(() => ({ score: 1, isBot: false })),
+      evaluateKinematics: vi.fn(() => ({ isHuman: true, score: 1, reasons: [] })),
     }));
     vi.doMock("@/lib/admin/marketTelemetryBuffer", () => ({
       bufferAdCtaClick: vi.fn(async () => {}),
@@ -390,6 +397,10 @@ describe("Poll Hydration, Bookmark View Restrictions, 8h Window Caps (2*X), Deta
             clickType: "whatsapp",
             token,
             servedAt,
+            telemetry: [
+              { x: 100, y: 200, t: 0, p: 0.5, mode: "tap" },
+              { x: 101, y: 202, t: 85, p: 0.52, mode: "tap" },
+            ],
             source: "bookmark",
             isBookmarkView: true,
           }),
@@ -414,6 +425,10 @@ describe("Poll Hydration, Bookmark View Restrictions, 8h Window Caps (2*X), Deta
             clickType: "phone",
             token,
             servedAt,
+            telemetry: [
+              { x: 100, y: 200, t: 0, p: 0.5, mode: "tap" },
+              { x: 101, y: 202, t: 85, p: 0.52, mode: "tap" },
+            ],
             source: "bookmark",
             isBookmarkView: true,
           }),
@@ -695,6 +710,10 @@ describe("Poll Hydration, Bookmark View Restrictions, 8h Window Caps (2*X), Deta
             clickType: "website",
             token,
             servedAt,
+            telemetry: [
+              { x: 100, y: 200, t: 0, p: 0.5, mode: "tap" },
+              { x: 101, y: 202, t: 85, p: 0.52, mode: "tap" },
+            ],
             source: "bookmark",
             isBookmarkView: true,
           }),
@@ -823,7 +842,10 @@ describe("Poll Hydration, Bookmark View Restrictions, 8h Window Caps (2*X), Deta
               return {
                 data: {
                   view_count: 1,
-                  last_viewed_at: new Date(now - 2 * 3_600_000).toISOString(), // 2h ago (< 8h spacing for 3x/day)
+                  earned_count: 1,
+                  total_earned: 12.3,
+                  last_earned_at: new Date(now - 2 * 3_600_000).toISOString(), // 2h ago (< 8h spacing for 3x/day)
+                  last_viewed_at: new Date(now - 2 * 3_600_000).toISOString(),
                 },
                 error: null,
               };
@@ -942,6 +964,10 @@ describe("Poll Hydration, Bookmark View Restrictions, 8h Window Caps (2*X), Deta
         source: "bookmark",
         token,
         servedAt,
+        telemetry: [
+          { x: 100, y: 200, t: 0, p: 0.5, mode: "tap" },
+          { x: 101, y: 202, t: 85, p: 0.52, mode: "tap" },
+        ],
       }),
     });
     const res = await POST(req as any);

@@ -12,7 +12,54 @@ import {
   PITCH_TEMPLATE_TEXT,
   validatePitchMessage,
 } from "@/lib/bookmarks/pitchValidation";
+import { useInlineTranslation } from "@/components/ui/useInlineTranslation";
+import PitchOptionsMenu from "@/components/ui/PitchOptionsMenu";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import styles from "./PitchRequestsPage.module.css";
+
+function SentPitchMessage({
+  adId,
+  message,
+  pitchedAt,
+}: {
+  adId: string;
+  message: string;
+  pitchedAt?: string | null;
+}) {
+  const { language, languageMeta, t } = useI18n();
+  const translation = useInlineTranslation({
+    sourceText: message,
+    scope: "pitch_message",
+  });
+  const text = translation.activeTranslation?.text || message;
+  const dir = translation.activeTranslation?.dir || "auto";
+
+  return (
+    <div className={styles.sentBox}>
+      <div className={styles.sentHeaderRow}>
+        <p className={styles.sentBody} dir={dir}>
+          {text}
+        </p>
+        <div className={styles.sentMenuSlot}>
+          <PitchOptionsMenu
+            adId={adId}
+            allowReport={false}
+            onTranslate={() => void translation.toggleTranslate()}
+            isTranslated={Boolean(translation.activeTranslation)}
+            isTranslating={translation.isTranslating}
+            translateLanguageLabel={language !== "en" ? languageMeta.name : undefined}
+          />
+        </div>
+      </div>
+      <div className={styles.sentFooter}>
+        <span className={styles.sentNote}>
+          {t("campaigns.sent", "Sent")} {formatShortDate(pitchedAt)} · Cannot be unsent or sent again
+        </span>
+      </div>
+      {translation.notice && <p className={styles.sentTranslateNotice}>{translation.notice}</p>}
+    </div>
+  );
+}
 
 interface PitchRequestsPageProps {
   adId: string;
@@ -294,14 +341,11 @@ export default function PitchRequestsPage({ adId }: PitchRequestsPageProps) {
                   )}
 
                   {isExpanded && row.status === "pitched" && (
-                    <div className={styles.sentBox}>
-                      <p className={styles.sentBody}>{row.pitchMessage}</p>
-                      <div className={styles.sentFooter}>
-                        <span className={styles.sentNote}>
-                          Sent {formatShortDate(row.pitchedAt)} · Cannot be unsent or sent again
-                        </span>
-                      </div>
-                    </div>
+                    <SentPitchMessage
+                      adId={adId}
+                      message={row.pitchMessage || ""}
+                      pitchedAt={row.pitchedAt}
+                    />
                   )}
                 </section>
               );

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
+import { primeUserIdCache, resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { getCachedProfile } from "@/lib/utils/cache";
@@ -215,6 +216,17 @@ export async function GET(req: NextRequest) {
 
     // 1. Resolve user profile from L1/L2 cache first before touching Supabase
     const cachedProf = await getCachedProfile<any>(emailLower);
+    if (cachedProf?.id) {
+      primeUserIdCache(emailLower, String(cachedProf.id));
+    }
+    const userId = await resolveUserIdByEmail(emailLower);
+
+    let privQuery = supabaseReadOnly
+      .from("notifications")
+      .select("*");
+    privQuery = userId
+      ? privQuery.eq("user_id", userId)
+      : privQuery.eq("user_email", emailLower);
 
     const [user, privRes, readLogsRes, rawGlobalAnnouncements] = await Promise.all([
       (async () => {
@@ -223,15 +235,15 @@ export async function GET(req: NextRequest) {
         }
         const { data } = await supabaseReadOnly
           .from("users")
-          .select("created_at, monetized")
+          .select("id, created_at, monetized")
           .eq("email", emailLower)
           .maybeSingle();
+        if (data?.id) {
+          primeUserIdCache(emailLower, String(data.id));
+        }
         return data;
       })(),
-      supabaseReadOnly
-        .from("notifications")
-        .select("*")
-        .eq("user_email", emailLower)
+      privQuery
         .gte("created_at", fifteenDaysAgo)
         .order("created_at", { ascending: false })
         .limit(100),
@@ -345,21 +357,29 @@ export async function POST(req: NextRequest) {
     const emailLower = email.toLowerCase().trim();
     const body = await req.json();
     const { notificationId, all } = body;
+    const userId = await resolveUserIdByEmail(emailLower);
 
     if (all) {
+      let markAllQuery = supabaseAdmin
+        .from("notifications")
+        .update({ read: true });
+      markAllQuery = userId
+        ? markAllQuery.eq("user_id", userId)
+        : markAllQuery.eq("user_email", emailLower);
+
       const [, userRes] = await Promise.all([
-        supabaseAdmin
-          .from("notifications")
-          .update({ read: true })
-          .eq("user_email", emailLower),
+        markAllQuery,
         supabaseAdmin
           .from("users")
-          .select("created_at, monetized")
+          .select("id, created_at, monetized")
           .eq("email", emailLower)
           .maybeSingle(),
       ]);
 
       const user = userRes.data;
+      if (user?.id) {
+        primeUserIdCache(emailLower, String(user.id));
+      }
       if (user) {
         const userSignupDate = user.created_at
           ? new Date(new Date(user.created_at).getTime() - 60_000).toISOString()
@@ -421,11 +441,14 @@ export async function POST(req: NextRequest) {
             { onConflict: "user_email,announcement_id" }
           );
       } else {
-        await supabaseAdmin
+        let markOneQuery = supabaseAdmin
           .from("notifications")
           .update({ read: true })
-          .eq("id", notificationId)
-          .eq("user_email", emailLower);
+          .eq("id", notificationId);
+        markOneQuery = userId
+          ? markOneQuery.eq("user_id", userId)
+          : markOneQuery.eq("user_email", emailLower);
+        await markOneQuery;
       }
 
       await invalidateUserNotificationCaches(emailLower);
@@ -450,26 +473,31 @@ export async function DELETE(req: NextRequest) {
     const { notificationIds, all } = body;
 
     const emailLower = email.toLowerCase().trim();
+    const userId = await resolveUserIdByEmail(emailLower);
 
     if (all) {
       // Bounded batch deletion avoids long table/index locks at 500M scale
       for (let batch = 0; batch < 10; batch++) {
-        const { data: batchRows, error: fetchErr } = await supabaseAdmin
+        let batchSelectQuery = supabaseAdmin
           .from("notifications")
-          .select("id")
-          .eq("user_email", emailLower)
-          .limit(500);
+          .select("id");
+        batchSelectQuery = userId
+          ? batchSelectQuery.eq("user_id", userId)
+          : batchSelectQuery.eq("user_email", emailLower);
+        const { data: batchRows, error: fetchErr } = await batchSelectQuery.limit(500);
         if (fetchErr) {
           console.error("❌ Error fetching notifications batch to delete:", fetchErr);
           return NextResponse.json({ error: "Failed to delete notifications" }, { status: 500 });
         }
         const batchIds = (batchRows || []).map((r: any) => r.id).filter(Boolean);
         if (batchIds.length === 0) break;
-        const { error: delErr } = await supabaseAdmin
+        let batchDelQuery = supabaseAdmin
           .from("notifications")
-          .delete()
-          .eq("user_email", emailLower)
-          .in("id", batchIds);
+          .delete();
+        batchDelQuery = userId
+          ? batchDelQuery.eq("user_id", userId)
+          : batchDelQuery.eq("user_email", emailLower);
+        const { error: delErr } = await batchDelQuery.in("id", batchIds);
         if (delErr) {
           console.error("❌ Error deleting notifications batch:", delErr);
           return NextResponse.json({ error: "Failed to delete notifications" }, { status: 500 });
@@ -502,11 +530,13 @@ export async function DELETE(req: NextRequest) {
         return NextResponse.json({ error: "Missing notificationIds or all flag." }, { status: 400 });
       }
 
-      const { error: delErr } = await supabaseAdmin
+      let delSelectedQuery = supabaseAdmin
         .from("notifications")
-        .delete()
-        .eq("user_email", emailLower)
-        .in("id", cleanIds);
+        .delete();
+      delSelectedQuery = userId
+        ? delSelectedQuery.eq("user_id", userId)
+        : delSelectedQuery.eq("user_email", emailLower);
+      const { error: delErr } = await delSelectedQuery.in("id", cleanIds);
 
       if (delErr) {
         console.error("❌ Error deleting selected notifications:", delErr);

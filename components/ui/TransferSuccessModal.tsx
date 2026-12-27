@@ -64,7 +64,7 @@ export default function TransferSuccessModal({
     : data.accountNumber;
 
  return (
-  <div className={styles.overlay} onClick={onClose} role="presentation">
+  <div className={`${styles.overlay} notranslate`} translate="no" lang="en" dir="ltr" onClick={onClose} role="presentation">
     <div
       className={styles.modal}
       role="dialog"

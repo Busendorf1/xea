@@ -113,7 +113,18 @@ export async function GET(req: NextRequest) {
     const counts = new Array<number>(spec.bucketCount).fill(0);
 
     // 1. Optional pre-aggregated rollup bucket check for historical metrics (hours..years)
+    // Only treat rollup buckets as complete when they cover the full window so 1 partial
+    // row never leaves all other buckets silently at 0.
     let usedRollupBuckets = false;
+    let degraded = false;
+    let truncated = false;
+    const markDegraded = () => {
+      degraded = true;
+    };
+    const markTruncated = () => {
+      truncated = true;
+      degraded = true;
+    };
     const rollupMetricKey =
       metric === "category_bid_rate" && entityLower
         ? `category_bid_rate:${normalizeMarketCategorySlug(entityLower)}`
@@ -132,12 +143,19 @@ export async function GET(req: NextRequest) {
           .order("bucket_start", { ascending: true })
           .limit(200);
         if (!bRes?.error && Array.isArray(bRes?.data) && bRes.data.length > 0) {
-          usedRollupBuckets = true;
+          const covered = new Set<number>();
           for (const row of bRes.data) {
             const idx = findBucketIndexForTimestamp(spec, row.bucket_start);
-            if (idx >= 0) {
-              values[idx] = round2(values[idx] + Number(row.value || 0));
-              counts[idx] += Math.max(0, Number(row.sample_count || 0));
+            if (idx >= 0) covered.add(idx);
+          }
+          if (covered.size >= spec.bucketCount) {
+            usedRollupBuckets = true;
+            for (const row of bRes.data) {
+              const idx = findBucketIndexForTimestamp(spec, row.bucket_start);
+              if (idx >= 0) {
+                values[idx] = round2(values[idx] + Number(row.value || 0));
+                counts[idx] += Math.max(0, Number(row.sample_count || 0));
+              }
             }
           }
         } else if (metric === "category_bid_rate" || metric === "highlight_boost_rate") {
@@ -150,12 +168,19 @@ export async function GET(req: NextRequest) {
             .order("bucket_start", { ascending: true })
             .limit(200);
           if (!mrRes?.error && Array.isArray(mrRes?.data) && mrRes.data.length > 0) {
-            usedRollupBuckets = true;
+            const covered = new Set<number>();
             for (const row of mrRes.data) {
               const idx = findBucketIndexForTimestamp(spec, row.bucket_start);
-              if (idx >= 0) {
-                values[idx] = round2(Math.max(values[idx], Number(row.value || 0)));
-                counts[idx] += Math.max(0, Number(row.sample_count || 0));
+              if (idx >= 0) covered.add(idx);
+            }
+            if (covered.size >= spec.bucketCount) {
+              usedRollupBuckets = true;
+              for (const row of mrRes.data) {
+                const idx = findBucketIndexForTimestamp(spec, row.bucket_start);
+                if (idx >= 0) {
+                  values[idx] = round2(Math.max(values[idx], Number(row.value || 0)));
+                  counts[idx] += Math.max(0, Number(row.sample_count || 0));
+                }
               }
             }
           }
@@ -194,6 +219,8 @@ export async function GET(req: NextRequest) {
         values,
         counts,
         trackEntityActivity,
+        markDegraded,
+        markTruncated,
       };
       const handled =
         (await populateCampaignSpendAndHighlightMetrics(ctx)) ||
@@ -251,15 +278,19 @@ export async function GET(req: NextRequest) {
               entityLastActivityMs > 0 ? new Date(entityLastActivityMs).toISOString() : null,
           }
         : {}),
+      ...(degraded ? { degraded: true } : {}),
+      ...(truncated ? { truncated: true } : {}),
       points,
       generatedAt: new Date(nowMs).toISOString(),
     };
 
-    setBoundedTsCache(cacheKey, payload, nowMs + ttlMs);
-    if (isRedisReady() && granularity !== "seconds") {
-      redisConnection
-        .set(`admin:${cacheKey}`, JSON.stringify(payload), "EX", Math.ceil(ttlMs / 1000))
-        .catch(() => {});
+    if (!degraded) {
+      setBoundedTsCache(cacheKey, payload, nowMs + ttlMs);
+      if (isRedisReady() && granularity !== "seconds") {
+        redisConnection
+          .set(`admin:${cacheKey}`, JSON.stringify(payload), "EX", Math.ceil(ttlMs / 1000))
+          .catch(() => {});
+      }
     }
 
     return NextResponse.json(payload, { headers: NO_STORE_HEADERS });

@@ -139,10 +139,14 @@ describe("Auth, Profile & Permanent Deactivation", () => {
       default: { get: getSpy, set: vi.fn().mockResolvedValue("OK") },
       isRedisReady: vi.fn().mockReturnValue(true),
     }));
-    vi.doMock("@/lib/security/piiCrypto", () => ({
-      decryptProfilePII: vi.fn((u: Record<string, unknown>) => u),
-      encryptSensitiveField: vi.fn((v: unknown) => v),
-    }));
+    vi.doMock("@/lib/security/piiCrypto", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("@/lib/security/piiCrypto")>();
+      return {
+        ...actual,
+        decryptProfilePII: vi.fn((u: Record<string, unknown>) => u),
+        encryptSensitiveField: vi.fn((v: unknown) => v),
+      };
+    });
 
     const userRow: Record<string, any> = {
       email: "alice@paayh.com",
@@ -234,15 +238,23 @@ describe("Auth, Profile & Permanent Deactivation", () => {
 
     vi.doMock("@/lib/utils/dbAdmin", () => ({
       default: {
-        rpc: vi.fn().mockResolvedValue({
-          data: {
-            success: true,
-            ledger_pseudonym: "user_a1b2c3d4",
-            referrer_email: null,
-            referee_emails: [],
-            mutual_holder_emails: [],
-          },
-          error: null,
+        rpc: vi.fn(async (fn: string) => {
+          if (fn === "check_wallet_pin_lockout") {
+            return { data: { is_locked: false, failed_attempts: 0, remaining_seconds: 0 }, error: null };
+          }
+          if (fn === "deactivate_user_atomic") {
+            return {
+              data: {
+                success: true,
+                ledger_pseudonym: "user_a1b2c3d4",
+                referrer_email: null,
+                referee_emails: [],
+                mutual_holder_emails: [],
+              },
+              error: null,
+            };
+          }
+          return { data: null, error: null };
         }),
         from: vi.fn((table: string) => {
           if (table === "users") {
@@ -250,16 +262,19 @@ describe("Auth, Profile & Permanent Deactivation", () => {
               select: vi.fn().mockReturnThis(),
               eq: vi.fn().mockReturnThis(),
               ilike: vi.fn().mockReturnThis(),
-              maybeSingle: vi.fn().mockResolvedValue({
+              maybeSingle: vi.fn(async () => ({
                 data: {
                   username: "victim_handle",
                   balance: 1500,
                   is_agent: false,
                   referred_by: null,
                   last_active_at: new Date().toISOString(),
+                  wallet_pin_hash: await (
+                    await vi.importActual<typeof import("@/lib/security/piiCrypto")>("@/lib/security/piiCrypto")
+                  ).hashWalletPinAsync("4829", "victim@paayh.com"),
                 },
                 error: null,
-              }),
+              })),
             };
           }
           if (table === "notifications") {
@@ -291,7 +306,7 @@ describe("Auth, Profile & Permanent Deactivation", () => {
     const req = new NextRequest("https://paayh.com/api/profile/deactivate", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ confirmText: "DEACTIVATE", forfeitConfirmed: true }),
+      body: JSON.stringify({ confirmText: "DEACTIVATE", pin: "4829", forfeitConfirmed: true }),
     });
     const res = await POST(req);
     expect(res.status).toBe(200);
@@ -520,6 +535,7 @@ describe("Payments, Verify & Wallet-Pay Security", () => {
           success: true,
           status: "success",
           amount: 100, // underpaid vs expected 5000
+          currency: "NGN",
           reference: "ref-123",
         }),
       },

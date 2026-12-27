@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 
 import CustomSelect from "@/components/ui/CustomSelect";
 import {
@@ -91,6 +92,7 @@ export default function Step3OfferAndCopySection({
   adType,
   isAdmin,
 }: Step3OfferAndCopySectionProps) {
+  const { t } = useI18n();
   const isWebsiteLinkAllowed = isCtaButtonAllowedForCategory(adType, "website");
   const isLongFormAllowed =
     adType !== "product_sales" &&
@@ -142,13 +144,13 @@ export default function Step3OfferAndCopySection({
       {adType === "product_sales" ? (
         <div className={styles.modernSectionCard}>
           <div className={styles.modernSectionHeader}>
-            <span className={styles.modernSectionTitle}>Product Offer</span>
+            <span className={styles.modernSectionTitle}>{t("ad.productOffer", "Product Offer")}</span>
             <span className={styles.modernSectionBadge}>{formSelections.productCtaType || "Buy"}</span>
           </div>
           <div className={styles.modernSectionBody}>
             <div className={styles.formGroup}>
               <label className={styles.fieldLabelBold}>
-                Product Name{" "}
+                {t("ad.productName", "Product Name")}{" "}
                 <span className={styles.charCount}>{formSelections.productName.length}/80</span>
               </label>
               <input
@@ -185,7 +187,7 @@ export default function Step3OfferAndCopySection({
             </div>
 
             <div className={styles.formGroup}>
-              <label className={styles.fieldLabelBold}>Action Button</label>
+              <label className={styles.fieldLabelBold}>{t("ad.actionButton", "Action Button")}</label>
               <CustomSelect
                 value={
                   formSelections.productCtaType && !PRESET_CTA_SET.has(formSelections.productCtaType)
@@ -241,7 +243,7 @@ export default function Step3OfferAndCopySection({
             {formSelections.productCtaType !== "None" && (
             <div className={styles.formGroup}>
               <div className={styles.ctaLabelRow}>
-                <label className={styles.fieldLabelBold}>Target URL (https://)</label>
+                <label className={styles.fieldLabelBold}>{t("ad.targetUrl", "Target URL (https://)")}</label>
               </div>
               <input
                 type="text"

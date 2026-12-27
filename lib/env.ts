@@ -2,6 +2,7 @@ import { z } from "zod";
 
 const envSchema = z.object({
   AUTH0_SECRET: z.string().min(1, "AUTH0_SECRET is required"),
+  EARN_TOKEN_SECRET: z.string().optional(),
   AUTH0_BASE_URL: z.string().optional(),
   AUTH0_ISSUER_BASE_URL: z.string().optional(),
   AUTH0_CLIENT_ID: z.string().optional(),
@@ -57,6 +58,7 @@ export const getEnv = () => {
     console.warn("⚠️ Environment Variable Warning:", result.error.format());
     return {
       AUTH0_SECRET: process.env.AUTH0_SECRET || "",
+      EARN_TOKEN_SECRET: process.env.EARN_TOKEN_SECRET || undefined,
       NEXT_PUBLIC_SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL || "",
       NEXT_PUBLIC_SUPABASE_ANON_KEY:
         process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
@@ -83,6 +85,20 @@ export const getEnv = () => {
     if (isWeakSecret) {
       console.error(
         "🚨 CRITICAL SECURITY ERROR: AUTH0_SECRET is set to an insecure default placeholder or is under 32 characters in production. Generate a secure random 32+ char key!"
+      );
+    }
+
+    const earnSecret = (parsedData.EARN_TOKEN_SECRET || "").trim();
+    if (!earnSecret || earnSecret.length < 32 || earnSecret === "xea-default-auth0-secret-key-32ch") {
+      console.warn(
+        "⚠️ SECURITY WARNING: EARN_TOKEN_SECRET should be configured with a dedicated random 32+ character key separate from AUTH0_SECRET/NEXTAUTH_SECRET in production."
+      );
+    } else if (
+      earnSecret === parsedData.AUTH0_SECRET ||
+      (process.env.NEXTAUTH_SECRET && earnSecret === process.env.NEXTAUTH_SECRET.trim())
+    ) {
+      console.warn(
+        "⚠️ SECURITY WARNING: EARN_TOKEN_SECRET must be distinct from AUTH0_SECRET and NEXTAUTH_SECRET in production."
       );
     }
   }

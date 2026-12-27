@@ -7,7 +7,8 @@ import { POH_PROOF_PREFIX_V2 } from "./cnsa2Crypto";
  *
  * Seals physical motor telemetry vectors into an unforgeable HMAC-SHA-384 signature,
  * binding the client's physical interaction directly to the server-issued ad impression token.
- * Maintains 100% backward compatibility with legacy unprefixed HMAC-SHA-256 proofs.
+ * Legacy unprefixed HMAC-SHA-256 proofs are rejected by default unless
+ * `ALLOW_LEGACY_POH_SHA256 === "true"` is explicitly set.
  */
 
 export interface InteractionProofPayload {
@@ -45,7 +46,8 @@ export function generateInteractionProof(
 
 /**
  * Verifies that the provided interaction proof token matches the canonical telemetry.
- * Supports both CNSA 2.0 `poh:v2:` (HMAC-SHA-384) and legacy unprefixed HMAC-SHA-256 tokens.
+ * Enforces CNSA 2.0 `poh:v2:` (HMAC-SHA-384) by default. Legacy unprefixed HMAC-SHA-256
+ * tokens are rejected unless `ALLOW_LEGACY_POH_SHA256 === "true"` is explicitly set.
  */
 export function verifyInteractionProof(
   payload: InteractionProofPayload,
@@ -58,27 +60,25 @@ export function verifyInteractionProof(
 
   if (proofToken.startsWith(POH_PROOF_PREFIX_V2)) {
     const providedHex = proofToken.slice(POH_PROOF_PREFIX_V2.length);
+    if (!/^[0-9a-fA-F]{96}$/.test(providedHex)) return false;
     const expectedBuf = crypto.createHmac("sha384", secretKey).update(canonicalString).digest();
-    try {
-      const providedBuf = Buffer.from(providedHex, "hex");
-      return (
-        providedBuf.length === expectedBuf.length &&
-        crypto.timingSafeEqual(providedBuf, expectedBuf)
-      );
-    } catch {
-      return false;
-    }
+    const providedBuf = Buffer.from(providedHex, "hex");
+    return (
+      providedBuf.length === expectedBuf.length &&
+      crypto.timingSafeEqual(providedBuf, expectedBuf)
+    );
   }
 
-  // Legacy unprefixed HMAC-SHA-256 verification
-  const legacyExpectedBuf = crypto.createHmac("sha256", secretKey).update(canonicalString).digest();
-  try {
-    const providedBuf = Buffer.from(proofToken, "hex");
-    return (
-      providedBuf.length === legacyExpectedBuf.length &&
-      crypto.timingSafeEqual(providedBuf, legacyExpectedBuf)
-    );
-  } catch {
+  // Legacy unprefixed HMAC-SHA-256 verification is disabled by default; opt in explicitly via env flag.
+  if (process.env.ALLOW_LEGACY_POH_SHA256 !== "true") {
     return false;
   }
+
+  if (!/^[0-9a-fA-F]{64}$/.test(proofToken)) return false;
+  const legacyExpectedBuf = crypto.createHmac("sha256", secretKey).update(canonicalString).digest();
+  const providedBuf = Buffer.from(proofToken, "hex");
+  return (
+    providedBuf.length === legacyExpectedBuf.length &&
+    crypto.timingSafeEqual(providedBuf, legacyExpectedBuf)
+  );
 }

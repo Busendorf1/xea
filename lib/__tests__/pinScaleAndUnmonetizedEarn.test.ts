@@ -138,12 +138,12 @@ describe("Wallet PIN Scale Proof Cache, Unmonetized 403 Enforcement & Bounded Ag
       expect.objectContaining({ p_user_email: "locksync@paayh.com", p_success: false })
     );
 
-    // clearFailedPinAttempts clears both Redis keys and Postgres
+    // clearFailedPinAttempts clears Redis keys individually (Cluster CROSSSLOT-safe) including pin_db_locked markers and Postgres
     await clearFailedPinAttempts(bucket);
-    expect(redisDelSpy).toHaveBeenCalledWith(
-      "wallet_pin_fail:locksync@paayh.com",
-      "wallet_pin_reset_fail:locksync@paayh.com"
-    );
+    expect(redisDelSpy).toHaveBeenCalledWith("wallet_pin_fail:locksync@paayh.com");
+    expect(redisDelSpy).toHaveBeenCalledWith("wallet_pin_reset_fail:locksync@paayh.com");
+    expect(redisDelSpy).toHaveBeenCalledWith("pin_db_locked:wallet_pin_fail:locksync@paayh.com");
+    expect(redisDelSpy).toHaveBeenCalledWith("pin_db_locked:wallet_pin_reset_fail:locksync@paayh.com");
     expect(rpcSpy).toHaveBeenCalledWith(
       "record_wallet_pin_attempt",
       expect.objectContaining({ p_user_email: "locksync@paayh.com", p_success: true })
@@ -160,6 +160,16 @@ describe("Wallet PIN Scale Proof Cache, Unmonetized 403 Enforcement & Bounded Ag
       return { data: null, error: null };
     });
 
+    vi.doMock("@/lib/auth0", () => ({
+      auth0: {
+        getSession: vi.fn().mockResolvedValue({
+          user: {
+            email: "pinroute@paayh.com",
+            auth_time: Math.floor(Date.now() / 1000) - 30,
+          },
+        }),
+      },
+    }));
     vi.doMock("@/lib/authHelper", () => ({
       getAuthenticatedEmail: vi.fn().mockResolvedValue("pinroute@paayh.com"),
     }));
@@ -360,6 +370,16 @@ describe("Wallet PIN Scale Proof Cache, Unmonetized 403 Enforcement & Bounded Ag
     vi.resetModules();
     const addsQuerySpy = vi.fn();
     vi.doMock("@/lib/redis", () => ({ default: { status: "end" }, isRedisReady: () => false }));
+    vi.doMock("@/lib/auth0", () => ({
+      auth0: {
+        getSession: vi.fn().mockResolvedValue({
+          user: {
+            email: "pinroute@paayh.com",
+            auth_time: Math.floor(Date.now() / 1000) - 30,
+          },
+        }),
+      },
+    }));
     vi.doMock("@/lib/authHelper", () => ({ isAdminEmail: () => false }));
     vi.doMock("@/lib/utils/dbAdmin", () => ({
       default: {
@@ -548,6 +568,7 @@ describe("Wallet PIN Scale Proof Cache, Unmonetized 403 Enforcement & Bounded Ag
     }));
     vi.doMock("@/lib/impressionBuffer", () => ({
       bufferAdImpression: vi.fn().mockResolvedValue(undefined),
+      bufferAdMutualImpression: vi.fn().mockResolvedValue(undefined),
     }));
     vi.doMock("@/lib/webhookDispatcher", () => ({
       dispatchEarningWebhook: vi.fn().mockResolvedValue(undefined),

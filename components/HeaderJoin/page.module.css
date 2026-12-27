@@ -145,8 +145,8 @@
     flex-direction: column;
     position: absolute;
     top: calc(100% + 8px);
-    right: 1.5rem;
-    left: auto;
+    inset-inline-end: 1.5rem;
+    inset-inline-start: auto;
     width: auto;
     min-width: 180px;
     max-width: calc(100vw - 2rem);

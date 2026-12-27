@@ -5,6 +5,7 @@ import * as cacheUtils from "@/lib/utils/cache";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
 import { isExemptFromBarriersAndInactivity } from "../adminHelper";
 import { checkAndNotifyClickAndAtwMilestones } from "@/lib/notifications/milestoneNotifications";
+import { resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
 import { computeEarnRetargetSpacingMs } from "@/lib/ads/eightHourWindowCap";
 import type { EarnClaimOutput } from "./claimProcessor";
 
@@ -21,9 +22,13 @@ export async function evictExhaustedAdCaches(adId: string): Promise<void> {
     evictAdFromL1FeedCaches(adId);
   } catch {}
   if (isRedisReady()) {
-    await redisConnection
-      .del(`ad:detail:${adId}`, "campaigns:shared_pool:v1", "bids:zset:global")
-      .catch(() => {});
+    const { evictAdFromRedisCategoryPools } = await import("@/lib/feed/categoryPoolKeys");
+    await Promise.allSettled([
+      redisConnection
+        .del(`ad:detail:${adId}`, "campaigns:shared_pool:v1")
+        .catch(() => {}),
+      evictAdFromRedisCategoryPools(redisConnection, adId),
+    ]);
   }
 }
 
@@ -130,14 +135,32 @@ export async function checkRetargetCooldownGate(params: {
   }
   if (!cdVal) {
     try {
-      const { data: cdImp } = await supabaseAdmin
+      const cdUserId = await resolveUserIdByEmail(emailKey);
+      let cdQ = supabaseAdmin
         .from("ad_impressions")
-        .select("view_count, last_viewed_at")
-        .eq("ad_id", adId)
-        .eq("user_email", emailKey)
-        .maybeSingle();
-      if (Number(cdImp?.view_count || 0) > 0 && cdImp?.last_viewed_at) {
-        const lastMs = new Date(String(cdImp.last_viewed_at)).getTime();
+        .select("view_count, earned_count, last_earned_at, total_earned, last_viewed_at")
+        .eq("ad_id", adId);
+      cdQ = cdUserId ? cdQ.eq("user_id", cdUserId) : cdQ.eq("user_email", emailKey);
+      let cdRes = await cdQ.maybeSingle();
+
+      // Pre-migration fallback: if last_earned_at / earned_count columns do not exist yet,
+      // fall back to total_earned > 0 && last_viewed_at so /api/seen-only rows NEVER deadlock!
+      if (cdRes?.error) {
+        let fbQ = supabaseAdmin
+          .from("ad_impressions")
+          .select("view_count, total_earned, last_viewed_at")
+          .eq("ad_id", adId);
+        fbQ = cdUserId ? fbQ.eq("user_id", cdUserId) : fbQ.eq("user_email", emailKey);
+        cdRes = (await fbQ.maybeSingle()) as any;
+      }
+
+      const cdImp = cdRes?.data as Record<string, any> | null | undefined;
+      const lastEarnedRaw =
+        cdImp?.last_earned_at ||
+        (Number(cdImp?.total_earned || 0) > 0 ? cdImp?.last_viewed_at : null);
+
+      if (lastEarnedRaw) {
+        const lastMs = new Date(String(lastEarnedRaw)).getTime();
         const spacingMs = computeEarnRetargetSpacingMs(dailyRetargetCap);
         const elapsedMs = now - lastMs;
         if (Number.isFinite(lastMs) && elapsedMs + 120_000 < spacingMs) {
@@ -179,6 +202,7 @@ export async function syncClaimLedgerRow(params: {
   focusDurationSeconds: number;
   clampedBonusSeconds: number;
   resolvedEarningMeta: Record<string, any> | null;
+  skipAmountUpdate?: boolean;
 }): Promise<void> {
   const {
     txRef,
@@ -188,9 +212,12 @@ export async function syncClaimLedgerRow(params: {
     focusDurationSeconds,
     clampedBonusSeconds,
     resolvedEarningMeta,
+    skipAmountUpdate = false,
   } = params;
 
-  if (!txRef || (agentDeductedForLedger <= 0 && resolvedEarningMeta?.brand_name !== "Advertiser")) {
+  const needsAmountSync = !skipAmountUpdate && agentDeductedForLedger > 0;
+  const needsBrandSync = resolvedEarningMeta?.brand_name === "Advertiser";
+  if (!txRef || (!needsAmountSync && !needsBrandSync)) {
     return;
   }
 
@@ -220,7 +247,7 @@ export async function syncClaimLedgerRow(params: {
       brand_name: resolvedBrand,
       focus_duration_seconds: focusDurationSeconds,
       bonus_seconds: clampedBonusSeconds,
-      ...(agentDeductedForLedger > 0
+      ...(needsAmountSync
         ? {
             agent_commission_deducted: agentDeductedForLedger,
             net_amount: earnedRateNumber,
@@ -229,16 +256,76 @@ export async function syncClaimLedgerRow(params: {
     };
     const sourceLabel = typeof nextMeta.earning_source_label === "string" ? nextMeta.earning_source_label : "Ad View";
     const categoryLabel = typeof nextMeta.ad_category_label === "string" ? nextMeta.ad_category_label : "Business";
-    await supabaseAdmin
+    const { error: updateErr } = await supabaseAdmin
       .from("payments")
       .update({
-        ...(agentDeductedForLedger > 0 ? { amount: earnedRateNumber } : {}),
+        ...(needsAmountSync ? { amount: earnedRateNumber } : {}),
         description: `Earned from ${resolvedBrand} (${categoryLabel} • ${sourceLabel})`,
         metadata: nextMeta,
       })
       .eq("reference", txRef)
       .eq("user_email", emailKey);
-  } catch {}
+    if (updateErr) {
+      console.error("❌ Failed to sync earning statement ledger row:", {
+        txRef,
+        emailKey,
+        error: updateErr.message || updateErr,
+      });
+    }
+  } catch (err: any) {
+    console.error("❌ Exception syncing earning statement ledger row:", {
+      txRef,
+      emailKey,
+      error: err?.message || err,
+    });
+  }
+}
+
+/**
+ * Computes and persists an append-only chained HMAC-SHA-256 seal row into
+ * `public.ledger_hmac_seals` with `op_type = 'earning'` after the final net
+ * earn amount and agent commission fee are known.
+ * Secret (`LEDGER_HMAC_SECRET`) remains strictly outside PostgreSQL.
+ */
+export async function recordEarningLedgerSealWeb(params: {
+  txRef: string | null;
+  emailKey: string;
+  grossAmountNgn: number;
+  netAmountNgn: number;
+  agentFeeNgn: number;
+}): Promise<boolean> {
+  const { txRef, emailKey, grossAmountNgn, netAmountNgn, agentFeeNgn } = params;
+  if (!txRef || !(grossAmountNgn > 0 || netAmountNgn > 0)) return false;
+
+  try {
+    const { recordLedgerSeal } = await import("@/lib/security/ledgerSeal");
+    const seal = await recordLedgerSeal({
+      reference: txRef,
+      userEmail: emailKey,
+      opType: "earning",
+      grossAmountNgn: Math.max(grossAmountNgn, netAmountNgn),
+      netAmountNgn: Math.max(0, netAmountNgn),
+      totalFeeNgn: Math.max(0, agentFeeNgn),
+      bankCode: "",
+      accountLast4: "",
+    });
+    if (!seal || !seal.persisted) {
+      console.error("[ledgerSeal] CRITICAL: Earning HMAC seal was not persisted.", {
+        txRef,
+        emailKey,
+        hasSeal: Boolean(seal),
+      });
+      return false;
+    }
+    return true;
+  } catch (err: any) {
+    console.error("[ledgerSeal] CRITICAL: Exception recording earning HMAC seal:", {
+      txRef,
+      emailKey,
+      error: err?.message || err,
+    });
+    return false;
+  }
 }
 
 /**
@@ -269,7 +356,9 @@ export async function notifyAtomicEarnMilestones(params: {
 
   if (!atomicResult || !atomicResult.success || isExemptEarn) return null;
 
-  const prevClicksApprox = Math.max(0, liveClicks - 1);
+  const prevClicksApprox = atomicResult.progress_skipped
+    ? liveClicks
+    : Math.max(0, liveClicks - 1);
   const hasCancelledAtomic = hasCancelledResolved;
   const prevMonetizedAtomic =
     typeof atomicResult.prev_monetized === "boolean"

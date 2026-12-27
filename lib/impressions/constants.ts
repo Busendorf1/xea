@@ -1,9 +1,20 @@
 import redisConnection, * as redisModule from "../redis";
+export {
+  computeBufferShardIndex,
+  formatBufferShardKey,
+  getBufferReadKeys,
+  getBufferRoutedAndLegacyKeys,
+  getBufferShardKeys,
+  getRedisBufferShardCount,
+  parseRedisBufferShardCount,
+  resolveBufferShardKey,
+} from "../redis/clusterKeys";
 
 export type CanonicalClickType =
   | "phone"
   | "whatsapp"
   | "website"
+  | "share"
   | "email"
   | "product_cta"
   | "ios"
@@ -16,6 +27,7 @@ export const CLICK_TYPE_TO_COLUMN: Record<CanonicalClickType, string> = {
   phone: "clicks_phone",
   whatsapp: "clicks_whatsapp",
   website: "clicks_website",
+  share: "clicks_share",
   email: "clicks_email",
   product_cta: "clicks_product_cta",
   ios: "clicks_ios",
@@ -25,28 +37,35 @@ export const CLICK_TYPE_TO_COLUMN: Record<CanonicalClickType, string> = {
   poll: "clicks_poll",
 };
 
-export const REDIS_KEY_IMPRESSIONS = "buffer:ad_impressions";
-export const REDIS_KEY_MUTUAL_IMPRESSIONS = "buffer:ad_mutual_impressions";
-export const REDIS_KEY_HIGHLIGHT_IMPRESSIONS = "buffer:highlight_impressions";
-export const REDIS_KEY_POLL_VOTES = "buffer:ad_poll_votes";
-export const REDIS_KEY_MUTUAL_ADDS = "buffer:ad_mutual_adds";
+// Canonical Redis Cluster `{hash_tag}` keys keep each buffer, its `:processing:*` batch hashes,
+// and its `:processing_index` SET in the exact same hash slot (zero CROSSSLOT errors).
+export const REDIS_KEY_IMPRESSIONS = "buffer:{ad_impressions}";
+export const REDIS_KEY_MUTUAL_IMPRESSIONS = "buffer:{ad_mutual_impressions}";
+export const REDIS_KEY_USER_AD_IMPRESSIONS = "buffer:{user_ad_impressions}";
+export const REDIS_KEY_USER_CLICK_PROGRESS = "buffer:{user_click_progress}";
+export const REDIS_KEY_ATW_BUFFER = "buffer:{atw_score_deltas}";
+export const REDIS_KEY_HIGHLIGHT_IMPRESSIONS = "buffer:{highlight_impressions}";
+export const REDIS_KEY_POLL_VOTES = "buffer:{ad_poll_votes}";
+export const REDIS_KEY_MUTUAL_ADDS = "buffer:{ad_mutual_adds}";
 export const REDIS_BUDGET_PREFIX = "ad:budget_rem:";
 
-const REDIS_KEY_CLICKS_PHONE = "buffer:clicks_phone";
-const REDIS_KEY_CLICKS_WHATSAPP = "buffer:clicks_whatsapp";
-const REDIS_KEY_CLICKS_WEBSITE = "buffer:clicks_website";
-const REDIS_KEY_CLICKS_EMAIL = "buffer:clicks_email";
-const REDIS_KEY_CLICKS_PRODUCT_CTA = "buffer:clicks_product_cta";
-const REDIS_KEY_CLICKS_IOS = "buffer:clicks_ios";
-const REDIS_KEY_CLICKS_ANDROID = "buffer:clicks_android";
-const REDIS_KEY_CLICKS_WATCH_NOW = "buffer:clicks_watch_now";
-const REDIS_KEY_CLICKS_READ_MORE = "buffer:clicks_read_more";
-const REDIS_KEY_CLICKS_POLL = "buffer:clicks_poll";
+const REDIS_KEY_CLICKS_PHONE = "buffer:{clicks_phone}";
+const REDIS_KEY_CLICKS_WHATSAPP = "buffer:{clicks_whatsapp}";
+const REDIS_KEY_CLICKS_WEBSITE = "buffer:{clicks_website}";
+const REDIS_KEY_CLICKS_SHARE = "buffer:{clicks_share}";
+const REDIS_KEY_CLICKS_EMAIL = "buffer:{clicks_email}";
+const REDIS_KEY_CLICKS_PRODUCT_CTA = "buffer:{clicks_product_cta}";
+const REDIS_KEY_CLICKS_IOS = "buffer:{clicks_ios}";
+const REDIS_KEY_CLICKS_ANDROID = "buffer:{clicks_android}";
+const REDIS_KEY_CLICKS_WATCH_NOW = "buffer:{clicks_watch_now}";
+const REDIS_KEY_CLICKS_READ_MORE = "buffer:{clicks_read_more}";
+const REDIS_KEY_CLICKS_POLL = "buffer:{clicks_poll}";
 
 export const CLICK_BUFFER_REDIS_KEYS: Record<CanonicalClickType, string> = {
   phone: REDIS_KEY_CLICKS_PHONE,
   whatsapp: REDIS_KEY_CLICKS_WHATSAPP,
   website: REDIS_KEY_CLICKS_WEBSITE,
+  share: REDIS_KEY_CLICKS_SHARE,
   email: REDIS_KEY_CLICKS_EMAIL,
   product_cta: REDIS_KEY_CLICKS_PRODUCT_CTA,
   ios: REDIS_KEY_CLICKS_IOS,

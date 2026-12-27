@@ -45,9 +45,12 @@ export default function TermsAgreementCheckbox({
 
   return (
     <div
+      translate="no"
+      lang="en"
+      dir="ltr"
       className={`${styles.container} ${isCard ? styles.containerCard : ""} ${
         errorMessage ? styles.containerCardError : ""
-      } ${className}`}
+      } notranslate ${className}`}
     >
       {/* 1. Clear Review Instruction Header */}
       <div className={styles.instructionRow}>

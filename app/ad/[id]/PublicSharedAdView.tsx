@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { writePendingSharedAdId } from "@/lib/utils/scopedClientStorage";
 import Link from "next/link";
 import { shouldShowAppBanner } from "@/components/AppDeepLinkBanner";
 import AdCard, { type Ad as CardAd } from "@/components/ui/AdCard";
@@ -155,12 +156,10 @@ export default function PublicSharedAdView({
   }, [ad, adId]);
 
   const persistSharedAdId = () => {
-    try {
-      const targetId = ad?.id || adId;
-      if (targetId && typeof window !== "undefined") {
-        localStorage.setItem("sharedAdId", String(targetId));
-      }
-    } catch {}
+    const targetId = ad?.id || adId;
+    if (targetId && typeof window !== "undefined") {
+      writePendingSharedAdId(String(targetId));
+    }
   };
 
   return (

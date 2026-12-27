@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
-import { describe, it, expect } from "vitest";
+import { NextRequest } from "next/server";
+import { describe, it, expect, vi } from "vitest";
 import {
   BOOKMARK_NUDGE_DAY_MS,
   BOOKMARK_NUDGE_MIN_SPACING_MS,
@@ -102,5 +103,82 @@ describe("In-Feed Bookmark Re-Surface Nudge Scheduler & Wiring", () => {
     expect(termsSrc).toContain("graveyard");
     expect(faqSrc).toContain("graveyard");
     expect(faqSrc).toContain("once every 24 hours");
+  });
+
+  it("passes peek=1 on passive Feed nudge while Bookmarks page load still marks viewed", () => {
+    const nudgeHookSrc = fs.readFileSync(
+      path.join(REPO_ROOT, "lib/hooks/useBookmarkFeedNudge.ts"),
+      "utf8"
+    );
+    const bookmarksFeedSrc = fs.readFileSync(
+      path.join(REPO_ROOT, "components/Feed/BookmarksFeed.tsx"),
+      "utf8"
+    );
+
+    expect(nudgeHookSrc).toContain("/api/bookmarks?limit=20&peek=1");
+    expect(nudgeHookSrc).not.toMatch(/fetch\(["']\/api\/bookmarks\?limit=20["']/);
+    expect(bookmarksFeedSrc).toContain('"/api/bookmarks?limit=20"');
+    expect(bookmarksFeedSrc).not.toContain("/api/bookmarks?limit=20&peek=1");
+  });
+
+  it("GET /api/bookmarks honors peek=1 (markViewed=false), normal load (markViewed=true), and summary ETag/304", async () => {
+    vi.resetModules();
+    const getBookmarkedFeedForUser = vi.fn(async (_email: string, opts: any) => ({
+      ads: [],
+      profiles: {},
+      bookmarkedAdIds: [],
+      unreadCount: opts.markViewed ? 0 : 3,
+      nextCursor: null,
+      hasMore: false,
+    }));
+    const getBookmarkSummaryForUser = vi.fn(async () => ({
+      unreadCount: 3,
+      totalBookmarks: 5,
+      version: 1,
+      updatedAt: 1700000000000,
+      etag: 'W/"bm-3-5-abc"',
+    }));
+
+    vi.doMock("@/lib/authHelper", () => ({
+      getAuthenticatedEmail: vi.fn(async () => "viewer@example.com"),
+    }));
+    vi.doMock("@/lib/edgeRateLimit", () => ({
+      checkRateLimit: vi.fn(async () => ({ allowed: true })),
+    }));
+    vi.doMock("@/lib/bookmarks/bookmarkService", () => ({
+      getBookmarkedFeedForUser,
+      getBookmarkSummaryForUser,
+      toggleBookmarkForUser: vi.fn(),
+    }));
+
+    const { GET } = await import("@/app/api/bookmarks/route");
+
+    const peekRes = await GET(new NextRequest("http://localhost/api/bookmarks?limit=20&peek=1"));
+    expect(peekRes.status).toBe(200);
+    expect(getBookmarkedFeedForUser).toHaveBeenLastCalledWith("viewer@example.com", {
+      markViewed: false,
+      limit: 20,
+      cursor: null,
+    });
+
+    const viewRes = await GET(new NextRequest("http://localhost/api/bookmarks?limit=20"));
+    expect(viewRes.status).toBe(200);
+    expect(getBookmarkedFeedForUser).toHaveBeenLastCalledWith("viewer@example.com", {
+      markViewed: true,
+      limit: 20,
+      cursor: null,
+    });
+
+    const sumRes = await GET(new NextRequest("http://localhost/api/bookmarks?mode=summary"));
+    expect(sumRes.status).toBe(200);
+    expect(sumRes.headers.get("etag")).toBe('W/"bm-3-5-abc"');
+
+    const notModRes = await GET(
+      new NextRequest("http://localhost/api/bookmarks?mode=summary", {
+        headers: { "if-none-match": 'W/"bm-3-5-abc"' },
+      })
+    );
+    expect(notModRes.status).toBe(304);
+    expect(notModRes.headers.get("etag")).toBe('W/"bm-3-5-abc"');
   });
 });

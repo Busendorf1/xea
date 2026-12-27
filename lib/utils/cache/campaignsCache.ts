@@ -77,6 +77,7 @@ export async function invalidateCachedUserCampaigns(email?: string): Promise<voi
       const emailLower = email.toLowerCase().trim();
       await Promise.all([
         redisConnection.del(`user:campaigns:${emailLower}`),
+        redisConnection.del(`edge:campaigns:v1:${emailLower}`),
         redisConnection.del(`user:campaign_analytics:${emailLower}`),
       ]);
     }

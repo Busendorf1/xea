@@ -10,9 +10,11 @@ import { verifyTransactionPinEdge } from "../_shared/walletPin.ts";
 import { upstashPipeline } from "../_shared/rateLimit.ts";
 import {
   checkEdgeFinancialSecurityGuards,
+  checkEdgeRedisSecurityHold,
   checkEdgeTransferVelocityAndRecipients,
   recordEdgeTransferRecipient,
 } from "../_shared/securityControls.ts";
+import { resolveUserIdByEmailEdge } from "../_shared/userIdResolver.ts";
 
 const EDGE_WALLET_UNLOCK_LUA =
   "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
@@ -24,21 +26,19 @@ async function acquireEdgeWalletMutex(
   | { acquired: true; lockKey: string; token: string; lockedInRedis: boolean }
   | { acquired: false; unavailable?: boolean }
 > {
-  const hasRedisConfig = Boolean(
-    (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim() &&
-      (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim(),
-  );
   const lockKey = `lock:wallet:${cleanEmail}`;
   const token = crypto.randomUUID();
   const res = await upstashPipeline([["SET", lockKey, token, "NX", "EX", ttlSec]]).catch(() => null);
-  if (!res || res[0]?.error) {
-    if (hasRedisConfig) {
-      return { acquired: false, unavailable: true };
-    }
-    return { acquired: true, lockKey, token, lockedInRedis: false };
+  // Fail closed whenever Upstash env vars are missing, circuit-open, or unreachable.
+  // (upstashPipeline returns null when UPSTASH_REDIS_REST_URL/TOKEN are unset.)
+  if (!Array.isArray(res) || res.length === 0 || !res[0] || res[0]?.error) {
+    return { acquired: false, unavailable: true };
+  }
+  if (res[0]?.result === null) {
+    return { acquired: false };
   }
   if (res[0]?.result !== "OK") {
-    return { acquired: false };
+    return { acquired: false, unavailable: true };
   }
   return { acquired: true, lockKey, token, lockedInRedis: true };
 }
@@ -54,6 +54,37 @@ async function releaseEdgeWalletMutex(lock: {
   );
 }
 
+const IDEMPOTENCY_KEY_RE = /^[a-zA-Z0-9._:-]+$/;
+
+function validateOptionalIdempotencyKeyEdge(
+  body: Record<string, unknown>,
+  allowReferenceFallback = false,
+): { ok: true; key: string } | { ok: false; response: Response } {
+  const candidates = allowReferenceFallback
+    ? [body?.idempotencyKey, body?.idempotency_key, body?.reference]
+    : [body?.idempotencyKey, body?.idempotency_key];
+  let trimmed = "";
+  for (const raw of candidates) {
+    if (raw === undefined || raw === null) continue;
+    const t = String(raw).trim();
+    if (t) {
+      trimmed = t;
+      break;
+    }
+  }
+  if (!trimmed) return { ok: true, key: "" };
+  if (trimmed.length < 8 || trimmed.length > 128 || !IDEMPOTENCY_KEY_RE.test(trimmed)) {
+    return {
+      ok: false,
+      response: errorResponse(
+        "Invalid idempotency key. Must be 8-128 characters using letters, numbers, '.', '_', ':', or '-'.",
+        400,
+      ),
+    };
+  }
+  return { ok: true, key: trimmed };
+}
+
 async function deriveDeterministicEdgeIdempotencyKey(prefix: string, seed: string): Promise<string> {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(seed));
   const hex = Array.from(new Uint8Array(buf))
@@ -61,6 +92,50 @@ async function deriveDeterministicEdgeIdempotencyKey(prefix: string, seed: strin
     .join("")
     .slice(0, 24);
   return `${prefix}_${hex}`;
+}
+
+function maskCounterpartyEmailEdge(email: string): string {
+  const clean = String(email || "").trim().toLowerCase();
+  const atIdx = clean.indexOf("@");
+  if (atIdx <= 0) return "****";
+  const local = clean.slice(0, atIdx);
+  const domain = clean.slice(atIdx + 1);
+  const maskedLocal = local.length <= 1 ? "*" : `${local[0]}***`;
+  return `${maskedLocal}@${domain}`;
+}
+
+function isMissingRpcErrorEdge(err: unknown, rpcName: string): boolean {
+  if (!err || typeof err !== "object") return false;
+  const anyErr = err as { code?: unknown; message?: unknown };
+  const code = String(anyErr.code || "").trim();
+  if (code === "42883" || code === "PGRST202") return true;
+  if (code) return false;
+  const msg = String(anyErr.message || "").toLowerCase();
+  return (
+    msg.includes("could not find the function") ||
+    (msg.includes(rpcName.toLowerCase()) && msg.includes("does not exist"))
+  );
+}
+
+async function invalidateWalletCachesEdge(
+  email: string,
+  opts?: { includeCampaigns?: boolean; adId?: string | null },
+): Promise<void> {
+  const clean = String(email || "").toLowerCase().trim();
+  if (!clean) return;
+  // Single-key DEL/INCR commands only (Redis Cluster / CROSSSLOT safe)
+  const cmds: Array<Array<string | number>> = [
+    ["DEL", `user:profile:${clean}`],
+    ["DEL", `profile:${clean}`],
+    ["INCR", `statement:ver:${clean}`],
+  ];
+  if (opts?.includeCampaigns) {
+    cmds.push(["DEL", `user:campaigns:${clean}`]);
+  }
+  if (opts?.adId) {
+    cmds.push(["DEL", `ad:budget_rem:${String(opts.adId).trim()}`]);
+  }
+  await Promise.all(cmds.map((cmd) => upstashPipeline([cmd], 1500).catch(() => null)));
 }
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -319,6 +394,9 @@ export async function handleTransfer(
   cleanEmail: string,
   body: Record<string, unknown>,
 ): Promise<Response> {
+  const beneficiaryRefRaw = String(
+    body?.beneficiaryReference ?? body?.beneficiary_reference ?? "",
+  ).trim();
   const recipientInputRaw = String(
     body?.recipientEmail ||
       body?.recipient_username ||
@@ -332,35 +410,106 @@ export async function handleTransfer(
   const pin = body?.pin ?? body?.walletPin ?? body?.transactionPin;
   const walletUnlockToken = body?.walletUnlockToken;
 
-  if (!recipientRaw) {
+  if (!recipientRaw && !beneficiaryRefRaw) {
     return errorResponse("Recipient email or username is required.", 400);
+  }
+  if (beneficiaryRefRaw && (beneficiaryRefRaw.length < 4 || beneficiaryRefRaw.length > 128 || !IDEMPOTENCY_KEY_RE.test(beneficiaryRefRaw))) {
+    return errorResponse("Invalid beneficiary reference.", 400);
   }
   if (!Number.isFinite(amount) || amount <= 0) {
     return errorResponse("Transfer amount must be greater than zero.", 400);
   }
-  if (recipientRaw === cleanEmail) {
+  if (recipientRaw && recipientRaw === cleanEmail) {
     return errorResponse("You cannot transfer funds to yourself.", 400);
   }
 
   const securityGuard = await checkEdgeFinancialSecurityGuards(supabase, cleanEmail, "transfer");
   if (!securityGuard.allowed) {
-    return errorResponse(securityGuard.error || "Transfers are temporarily restricted.", securityGuard.statusCode);
+    return errorResponse(
+      securityGuard.error || "Transfers are temporarily restricted.",
+      securityGuard.statusCode,
+      securityGuard.code ? { code: securityGuard.code } : {},
+    );
   }
 
-  const [{ data: tombstone }, { data: sender }, recipientRes] = await Promise.all([
-    supabase
-      .from("deactivated_users")
-      .select("email")
-      .eq("email", cleanEmail)
-      .maybeSingle(),
-    supabase
+  const fetchSenderForTransfer = async () => {
+    const primary = await supabase
       .from("users")
-      .select("email, username, balance, ad_account_status, suspended_until, security_hold_until")
+      .select(
+        "id, email, username, balance, ad_account_status, suspended_until, security_hold_until, wallet_pin_hash, passphrase, wallet_pin_failed_attempts, wallet_pin_locked_until",
+      )
       .eq("email", cleanEmail)
-      .maybeSingle(),
-    resolveTransferRecipientEdge(supabase, recipientInputRaw, false),
+      .maybeSingle();
+    if (
+      !primary.error ||
+      (primary.error.code !== "42703" &&
+        !String(primary.error.message || "").includes("wallet_pin_") &&
+        !String(primary.error.message || "").includes("security_hold_until"))
+    ) {
+      return { data: primary.data, error: primary.error, hasLockCols: !primary.error };
+    }
+    const errMsg = String(primary.error.message || "").toLowerCase();
+    const missingPinHash = errMsg.includes("wallet_pin_hash");
+    const missingHold = errMsg.includes("security_hold_until");
+    const fbCols = [
+      "id",
+      "email",
+      "username",
+      "balance",
+      "ad_account_status",
+      "suspended_until",
+      ...(missingHold ? [] : ["security_hold_until"]),
+      ...(missingPinHash ? [] : ["wallet_pin_hash"]),
+      "passphrase",
+    ].join(", ");
+    const fb = await supabase
+      .from("users")
+      .select(fbCols)
+      .eq("email", cleanEmail)
+      .maybeSingle();
+    if (fb.error && fb.error.code === "42703") {
+      const fbMin = await supabase
+        .from("users")
+        .select("id, email, username, balance, ad_account_status, suspended_until, passphrase")
+        .eq("email", cleanEmail)
+        .maybeSingle();
+      return { data: fbMin.data, error: fbMin.error, hasLockCols: false };
+    }
+    return { data: fb.data, error: fb.error, hasLockCols: false };
+  };
+
+  const isWalletTombActive = (row: { reason?: unknown; rejoined_at?: unknown } | null | undefined): boolean => {
+    if (!row) return false;
+    const r = String(row.reason || "").toLowerCase().trim();
+    if (r === "admin_perm_banned" || r === "perm_banned" || r === "banned") return true;
+    return row.rejoined_at === null || row.rejoined_at === undefined || row.rejoined_at === "";
+  };
+  const fetchWalletTomb = async (targetEmail: string) => {
+    const res = await supabase
+      .from("deactivated_users")
+      .select("email, reason, rejoined_at")
+      .eq("email", targetEmail)
+      .maybeSingle();
+    if (
+      res?.error &&
+      (String(res.error.code || "") === "42703" ||
+        String(res.error.code || "") === "PGRST204" ||
+        String(res.error.message || "").toLowerCase().includes("rejoined_at"))
+    ) {
+      return await supabase
+        .from("deactivated_users")
+        .select("email, reason")
+        .eq("email", targetEmail)
+        .maybeSingle();
+    }
+    return res;
+  };
+  const [{ data: tombstone }, senderRes] = await Promise.all([
+    fetchWalletTomb(cleanEmail),
+    fetchSenderForTransfer(),
   ]);
-  if (tombstone) {
+  const sender = senderRes.data;
+  if (isWalletTombActive(tombstone)) {
     return errorResponse("This account has been deactivated.", 403);
   }
   if (!sender) {
@@ -375,22 +524,79 @@ export async function handleTransfer(
   ) {
     return errorResponse("Your account is currently restricted from transfers.", 403);
   }
-  if (
-    sender.security_hold_until &&
-    new Date(sender.security_hold_until).getTime() > Date.now()
-  ) {
-    const diffMs = Math.max(60_000, new Date(sender.security_hold_until).getTime() - Date.now());
-    const mins = Math.ceil(diffMs / 60_000);
-    const h = Math.floor(mins / 60);
-    const m = mins % 60;
-    const remLabel = h > 0 && m > 0 ? ` (about ${h}h ${m}m remaining)` : h > 0 ? ` (about ${h}h remaining)` : ` (about ${m}m remaining)`;
+
+  const senderHold = await checkEdgeRedisSecurityHold(
+    cleanEmail,
+    sender.security_hold_until,
+    !senderRes.error && "security_hold_until" in sender,
+  );
+  if (senderHold.active) {
+    const holdUntilMs = senderHold.holdUntilIso ? Date.parse(senderHold.holdUntilIso) : NaN;
+    const remLabel = Number.isFinite(holdUntilMs)
+      ? (() => {
+          const diffMs = Math.max(60_000, holdUntilMs - Date.now());
+          const mins = Math.ceil(diffMs / 60_000);
+          const h = Math.floor(mins / 60);
+          const m = mins % 60;
+          return h > 0 && m > 0
+            ? ` (about ${h}h ${m}m remaining)`
+            : h > 0
+              ? ` (about ${h}h remaining)`
+              : ` (about ${m}m remaining)`;
+        })()
+      : "";
     return errorResponse(
       `Your account is on a temporary 24-hour security hold following a Wallet PIN reset, PIN change, or phone number change. Withdrawals, outgoing and incoming transfers, and wallet payments are restricted until the hold expires${remLabel}.`,
       403,
-      { securityHoldUntil: sender.security_hold_until },
+      senderHold.holdUntilIso ? { securityHoldUntil: senderHold.holdUntilIso } : {},
     );
   }
 
+  // Verify sender Wallet PIN BEFORE leaking recipient existence, deactivation, or hold status
+  const pinCheck = await verifyTransactionPinEdge(
+    supabase,
+    cleanEmail,
+    pin,
+    walletUnlockToken,
+    { preFetchedUser: sender as Record<string, unknown>, hasLockCols: senderRes.hasLockCols },
+  );
+  if (!pinCheck.valid) {
+    return errorResponse(pinCheck.error || "Invalid Wallet PIN.", pinCheck.statusCode, {
+      ...(pinCheck.code ? { code: pinCheck.code } : {}),
+      attemptsLeft: pinCheck.attemptsLeft,
+      retryAfter: pinCheck.retryAfter,
+    });
+  }
+
+  let effectiveRecipientInput = recipientInputRaw;
+  if (beneficiaryRefRaw) {
+    const { data: priorTransferRow } = await supabase
+      .from("payments")
+      .select("metadata, user_email, type, status")
+      .eq("reference", beneficiaryRefRaw)
+      .eq("user_email", cleanEmail)
+      .eq("type", "transfer_sent")
+      .eq("status", "success")
+      .maybeSingle();
+    const meta = (priorTransferRow?.metadata && typeof priorTransferRow.metadata === "object"
+      ? priorTransferRow.metadata
+      : {}) as Record<string, unknown>;
+    const resolvedPriorEmail = String(
+      meta.recipient_email || meta.recipientEmail || meta.counterparty_email || "",
+    )
+      .trim()
+      .toLowerCase();
+    if (!resolvedPriorEmail || !EMAIL_PATTERN.test(resolvedPriorEmail)) {
+      return errorResponse(
+        "Saved beneficiary reference could not be verified. Please enter the recipient's username or email.",
+        404,
+        { code: "RECIPIENT_NOT_FOUND" },
+      );
+    }
+    effectiveRecipientInput = resolvedPriorEmail;
+  }
+
+  const recipientRes = await resolveTransferRecipientEdge(supabase, effectiveRecipientInput, false);
   if (!recipientRes.ok) {
     return errorResponse(recipientRes.error, recipientRes.status, {
       code: recipientRes.code,
@@ -405,18 +611,14 @@ export async function handleTransfer(
   }
 
   const [{ data: recTomb }, { data: recSecurityRow }] = await Promise.all([
-    supabase
-      .from("deactivated_users")
-      .select("email")
-      .eq("email", recipientEmail)
-      .maybeSingle(),
+    fetchWalletTomb(recipientEmail),
     supabase
       .from("users")
       .select("security_hold_until, ad_account_status, suspended_until")
       .eq("email", recipientEmail)
       .maybeSingle(),
   ]);
-  if (recTomb) {
+  if (isWalletTombActive(recTomb)) {
     return errorResponse("This account is temporarily unavailable. Please try again later.", 403);
   }
   const recHoldMs = recSecurityRow?.security_hold_until
@@ -432,18 +634,10 @@ export async function handleTransfer(
     recStatus === "banned" ||
     recStatus === "perm_banned" ||
     recStatus === "temp_blocked" ||
+    recStatus === "temp_banned" ||
     recStatus === "deactivated"
   ) {
     return errorResponse("This account is temporarily unavailable. Please try again later.", 403);
-  }
-
-  // Verify Wallet PIN only AFTER recipient existence & availability checks pass
-  const pinCheck = await verifyTransactionPinEdge(supabase, cleanEmail, pin, walletUnlockToken);
-  if (!pinCheck.valid) {
-    return errorResponse(pinCheck.error || "Invalid Wallet PIN.", pinCheck.statusCode, {
-      attemptsLeft: pinCheck.attemptsLeft,
-      retryAfter: pinCheck.retryAfter,
-    });
   }
 
   // Enforce per-minute velocity & 6-unique-recipient/24h cap (parity with web /api/payments/transfer)
@@ -452,15 +646,17 @@ export async function handleTransfer(
     return errorResponse(velCheck.error || "Transfer limit exceeded.", velCheck.statusCode);
   }
 
+  const idemCheck = validateOptionalIdempotencyKeyEdge(body, true);
+  if (!idemCheck.ok) {
+    return idemCheck.response;
+  }
+  const providedIdemKey = idemCheck.key;
   const amountKobo = Math.round(amount * 100);
-  const providedIdemKey = String(
-    body?.idempotencyKey || body?.idempotency_key || body?.reference || "",
-  ).trim();
   const idempotencyKey =
-    providedIdemKey.length >= 8
-      ? await deriveDeterministicEdgeIdempotencyKey("tr", `${cleanEmail}:${providedIdemKey}`)
+    providedIdemKey
+      ? await deriveDeterministicEdgeIdempotencyKey("trf", `${cleanEmail}:${providedIdemKey}`)
       : await deriveDeterministicEdgeIdempotencyKey(
-          "tr_auto",
+          "trf_auto",
           `${cleanEmail}|${recipientEmail}|${amountKobo}|${Math.floor(Date.now() / 15_000)}`,
         );
 
@@ -491,7 +687,7 @@ export async function handleTransfer(
       },
     );
 
-    if (rpcErr && String(rpcErr.message || "").includes("execute_p2p_transfer_atomic")) {
+    if (rpcErr && isMissingRpcErrorEdge(rpcErr, "execute_p2p_transfer_atomic")) {
       const legacyRes = await supabase.rpc("process_ledger_transfer", {
         p_sender_email: cleanEmail,
         p_recipient_email: recipientEmail,
@@ -503,16 +699,38 @@ export async function handleTransfer(
     }
 
     if (rpcErr || !rpcRes?.success) {
+      const code = String(rpcRes?.code || "");
+      const status =
+        code === "IDEMPOTENCY_CONFLICT" || code === "ALREADY_PROCESSED" || code === "DUPLICATE_TRANSFER"
+          ? 409
+          : code === "LOCK_TIMEOUT" || (!code && Boolean(rpcErr))
+            ? 503
+            : code === "SECURITY_HOLD" || code === "ACCOUNT_RESTRICTED" || code === "ACCOUNT_FROZEN"
+              ? 403
+              : 400;
       const rawErr = String(rpcRes?.error || rpcErr?.message || "Transfer failed. Please check balance.");
       const safeErr = /security\s*hold|temporary\s*hold|recipient.*(?:hold|frozen|blocked|suspended|deactivat)/i.test(rawErr)
         ? "This account is temporarily unavailable. Please try again later."
         : rawErr;
-      return errorResponse(safeErr, 400);
+      return errorResponse(safeErr, status, code ? { code } : {});
     }
 
-    if (!rpcRes.already_processed) {
-      await recordEdgeTransferRecipient(cleanEmail, recipientEmail);
+    if (rpcRes.already_processed === true) {
+      return errorResponse(
+        "Duplicate transfer request detected. This operation has already been submitted.",
+        409,
+        {
+          already_processed: true,
+          reference: rpcRes.reference || idempotencyKey,
+        },
+      );
     }
+
+    await Promise.all([
+      recordEdgeTransferRecipient(cleanEmail, recipientEmail),
+      invalidateWalletCachesEdge(cleanEmail),
+      invalidateWalletCachesEdge(recipientEmail),
+    ]);
 
     const recipientDisplayHandle = String(
       rpcRes.recipient_handle ||
@@ -521,7 +739,7 @@ export async function handleTransfer(
 
     return jsonResponse({
       success: true,
-      alreadyProcessed: Boolean(rpcRes.already_processed),
+      alreadyProcessed: false,
       reference: rpcRes.reference || idempotencyKey,
       amount,
       recipient: recipientDisplayHandle,
@@ -553,14 +771,40 @@ export async function handleWalletPay(
   const isAdmin = isAdminEmail(cleanEmail);
   const securityGuard = await checkEdgeFinancialSecurityGuards(supabase, cleanEmail, "wallet_pay");
   if (!securityGuard.allowed) {
-    return errorResponse(securityGuard.error || "Wallet payments are temporarily restricted.", securityGuard.statusCode);
+    return errorResponse(
+      securityGuard.error || "Wallet payments are temporarily restricted.",
+      securityGuard.statusCode,
+      securityGuard.code ? { code: securityGuard.code } : {},
+    );
   }
-  const { data: tomb } = await supabase
+  let tombRes = await supabase
     .from("deactivated_users")
-    .select("email")
+    .select("email, reason, rejoined_at")
     .eq("email", cleanEmail)
     .maybeSingle();
-  if (tomb) {
+  if (
+    tombRes?.error &&
+    (String(tombRes.error.code || "") === "42703" ||
+      String(tombRes.error.code || "") === "PGRST204" ||
+      String(tombRes.error.message || "").toLowerCase().includes("rejoined_at"))
+  ) {
+    tombRes = await supabase
+      .from("deactivated_users")
+      .select("email, reason")
+      .eq("email", cleanEmail)
+      .maybeSingle();
+  }
+  const tomb = tombRes?.data;
+  const tombReason = String(tomb?.reason || "").toLowerCase().trim();
+  const isTombActive =
+    Boolean(tomb) &&
+    (tombReason === "admin_perm_banned" ||
+      tombReason === "perm_banned" ||
+      tombReason === "banned" ||
+      tomb.rejoined_at === null ||
+      tomb.rejoined_at === undefined ||
+      tomb.rejoined_at === "");
+  if (isTombActive) {
     return errorResponse("Account is deactivated.", 403);
   }
 
@@ -579,6 +823,120 @@ export async function handleWalletPay(
   }
 
   try {
+    const fetchPayerRow = async () => {
+      const primary = await supabase
+        .from("users")
+        .select(
+          "id, security_hold_until, wallet_pin_hash, passphrase, wallet_pin_failed_attempts, wallet_pin_locked_until",
+        )
+        .eq("email", cleanEmail)
+        .maybeSingle();
+      if (
+        !primary.error ||
+        (primary.error.code !== "42703" &&
+          !String(primary.error.message || "").includes("wallet_pin_") &&
+          !String(primary.error.message || "").includes("security_hold_until"))
+      ) {
+        return { data: primary.data, error: primary.error, hasLockCols: !primary.error };
+      }
+      const errMsg = String(primary.error.message || "").toLowerCase();
+      const missingPinHash = errMsg.includes("wallet_pin_hash");
+      const missingHold = errMsg.includes("security_hold_until");
+      const fbCols = [
+        "id",
+        ...(missingHold ? [] : ["security_hold_until"]),
+        ...(missingPinHash ? [] : ["wallet_pin_hash"]),
+        "passphrase",
+      ].join(", ");
+      const fb = await supabase
+        .from("users")
+        .select(fbCols)
+        .eq("email", cleanEmail)
+        .maybeSingle();
+      if (fb.error && fb.error.code === "42703") {
+        const fbMin = await supabase
+          .from("users")
+          .select("id, passphrase")
+          .eq("email", cleanEmail)
+          .maybeSingle();
+        return { data: fbMin.data, error: fbMin.error, hasLockCols: false };
+      }
+      return { data: fb.data, error: fb.error, hasLockCols: false };
+    };
+
+    const enforceHoldAndPin = async (payerRes: {
+      // deno-lint-ignore no-explicit-any
+      data: any;
+      // deno-lint-ignore no-explicit-any
+      error: any;
+      hasLockCols: boolean;
+    }): Promise<Response | null> => {
+      const holdRow = payerRes.data;
+      const holdState = await checkEdgeRedisSecurityHold(
+        cleanEmail,
+        holdRow?.security_hold_until,
+        !payerRes.error && Boolean(holdRow && "security_hold_until" in holdRow),
+      );
+      if (holdState.active) {
+        const holdUntilMs = holdState.holdUntilIso ? Date.parse(holdState.holdUntilIso) : NaN;
+        const remLabel = Number.isFinite(holdUntilMs)
+          ? (() => {
+              const diffMs = Math.max(60_000, holdUntilMs - Date.now());
+              const mins = Math.ceil(diffMs / 60_000);
+              const h = Math.floor(mins / 60);
+              const m = mins % 60;
+              return h > 0 && m > 0
+                ? ` (about ${h}h ${m}m remaining)`
+                : h > 0
+                  ? ` (about ${h}h remaining)`
+                  : ` (about ${m}m remaining)`;
+            })()
+          : "";
+        return errorResponse(
+          `Your account is on a temporary 24-hour security hold following a Wallet PIN reset, PIN change, or phone number change. Withdrawals, outgoing and incoming transfers, and wallet payments are restricted until the hold expires${remLabel}.`,
+          403,
+          holdState.holdUntilIso ? { securityHoldUntil: holdState.holdUntilIso } : {},
+        );
+      }
+
+      const pinCheck = await verifyTransactionPinEdge(
+        supabase,
+        cleanEmail,
+        pin,
+        walletUnlockToken,
+        holdRow
+          ? {
+              preFetchedUser: holdRow as Record<string, unknown>,
+              hasLockCols: payerRes.hasLockCols,
+            }
+          : undefined,
+      );
+      if (!pinCheck.valid) {
+        return errorResponse(pinCheck.error || "Invalid Wallet PIN.", pinCheck.statusCode, {
+          ...(pinCheck.code ? { code: pinCheck.code } : {}),
+          attemptsLeft: pinCheck.attemptsLeft,
+          retryAfter: pinCheck.retryAfter,
+        });
+      }
+      return null;
+    };
+
+    // For non-admin callers, enforce security hold + Wallet PIN BEFORE validating payable resources
+    let preCheckedHoldAndPin = false;
+    let cachedPayerRes: {
+      // deno-lint-ignore no-explicit-any
+      data: any;
+      // deno-lint-ignore no-explicit-any
+      error: any;
+      hasLockCols: boolean;
+    } | null = null;
+    if (!isAdmin) {
+      cachedPayerRes = await fetchPayerRow();
+      const gateErr = await enforceHoldAndPin(cachedPayerRes);
+      if (gateErr) return gateErr;
+      preCheckedHoldAndPin = true;
+    }
+
     const validation = await validatePayableResource(supabase, {
       payType,
       userEmail: cleanEmail,
@@ -610,47 +968,21 @@ export async function handleWalletPay(
     const effectiveCost = isAdmin && serverCost === 0 ? 0 : serverCost;
     const skipPinForFreeAdmin = isAdmin && effectiveCost <= 0;
 
-    if (!skipPinForFreeAdmin) {
-      const { data: holdRow } = await supabase
-        .from("users")
-        .select("security_hold_until")
-        .eq("email", cleanEmail)
-        .maybeSingle();
-      if (
-        holdRow?.security_hold_until &&
-        new Date(holdRow.security_hold_until).getTime() > Date.now()
-      ) {
-        const diffMs = Math.max(60_000, new Date(holdRow.security_hold_until).getTime() - Date.now());
-        const mins = Math.ceil(diffMs / 60_000);
-        const h = Math.floor(mins / 60);
-        const m = mins % 60;
-        const remLabel =
-          h > 0 && m > 0
-            ? ` (about ${h}h ${m}m remaining)`
-            : h > 0
-              ? ` (about ${h}h remaining)`
-              : ` (about ${m}m remaining)`;
-        return errorResponse(
-          `Your account is on a temporary 24-hour security hold following a Wallet PIN reset, PIN change, or phone number change. Withdrawals, outgoing and incoming transfers, and wallet payments are restricted until the hold expires${remLabel}.`,
-          403,
-          { securityHoldUntil: holdRow.security_hold_until },
-        );
-      }
-
-      const pinCheck = await verifyTransactionPinEdge(supabase, cleanEmail, pin, walletUnlockToken);
-      if (!pinCheck.valid) {
-        return errorResponse(pinCheck.error || "Invalid Wallet PIN.", pinCheck.statusCode, {
-          attemptsLeft: pinCheck.attemptsLeft,
-          retryAfter: pinCheck.retryAfter,
-        });
-      }
+    if (!skipPinForFreeAdmin && !preCheckedHoldAndPin) {
+      const payerRes = cachedPayerRes ?? (await fetchPayerRow());
+      const gateErr = await enforceHoldAndPin(payerRes);
+      if (gateErr) return gateErr;
     }
 
-    const providedIdemKey = String(body?.idempotencyKey || body?.idempotency_key || "").trim();
+    const walletIdemCheck = validateOptionalIdempotencyKeyEdge(body, false);
+    if (!walletIdemCheck.ok) {
+      return walletIdemCheck.response;
+    }
+    const providedIdemKey = walletIdemCheck.key;
     const payRef =
-      providedIdemKey.length >= 8
-        ? await deriveDeterministicEdgeIdempotencyKey("wpay", `${cleanEmail}:${providedIdemKey}`)
-        : `wpay_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+      providedIdemKey
+        ? await deriveDeterministicEdgeIdempotencyKey("wallet", `${cleanEmail}:${providedIdemKey}`)
+        : `wallet_${crypto.randomUUID()}`;
     let newBalance: number | undefined = undefined;
 
     if (effectiveCost > 0) {
@@ -662,7 +994,22 @@ export async function handleWalletPay(
         payRef,
       );
       if (!deduction.success) {
-        return errorResponse(deduction.error || "Insufficient fund", 400);
+        const status =
+          deduction.code === "IDEMPOTENCY_CONFLICT"
+            ? 409
+            : deduction.code === "SECURITY_HOLD" || deduction.code === "ACCOUNT_RESTRICTED"
+              ? 403
+              : deduction.code === "LOCK_TIMEOUT" || deduction.rpcFailed
+                ? 503
+                : 400;
+        return errorResponse(
+          deduction.error || "Insufficient fund",
+          status,
+          {
+            ...(deduction.code ? { code: deduction.code } : {}),
+            ...(deduction.rpcFailed ? { needsReconciliation: true, reference: payRef } : {}),
+          },
+        );
       }
       if (deduction.alreadyProcessed) {
         return errorResponse("Duplicate wallet payment detected. This payment was already processed.", 409, {
@@ -685,13 +1032,51 @@ export async function handleWalletPay(
     );
 
     if (!activation.success) {
+      let refundSucceeded = effectiveCost <= 0;
       if (effectiveCost > 0) {
-        await refundWalletAtomic(
-          supabase,
-          cleanEmail,
-          effectiveCost,
-          `${payType}_activation_rollback`,
-          `refund_${payRef}`,
+        try {
+          const refundRes = await refundWalletAtomic(
+            supabase,
+            cleanEmail,
+            effectiveCost,
+            `${payType}_activation_rollback`,
+            payRef,
+          );
+          if (refundRes?.success) {
+            refundSucceeded = true;
+          } else {
+            console.error(
+              JSON.stringify({
+                level: "critical",
+                event: "wallet_pay_refund_failed",
+                reference: payRef,
+                payType,
+                amount: effectiveCost,
+                code: refundRes?.code,
+                error: refundRes?.error || "Refund RPC returned unsuccessful",
+                timestamp: new Date().toISOString(),
+              }),
+            );
+          }
+        } catch (refundErr) {
+          console.error(
+            JSON.stringify({
+              level: "critical",
+              event: "wallet_pay_refund_failed",
+              reference: payRef,
+              payType,
+              amount: effectiveCost,
+              error: refundErr instanceof Error ? refundErr.message : String(refundErr),
+              timestamp: new Date().toISOString(),
+            }),
+          );
+        }
+      }
+      if (!refundSucceeded) {
+        return errorResponse(
+          "Activation failed and your automatic refund could not be confirmed. It has been flagged for immediate reconciliation; please check your statement or contact support.",
+          500,
+          { needsReconciliation: true, reference: payRef },
         );
       }
       return errorResponse(
@@ -703,9 +1088,11 @@ export async function handleWalletPay(
       );
     }
 
+    const payUserId = await resolveUserIdByEmailEdge(supabase, cleanEmail);
     const { error: payInsErr } = await supabase.from("payments").insert([
       {
         user_email: cleanEmail,
+        ...(payUserId ? { user_id: payUserId } : {}),
         reference: payRef,
         amount: effectiveCost,
         status: "success",
@@ -728,7 +1115,93 @@ export async function handleWalletPay(
         payRef,
         payType,
       });
+      const insCode = String((payInsErr as { code?: unknown })?.code || "").trim();
+      if (insCode === "23505") {
+        const { data: existingPayRow } = await supabase
+          .from("payments")
+          .select("user_email, status, amount")
+          .eq("reference", payRef)
+          .maybeSingle();
+        if (
+          existingPayRow &&
+          String(existingPayRow.user_email || "").toLowerCase().trim() === cleanEmail &&
+          String(existingPayRow.status || "").toLowerCase().trim() === "success"
+        ) {
+          return errorResponse(
+            "Duplicate wallet payment detected. This payment was already recorded.",
+            409,
+            { already_processed: true, reference: payRef },
+          );
+        }
+      }
+      let refundSucceeded = effectiveCost <= 0;
+      if (effectiveCost > 0) {
+        try {
+          const refundRes = await refundWalletAtomic(
+            supabase,
+            cleanEmail,
+            effectiveCost,
+            `${payType}_ledger_insert_rollback`,
+            payRef,
+          );
+          if (refundRes?.success) {
+            refundSucceeded = true;
+          } else {
+            console.error(
+              JSON.stringify({
+                level: "critical",
+                event: "wallet_pay_insert_rollback_failed",
+                reference: payRef,
+                payType,
+                amount: effectiveCost,
+                code: refundRes?.code,
+                error: refundRes?.error || "Refund RPC returned unsuccessful",
+                timestamp: new Date().toISOString(),
+              }),
+            );
+          }
+        } catch (refundErr) {
+          console.error(
+            JSON.stringify({
+              level: "critical",
+              event: "wallet_pay_insert_rollback_exception",
+              reference: payRef,
+              payType,
+              amount: effectiveCost,
+              error: refundErr instanceof Error ? refundErr.message : String(refundErr),
+              timestamp: new Date().toISOString(),
+            }),
+          );
+        }
+      }
+      const targetAdId = String(
+        activation.activatedId || activationMeta.ad_id || activationMeta.adId || "",
+      ).trim();
+      await invalidateWalletCachesEdge(cleanEmail, {
+        includeCampaigns: true,
+        adId: targetAdId || null,
+      });
+      if (!refundSucceeded) {
+        return errorResponse(
+          "Payment recording failed and your automatic refund could not be confirmed. It has been flagged for immediate reconciliation.",
+          500,
+          { needsReconciliation: true, reference: payRef },
+        );
+      }
+      return errorResponse(
+        "Payment recording failed; your wallet balance has been refunded.",
+        500,
+        { reference: payRef },
+      );
     }
+
+    const targetAdId = String(
+      activation.activatedId || activationMeta.ad_id || activationMeta.adId || "",
+    ).trim();
+    await invalidateWalletCachesEdge(cleanEmail, {
+      includeCampaigns: true,
+      adId: targetAdId || null,
+    });
 
     return jsonResponse({
       success: true,
@@ -736,7 +1209,6 @@ export async function handleWalletPay(
       amount: effectiveCost,
       newBalance,
       activatedId: activation.activatedId,
-      ...(payInsErr ? { ledgerSyncPending: true } : {}),
       message: activation.message || "Payment successful.",
     });
   } finally {
@@ -749,10 +1221,13 @@ export async function handleGetBeneficiaries(
   supabase: any,
   cleanEmail: string,
 ): Promise<Response> {
-  const { data: rows, error } = await supabase
+  const benUserId = await resolveUserIdByEmailEdge(supabase, cleanEmail);
+  const benBaseQuery = supabase
     .from("payments")
-    .select("id, reference, amount, status, type, description, metadata, created_at")
-    .eq("user_email", cleanEmail)
+    .select("id, reference, amount, status, type, description, metadata, created_at");
+  const { data: rows, error } = await (
+    benUserId ? benBaseQuery.eq("user_id", benUserId) : benBaseQuery.eq("user_email", cleanEmail)
+  )
     .eq("type", "transfer_sent")
     .order("created_at", { ascending: false })
     .limit(200);
@@ -1004,15 +1479,21 @@ export async function handleGetBeneficiaries(
 
     const createdAt = typeof row?.created_at === "string" ? row.created_at : new Date(0).toISOString();
     const ms = Date.parse(createdAt) || 0;
+    const rawDesc =
+      typeof row?.description === "string" && row.description.trim()
+        ? row.description.trim()
+        : `Sent money to ${handle || "Paayh User"}`;
+    const safeDesc = rawDesc.replace(
+      /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g,
+      (em) => maskCounterpartyEmailEdge(em),
+    );
     const item = {
       id: String(row?.id ?? ref ?? `${key}_${ms}`),
       reference: ref || `trf_${ms}`,
       amount: Math.round(amt * 100) / 100,
       status: statusNorm || "success",
       createdAt,
-      description: typeof row?.description === "string" && row.description.trim()
-        ? row.description.trim()
-        : `Sent money to ${handle || "Paayh User"}`,
+      description: safeDesc,
     };
 
     let acc = groups.get(key);
@@ -1042,46 +1523,63 @@ export async function handleGetBeneficiaries(
     acc.history.push(item);
   }
 
-  const beneficiaries = Array.from(groups.values())
-    .map((acc) => {
-      acc.history.sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
-      const prof = acc.email ? profilesByEmail.get(acc.email) : undefined;
-      let handle: string | null = null;
-      let displayName = "Verified Paayh User";
-      let recipientInput = "";
+  const beneficiaries = (
+    await Promise.all(
+      Array.from(groups.values()).map(async (acc) => {
+        acc.history.sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
+        const prof = acc.email ? profilesByEmail.get(acc.email) : undefined;
+        let handle: string | null = null;
+        let displayName = "Verified Paayh User";
+        let recipientInput = "";
 
-      if (prof) {
-        const liveHandle = prof.username && !isEmailLikeEdge(prof.username) ? `@${prof.username}` : null;
-        handle = liveHandle;
-        displayName = prof.firstName || liveHandle || "Verified Paayh User";
-        recipientInput = liveHandle || acc.email || "";
-      } else if (acc.email) {
-        const safeRecorded = isSyntheticEmailHandle(acc.recordedHandle, acc.email)
-          ? null
-          : acc.recordedHandle;
-        handle = safeRecorded;
-        displayName = safeRecorded || "Verified Paayh User";
-        recipientInput = safeRecorded || acc.email;
-      } else if (acc.recordedHandle) {
-        handle = acc.recordedHandle;
-        displayName = acc.recordedHandle;
-        recipientInput = acc.recordedHandle;
-      }
+        if (prof) {
+          const liveHandle = prof.username && !isEmailLikeEdge(prof.username) ? `@${prof.username}` : null;
+          handle = liveHandle;
+          displayName = prof.firstName || liveHandle || "Verified Paayh User";
+          recipientInput =
+            liveHandle || (acc.email ? maskCounterpartyEmailEdge(acc.email) : "");
+        } else if (acc.email) {
+          const safeRecorded = isSyntheticEmailHandle(acc.recordedHandle, acc.email)
+            ? null
+            : acc.recordedHandle;
+          handle = safeRecorded;
+          displayName = safeRecorded || "Verified Paayh User";
+          recipientInput = safeRecorded || maskCounterpartyEmailEdge(acc.email);
+        } else if (acc.recordedHandle) {
+          handle = acc.recordedHandle;
+          displayName = acc.recordedHandle;
+          recipientInput = acc.recordedHandle;
+        }
 
-      return {
-        id: acc.key,
-        displayName,
-        handle,
-        recipientInput,
-        avatarUrl: prof?.profileImage ?? null,
-        gender: prof?.gender ?? null,
-        transferCount: acc.transferCount,
-        totalAmountSent: acc.totalAmountSent,
-        lastAmountSent: acc.history[0]?.amount ?? acc.lastAmountSent,
-        lastSentAt: acc.history[0]?.createdAt ?? acc.lastSentAt,
-        history: acc.history.slice(0, 30),
-      };
-    })
+        let publicId = acc.key;
+        if (acc.email) {
+          const digest = await crypto.subtle.digest(
+            "SHA-256",
+            new TextEncoder().encode(acc.email.toLowerCase().trim()),
+          );
+          const hex = Array.from(new Uint8Array(digest))
+            .map((b) => b.toString(16).padStart(2, "0"))
+            .join("")
+            .slice(0, 16);
+          publicId = `email:${hex}`;
+        }
+
+        return {
+          id: publicId,
+          displayName,
+          handle,
+          recipientInput,
+          avatarUrl: prof?.profileImage ?? null,
+          gender: prof?.gender ?? null,
+          transferCount: acc.transferCount,
+          totalAmountSent: acc.totalAmountSent,
+          lastAmountSent: acc.history[0]?.amount ?? acc.lastAmountSent,
+          lastSentAt: acc.history[0]?.createdAt ?? acc.lastSentAt,
+          history: acc.history.slice(0, 30),
+        };
+      }),
+    )
+  )
     .filter((b) => Boolean(b.recipientInput))
     .sort((a, b) => (Date.parse(b.lastSentAt) || 0) - (Date.parse(a.lastSentAt) || 0))
     .slice(0, 50);

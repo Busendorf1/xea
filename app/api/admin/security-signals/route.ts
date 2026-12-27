@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
 import { invalidateAuthStatusCache } from "@/lib/authHelper";
-import { isAdminEmail } from "@/lib/adminHelper";
 import { getTrustedClientIp } from "@/lib/edgeRateLimit";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { recordAdminAuditTrail } from "@/lib/security/adminGuard";
@@ -9,6 +8,10 @@ import {
   handleToggleEmergencyPause,
   readTransfersPausedState,
 } from "@/lib/admin/adminReconciliationActions";
+import {
+  readReadonlyLockdownState,
+  setReadonlyLockdownState,
+} from "@/lib/security/readonlyLockdown";
 import * as securitySignalsMod from "@/lib/security/securitySignals";
 import type { SecuritySignalType } from "@/lib/security/securitySignals";
 
@@ -24,11 +27,11 @@ const NO_STORE_HEADERS = {
  * suspicious events (1h / 24h) with thresholds + recommended actions, top offending IPs,
  * active IP blocks, circuit breaker state, and the most recent security events.
  */
-import { requireAdminAccess } from "@/lib/security/adminRbac";
+import { isProtectedAdminAccount, requireAdminAccess } from "@/lib/security/adminRbac";
 
 export async function GET(req: NextRequest) {
   try {
-    const gate = await requireAdminAccess(req, "admin:read");
+    const gate = await requireAdminAccess(req, "reconciliation:manage");
     if (gate.response) return gate.response;
     const admin = gate.admin;
 
@@ -51,14 +54,13 @@ export async function GET(req: NextRequest) {
         ? () => readTransfersPausedState().catch(() => false)
         : async () => false;
 
-    const [online, security, blockedIps, transfersPaused, readonlyLockdownRaw] = await Promise.all([
+    const [online, security, blockedIps, transfersPaused, readonlyLockdown] = await Promise.all([
       securitySignalsMod.getOnlineUserCounts({ fresh }),
       securitySignalsMod.getSecuritySignalsSnapshot({ fresh }),
       safeListBlockedIps(),
       readPausedFn(),
-      isRedisReady() ? redisConnection.get("system:readonly_lockdown").catch(() => null) : Promise.resolve(null),
+      readReadonlyLockdownState().catch(() => false),
     ]);
-    const readonlyLockdown = readonlyLockdownRaw === "1" || readonlyLockdownRaw === "true";
 
     return NextResponse.json(
       { online, ...security, blockedIps, transfersPaused, readonlyLockdown },
@@ -102,38 +104,42 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "toggle_readonly_lockdown") {
-      if (!isRedisReady()) {
+      const toggleResult = await setReadonlyLockdownState({
+        enable: typeof body?.enable === "boolean" ? body.enable : undefined,
+        adminEmail,
+        reason,
+      });
+
+      if (!toggleResult.ok) {
         return NextResponse.json(
-          { error: "Redis unavailable — cannot broadcast cluster-wide read-only lockdown." },
-          { status: 503, headers: NO_STORE_HEADERS }
+          { error: toggleResult.error || "Failed to update durable read-only lockdown state." },
+          { status: toggleResult.statusCode || 503, headers: NO_STORE_HEADERS }
         );
       }
-      const current = await redisConnection.get("system:readonly_lockdown").catch(() => null);
-      const isCurrentlyActive = current === "1" || current === "true";
-      const nextActive = typeof body?.enable === "boolean" ? body.enable : !isCurrentlyActive;
 
-      if (nextActive) {
-        await redisConnection.set("system:readonly_lockdown", "1", "EX", 24 * 3600);
-      } else {
-        await redisConnection.del("system:readonly_lockdown");
-      }
-
-      await recordAdminAuditTrail({
+      const nextActive = toggleResult.readonlyLockdown;
+      const auditRes = await recordAdminAuditTrail({
         adminEmail,
         action: "security_toggle_readonly_lockdown",
         targetId: "system:readonly_lockdown",
         targetType: "system_control",
         reason: reason || (nextActive ? "Emergency read-only lockdown enabled" : "Read-only lockdown lifted"),
-        newState: { readonlyLockdown: nextActive },
+        previousState: { readonlyLockdown: toggleResult.previousState },
+        newState: { readonlyLockdown: nextActive, durable: true },
         req,
-      }).catch(() => {});
+      });
+      const auditLogged = auditRes?.ok !== false;
+      if (!auditLogged) {
+        console.error("❌ Failed to record audit log for toggle_readonly_lockdown:", auditRes?.error);
+      }
 
       return NextResponse.json(
         {
           success: true,
           readonlyLockdown: nextActive,
+          auditLogged,
           message: nextActive
-            ? "READ-ONLY LOCKDOWN ACTIVE — non-admin API mutations are blocked (auto-expires in 24h)."
+            ? "READ-ONLY LOCKDOWN ACTIVE — non-admin API mutations are blocked until explicitly lifted by L4_SUPER_ADMIN."
             : "Read-only lockdown lifted. Normal writes restored.",
         },
         { headers: NO_STORE_HEADERS }
@@ -156,9 +162,19 @@ export async function POST(req: NextRequest) {
           { status: 400, headers: NO_STORE_HEADERS }
         );
       }
-      if (callerIp && securitySignalsMod.canonicalizeIp(targetIp) === securitySignalsMod.canonicalizeIp(callerIp)) {
+      const canonTarget = securitySignalsMod.canonicalizeIp(targetIp);
+      const canonCaller = callerIp ? securitySignalsMod.canonicalizeIp(callerIp) : "";
+      const callerSubnet24 =
+        canonCaller && typeof securitySignalsMod.ipv4Subnet24 === "function"
+          ? securitySignalsMod.ipv4Subnet24(canonCaller)
+          : null;
+      if (
+        canonCaller &&
+        (canonTarget === canonCaller ||
+          (canonTarget.endsWith("/24") && callerSubnet24 === canonTarget))
+      ) {
         return NextResponse.json(
-          { error: "Cannot block your own current IP address." },
+          { error: "Cannot block your own current IP address or subnet." },
           { status: 400, headers: NO_STORE_HEADERS }
         );
       }
@@ -179,7 +195,7 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      await recordAdminAuditTrail({
+      const auditRes = await recordAdminAuditTrail({
         adminEmail,
         action: "security_block_ip",
         targetId: targetIp,
@@ -187,7 +203,11 @@ export async function POST(req: NextRequest) {
         reason: blockReason,
         newState: { ip: targetIp, durationHours, expiresAt: result.entry?.expiresAt },
         req,
-      }).catch(() => {});
+      });
+      const auditLogged = auditRes?.ok !== false;
+      if (!auditLogged) {
+        console.error("❌ Failed to record audit log for security_block_ip:", auditRes?.error);
+      }
 
       const blockedIps =
         typeof securitySignalsMod.listBlockedIps === "function"
@@ -202,6 +222,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         {
           success: true,
+          auditLogged,
           persistedToRedis: result.persistedToRedis !== false,
           message: `IP ${result.entry?.ip || targetIp} blocked for ${durationHours}h.${redisWarning}`,
           entry: result.entry,
@@ -228,7 +249,7 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      await recordAdminAuditTrail({
+      const auditRes = await recordAdminAuditTrail({
         adminEmail,
         action: "security_unblock_ip",
         targetId: targetIp,
@@ -236,7 +257,11 @@ export async function POST(req: NextRequest) {
         reason: reason || "Unblocked from Admin Security Signals watchout",
         newState: { ip: targetIp, blocked: false },
         req,
-      }).catch(() => {});
+      });
+      const auditLogged = auditRes?.ok !== false;
+      if (!auditLogged) {
+        console.error("❌ Failed to record audit log for security_unblock_ip:", auditRes?.error);
+      }
 
       const blockedIps =
         typeof securitySignalsMod.listBlockedIps === "function"
@@ -251,6 +276,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         {
           success: true,
+          auditLogged,
           persistedToRedis: result.persistedToRedis !== false,
           message: `IP ${targetIp} unblocked.${redisWarning}`,
           blockedIps,
@@ -267,7 +293,7 @@ export async function POST(req: NextRequest) {
           { status: 400, headers: NO_STORE_HEADERS }
         );
       }
-      if (isAdminEmail(targetEmail)) {
+      if (await isProtectedAdminAccount(targetEmail)) {
         return NextResponse.json(
           { error: "Cannot freeze an administrator account from security watchouts." },
           { status: 403, headers: NO_STORE_HEADERS }
@@ -276,7 +302,16 @@ export async function POST(req: NextRequest) {
 
       const durationHours = Math.max(1, Math.min(24 * 30, Number(body?.durationHours) || 24));
       const freezeReason = reason || `Manual security freeze initiated by ${adminEmail}`;
-      const result = await freezeUserAccount(targetEmail, freezeReason, durationHours, adminEmail);
+      const result = await freezeUserAccount(
+        targetEmail,
+        freezeReason,
+        durationHours,
+        adminEmail,
+        {
+          ip: getTrustedClientIp(req),
+          userAgent: req.headers.get("user-agent") || null,
+        }
+      );
       if (!result.success) {
         return NextResponse.json(
           { error: result.message || "Failed to freeze account." },
@@ -284,7 +319,7 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      await recordAdminAuditTrail({
+      const auditRes = await recordAdminAuditTrail({
         adminEmail,
         action: "security_freeze_account",
         targetId: targetEmail,
@@ -292,10 +327,14 @@ export async function POST(req: NextRequest) {
         reason: freezeReason,
         newState: { durationHours, frozen: true },
         req,
-      }).catch(() => {});
+      });
+      const auditLogged = auditRes?.ok !== false;
+      if (!auditLogged) {
+        console.error("❌ Failed to record audit log for security_freeze_account:", auditRes?.error);
+      }
 
       return NextResponse.json(
-        { success: true, message: result.message },
+        { success: true, auditLogged, message: result.message },
         { headers: NO_STORE_HEADERS }
       );
     }
@@ -308,7 +347,7 @@ export async function POST(req: NextRequest) {
           { status: 400, headers: NO_STORE_HEADERS }
         );
       }
-      if (isAdminEmail(targetEmail)) {
+      if (await isProtectedAdminAccount(targetEmail)) {
         return NextResponse.json(
           { error: "Cannot revoke another administrator's sessions from this control." },
           { status: 403, headers: NO_STORE_HEADERS }
@@ -354,7 +393,7 @@ export async function POST(req: NextRequest) {
         await invalidateAuthStatusCache(targetEmail).catch(() => {});
       }
 
-      await recordAdminAuditTrail({
+      const auditRes = await recordAdminAuditTrail({
         adminEmail,
         action: "security_revoke_sessions",
         targetId: targetEmail,
@@ -362,11 +401,16 @@ export async function POST(req: NextRequest) {
         reason: reason || `Sessions revoked by ${adminEmail} via Security Signals`,
         newState: { revokedBefore: revokedAt, walletUnlockRevoked: true, redisSynced },
         req,
-      }).catch(() => {});
+      });
+      const auditLogged = auditRes?.ok !== false;
+      if (!auditLogged) {
+        console.error("❌ Failed to record audit log for security_revoke_sessions:", auditRes?.error);
+      }
 
       return NextResponse.json(
         {
           success: true,
+          auditLogged,
           message: `Active sessions & Wallet PIN unlock tokens revoked for ${targetEmail}.${
             redisSynced ? "" : " (Redis unavailable — synced via Postgres.)"
           }`,
@@ -391,7 +435,7 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      await recordAdminAuditTrail({
+      const auditRes = await recordAdminAuditTrail({
         adminEmail,
         action: "security_acknowledge_signal",
         targetId: signalType,
@@ -399,11 +443,16 @@ export async function POST(req: NextRequest) {
         reason: reason || "Acknowledged and reset rolling 1h counter after remediation",
         newState: { acknowledged: true },
         req,
-      }).catch(() => {});
+      });
+      const auditLogged = auditRes?.ok !== false;
+      if (!auditLogged) {
+        console.error("❌ Failed to record audit log for security_acknowledge_signal:", auditRes?.error);
+      }
 
       return NextResponse.json(
         {
           success: true,
+          auditLogged,
           message: `Signal "${signalType}" acknowledged and rolling 1h window cleared.`,
         },
         { headers: NO_STORE_HEADERS }

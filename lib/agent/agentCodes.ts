@@ -27,52 +27,75 @@ export function generateDeterministicCode(email: string): string {
 export async function ensureUserReferralCode(email: string): Promise<string> {
   const cleanEmail = email.toLowerCase().trim();
 
-  try {
-    const { data: userRow } = await supabaseAdmin
-      .from("users")
-      .select("referral_code")
-      .eq("email", cleanEmail)
-      .maybeSingle();
+  const { data: userRow, error: selErr } = await supabaseAdmin
+    .from("users")
+    .select("referral_code")
+    .eq("email", cleanEmail)
+    .maybeSingle();
 
-    const existingCode = userRow?.referral_code ? String(userRow.referral_code).toUpperCase().trim() : "";
-    if (existingCode) {
-      l1MissedCodeCache.delete(existingCode);
-      memoryCodeToEmail.set(existingCode, cleanEmail);
-      if (isRedisReady()) {
-        await redisConnection.set(`agent:code:${existingCode}`, cleanEmail, "EX", 86400 * 90).catch(() => {});
-      }
-      return existingCode;
-    }
-
-    let finalCode = generateRandomReferralCode();
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const candidate = attempt === 0 ? finalCode : generateRandomReferralCode();
-      const { error: updErr } = await supabaseAdmin
-        .from("users")
-        .update({ referral_code: candidate })
-        .eq("email", cleanEmail);
-
-      if (!updErr) {
-        finalCode = candidate;
-        break;
-      }
-      if (updErr.code !== "23505" && !String(updErr.message || "").includes("duplicate")) {
-        break;
-      }
-    }
-
-    l1MissedCodeCache.delete(finalCode);
-    memoryCodeToEmail.set(finalCode, cleanEmail);
-    if (isRedisReady()) {
-      await redisConnection.set(`agent:code:${finalCode}`, cleanEmail, "EX", 86400 * 90).catch(() => {});
-    }
-
-    return finalCode;
-  } catch {
-    const fallbackCode = generateRandomReferralCode();
-    memoryCodeToEmail.set(fallbackCode, cleanEmail);
-    return fallbackCode;
+  if (selErr) {
+    console.error("❌ Failed to read user referral_code:", selErr);
+    throw new Error("Unable to load referral code.");
   }
+
+  if (!userRow) {
+    throw new Error("User profile not found.");
+  }
+
+  const existingCode = userRow?.referral_code ? String(userRow.referral_code).toUpperCase().trim() : "";
+  if (existingCode) {
+    l1MissedCodeCache.delete(existingCode);
+    memoryCodeToEmail.set(existingCode, cleanEmail);
+    if (isRedisReady()) {
+      await redisConnection.set(`agent:code:${existingCode}`, cleanEmail, "EX", 86400 * 90).catch(() => {});
+    }
+    return existingCode;
+  }
+
+  let finalCode = "";
+  let persisted = false;
+  let lastErr: any = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const candidate = generateRandomReferralCode();
+    const updChain: any = supabaseAdmin
+      .from("users")
+      .update({ referral_code: candidate })
+      .eq("email", cleanEmail);
+    const hasSelect = typeof updChain?.select === "function";
+    const updRes = hasSelect
+      ? await updChain.select("referral_code").maybeSingle()
+      : await updChain;
+    const updErr = updRes?.error ?? null;
+
+    if (!updErr) {
+      if (hasSelect && !updRes?.data?.referral_code) {
+        lastErr = new Error("Referral code update matched 0 rows.");
+        break;
+      }
+      finalCode = hasSelect && updRes?.data?.referral_code
+        ? String(updRes.data.referral_code).toUpperCase().trim()
+        : candidate;
+      persisted = true;
+      break;
+    }
+    lastErr = updErr;
+    if (updErr.code !== "23505" && !String(updErr.message || "").includes("duplicate")) {
+      break;
+    }
+  }
+
+  if (!persisted || !finalCode) {
+    console.error("❌ Failed to persist referral_code after retries (refusing to cache unpersisted code):", lastErr);
+    throw new Error("Failed to persist referral code.");
+  }
+
+  l1MissedCodeCache.delete(finalCode);
+  memoryCodeToEmail.set(finalCode, cleanEmail);
+  if (isRedisReady()) {
+    await redisConnection.set(`agent:code:${finalCode}`, cleanEmail, "EX", 86400 * 90).catch(() => {});
+  }
+
+  return finalCode;
 }
 
 export async function resolveReferrerEmailByCode(rawCode: string): Promise<string | null> {

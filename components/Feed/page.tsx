@@ -45,6 +45,10 @@ import { useLiveFeedUpdates } from "@/lib/hooks/useLiveFeedUpdates";
 import { useBookmarkFeedNudge } from "@/lib/hooks/useBookmarkFeedNudge";
 import { AD_UNAVAILABLE_DISMISS_MS, AD_UNAVAILABLE_MESSAGE, decodeSharedAdParam } from "@/lib/utils/adShare";
 import { toClientFriendlyError } from "@/lib/utils/clientError";
+import {
+  clearPendingSharedAdId,
+  readPendingSharedAdId,
+} from "@/lib/utils/scopedClientStorage";
 
 function parseInterestsList(rawInterest: unknown): string[] {
   if (Array.isArray(rawInterest)) return rawInterest;
@@ -103,6 +107,10 @@ const Feed = ({
 
   const hasAdsRef = useRef<boolean>(ads.length > 0);
   hasAdsRef.current = ads.length > 0;
+  const adsRef = useRef<Ad[]>(ads);
+  adsRef.current = ads;
+  const advertiserProfilesRef = useRef<AdvertiserProfileMap>(advertiserProfiles);
+  advertiserProfilesRef.current = advertiserProfiles;
   const inFlightFeedKeyRef = useRef<string | null>(null);
   const pageZeroSeqRef = useRef<number>(0);
   const fetchRelevantAdsRef = useRef<
@@ -111,7 +119,7 @@ const Feed = ({
 
   const { isMobile, toastMessage, showTimedToast, locationSkipped } = useFeedToastAndLocation(() => {
     fetchRelevantAdsRef.current?.(0, false, false);
-  });
+  }, userEmail);
 
   const {
     activeSharedAdId,
@@ -125,6 +133,7 @@ const Feed = ({
   } = useFeedSharedAd({
     ssrSharedAdId,
     ssrSharedUnavailable,
+    viewerEmail: userEmail,
     showTimedToast,
     setAds,
     setLoading,
@@ -136,7 +145,7 @@ const Feed = ({
     useViewerProfile(userEmail, initialProfile);
 
   const { highlights, highlightProfiles, hasFetched: highlightsFetched, fetchHighlights, buildDisplayFeed, recordFeedExposure } =
-    useFeedHighlights(isMobile, initialHighlights, initialHighlightProfiles);
+    useFeedHighlights(isMobile, initialHighlights, initialHighlightProfiles, userEmail);
 
   const mergedAdvertiserProfiles = useMemo(
     () => ({ ...highlightProfiles, ...advertiserProfiles }),
@@ -194,7 +203,7 @@ const Feed = ({
       let targetSharedId: string | null =
         overrideSharedAdId !== undefined ? overrideSharedAdId : activeSharedAdIdRef.current;
       if (overrideSharedAdId === undefined && !targetSharedId && !isLoadMore && typeof window !== "undefined") {
-        try { targetSharedId = decodeSharedAdParam(localStorage.getItem("sharedAdId")); } catch {}
+        targetSharedId = readPendingSharedAdId(userEmail);
       }
       if (targetSharedId && isLoadMore) {
         setLoadingMore(false);
@@ -262,25 +271,29 @@ const Feed = ({
 
         if (data?.sharedAdUnavailable && !isLoadMore) showTimedToast(AD_UNAVAILABLE_MESSAGE, AD_UNAVAILABLE_DISMISS_MS);
 
-        if (Object.keys(profilesMap).length > 0) {
-          setAdvertiserProfiles((prev) => {
-            const merged = { ...prev, ...profilesMap };
-            if (!isLoadMore) writeFeedClientCache(userEmail, feedAds, merged);
-            return merged;
-          });
-        } else if (!isLoadMore && feedAds.length > 0) {
-          setAdvertiserProfiles((prev) => {
-            writeFeedClientCache(userEmail, feedAds, prev);
-            return prev;
-          });
+        const hasNewProfiles = Object.keys(profilesMap).length > 0;
+        const nextProfilesForCache = hasNewProfiles
+          ? { ...advertiserProfilesRef.current, ...profilesMap }
+          : advertiserProfilesRef.current;
+        if (hasNewProfiles) {
+          setAdvertiserProfiles((prev) => ({ ...prev, ...profilesMap }));
+        }
+        if (!isLoadMore && feedAds.length > 0) {
+          writeFeedClientCache(userEmail, feedAds, nextProfilesForCache);
         }
 
-        let stopPagination = feedAds.length < LIMIT;
-        setAds((prev) => {
-          const { nextAds, exhaustedInventory } = mergeFeedAdsList(prev, feedAds, isLoadMore, isSilentRefresh, isExplicitRefresh);
-          if (exhaustedInventory) stopPagination = true;
-          return nextAds;
-        });
+        const { exhaustedInventory } = mergeFeedAdsList(
+          adsRef.current,
+          feedAds,
+          isLoadMore,
+          isSilentRefresh,
+          isExplicitRefresh
+        );
+        const stopPagination = feedAds.length < LIMIT || exhaustedInventory;
+        setAds(
+          (prev) =>
+            mergeFeedAdsList(prev, feedAds, isLoadMore, isSilentRefresh, isExplicitRefresh).nextAds
+        );
         setHasMore(!stopPagination);
       } catch (err) {
         console.error("❌ Error loading feed:", err);
@@ -305,7 +318,7 @@ const Feed = ({
   }, [isSharedAdMode, initialAds, initialProfiles, userEmail]);
 
   useEffect(() => {
-    const { urlSharedId, urlUnavailable } = readSharedAdUrlState(ssrSharedAdId);
+    const { urlSharedId, urlUnavailable } = readSharedAdUrlState(ssrSharedAdId, userEmail);
     const targetId = activeSharedAdIdRef.current || ssrSharedAdId || urlSharedId;
     if (urlUnavailable || sharedAdUnavailable) {
       setLoading(false);
@@ -313,7 +326,7 @@ const Feed = ({
     }
     if (targetId) {
       if (hasSsrSharedAd && initialSharedAd && String(initialSharedAd.id || "").toLowerCase() === String(targetId).toLowerCase()) {
-        try { localStorage.removeItem("sharedAdId"); } catch {}
+        clearPendingSharedAdId();
         setLoading(false);
         return;
       }
@@ -483,8 +496,11 @@ const Feed = ({
   }, [consumePendingAds, clearPending, triggerForceRefresh]);
 
   const { pullDistance, isPullRefreshing, isActivelyPulling } = useFeedPullToRefresh(parentRef, triggerForceRefresh);
-  const { nudgeItem: bookmarkNudgeItem, dismissNudge: dismissBookmarkNudge } =
-    useBookmarkFeedNudge(userEmail, Boolean(isSharedAdMode || locationSkipped));
+  const {
+    nudgeItem: bookmarkNudgeItem,
+    dismissNudge: dismissBookmarkNudge,
+    markNudgeViewed: markBookmarkNudgeViewed,
+  } = useBookmarkFeedNudge(userEmail, Boolean(isSharedAdMode || locationSkipped));
   const handleOpenBookmarksFromNudge = useCallback(() => {
     if (typeof window === "undefined") return;
     sessionStorage.setItem("paayh_active_tab", "bookmarks");
@@ -499,7 +515,7 @@ const Feed = ({
       {!locationSkipped && !isSharedAdMode && <NewPostsPill count={pendingCount} onClick={handlePillClick} />}
       {loading && <FeedSkeleton count={isSharedAdMode ? 1 : 3} />}
       {!loading && error && <FeedErrorState onRetry={() => fetchRelevantAds(0, false)} />}
-      {!loading && !error && !isSharedAdMode && locationSkipped && <FeedLocationSkippedState />}
+      {!loading && !error && !isSharedAdMode && locationSkipped && <FeedLocationSkippedState userEmail={userEmail} />}
       {!loading && !error && isClientMounted && sharedAdUnavailable && <FeedSharedAdUnavailableState onBrowseFeed={exitSharedAdMode} />}
       {!loading && !error && !locationSkipped && !sharedAdUnavailable && displayFeed.length === 0 && (
         !hasSeenFirstFeedItem ? (
@@ -530,6 +546,7 @@ const Feed = ({
           bookmarkNudgeItem={bookmarkNudgeItem}
           onOpenBookmarks={handleOpenBookmarksFromNudge}
           onDismissBookmarkNudge={dismissBookmarkNudge}
+          onBookmarkNudgeViewed={markBookmarkNudgeViewed}
         />
       )}
 

@@ -247,13 +247,14 @@ describe("500M+ Scale Agent Commission & Cursor Pagination", () => {
     expect(referralUpdates[0].total_commission_earned).toBe(14.5);
   });
 
-  it("paginates referrals via keyset cursor using O(page_size) mget without smembers and preserves pre-aggregated counters", async () => {
+  it("paginates referrals via keyset cursor using O(page_size) cluster-safe single-key GETs without smembers or mget and preserves pre-aggregated counters", async () => {
     const smembersSpy = vi.fn();
-    const mgetSpy = vi.fn().mockResolvedValue([null, null]);
+    const mgetSpy = vi.fn();
+    const getSpy = vi.fn().mockResolvedValue(null);
 
     vi.doMock("@/lib/redis", () => ({
       default: {
-        get: vi.fn().mockResolvedValue(null),
+        get: getSpy,
         set: vi.fn().mockResolvedValue("OK"),
         srem: vi.fn().mockResolvedValue(1),
         smembers: smembersSpy,
@@ -375,8 +376,11 @@ describe("500M+ Scale Agent Commission & Cursor Pagination", () => {
     expect(network.invitesCount).toBe(100000);
     expect(network.totalAgentEarned).toBe(250000);
     expect(smembersSpy).not.toHaveBeenCalled();
-    expect(mgetSpy).toHaveBeenCalledWith(["agent:edge:u3@paayh.com", "agent:edge:u2@paayh.com"]);
-    expect(mgetSpy).toHaveBeenCalledWith(["agent:status:u3@paayh.com", "agent:status:u2@paayh.com"]);
+    expect(mgetSpy).not.toHaveBeenCalled();
+    expect(getSpy).toHaveBeenCalledWith("agent:edge:u3@paayh.com");
+    expect(getSpy).toHaveBeenCalledWith("agent:edge:u2@paayh.com");
+    expect(getSpy).toHaveBeenCalledWith("agent:status:u3@paayh.com");
+    expect(getSpy).toHaveBeenCalledWith("agent:status:u2@paayh.com");
   });
 });
 
@@ -416,6 +420,12 @@ describe("Edge Middleware Bundle Safety & Edge Rejoin Helper", () => {
 
     let mode: "perm" | "self" = "perm";
 
+    const updateMock = vi.fn(() => ({
+      eq: vi.fn(() => ({
+        not: vi.fn(async () => ({ error: null })),
+      })),
+    }));
+
     vi.doMock("../utils/dbAdmin", () => ({
       default: {
         from: vi.fn((table: string) => {
@@ -425,12 +435,16 @@ describe("Edge Middleware Bundle Safety & Edge Rejoin Helper", () => {
               ilike: delMock,
               eq: delMock,
             })),
+            update: table === "deactivated_users" ? updateMock : vi.fn(() => chain),
             ilike: vi.fn(() => chain),
             eq: vi.fn(() => chain),
             maybeSingle: vi.fn(async () => {
               if (table === "deactivated_users") {
                 return {
-                  data: mode === "perm" ? { email: "u@paayh.com", reason: "admin_perm_banned" } : null,
+                  data:
+                    mode === "perm"
+                      ? { email: "u@paayh.com", reason: "admin_perm_banned" }
+                      : { email: "rejoin@paayh.com", reason: "voluntary_deactivation", rejoined_at: null, rejoined_count: 0 },
                   error: null,
                 };
               }
@@ -458,9 +472,14 @@ describe("Edge Middleware Bundle Safety & Edge Rejoin Helper", () => {
     mode = "self";
     const rejoinRes = await clearSelfDeactivationForRejoinEdge("rejoin@paayh.com");
     expect(rejoinRes).toEqual({ allowed: true, permanentlyBanned: false });
+    expect(updateMock).toHaveBeenCalled();
     expect(delMock).toHaveBeenCalled();
     expect(fetchSpy).toHaveBeenCalledWith(
-      "https://redis.example.upstash.io/del/deactivated%3Arejoin%40paayh.com/user_profile%3Arejoin%40paayh.com/auth%3Astatus%3Arejoin%40paayh.com",
+      "https://redis.example.upstash.io/del/deactivated%3Arejoin%40paayh.com/user%3Aprofile%3Arejoin%40paayh.com/profile%3Arejoin%40paayh.com/auth%3Astatus%3Arejoin%40paayh.com",
+      expect.objectContaining({ method: "POST" })
+    );
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "https://redis.example.upstash.io/srem/deactivated%3Ausers/rejoin%40paayh.com",
       expect.objectContaining({ method: "POST" })
     );
   });
@@ -489,10 +508,16 @@ describe("Route Guards: /api/highlights & /api/feed 500 Prevention", () => {
     vi.doMock("@/lib/utils/parsers", () => ({
       safeParseArray: vi.fn((v: unknown) => (Array.isArray(v) ? v : [])),
     }));
-    vi.doMock("@/lib/highlights/highlightLifecycle", () => ({
-      isHighlightCurrentlyActive: vi.fn().mockReturnValue(true),
-      sortHighlightsByBidAndRecency: vi.fn((list: unknown[]) => list),
-    }));
+    vi.doMock("@/lib/highlights/highlightLifecycle", async () => {
+      const actual = await vi.importActual<typeof import("@/lib/highlights/highlightLifecycle")>(
+        "@/lib/highlights/highlightLifecycle"
+      );
+      return {
+        ...actual,
+        isHighlightCurrentlyActive: vi.fn().mockReturnValue(true),
+        sortHighlightsByBidAndRecency: vi.fn((list: unknown[]) => list),
+      };
+    });
 
     const makeHlDb = () => ({
       from: vi.fn(() => {

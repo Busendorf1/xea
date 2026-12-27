@@ -6,7 +6,11 @@ import redisConnection, { isRedisReady } from "@/lib/redis";
 import { releaseEarnLock } from "@/lib/utils/cache";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
-import { validateEarnSecurityAndPoh, burnEarnTokensAndPace } from "../../../lib/earn/pohValidator";
+import {
+  validateEarnSecurityAndPoh,
+  burnEarnTokensAndPace,
+} from "../../../lib/earn/pohValidator";
+import { releaseMutualTokensAndProgress } from "../../../lib/earn/pohTokenBurn";
 import { checkVelocityAndAdCache, recordEarnVelocityHistory, syncPacingAndSeenSet } from "../../../lib/earn/redisSync";
 import { processEarnClaim } from "../../../lib/earn/claimProcessor";
 import { processMutualClaim } from "../../../lib/earn/mutualHandler";
@@ -239,6 +243,10 @@ export async function POST(request: NextRequest) {
         cachedProf: velocityResult.cachedProf,
         adDetail: velocityResult.adDetail,
         liveClicksHint: velocityResult.liveClicks,
+        progressAlreadyCounted: Boolean(securityResult.progressAlreadyCounted),
+        mutualOnlyProgress: Boolean(securityResult.mutualOnlyProgress),
+        progressBurnedWithoutViewTelemetry: Boolean(securityResult.progressBurnedWithoutViewTelemetry),
+        tokenHash: securityResult.burnContext?.tokenHash,
       });
       adIdToUnlock = claimResult.adIdToUnlock;
       if (claimResult.errorResponse) {
@@ -261,14 +269,26 @@ export async function POST(request: NextRequest) {
       atwUpgraded = Boolean(claimResult.atwUpgraded);
       pacingSyncedInClaim = Boolean(claimResult.pacingSynced);
     } else {
+      const effectiveProgressAlreadyCounted = Boolean(
+        securityResult.progressAlreadyCounted ||
+          securityResult.burnContext?.progWasNew === false
+      );
       const mutualResult = await processMutualClaim({
+        request,
         adId,
         emailKey,
         deviceId,
         cachedProf: velocityResult.cachedProf,
         adDetail: velocityResult.adDetail,
+        progressAlreadyCounted: effectiveProgressAlreadyCounted,
+        tokenHash: securityResult.burnContext?.tokenHash,
       });
       if (mutualResult.errorResponse) {
+        await releaseMutualTokensAndProgress(
+          securityResult.burnContext?.tokenHash,
+          securityResult.burnContext?.lockOwner,
+          Boolean(securityResult.burnContext?.progWasNew)
+        );
         return mutualResult.errorResponse;
       }
       updatedBalance = mutualResult.updatedBalance;
@@ -279,6 +299,9 @@ export async function POST(request: NextRequest) {
       milestoneNotified = Boolean(mutualResult.milestoneNotified);
       monetizationUnlocked = Boolean(mutualResult.monetizationUnlocked);
       atwUpgraded = Boolean(mutualResult.atwUpgraded);
+      if (effectiveProgressAlreadyCounted || mutualResult.pacingSynced) {
+        pacingSyncedInClaim = true;
+      }
     }
 
     if (!pacingSyncedInClaim) {

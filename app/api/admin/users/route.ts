@@ -83,15 +83,18 @@ function withNoStoreHeader(response: NextResponse): NextResponse {
   return response;
 }
 
-import { requireAdminAccess } from "@/lib/security/adminRbac";
+import { hasAdminPermission, requireAdminAccess } from "@/lib/security/adminRbac";
 
 export async function GET(req: NextRequest) {
-  const gate = await requireAdminAccess(req, "admin:read");
+  const searchParams = req.nextUrl.searchParams;
+  const type = searchParams.get("type") || "list";
+  const requiredPerm = type === "user_statement" ? "reconciliation:manage" : "admin:read";
+
+  const gate = await requireAdminAccess(req, requiredPerm);
   if (gate.response) return gate.response;
+  const canReadFinancialStatement = hasAdminPermission(gate.access.role, "reconciliation:manage");
 
   try {
-    const searchParams = req.nextUrl.searchParams;
-    const type = searchParams.get("type") || "list";
 
     if (type === "user_details") {
       const res = await handleGetUserDetails(searchParams);
@@ -144,6 +147,9 @@ export async function GET(req: NextRequest) {
           {
             ...data,
             user: nextUser,
+            ...(canReadFinancialStatement
+              ? {}
+              : { statement: [], statementRestricted: true }),
             campaigns: {
               ...(data?.campaigns || {}),
               ads: overlaidPendingAds,
@@ -158,7 +164,12 @@ export async function GET(req: NextRequest) {
         return withNoStoreHeader(fallbackRes as NextResponse);
       }
     } else if (type === "user_statement") {
-      return withNoStoreHeader(await handleExportUserStatement(searchParams));
+      return withNoStoreHeader(
+        await handleExportUserStatement(searchParams, {
+          adminEmail: gate.admin.email,
+          req,
+        })
+      );
     } else if (type === "agents_list") {
       return withNoStoreHeader(await handleGetAgentsList(searchParams));
     } else if (type === "followers_list") {
@@ -233,13 +244,13 @@ export async function POST(req: NextRequest) {
         response = await handleToggleMonetization(adminEmail, userId, payload);
         break;
       case "suspend":
-        response = await handleSuspendUser(adminEmail, userId, payload);
+        response = await handleSuspendUser(adminEmail, userId, payload, req);
         break;
       case "block_user":
-        response = await handleBlockUser(adminEmail, userId, payload);
+        response = await handleBlockUser(adminEmail, userId, payload, req);
         break;
       case "unblock_user":
-        response = await handleUnblockUser(adminEmail, userId, payload);
+        response = await handleUnblockUser(adminEmail, userId, payload, req);
         break;
       case "adjust_balance":
         response = NextResponse.json(
@@ -248,10 +259,10 @@ export async function POST(req: NextRequest) {
         );
         break;
       case "delete":
-        response = await handleDeleteUser(adminEmail, userId);
+        response = await handleDeleteUser(adminEmail, userId, req);
         break;
       case "ad_account_action":
-        response = await handleAdAccountAction(adminEmail, userId, payload);
+        response = await handleAdAccountAction(adminEmail, userId, payload, req);
         break;
       case "update_profile":
         response = await handleUpdateUserProfile(adminEmail, userId, payload);
@@ -275,7 +286,7 @@ export async function POST(req: NextRequest) {
         response = await handleDetachUplineAgent(adminEmail, userId, payload);
         break;
       case "deactivate_account":
-        response = await handleDeactivateAccount(adminEmail, userId, payload);
+        response = await handleDeactivateAccount(adminEmail, userId, payload, req);
         break;
       case "reset_clicks":
         response = await handleResetClicks(adminEmail, userId, payload);

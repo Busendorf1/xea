@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Monitor, Smartphone, X } from "lucide-react";
 import type { UserSessionRecord } from "@/lib/security/deviceSessions";
+import { mapSessionCodeToLogoutReason } from "@/lib/utils/clientLogout";
 import styles from "./ActiveSessionsModal.module.css";
 
 interface ActiveSessionsModalProps {
@@ -60,7 +61,8 @@ export default function ActiveSessionsModal({ isOpen, onClose }: ActiveSessionsM
           data?.code === "SESSION_EXPIRED" ||
           data?.code === "SESSION_INACTIVE")
       ) {
-        window.location.href = "/user/logout";
+        const endReason = mapSessionCodeToLogoutReason(data?.code);
+        window.location.href = `/user/logout?scope=device&reason=${encodeURIComponent(endReason)}`;
         return;
       }
       if (!res.ok) {
@@ -111,7 +113,7 @@ export default function ActiveSessionsModal({ isOpen, onClose }: ActiveSessionsM
         return;
       }
       if (data?.revokedCurrent) {
-        window.location.href = "/user/logout";
+        window.location.href = "/user/logout?scope=device&reason=revoked";
         return;
       }
       setSessions((prev) => prev.filter((item) => item.id !== session.id));
@@ -155,7 +157,10 @@ export default function ActiveSessionsModal({ isOpen, onClose }: ActiveSessionsM
 
   return createPortal(
     <div
-      className={styles.backdrop}
+      className={`${styles.backdrop} notranslate`}
+      translate="no"
+      lang="en"
+      dir="ltr"
       role="dialog"
       aria-modal="true"
       aria-labelledby="active-sessions-title"

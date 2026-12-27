@@ -1,10 +1,14 @@
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { recordFraudIntercepted } from "@/lib/security/fraudTelemetry";
-import { evaluateKinematics } from "@/lib/security/kinematicsEvaluator";
+import {
+  consumeAccessibleTriggerGuard,
+  parseAccessibleTrigger,
+} from "@/lib/security/accessibleTrigger";
 import {
   AD_SELECT_FIELDS,
   AD_SELECT_FIELDS_FALLBACK,
@@ -21,15 +25,22 @@ import {
   executePollVotePersistence,
   processNewPollVoteSideEffects,
   syncPollCountsIntoFeedCaches,
-  verifyPollSignedToken,
+  verifyPollSignedTokenDetailed,
 } from "./pollVoteHelpers";
 
 export const dynamic = "force-dynamic";
 
 const AD_DETAIL_TTL_MS = 120_000;
 const AD_DETAIL_TTL_S = 300;
+const RELEASE_IDEM_OWNER_LUA = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+end
+return 0
+`;
 
 export async function POST(request: NextRequest) {
+  let releaseOuterLocks: () => Promise<void> = async () => {};
   try {
     const email = await getAuthenticatedEmail(request, { allowMobileHeader: true });
     if (!email) {
@@ -49,18 +60,6 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json().catch(() => ({}));
-    const rawIdemKey = String(request.headers.get("x-idempotency-key") || body?.idempotencyKey || "").trim();
-    if (rawIdemKey.length >= 8 && isRedisReady()) {
-      const acquired = await redisConnection
-        .set(`idempotency:poll_vote:${emailLower}:${rawIdemKey}`, "1", "EX", 300, "NX")
-        .catch(() => "OUTAGE");
-      if (!acquired && isRedisReady()) {
-        return NextResponse.json(
-          { error: "Duplicate vote submission detected." },
-          { status: 409 }
-        );
-      }
-    }
     const adId = String(body?.adId || body?.ad_id || "").trim();
     const rawOptionIndex = body?.optionIndex ?? body?.option_index;
     const optionIndex =
@@ -77,28 +76,34 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (
-      body?.isTrusted === false ||
-      (Array.isArray(body?.telemetry) && body.telemetry.length > 0 && !evaluateKinematics(body.telemetry).isHuman)
-    ) {
-      await recordFraudIntercepted(adId).catch(() => {});
-      return NextResponse.json(
-        {
-          success: false,
-          error: "Automated or fraudulent interaction blocked.",
-          code: "FRAUD_INTERCEPTED",
-          intercepted: true,
-        },
-        { status: 403 }
-      );
+    const accessibleTrigger = parseAccessibleTrigger(body);
+    if (!accessibleTrigger) {
+      const { evaluateKinematics } = await import("@/lib/security/kinematicsEvaluator");
+      if (
+        body?.isTrusted === false ||
+        !Array.isArray(body?.telemetry) ||
+        body.telemetry.length === 0 ||
+        !evaluateKinematics(body.telemetry).isHuman
+      ) {
+        await recordFraudIntercepted(adId).catch(() => {});
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Automated or fraudulent interaction blocked.",
+            code: "FRAUD_INTERCEPTED",
+            intercepted: true,
+          },
+          { status: 403 }
+        );
+      }
     }
 
     const now = Date.now();
 
-    // Verify optional cryptographic signed feed token when present
+    // Mandatory cryptographic signed feed token verification + 30m expiry (stops off-feed Earn Poll Gate spoofing)
     const token = body?.token ?? body?._token ?? body?.verification_token ?? body?.earnToken;
     const servedAt = body?.servedAt ?? body?._served_at ?? body?.served_at;
-    const validSignedToken = verifyPollSignedToken({
+    const tokenCheck = verifyPollSignedTokenDetailed({
       token,
       servedAt,
       adId,
@@ -106,6 +111,107 @@ export async function POST(request: NextRequest) {
       emailLower,
       now,
     });
+    if (!tokenCheck.ok) {
+      if (tokenCheck.intercepted) {
+        await recordFraudIntercepted(adId).catch(() => {});
+      }
+      return NextResponse.json(
+        {
+          success: false,
+          error: tokenCheck.error,
+          ...(tokenCheck.code ? { code: tokenCheck.code } : {}),
+          ...(tokenCheck.intercepted ? { intercepted: true } : {}),
+        },
+        { status: tokenCheck.status }
+      );
+    }
+    const validSignedToken = true;
+
+    let releaseAccessibleLock: () => Promise<void> = async () => {};
+    if (accessibleTrigger) {
+      const accGuard = await consumeAccessibleTriggerGuard({
+        emailLower,
+        token: String(token),
+        channel: "poll",
+      });
+      if (!accGuard.ok) {
+        if (accGuard.intercepted) {
+          await recordFraudIntercepted(adId).catch(() => {});
+        }
+        return NextResponse.json(
+          {
+            success: false,
+            error: accGuard.error || "Interaction blocked.",
+            ...(accGuard.code ? { code: accGuard.code } : {}),
+            ...(accGuard.intercepted ? { intercepted: true } : {}),
+          },
+          { status: accGuard.status || 403 }
+        );
+      }
+      releaseAccessibleLock = accGuard.release;
+    }
+
+    const rawIdemKey = String(request.headers.get("x-idempotency-key") || body?.idempotencyKey || "").trim();
+    const idemRedisKey =
+      rawIdemKey.length >= 8 ? `idempotency:poll_vote:${emailLower}:${rawIdemKey}` : "";
+    const pollIdemOwner = crypto.randomUUID();
+    let acquiredPollIdemLock = false;
+    let votePersistenceStarted = false;
+    const releasePollIdemLock = async () => {
+      if (!acquiredPollIdemLock || !isRedisReady()) return;
+      acquiredPollIdemLock = false;
+      if (typeof (redisConnection as any).eval === "function") {
+        await (redisConnection as any)
+          .eval(RELEASE_IDEM_OWNER_LUA, 1, idemRedisKey, pollIdemOwner)
+          .catch(() => {});
+      } else if (typeof (redisConnection as any).del === "function") {
+        await redisConnection.del(idemRedisKey).catch(() => {});
+      }
+    };
+    const releasePollPreCommitLocks = async () => {
+      await releaseAccessibleLock().catch(() => {});
+      await releasePollIdemLock();
+    };
+    releaseOuterLocks = () => (votePersistenceStarted ? Promise.resolve() : releasePollPreCommitLocks());
+    if (idemRedisKey) {
+      const isStrictProd = process.env.NODE_ENV === "production" && !process.env.VITEST;
+      if (!isRedisReady()) {
+        if (isStrictProd) {
+          await releaseAccessibleLock().catch(() => {});
+          return NextResponse.json(
+            {
+              success: false,
+              code: "IDEMPOTENCY_UNAVAILABLE",
+              error: "Vote idempotency guard is temporarily unavailable. Please retry shortly.",
+            },
+            { status: 503, headers: { "Retry-After": "15" } }
+          );
+        }
+      } else {
+        const acquired = await redisConnection
+          .set(idemRedisKey, pollIdemOwner, "EX", 300, "NX")
+          .catch(() => "OUTAGE");
+        if (acquired === "OUTAGE") {
+          await releaseAccessibleLock().catch(() => {});
+          return NextResponse.json(
+            {
+              success: false,
+              code: "IDEMPOTENCY_UNAVAILABLE",
+              error: "Vote idempotency guard is temporarily unavailable. Please retry shortly.",
+            },
+            { status: 503, headers: { "Retry-After": "15" } }
+          );
+        }
+        if (!acquired) {
+          await releaseAccessibleLock().catch(() => {});
+          return NextResponse.json(
+            { error: "Duplicate vote submission detected." },
+            { status: 409 }
+          );
+        }
+        acquiredPollIdemLock = true;
+      }
+    }
 
     // 1. Check L1/Redis poll vote dedup & ad detail cache BEFORE hitting Postgres
     let cachedExistingVote: number | null = getUserPollVoteL1(adId, emailLower);
@@ -214,17 +320,20 @@ export async function POST(request: NextRequest) {
     }
 
     if (!targetAd || targetAd.is_paused || (!isRecentlyCompleted && targetAd.completed_at)) {
+      await releasePollPreCommitLocks();
       return NextResponse.json({ success: false, error: "Active campaign not found." }, { status: 404 });
     }
 
     const pollOptions = normalizePollOptionsArray(targetAd.poll_options);
     if (pollOptions.length < 2) {
+      await releasePollPreCommitLocks();
       return NextResponse.json(
         { success: false, error: "This campaign does not have an active poll." },
         { status: 400 }
       );
     }
     if (optionIndex >= pollOptions.length) {
+      await releasePollPreCommitLocks();
       return NextResponse.json(
         { success: false, error: "Selected poll option does not exist." },
         { status: 400 }
@@ -233,6 +342,7 @@ export async function POST(request: NextRequest) {
 
     const adOwnerEmail = targetAd.user_email ? String(targetAd.user_email).toLowerCase().trim() : null;
     if (adOwnerEmail && adOwnerEmail === emailLower) {
+      await releasePollPreCommitLocks();
       const baseCounts = normalizePollVoteCountsArray(targetAd.poll_vote_counts, pollOptions.length);
       const baseTotal = Math.max(
         baseCounts.reduce((s, n) => s + n, 0),
@@ -261,6 +371,7 @@ export async function POST(request: NextRequest) {
 
     // Short-circuit immediately on L1/Redis dedup hit without touching Postgres!
     if (cachedExistingVote !== null) {
+      await releasePollPreCommitLocks();
       return NextResponse.json(
         {
           success: true,
@@ -279,6 +390,7 @@ export async function POST(request: NextRequest) {
     }
 
     // 3. Execute lock-free PostgreSQL RPC vote_ad_poll_atomic (with Redis buffering or JS fallback)
+    votePersistenceStarted = true;
     const {
       alreadyVoted,
       resolvedOptionIndex,
@@ -323,6 +435,31 @@ export async function POST(request: NextRequest) {
           atwUpgraded: false,
         };
 
+    if (progress.progressUnavailable) {
+      await releasePollIdemLock();
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Replay verification temporarily unavailable. Please try again in a moment.",
+          code: "REPLAY_GUARD_UNAVAILABLE",
+          voteRecorded: true,
+          alreadyVoted,
+          optionIndex: resolvedOptionIndex,
+          counts,
+          totalVotes,
+          percentages,
+          poll_vote_counts: counts,
+          poll_total_votes: totalVotes,
+          user_poll_vote: resolvedOptionIndex,
+          clicks_poll: nextClicksPoll,
+        },
+        {
+          status: 503,
+          headers: { "Cache-Control": "no-store, max-age=0" },
+        }
+      );
+    }
+
     return NextResponse.json(
       {
         success: true,
@@ -348,6 +485,7 @@ export async function POST(request: NextRequest) {
       }
     );
   } catch (err: any) {
+    await releaseOuterLocks().catch(() => {});
     console.error("❌ Unexpected error in POST /api/campaigns/poll/vote:", err);
     return NextResponse.json({ success: false, error: "Internal server error" }, { status: 500 });
   }

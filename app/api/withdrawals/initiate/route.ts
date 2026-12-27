@@ -6,6 +6,7 @@ import { PayoutProvider } from "@/lib/payment/payoutProvider";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import {
   getMinWithdrawalAmount,
+  getMinWithdrawableBalance,
   getPaayhPlatformFee,
   KORA_MAX_PAYOUT_NGN,
   KORA_MIN_PAYOUT_NGN,
@@ -27,6 +28,7 @@ import {
   releaseWithdrawalMutex,
 } from "@/lib/withdrawals/initiateGuards";
 import { dispatchImmediateOrQueuedWithdrawal } from "@/lib/withdrawals/initiatePayoutDispatch";
+import { resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
 
 async function emitWithdrawalSignal(
   type:
@@ -106,9 +108,12 @@ async function detectIsNewBankAccount(
     if (!paymentsTable || typeof paymentsTable.select !== "function") {
       return false;
     }
-    const { data: priorRows, error } = await paymentsTable
-      .select("status, metadata")
-      .eq("user_email", emailLower)
+    const userId = await resolveUserIdByEmail(emailLower);
+    const priorQuery = paymentsTable
+      .select("status, metadata");
+    const { data: priorRows, error } = await (
+      userId ? priorQuery.eq("user_id", userId) : priorQuery.eq("user_email", emailLower)
+    )
       .eq("type", "withdrawal")
       .in("status", ["success", "paid", "processing"])
       .order("created_at", { ascending: false })
@@ -151,7 +156,7 @@ export async function POST(req: NextRequest) {
   let redisMutexToken = "";
   let redisIdempotencyKey = "";
   let l1IdempotencyKey = "";
-  let rollbackAtomicDebit: ((reason: string) => Promise<void>) | null = null;
+  let rollbackAtomicDebit: ((reason: string) => Promise<boolean>) | null = null;
 
   const isProdStrict = process.env.NODE_ENV === "production" && !process.env.VITEST;
 
@@ -341,11 +346,24 @@ export async function POST(req: NextRequest) {
     }
 
     if (!authVerifiedByToken) {
+      const storedPinHash = resolveStoredWalletPinHash(user);
+      const directPinHash =
+        typeof user?.wallet_pin_hash === "string" ? user.wallet_pin_hash.trim() : "";
       const pinCheck = await verifyTransactionPin({
         email: emailLower,
         pin,
         walletUnlockToken,
-        storedPinHash: resolveStoredWalletPinHash(user),
+        storedPinHash,
+        usePassphraseFallback: Boolean(storedPinHash && !directPinHash),
+        userId: (user as any)?.id ? String((user as any).id) : null,
+        dbLockState:
+          user &&
+          ("wallet_pin_failed_attempts" in user || "wallet_pin_locked_until" in user)
+            ? {
+                wallet_pin_failed_attempts: (user as any).wallet_pin_failed_attempts,
+                wallet_pin_locked_until: (user as any).wallet_pin_locked_until,
+              }
+            : undefined,
       });
 
       if (!pinCheck.valid) {
@@ -374,6 +392,7 @@ export async function POST(req: NextRequest) {
         : minWithdrawal.formatted;
 
     const isAdmin = isAdminEmail(email) || isExemptFromBarriers(emailLower, user as any);
+    const minBalanceInfo = getMinWithdrawableBalance((user as any).country);
     const minStartingBalanceNgn = minWithdrawalNgn + MIN_WALLET_RESERVE_NGN;
 
     // Rule 1: Minimum starting balance = localized withdrawal min (₦165 NGN) + ₦100 Paayh Platform Payment Rail and Maintenance Fee minimum balance = ₦265 NGN (bypassed for Admins)
@@ -381,7 +400,7 @@ export async function POST(req: NextRequest) {
       await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
       return NextResponse.json(
         {
-          error: "Insufficient fund",
+          error: minBalanceInfo.requiredMessage,
         },
         { status: 400 }
       );
@@ -404,11 +423,20 @@ export async function POST(req: NextRequest) {
     }
 
     // Rule 3: Users MUST leave at least ₦100 minimum balance (Paayh Platform Payment Rail and Maintenance Fee)
-    if (withdrawAmount > currentBalance || (!isAdmin && currentBalance - withdrawAmount < MIN_WALLET_RESERVE_NGN)) {
+    if (withdrawAmount > currentBalance) {
       await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
       return NextResponse.json(
         {
           error: "Insufficient fund",
+        },
+        { status: 400 }
+      );
+    }
+    if (!isAdmin && currentBalance - withdrawAmount < MIN_WALLET_RESERVE_NGN) {
+      await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
+      return NextResponse.json(
+        {
+          error: minBalanceInfo.requiredMessage,
         },
         { status: 400 }
       );
@@ -671,6 +699,20 @@ export async function POST(req: NextRequest) {
     let newBalance = Math.max(0, Number((currentBalance - withdrawAmount).toFixed(2)));
     let newWithdrawal = Number((currentWithdrawal + withdrawAmount).toFixed(2));
 
+    const isMissingRpcError = (err: unknown): boolean => {
+      if (!err || typeof err !== "object") return false;
+      const anyErr = err as { code?: unknown; message?: unknown };
+      const code = String(anyErr.code || "").trim();
+      if (code === "42883" || code === "PGRST202") return true;
+      if (code) return false;
+      const msg = String(anyErr.message || "").toLowerCase();
+      return (
+        msg.includes("could not find the function") ||
+        (msg.includes("deduct_wallet_atomic") && msg.includes("does not exist")) ||
+        (msg.includes("refund_wallet_atomic") && msg.includes("does not exist"))
+      );
+    };
+
     const { data: deductRes, error: deductErr } = await supabaseAdmin.rpc("deduct_wallet_atomic", {
       p_user_email: emailLower,
       p_amount: withdrawAmount,
@@ -690,10 +732,38 @@ export async function POST(req: NextRequest) {
         );
       }
       if (deductRes.success === false) {
-        await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
+        const isConflict = deductRes.code === "IDEMPOTENCY_CONFLICT";
+        const isForbidden =
+          deductRes.code === "SECURITY_HOLD" || deductRes.code === "ACCOUNT_RESTRICTED";
+        const isLockTimeout = deductRes.code === "LOCK_TIMEOUT";
+        if (!isConflict) {
+          await releaseWithdrawalIdempotency(l1IdempotencyKey, redisIdempotencyKey);
+        }
         return NextResponse.json(
-          { error: deductRes.error || "Insufficient fund" },
-          { status: 400 }
+          {
+            error: deductRes.error || "Insufficient fund",
+            ...(deductRes.code ? { code: deductRes.code } : {}),
+          },
+          { status: isConflict ? 409 : isForbidden ? 403 : isLockTimeout ? 503 : 400 }
+        );
+      }
+      if (deductRes.success !== true) {
+        console.error(
+          JSON.stringify({
+            level: "critical",
+            event: "withdrawal_deduct_rpc_malformed_response",
+            reference,
+            timestamp: new Date().toISOString(),
+          })
+        );
+        return NextResponse.json(
+          {
+            error:
+              "Withdrawal status is temporarily uncertain. Please check your statement before retrying.",
+            needsReconciliation: true,
+            reference,
+          },
+          { status: 503 }
         );
       }
       walletDeducted = true;
@@ -701,8 +771,8 @@ export async function POST(req: NextRequest) {
       if (typeof deductRes.new_withdrawal === "number") {
         newWithdrawal = Number(deductRes.new_withdrawal);
       }
-    } else {
-      // Compatibility fallback to initiate_atomic_withdrawal if deduct_wallet_atomic is not yet deployed
+    } else if (deductErr && isMissingRpcError(deductErr)) {
+      // Compatibility fallback ONLY when deduct_wallet_atomic itself is missing (42883 / PGRST202)
       const { data: atomicResult, error: atomicErr } = await supabaseAdmin.rpc(
         "initiate_atomic_withdrawal",
         {
@@ -744,27 +814,94 @@ export async function POST(req: NextRequest) {
       walletDeducted = true;
       newBalance = Number(atomicResult.new_balance ?? newBalance);
       newWithdrawal = Number(atomicResult.new_withdrawal ?? newWithdrawal);
+    } else {
+      // NEVER fall back to initiate_atomic_withdrawal on timeouts, lock errors, or generic DB errors
+      console.error(
+        JSON.stringify({
+          level: "critical",
+          event: "withdrawal_deduct_rpc_error",
+          reference,
+          code: (deductErr as { code?: string } | null)?.code,
+          error: deductErr?.message || "deduct_wallet_atomic returned empty response",
+          timestamp: new Date().toISOString(),
+        })
+      );
+      return NextResponse.json(
+        {
+          error:
+            "Withdrawal status is temporarily uncertain. Please check your statement before retrying.",
+          needsReconciliation: true,
+          reference,
+        },
+        { status: 503 }
+      );
     }
 
-    rollbackAtomicDebit = async (reason: string) => {
-      if (!walletDeducted) return;
+    rollbackAtomicDebit = async (reason: string): Promise<boolean> => {
+      if (!walletDeducted) return true;
       walletDeducted = false;
-      const refundRes =
-        (await supabaseAdmin.rpc("refund_wallet_atomic", {
-          p_user_email: emailLower,
-          p_amount: withdrawAmount,
-          p_reason: reason,
-          p_reference: reference,
-        })) || {};
-      if ((refundRes as any).error) {
-        await supabaseAdmin.rpc("refund_wallet_deduction_atomic", {
-          p_user_email: emailLower,
-          p_amount: withdrawAmount,
-          p_reason: reason,
-          p_reference: reference,
-        });
+      try {
+        let refundRes: any =
+          (await supabaseAdmin.rpc("refund_wallet_atomic", {
+            p_user_email: emailLower,
+            p_amount: withdrawAmount,
+            p_reason: reason,
+            p_reference: reference,
+          })) || {};
+        if (refundRes?.error && isMissingRpcError(refundRes.error)) {
+          refundRes =
+            (await supabaseAdmin.rpc("refund_wallet_deduction_atomic", {
+              p_user_email: emailLower,
+              p_amount: withdrawAmount,
+              p_reason: reason,
+              p_reference: reference,
+            })) || {};
+        }
+        const refundFailed =
+          Boolean(refundRes?.error) ||
+          !refundRes?.data ||
+          refundRes.data?.success === false;
+        if (refundFailed) {
+          console.error(
+            JSON.stringify({
+              level: "critical",
+              event: "withdrawal_rollback_refund_failed",
+              needsReconciliation: true,
+              reference,
+              reason,
+              code: refundRes?.data?.code || refundRes?.error?.code,
+              error:
+                refundRes?.data?.error ||
+                refundRes?.error?.message ||
+                "refund_wallet_atomic returned unsuccessful or empty response",
+              timestamp: new Date().toISOString(),
+            })
+          );
+          await invalidateWithdrawalSyncCaches(emailLower);
+          return false;
+        }
+        await invalidateWithdrawalSyncCaches(emailLower);
+        return true;
+      } catch (refundEx: any) {
+        console.error(
+          JSON.stringify({
+            level: "critical",
+            event: "withdrawal_rollback_refund_exception",
+            needsReconciliation: true,
+            reference,
+            reason,
+            error: refundEx?.message || String(refundEx),
+            timestamp: new Date().toISOString(),
+          })
+        );
+        await invalidateWithdrawalSyncCaches(emailLower).catch(() => {});
+        return false;
       }
-      await invalidateWithdrawalSyncCaches(emailLower);
+    };
+
+    const rollbackDebitChecked = async (reason: string): Promise<boolean> => {
+      if (!rollbackAtomicDebit) return true;
+      return await rollbackAtomicDebit(reason);
     };
 
     // Encrypt accountNumber in place (enc:v2:) and never persist plaintext phone in payments.metadata
@@ -773,6 +910,7 @@ export async function POST(req: NextRequest) {
 
     // Compute chained server-side HMAC-SHA-256 ledger seal (secret lives only on Render/Edge);
     // persist to append-only ledger_hmac_seals ONLY after payments.insert succeeds so no orphan seals exist.
+    const isStrictProd = process.env.NODE_ENV === "production" && !process.env.VITEST;
     let sealMeta: Record<string, any> = {};
     let preparedLedgerSeal: any = null;
     try {
@@ -794,8 +932,28 @@ export async function POST(req: NextRequest) {
           hmac_seal_version: preparedLedgerSeal.sealVersion,
         };
       }
-    } catch {
-      // Never block withdrawal if seal helper fails in degraded dev/test mode
+    } catch (sealErr: any) {
+      console.error("[withdrawals/initiate] Ledger seal computation threw:", sealErr?.message || sealErr);
+      preparedLedgerSeal = null;
+    }
+
+    if (isStrictProd && !preparedLedgerSeal) {
+      const restored = await rollbackDebitChecked("withdrawal_ledger_seal_unavailable");
+      return NextResponse.json(
+        restored
+          ? {
+              error: "Withdrawal security sealing is temporarily unavailable. Your balance has been restored.",
+              code: "LEDGER_SEAL_UNAVAILABLE",
+            }
+          : {
+              error:
+                "Withdrawal security sealing failed and your automatic refund could not be confirmed. It has been flagged for immediate reconciliation.",
+              code: "LEDGER_SEAL_UNAVAILABLE",
+              needsReconciliation: true,
+              reference,
+            },
+        { status: 503 }
+      );
     }
 
     // Record processing withdrawal in payments ledger
@@ -821,8 +979,10 @@ export async function POST(req: NextRequest) {
       ...securityMeta,
     };
 
+    const paymentUserId = await resolveUserIdByEmail(emailLower);
     const { error: paymentInsertErr } = await supabaseAdmin.from("payments").insert({
       user_email: emailLower,
+      ...(paymentUserId ? { user_id: paymentUserId } : {}),
       reference,
       amount: withdrawAmount,
       status: shouldQueue ? "queued" : "processing",
@@ -833,19 +993,110 @@ export async function POST(req: NextRequest) {
 
     if (paymentInsertErr) {
       console.error("❌ Error inserting payment ledger record:", paymentInsertErr);
-      await rollbackAtomicDebit("withdrawal_ledger_insert_failed");
+      const restored = await rollbackDebitChecked("withdrawal_ledger_insert_failed");
       return NextResponse.json(
-        { error: "Failed to queue withdrawal record due to network error. Balance restored." },
+        restored
+          ? { error: "Failed to queue withdrawal record due to network error. Balance restored." }
+          : {
+              error:
+                "Failed to record withdrawal and your automatic refund could not be confirmed. It has been flagged for immediate reconciliation.",
+              needsReconciliation: true,
+              reference,
+            },
         { status: 500 }
       );
     }
 
+    let effectivePaymentMetadata: Record<string, any> = paymentMetadata;
     if (preparedLedgerSeal) {
+      const initialRowHash = preparedLedgerSeal.rowHash;
+      const initialPrevHash = preparedLedgerSeal.prevHash;
+      let sealPersisted = false;
       try {
         const { persistWithdrawalLedgerSeal } = await import("@/lib/security/ledgerSeal");
-        await persistWithdrawalLedgerSeal(preparedLedgerSeal);
-      } catch {
-        // Non-blocking if ledger_hmac_seals table is not yet migrated
+        sealPersisted = Boolean(await persistWithdrawalLedgerSeal(preparedLedgerSeal));
+      } catch (persistErr: any) {
+        console.error("[withdrawals/initiate] Ledger seal persist threw:", persistErr?.message || persistErr);
+        sealPersisted = false;
+      }
+
+      if (!sealPersisted && isStrictProd) {
+        const restored = await rollbackDebitChecked("withdrawal_ledger_seal_persist_failed");
+        await supabaseAdmin
+          .from("payments")
+          .update({
+            status: restored ? "failed" : "processing",
+            metadata: {
+              ...effectivePaymentMetadata,
+              ledger_seal_status: "failed",
+              ...(restored
+                ? { failure_reason: "withdrawal_ledger_seal_persist_failed", refunded_at: new Date().toISOString() }
+                : { needs_reconciliation: true, reconciliation_reason: "seal_failed_and_refund_unconfirmed" }),
+            },
+          })
+          .eq("reference", reference);
+        return NextResponse.json(
+          restored
+            ? {
+                error: "Withdrawal security sealing failed before dispatch. Your balance has been restored.",
+                code: "LEDGER_SEAL_FAILED",
+              }
+            : {
+                error:
+                  "Withdrawal security sealing failed and your automatic refund could not be confirmed. It has been flagged for immediate reconciliation.",
+                code: "LEDGER_SEAL_FAILED",
+                needsReconciliation: true,
+                reference,
+              },
+          { status: 503 }
+        );
+      }
+
+      if (
+        sealPersisted &&
+        (preparedLedgerSeal.rowHash !== initialRowHash ||
+          preparedLedgerSeal.prevHash !== initialPrevHash)
+      ) {
+        effectivePaymentMetadata = {
+          ...effectivePaymentMetadata,
+          hmac_seal: preparedLedgerSeal.rowHash,
+          hmac_prev_hash: preparedLedgerSeal.prevHash,
+          hmac_seal_version: preparedLedgerSeal.sealVersion,
+        };
+        const { error: sealMetaUpdateErr } = await supabaseAdmin
+          .from("payments")
+          .update({ metadata: effectivePaymentMetadata })
+          .eq("reference", reference);
+        if (sealMetaUpdateErr && isStrictProd) {
+          const restored = await rollbackDebitChecked("withdrawal_ledger_seal_metadata_sync_failed");
+          await supabaseAdmin
+            .from("payments")
+            .update({
+              status: restored ? "failed" : "processing",
+              metadata: {
+                ...effectivePaymentMetadata,
+                ...(restored
+                  ? { failure_reason: "seal_metadata_sync_failed", refunded_at: new Date().toISOString() }
+                  : { needs_reconciliation: true, reconciliation_reason: "seal_metadata_sync_and_refund_failed" }),
+              },
+            })
+            .eq("reference", reference);
+          return NextResponse.json(
+            restored
+              ? {
+                  error: "Failed to finalize withdrawal security seal. Your balance has been restored.",
+                  code: "LEDGER_SEAL_FAILED",
+                }
+              : {
+                  error:
+                    "Failed to finalize withdrawal security seal and refund could not be confirmed. It has been flagged for reconciliation.",
+                  code: "LEDGER_SEAL_FAILED",
+                  needsReconciliation: true,
+                  reference,
+                },
+            { status: 503 }
+          );
+        }
       }
     }
 
@@ -863,7 +1114,7 @@ export async function POST(req: NextRequest) {
       accountName,
       shouldQueue,
       queueReason,
-      paymentMetadata,
+      paymentMetadata: effectivePaymentMetadata,
       clearanceTicket,
       securityMeta,
       deferredVerification: shouldQueue,

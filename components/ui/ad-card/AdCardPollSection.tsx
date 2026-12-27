@@ -36,7 +36,7 @@ interface AdCardPollSectionProps {
   localPollCounts: number[];
   localPollTotal: number;
   localUserVote: number | null;
-  onVote: (idx: number) => void;
+  onVote: (idx: number, event?: React.MouseEvent<HTMLButtonElement>) => void;
 }
 
 export function AdCardPollSection({
@@ -67,7 +67,7 @@ export function AdCardPollSection({
                 disabled={isVotingPoll}
                 onClick={(e) => {
                   e.stopPropagation();
-                  onVote(idx);
+                  onVote(idx, e);
                 }}
               >
                 <span>{optionLabel}</span>

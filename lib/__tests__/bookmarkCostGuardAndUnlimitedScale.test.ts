@@ -226,7 +226,13 @@ describe("Two-Phase Write-Behind Bookmark Buffers & Chunked Cleanup", () => {
       srandmember: vi.fn(async (k: string, count: number) => Array.from(sets.get(k) || []).slice(0, count)),
       srem: vi.fn(async (k: string, m: string) => (sets.get(k)?.delete(m) ? 1 : 0)),
       keys: vi.fn(async () => []),
-      eval: vi.fn(async (lua: string, _numKeys: number, key1: string, key2: string, arg1?: number) => {
+      eval: vi.fn(async (lua: string, numKeys: number, ...rest: any[]) => {
+        const keys = rest.slice(0, numKeys);
+        const argv = rest.slice(numKeys);
+        const key1 = keys[0];
+        const key2 = keys[1];
+        const key3 = keys[2];
+        const arg1 = argv[0];
         if (lua.includes("LRANGE") && lua.includes("LTRIM")) {
           const src = lists.get(key1) || [];
           const n = Math.min(src.length, Number(arg1 || 500));
@@ -234,6 +240,14 @@ describe("Two-Phase Write-Behind Bookmark Buffers & Chunked Cleanup", () => {
           const popped = src.splice(0, n);
           lists.set(key1, src);
           lists.set(key2, [...(lists.get(key2) || []), ...popped]);
+          if (key3) {
+            let s = sets.get(key3);
+            if (!s) {
+              s = new Set();
+              sets.set(key3, s);
+            }
+            s.add(key2);
+          }
           return popped;
         }
         if (lua.includes("LPUSH")) {
@@ -241,6 +255,7 @@ describe("Two-Phase Write-Behind Bookmark Buffers & Chunked Cleanup", () => {
           const dest = lists.get(key2) || [];
           lists.set(key2, [...proc, ...dest]);
           lists.delete(key1);
+          if (key3) sets.get(key3)?.delete(key1);
           return true;
         }
         if (lua.includes("RENAME")) {
@@ -248,6 +263,14 @@ describe("Two-Phase Write-Behind Bookmark Buffers & Chunked Cleanup", () => {
           if (!src || src.size === 0) return [];
           hashes.set(key2, new Map(src));
           hashes.delete(key1);
+          if (key3) {
+            let s = sets.get(key3);
+            if (!s) {
+              s = new Set();
+              sets.set(key3, s);
+            }
+            s.add(key2);
+          }
           const flat: string[] = [];
           for (const [f, v] of src.entries()) flat.push(f, v);
           return flat;
@@ -261,6 +284,7 @@ describe("Two-Phase Write-Behind Bookmark Buffers & Chunked Cleanup", () => {
             }
             hashes.delete(key1);
           }
+          if (key3) sets.get(key3)?.delete(key1);
           return true;
         }
         if (lua.includes("oldTs > curTs")) {
@@ -273,6 +297,7 @@ describe("Two-Phase Write-Behind Bookmark Buffers & Chunked Cleanup", () => {
             }
             hashes.delete(key1);
           }
+          if (key3) sets.get(key3)?.delete(key1);
           return true;
         }
         return [];
@@ -620,7 +645,7 @@ describe("Unlimited Bookmarks, ETag 304, Cursor Pagination & Write-Behind Route/
     expect(p1Json.ads).toHaveLength(2);
     expect(p1Json.hasMore).toBe(true);
     expect(p1Json.nextCursor).toBeTruthy();
-    expect(hashes.get("buffer:bookmark_last_viewed")?.get("viewer@example.com")).toBeTruthy();
+    expect(hashes.get("buffer:{bookmark_last_viewed}")?.get("viewer@example.com")).toBeTruthy();
     expect(kv.has(`ad:detail:${ad1}`)).toBe(true);
 
     // Page 2 using nextCursor
@@ -642,7 +667,7 @@ describe("Unlimited Bookmarks, ETag 304, Cursor Pagination & Write-Behind Route/
       })
     );
     expect(toggleRes.status).toBe(200);
-    expect(hashes.get("buffer:ad_bookmark_deltas")?.get(ad1)).toBe("1");
+    expect(hashes.get("buffer:{ad_bookmark_deltas}")?.get(ad1)).toBe("1");
 
     // 5. Open circuit breaker -> summary returns DB-SHED + Retry-After: 60 (never 304) and POST returns 503 Retry-After: 15
     const guard = await import("../bookmarks/bookmarkCostGuard");
@@ -792,7 +817,7 @@ describe("Bookmark Campaign Actions: Redis Queue Enqueue, Rollback & Chunked Cle
     expect(okRes.queued).toBe(true);
     expect(okRes.recipientCount).toBe(5);
     expect((lists.get(expectedShardKey) || []).length).toBe(1);
-    expect(kv.has(`bookmark:msg_cd:${adId}`)).toBe(true);
+    expect(kv.has(buffers.getBookmarkMsgCooldownKey(adId))).toBe(true);
 
     // 3. Immediate second send hits L1 24h cooldown (429) without touching DB
     const cdRes = await actions.sendBookmarkSalesMessage(
@@ -898,14 +923,14 @@ describe("SQL Migration & Mobile Edge Parity Invariants", () => {
     expect(edgeBookmarks).toContain("get_user_bookmark_summary_atomic");
     expect(edgeBookmarks).toContain("get_user_bookmarks_page_atomic");
     expect(edgeBookmarks).toContain("p_skip_ad_counter");
-    expect(edgeBookmarks).toContain("buffer:ad_bookmark_deltas");
-    expect(edgeBookmarks).toContain("buffer:bookmark_last_viewed");
-    expect(edgeBookmarks).toContain("queue:bookmark_messages");
+    expect(edgeBookmarks).toContain("buffer:{ad_bookmark_deltas}");
+    expect(edgeBookmarks).toContain("buffer:{bookmark_last_viewed}");
+    expect(edgeBookmarks).toContain("queue:{bm_s${shard}}:bookmark_messages:${shard}");
     expect(edgeBookmarks).toContain("bookmark:msg_pending:");
     expect(edgeBookmarks).toContain("X-Guard");
     expect(edgeBookmarks).toContain("304");
 
-    expect(edgeClick).toContain("buffer:clicks_${canonicalClickType}");
+    expect(edgeClick).toContain("buffer:{clicks_${canonicalClickType}}");
     expect(edgeClick).toContain("if (!bufferedInRedis)");
 
     expect(edgeProfiles).toContain("MAX_EDGE_PROFILE_CACHE = 5000");
@@ -962,7 +987,7 @@ describe("5x Broadcast Surge: Sharding, Compact Packing, 1-Call Enqueue, HMAC Se
       expect(nodeShard).toBeLessThan(16);
       expect(nodeShard).toBe(edgeShard);
       expect(buffers.getBookmarkMsgShard(`  ${id.toUpperCase()}  `)).toBe(nodeShard);
-      expect(buffers.getBookmarkMsgShardKey(nodeShard)).toBe(`queue:bookmark_messages:${nodeShard}`);
+      expect(buffers.getBookmarkMsgShardKey(nodeShard)).toBe(`queue:{bm_s${nodeShard}}:bookmark_messages:${nodeShard}`);
       seenShards.add(nodeShard);
     }
     expect(seenShards.size).toBe(16);
@@ -1089,9 +1114,20 @@ describe("5x Broadcast Surge: Sharding, Compact Packing, 1-Call Enqueue, HMAC Se
         for (const k of keys) if (kv.delete(k)) count++;
         return count;
       }),
-      eval: vi.fn(async (lua: string, _numKeys: number, ...args: any[]) => {
+      hset: vi.fn(async (k: string, f: string, v: string) => {
+        const h = hashes.get(k) || new Map<string, string>();
+        h.set(f, String(v));
+        hashes.set(k, h);
+        return 1;
+      }),
+      expire: vi.fn(async () => 1),
+      srem: vi.fn(async () => 1),
+      eval: vi.fn(async (lua: string, numKeys: number, ...args: any[]) => {
+        const keys = args.slice(0, numKeys);
+        const argv = args.slice(numKeys);
         if (lua.includes("QUEUE_FULL")) {
-          const [cdKey, shardKey, bucketKey, detailKey, campaignsKey, nextCd, _ttl, capStr, packed, adId, pendingVal] = args;
+          const [cdKey, shardKey] = keys;
+          const [nextCd, _ttl, capStr, packed] = argv;
           const existingCd = kv.get(cdKey);
           if (existingCd) return ["COOLDOWN", existingCd];
           const depth = shardLenOverride !== null ? shardLenOverride : (lists.get(shardKey) || []).length;
@@ -1100,15 +1136,11 @@ describe("5x Broadcast Surge: Sharding, Compact Packing, 1-Call Enqueue, HMAC Se
           const arr = lists.get(shardKey) || [];
           arr.push(String(packed));
           lists.set(shardKey, arr);
-          const h = hashes.get(bucketKey) || new Map<string, string>();
-          h.set(String(adId), String(pendingVal));
-          hashes.set(bucketKey, h);
-          kv.delete(detailKey);
-          kv.delete(campaignsKey);
           return ["OK", String(arr.length)];
         }
         if (lua.includes("LRANGE") && lua.includes("LTRIM")) {
-          const [listKey, processingKey, batchSize] = args;
+          const [listKey, processingKey] = keys;
+          const [batchSize] = argv;
           const src = lists.get(listKey) || [];
           const popped = src.splice(0, Number(batchSize));
           lists.set(listKey, src);
@@ -1159,6 +1191,9 @@ describe("5x Broadcast Surge: Sharding, Compact Packing, 1-Call Enqueue, HMAC Se
     expect(kv.has(`ad:detail:${adId}`)).toBe(false);
     expect(kv.has("user:campaigns:adv@example.com")).toBe(false);
     expect(lists.get(shardKey)?.[0]).toMatch(/^v1\|55555555-5555-4555-8555-555555555555\|adv@example\.com\|/);
+    const expectedBucketKey = buffers.getPendingBookmarkMsgBucketKey(Date.parse(sentAt));
+    expect(hashes.get(expectedBucketKey)?.get(adId)).toContain("|Single call enqueue works.");
+    expect(mockRedis.expire).toHaveBeenCalledWith(expectedBucketKey, expect.any(Number));
 
     // 2. COOLDOWN
     const cd = await buffers.atomicEnqueueBookmarkSalesMessage({
@@ -1171,7 +1206,7 @@ describe("5x Broadcast Surge: Sharding, Compact Packing, 1-Call Enqueue, HMAC Se
     expect(cd).toEqual({ ok: false, reason: "cooldown", nextAllowedAt });
 
     // 3. QUEUE_FULL
-    kv.delete(`bookmark:msg_cd:${adId}`);
+    kv.delete(buffers.getBookmarkMsgCooldownKey(adId));
     shardLenOverride = 100_000;
     const full = await buffers.atomicEnqueueBookmarkSalesMessage({
       adId,
@@ -1205,7 +1240,7 @@ describe("5x Broadcast Surge: Sharding, Compact Packing, 1-Call Enqueue, HMAC Se
     const { signBookmarkSendToken, verifyBookmarkSendToken } = await import("../bookmarks/sendToken");
     const adId = "66666666-6666-4666-8666-666666666666";
     const token = signBookmarkSendToken(adId, "Adv@Example.com", 42, 900);
-    expect(token).toMatch(/^v1\.\d+\.42\.[0-9a-f]{64}$/);
+    expect(token).toMatch(/^v2\.\d+\.42\.[0-9a-f]{96}$/);
 
     // Valid
     expect(verifyBookmarkSendToken(token, adId, "adv@example.com")).toMatchObject({
@@ -1222,7 +1257,7 @@ describe("5x Broadcast Surge: Sharding, Compact Packing, 1-Call Enqueue, HMAC Se
     // Tampered count or signature
     const parts = token!.split(".");
     const tamperedCount = `${parts[0]}.${parts[1]}.999.${parts[3]}`;
-    const tamperedSig = `${parts[0]}.${parts[1]}.${parts[2]}.${"0".repeat(64)}`;
+    const tamperedSig = `${parts[0]}.${parts[1]}.${parts[2]}.${"0".repeat(96)}`;
     expect(verifyBookmarkSendToken(tamperedCount, adId, "adv@example.com")).toEqual({
       valid: false,
       recipientCount: 0,
@@ -1239,7 +1274,7 @@ describe("5x Broadcast Surge: Sharding, Compact Packing, 1-Call Enqueue, HMAC Se
       recipientCount: 0,
     });
 
-    // Zero DB reads in sendBookmarkSalesMessage when valid sendToken is provided
+    // Live campaign re-check in sendBookmarkSalesMessage even when valid sendToken is provided
     vi.setSystemTime(new Date("2026-12-08T12:00:00Z"));
     const freshToken = signBookmarkSendToken(adId, "adv@example.com", 77, 900);
 
@@ -1248,6 +1283,8 @@ describe("5x Broadcast Surge: Sharding, Compact Packing, 1-Call Enqueue, HMAC Se
     const mockRedis = {
       status: "ready",
       get: vi.fn(),
+      set: vi.fn(async () => "OK"),
+      hmget: vi.fn(async () => [null]),
       del: vi.fn(async () => 1),
       eval: vi.fn(async (_lua: string, _n: number, cdKey: string, shardKey: string, _bk: string, _dk: string, _ck: string, nextCd: string, _ttl: string, _cap: string, packed: string) => {
         if (kv.has(cdKey)) return ["COOLDOWN", kv.get(cdKey)!];
@@ -1258,7 +1295,25 @@ describe("5x Broadcast Surge: Sharding, Compact Packing, 1-Call Enqueue, HMAC Se
         return ["OK", String(arr.length)];
       }),
     };
-    const dbFromMock = vi.fn();
+    const dbFromMock = vi.fn(() => ({
+      select: () => ({
+        eq: () => ({
+          maybeSingle: async () => ({
+            data: {
+              id: adId,
+              user_email: "adv@example.com",
+              is_paused: false,
+              completed_at: null,
+              impressions: 1000,
+              impression_count: 10,
+              bookmark_count: 77,
+              last_bookmark_message_at: null,
+            },
+            error: null,
+          }),
+        }),
+      }),
+    }));
     const dbRpcMock = vi.fn();
 
     vi.doMock("@/lib/redis", () => ({
@@ -1295,7 +1350,7 @@ describe("5x Broadcast Surge: Sharding, Compact Packing, 1-Call Enqueue, HMAC Se
     expect(res.success).toBe(true);
     expect(res.queued).toBe(true);
     expect(res.recipientCount).toBe(77);
-    expect(dbFromMock).not.toHaveBeenCalled();
+    expect(dbFromMock).toHaveBeenCalledWith("addsactive");
     expect(dbRpcMock).not.toHaveBeenCalled();
     expect(mockRedis.get).not.toHaveBeenCalled();
     expect(mockRedis.eval).toHaveBeenCalledTimes(1);

@@ -200,7 +200,7 @@ export function resolveReceiptData(
         : "Ad View")
     : "";
 
-  const charge = resolveWithdrawalCharge(rawAmount, meta, isWithdrawal);
+  const charge = resolveWithdrawalCharge(rawAmount, meta, isWithdrawal, currentUserCountry);
   const parseFeePart = (v: unknown): number => {
     if (v === undefined || v === null || String(v).trim() === "") return 0;
     const n = Number(v);

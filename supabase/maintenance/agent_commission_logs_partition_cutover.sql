@@ -1,0 +1,325 @@
+-- ==============================================================================
+-- Opt-In Maintenance Playbook: public.agent_commission_logs Monthly Partition
+-- Cutover & Archive-First Retention Runbook (MAM #12 / P2 #3)
+--
+-- DO NOT run inside automated `supabase db push` migrations.
+-- Execute manually during a planned low-traffic maintenance window once
+-- `public.agent_commission_logs` nears ~20M-50M rows or ~20+ GB.
+--
+-- Partitioning Strategy:
+--   public.agent_commission_logs -> RANGE (created_at)
+--   Classification: FINANCIAL AUDIT LOG — ARCHIVE-FIRST, NEVER AUTO-DROP.
+--
+-- Verified Source Schema (from 20261105153000_paayh_agent_system.sql,
+-- 20261114170000_500m_scale_sharded_agent_commissions_and_indexes.sql, and
+-- 20261225170100_reconciliation_mam4_indexes.sql):
+--   id                  UUID        PRIMARY KEY DEFAULT gen_random_uuid()
+--   agent_email         TEXT        NOT NULL
+--   referee_email       TEXT        NOT NULL
+--   source_type         VARCHAR(30) DEFAULT 'ad_earn'
+--   ad_id               UUID
+--   gross_earning       NUMERIC(12,2) NOT NULL
+--   deducted_commission NUMERIC(12,2) NOT NULL
+--   net_referee_earning NUMERIC(12,2) NOT NULL
+--   commission_rate     NUMERIC(5,4) NOT NULL
+--   created_at          TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
+--
+--   Existing indexes:
+--     - idx_agent_comm_logs_agent               ON (lower(agent_email), created_at DESC)
+--     - idx_agent_comm_logs_referee             ON (lower(referee_email), created_at DESC)
+--     - idx_agent_comm_logs_created_window      ON (created_at DESC) INCLUDE (deducted_commission, source_type)
+--     - (legacy duplicate idx_agent_commission_logs_agent_created_desc in 20261114170000
+--        does NOT need to be recreated on the partitioned table)
+--
+-- IMPORTANT — PostgreSQL Partitioning Rules:
+--   1. Always inspect `\d+ public.agent_commission_logs` on the live DB first
+--      in case extra columns (e.g., `agent_user_id` / `referee_user_id` from
+--      the UUID migration runbook), triggers, FKs, or RLS policies exist.
+--      Include every live column in the CREATE TABLE statement, backfill, and
+--      delta catch-up below.
+--   2. Every PRIMARY KEY / UNIQUE constraint on a partitioned table MUST
+--      include ALL partition key columns -> PRIMARY KEY (id, created_at).
+--   3. Renaming the partitioned parent (`agent_commission_logs_p` ->
+--      `agent_commission_logs`) does NOT rename pre-swap child partitions
+--      (`agent_commission_logs_p_mYYYYMM` / `_p_default`). Run Step 5 or always
+--      discover partition names via `pg_inherits`.
+--   4. Compatibility with MAM #6 account deactivation redaction
+--      (`20261225190000_harden_deactivation_immutable_ledger_mam6.sql`):
+--      `UPDATE public.agent_commission_logs SET agent_email = ...` routes
+--      across partitions seamlessly when run against the parent table.
+--   5. Financial Retention Rule:
+--      Partitions older than 13 months MUST be exported to cold storage
+--      (ClickHouse / Parquet / object storage), verified for exact row count,
+--      `SUM(gross_earning)`, and `SUM(deducted_commission)` parity, detached
+--      with `DETACH PARTITION ... CONCURRENTLY`, and quarantined >= 7 days
+--      before any manual `DROP TABLE`.
+-- ==============================================================================
+
+-- ------------------------------------------------------------------------------
+-- Step 0: Pre-flight inspection (read-only)
+-- ------------------------------------------------------------------------------
+-- \d+ public.agent_commission_logs
+-- SELECT
+--   COUNT(*) AS total_rows,
+--   MIN(created_at) AS min_created_at,
+--   MAX(created_at) AS max_created_at,
+--   COALESCE(SUM(gross_earning), 0) AS sum_gross,
+--   COALESCE(SUM(deducted_commission), 0) AS sum_deducted,
+--   pg_size_pretty(pg_total_relation_size('public.agent_commission_logs')) AS total_size
+-- FROM public.agent_commission_logs;
+
+-- ------------------------------------------------------------------------------
+-- Step 1: Create partitioned shadow table, DEFAULT partition, & monthly partitions
+--         (Adjust `p_months_back` if historical rows span more than 12 months.)
+-- ------------------------------------------------------------------------------
+-- CREATE TABLE public.agent_commission_logs_p (
+--   id                  UUID          NOT NULL DEFAULT gen_random_uuid(),
+--   agent_email         TEXT          NOT NULL,
+--   referee_email       TEXT          NOT NULL,
+--   source_type         VARCHAR(30)   DEFAULT 'ad_earn',
+--   ad_id               UUID,
+--   gross_earning       NUMERIC(12,2) NOT NULL,
+--   deducted_commission NUMERIC(12,2) NOT NULL,
+--   net_referee_earning NUMERIC(12,2) NOT NULL,
+--   commission_rate     NUMERIC(5,4)  NOT NULL,
+--   created_at          TIMESTAMPTZ   NOT NULL DEFAULT timezone('utc'::text, now()),
+--   PRIMARY KEY (id, created_at)
+-- ) PARTITION BY RANGE (created_at);
+--
+-- CREATE TABLE public.agent_commission_logs_p_default
+--   PARTITION OF public.agent_commission_logs_p DEFAULT;
+--
+-- -- Dynamically create monthly UTC partitions from MIN(created_at) through
+-- -- now() + 6 months (handles historical data older than ensure_monthly_partitions'
+-- -- 12-month lookback clamp so rows never spill into `_p_default`).
+-- DO $$
+-- DECLARE
+--   v_min_month TIMESTAMP;
+--   v_end_month TIMESTAMP := date_trunc('month', now() AT TIME ZONE 'UTC') + INTERVAL '6 months';
+--   v_cur TIMESTAMP;
+--   v_start TIMESTAMPTZ;
+--   v_end TIMESTAMPTZ;
+--   v_part TEXT;
+-- BEGIN
+--   SELECT COALESCE(
+--     date_trunc('month', MIN(created_at) AT TIME ZONE 'UTC'),
+--     date_trunc('month', now() AT TIME ZONE 'UTC')
+--   ) INTO v_min_month
+--   FROM public.agent_commission_logs;
+--
+--   v_cur := v_min_month;
+--   WHILE v_cur <= v_end_month LOOP
+--     v_start := v_cur AT TIME ZONE 'UTC';
+--     v_end   := (v_cur + INTERVAL '1 month') AT TIME ZONE 'UTC';
+--     v_part  := 'agent_commission_logs_p_m' || to_char(v_cur, 'YYYYMM');
+--     IF to_regclass('public.' || v_part) IS NULL THEN
+--       EXECUTE format(
+--         'CREATE TABLE public.%I PARTITION OF public.agent_commission_logs_p FOR VALUES FROM (%L) TO (%L)',
+--         v_part, v_start, v_end
+--       );
+--     END IF;
+--     v_cur := v_cur + INTERVAL '1 month';
+--   END LOOP;
+-- END $$;
+--
+-- -- Requires migration 20261225220000 (which allowlists agent_commission_logs/_p);
+-- -- kept here as a quick sanity call for the rolling window:
+-- SELECT public.ensure_monthly_partitions('agent_commission_logs_p', 12, 6);
+--
+-- -- Recreate canonical non-redundant indexes
+-- CREATE INDEX idx_agent_comm_logs_p_agent
+--   ON public.agent_commission_logs_p (lower(agent_email), created_at DESC);
+--
+-- CREATE INDEX idx_agent_comm_logs_p_referee
+--   ON public.agent_commission_logs_p (lower(referee_email), created_at DESC);
+--
+-- CREATE INDEX idx_agent_comm_logs_p_created_window
+--   ON public.agent_commission_logs_p (created_at DESC)
+--   INCLUDE (deducted_commission, source_type);
+--
+-- -- Match security & RLS posture of public.agent_commission_logs
+-- ALTER TABLE public.agent_commission_logs_p ENABLE ROW LEVEL SECURITY;
+-- REVOKE ALL ON TABLE public.agent_commission_logs_p FROM PUBLIC, anon, authenticated;
+-- GRANT ALL ON TABLE public.agent_commission_logs_p TO service_role;
+
+-- ------------------------------------------------------------------------------
+-- Step 2: Keyset-paginated backfill (zero long locks; run repeatedly until 0 rows)
+--         Record watermark timestamp before starting:
+--         SELECT now() AS watermark_ts;
+--
+--         Initialize cursors before first batch:
+--           :'cursor_ts' = '1970-01-01T00:00:00Z'
+--           :'cursor_id' = '00000000-0000-0000-0000-000000000000'
+--         Advance both cursors to (next_ts, next_id) returned by each batch.
+-- ------------------------------------------------------------------------------
+-- WITH batch AS (
+--   SELECT
+--     id, agent_email, referee_email, source_type, ad_id,
+--     gross_earning, deducted_commission, net_referee_earning,
+--     commission_rate, created_at
+--   FROM public.agent_commission_logs
+--   WHERE (created_at, id) > (:'cursor_ts'::timestamptz, :'cursor_id'::uuid)
+--   ORDER BY created_at ASC, id ASC
+--   LIMIT 10000
+-- ),
+-- ins AS (
+--   INSERT INTO public.agent_commission_logs_p (
+--     id, agent_email, referee_email, source_type, ad_id,
+--     gross_earning, deducted_commission, net_referee_earning,
+--     commission_rate, created_at
+--   )
+--   SELECT
+--     id, agent_email, referee_email, source_type, ad_id,
+--     gross_earning, deducted_commission, net_referee_earning,
+--     commission_rate, created_at
+--   FROM batch
+--   ON CONFLICT (id, created_at) DO NOTHING
+-- )
+-- SELECT
+--   COUNT(*) AS batch_rows,
+--   (SELECT created_at FROM batch ORDER BY created_at DESC, id DESC LIMIT 1) AS next_ts,
+--   (SELECT id         FROM batch ORDER BY created_at DESC, id DESC LIMIT 1) AS next_id
+-- FROM batch;
+
+-- ------------------------------------------------------------------------------
+-- Step 3: Pre-swap parity verification (optional dry-run check)
+--         Also verify `agent_commission_logs_p_default` is empty before swap.
+-- ------------------------------------------------------------------------------
+-- SELECT COUNT(*) AS unexpected_default_rows FROM public.agent_commission_logs_p_default;
+--
+-- SELECT
+--   'legacy' AS src,
+--   COUNT(*) AS row_count,
+--   COALESCE(SUM(gross_earning), 0) AS sum_gross,
+--   COALESCE(SUM(deducted_commission), 0) AS sum_deducted
+-- FROM public.agent_commission_logs
+-- WHERE created_at <= :'watermark_ts'::timestamptz
+-- UNION ALL
+-- SELECT
+--   'partitioned' AS src,
+--   COUNT(*) AS row_count,
+--   COALESCE(SUM(gross_earning), 0) AS sum_gross,
+--   COALESCE(SUM(deducted_commission), 0) AS sum_deducted
+-- FROM public.agent_commission_logs_p
+-- WHERE created_at <= :'watermark_ts'::timestamptz;
+
+-- ------------------------------------------------------------------------------
+-- Step 4: Atomic delta catch-up & table swap (brief ACCESS EXCLUSIVE window)
+--         Note: Also ensure any live anonymization/UPDATEs that touched rows
+--         before :'watermark_ts' during backfill are reconciled (or run Step 4
+--         during a brief write pause / immediately after delta catch-up).
+-- ------------------------------------------------------------------------------
+-- BEGIN;
+--   SET LOCAL lock_timeout = '3s';
+--   SET LOCAL statement_timeout = '30s';
+--   LOCK TABLE public.agent_commission_logs IN ACCESS EXCLUSIVE MODE;
+--
+--   INSERT INTO public.agent_commission_logs_p (
+--     id, agent_email, referee_email, source_type, ad_id,
+--     gross_earning, deducted_commission, net_referee_earning,
+--     commission_rate, created_at
+--   )
+--   SELECT
+--     id, agent_email, referee_email, source_type, ad_id,
+--     gross_earning, deducted_commission, net_referee_earning,
+--     commission_rate, created_at
+--   FROM public.agent_commission_logs
+--   WHERE created_at >= (:'watermark_ts'::timestamptz - INTERVAL '5 minutes')
+--   ON CONFLICT (id, created_at) DO UPDATE SET
+--     agent_email         = EXCLUDED.agent_email,
+--     referee_email       = EXCLUDED.referee_email,
+--     source_type         = EXCLUDED.source_type,
+--     ad_id               = EXCLUDED.ad_id,
+--     gross_earning       = EXCLUDED.gross_earning,
+--     deducted_commission = EXCLUDED.deducted_commission,
+--     net_referee_earning = EXCLUDED.net_referee_earning,
+--     commission_rate     = EXCLUDED.commission_rate;
+--
+--   ALTER TABLE public.agent_commission_logs RENAME TO agent_commission_logs_legacy;
+--   ALTER TABLE public.agent_commission_logs_p RENAME TO agent_commission_logs;
+-- COMMIT;
+
+-- ------------------------------------------------------------------------------
+-- Step 5: Post-swap child partition rename + ANALYZE + schema reload
+--         (Aligns pre-swap `_p_mYYYYMM` / `_p_default` table names with future
+--          `ensure_monthly_partitions('agent_commission_logs', ...)` children.
+--          Parent index names remain valid; optionally rename via ALTER INDEX.)
+-- ------------------------------------------------------------------------------
+-- DO $$
+-- DECLARE r RECORD;
+-- BEGIN
+--   FOR r IN
+--     SELECT c.relname
+--     FROM pg_inherits i
+--     JOIN pg_class p ON p.oid = i.inhparent
+--     JOIN pg_namespace n ON n.oid = p.relnamespace
+--     JOIN pg_class c ON c.oid = i.inhrelid
+--     WHERE n.nspname = 'public'
+--       AND p.relname = 'agent_commission_logs'
+--       AND c.relname LIKE 'agent_commission_logs_p_%'
+--   LOOP
+--     EXECUTE format(
+--       'ALTER TABLE public.%I RENAME TO %I',
+--       r.relname,
+--       replace(r.relname, 'agent_commission_logs_p_', 'agent_commission_logs_')
+--     );
+--   END LOOP;
+-- END $$;
+--
+-- ANALYZE public.agent_commission_logs;
+-- NOTIFY pgrst, 'reload schema';
+
+-- ------------------------------------------------------------------------------
+-- Step 6: Instant Rollback (run only if an anomaly appears immediately after swap)
+-- ------------------------------------------------------------------------------
+-- BEGIN;
+--   SET LOCAL lock_timeout = '3s';
+--   ALTER TABLE public.agent_commission_logs RENAME TO agent_commission_logs_p_aborted;
+--   ALTER TABLE public.agent_commission_logs_legacy RENAME TO agent_commission_logs;
+-- COMMIT;
+-- NOTIFY pgrst, 'reload schema';
+
+-- ------------------------------------------------------------------------------
+-- Step 7: Ongoing Monthly Partition Provisioning (cron / ops job)
+--         Schedule monthly via pg_cron or operational cron:
+-- ------------------------------------------------------------------------------
+-- SELECT public.ensure_monthly_partitions('agent_commission_logs', 0, 6);
+
+-- ------------------------------------------------------------------------------
+-- Step 8: Inspect Partitions & Archive-First Financial Retention (>13 months)
+--         NEVER auto-drop financial commission audit partitions!
+-- ------------------------------------------------------------------------------
+-- -- 8a. List all partitions via pg_inherits
+-- SELECT
+--   c.relname AS partition_name,
+--   pg_get_expr(c.relpartbound, c.oid) AS partition_bound,
+--   GREATEST(0, c.reltuples)::BIGINT AS est_rows,
+--   pg_size_pretty(pg_total_relation_size(c.oid)) AS total_size
+-- FROM pg_inherits i
+-- JOIN pg_class p ON p.oid = i.inhparent
+-- JOIN pg_namespace n ON n.oid = p.relnamespace
+-- JOIN pg_class c ON c.oid = i.inhrelid
+-- WHERE n.nspname = 'public'
+--   AND p.relname = 'agent_commission_logs'
+-- ORDER BY c.relname ASC;
+--
+-- -- 8b. Compute checksums for a cold partition (example: 2025-01, >13m old)
+-- SELECT
+--   COUNT(*) AS row_count,
+--   COALESCE(SUM(gross_earning), 0) AS sum_gross,
+--   COALESCE(SUM(deducted_commission), 0) AS sum_deducted,
+--   COALESCE(SUM(net_referee_earning), 0) AS sum_net
+-- FROM public.agent_commission_logs_m202501;
+--
+-- -- 8c. Export `public.agent_commission_logs_m202501` to ClickHouse / Parquet
+-- --     (e.g. \copy or S3/GCS export), verify EXACT row_count, sum_gross,
+-- --     sum_deducted, and sum_net parity in the cold store BEFORE detaching.
+--
+-- -- 8d. Detach concurrently (non-blocking) & quarantine >= 7 days
+-- ALTER TABLE public.agent_commission_logs
+--   DETACH PARTITION public.agent_commission_logs_m202501 CONCURRENTLY;
+--
+-- -- 8e. Optional manual drop strictly AFTER >= 7-day quarantine & finance sign-off
+-- --     (Keep `agent_commission_logs_legacy` quarantined >= 7 days post-cutover too.)
+-- -- DROP TABLE public.agent_commission_logs_m202501;
+-- -- DROP TABLE public.agent_commission_logs_legacy;

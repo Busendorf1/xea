@@ -68,7 +68,10 @@ export default function SignInModal({ isOpen, onClose }: SignInModalProps) {
     <AnimatePresence>
       {isOpen && (
         <motion.div
-          className={styles.backdrop}
+          className={`${styles.backdrop} notranslate`}
+          translate="no"
+          lang="en"
+          dir="ltr"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}

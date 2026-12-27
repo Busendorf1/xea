@@ -32,6 +32,11 @@ export const AdTextReaderModal = React.memo(function AdTextReaderModal(
     isPlatformPost,
     handleDismiss,
     showToast,
+    activeTranslation,
+    isTranslating,
+    translateLanguageLabel,
+    onTranslateAd,
+    onShowOriginalTranslation,
     isTextReaderClosing,
     closeTextReader,
     adWordCount,
@@ -53,6 +58,7 @@ export const AdTextReaderModal = React.memo(function AdTextReaderModal(
   return createPortal(
     <div
       className={`${styles.lightboxOverlay} ${isTextReaderClosing ? styles.lightboxOverlayExiting : ""}`}
+      translate="no"
       role="dialog"
       aria-modal="true"
       aria-label="Full post reader"
@@ -62,7 +68,7 @@ export const AdTextReaderModal = React.memo(function AdTextReaderModal(
         className={`${styles.textReaderDialog} ${isTextReaderClosing ? styles.textReaderDialogExiting : ""}`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className={styles.textReaderTopBar}>
+        <div className={`${styles.textReaderTopBar} notranslate`} translate="no" lang="en" dir="ltr">
           <button
             type="button"
             className={styles.lightboxIconBtn}
@@ -87,6 +93,10 @@ export const AdTextReaderModal = React.memo(function AdTextReaderModal(
                 onToggleMenu={setShowReaderMenu}
                 onDismiss={handleDismiss}
                 onShowToast={showToast}
+                onTranslate={onTranslateAd ? () => onTranslateAd() : undefined}
+                isTranslated={Boolean(activeTranslation)}
+                isTranslating={isTranslating}
+                translateLanguageLabel={translateLanguageLabel}
               />
             </div>
           )}
@@ -94,7 +104,7 @@ export const AdTextReaderModal = React.memo(function AdTextReaderModal(
 
         <div className={styles.textReaderBody}>
           {!isPlainPost && (
-            <div className={styles.textReaderAuthorRow}>
+            <div className={`${styles.textReaderAuthorRow} notranslate`} translate="no" lang="en" dir="ltr">
               <Avatar
                 src={effectiveLogo}
                 name={brandName}
@@ -117,7 +127,36 @@ export const AdTextReaderModal = React.memo(function AdTextReaderModal(
             </div>
           )}
 
-          <p className={styles.textReaderContent}>{formattedAdContent}</p>
+          {!isPlainPost && activeTranslation ? (
+            <>
+              <div className={styles.textReaderTranslationBar} translate="no" lang="en" dir="ltr">
+                <span>
+                  Translated to {activeTranslation.languageName}
+                  {activeTranslation.isBeta ? " (Beta)" : ""}
+                  {activeTranslation.wasTruncated ? " · First 1,500 chars" : ""}
+                </span>
+                {onShowOriginalTranslation && (
+                  <button
+                    type="button"
+                    className={styles.textReaderTranslationBtn}
+                    onClick={onShowOriginalTranslation}
+                  >
+                    Show original
+                  </button>
+                )}
+              </div>
+              <p
+                className={styles.textReaderContent}
+                translate="no"
+                lang={activeTranslation.targetLang}
+                dir={activeTranslation.dir}
+              >
+                {activeTranslation.body}
+              </p>
+            </>
+          ) : (
+            <p className={styles.textReaderContent} translate="yes" dir="auto">{formattedAdContent}</p>
+          )}
           {!isPlainPost && pollSection && (
             <div className={styles.textReaderPollWrap}>{pollSection}</div>
           )}

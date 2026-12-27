@@ -1,9 +1,12 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
+import dynamic from "next/dynamic";
 import { Lock } from "lucide-react";
 import styles from "./AdCard.module.css";
 import HighlightCard from "./HighlightCard";
 import MediaCarousel, { isVideoUrl } from "./MediaCarousel";
 import { AdMediaLightboxModal, AdTextReaderModal } from "./AdCardModals";
+import { getMonetizeCacheKey, removeLegacyMonetizeCacheKeys } from "@/lib/utils/scopedClientStorage";
+import { parseMediaUrls } from "@/lib/utils/parsers";
 import { AdCardActionBar } from "./AdCardActionBar";
 import type { Ad as SharedTypesAd } from "@/types/ads";
 import {
@@ -20,6 +23,11 @@ import { getAdActionIcon as getIcon, attachAdCardSlots } from "./adCardSlots";
 import { useAdCardPoll } from "./ad-card/useAdCardPoll";
 import { AdCardPollSection } from "./ad-card/AdCardPollSection";
 import {
+  AdInquiryOutcomePrompt,
+  hasHandledInquiryOutcome,
+} from "./ad-card/AdInquiryOutcomePrompt";
+import {
+  IAB_MRC_CONTINUOUS_DWELL_MS,
   useAdCardDerivedMeta,
   useAdCardViewportObservers,
 } from "./ad-card/useAdCardDerivedMeta";
@@ -32,7 +40,18 @@ import {
   useAdCardModalsAndCopy,
   type AdCardProps,
 } from "./ad-card/useAdCardModalsState";
-import { ATTEND_TIMER_SECONDS } from "./ad-card/useInteractionChallenges";
+import { useAdTranslation } from "./ad-card/useAdTranslation";
+import { useI18n } from "@/lib/i18n/I18nProvider";
+
+const LanguageSelectionModal = dynamic(
+  () => import("@/components/DashboardClient/LanguageSelectionModal"),
+  { ssr: false }
+);
+import {
+  ATTEND_TIMER_SECONDS,
+  resolveEventIsTrusted,
+} from "./ad-card/useInteractionChallenges";
+import type { KinematicVector } from "@/lib/security/kinematicsEvaluator";
 import {
   releaseAdFocus,
   tryAcquireAdFocus,
@@ -83,6 +102,7 @@ function AdCard({
   isBookmarkView = false,
   style,
 }: AdCardProps) {
+  const { t } = useI18n();
   const [isMuted, setIsMuted] = useState(false);
   const [isCardVisible, setIsCardVisible] = useState(false);
   const [isPlatformViewable, setIsPlatformViewable] = useState(false);
@@ -90,7 +110,7 @@ function AdCard({
   const ctaProgressCreditedRef = useRef(false);
   const clickedChannelsSessionRef = useRef<Set<string>>(new Set());
   const autoSeenDispatchedRef = useRef(false);
-  const wasViewableForAutoSeenRef = useRef(false);
+  const autoSeenAttemptsRef = useRef(0);
   const wasVisibleWhileRevealedRef = useRef(false);
   const [isFocusUnlocked, setIsFocusUnlocked] = useState(false);
   const activeFocusAdId = useActiveFocusAdId();
@@ -98,6 +118,7 @@ function AdCard({
   const [interactionStage, setInteractionStage] = useState<"countdown" | "challenge" | "unlocked">("countdown");
   const [activeAction, setActiveAction] = useState<"seen" | "earn" | "mutual" | null>(null);
   const [successAction, setSuccessAction] = useState<"seen" | "earn" | "mutual" | null>(null);
+  const [inquiryPromptChannel, setInquiryPromptChannel] = useState<string | null>(null);
   const activeActionRef = useRef<"seen" | "earn" | "mutual" | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
 
@@ -105,12 +126,13 @@ function AdCard({
     ctaProgressCreditedRef.current = false;
     clickedChannelsSessionRef.current.clear();
     autoSeenDispatchedRef.current = false;
-    wasViewableForAutoSeenRef.current = false;
+    autoSeenAttemptsRef.current = 0;
     wasVisibleWhileRevealedRef.current = false;
     setIsPlatformViewable(false);
     setIsFocusUnlocked(false);
     setInteractionSecondsLeft(ATTEND_TIMER_SECONDS);
     setInteractionStage("countdown");
+    setInquiryPromptChannel(null);
     setIsMuted(false);
     return () => {
       releaseAdFocus(ad.id);
@@ -131,7 +153,7 @@ function AdCard({
   const hasVideoMedia = useMemo(() => {
     if (ad.hls_url) return true;
     if (!ad.ad_media) return false;
-    return ad.ad_media.split(",").some((u) => isVideoUrl(u.trim()));
+    return parseMediaUrls(ad.ad_media).some((u) => isVideoUrl(u));
   }, [ad.ad_media, ad.hls_url]);
 
   useEffect(() => {
@@ -148,9 +170,47 @@ function AdCard({
     [setLightboxIndex, setLightboxInitialVideoTime]
   );
 
+  const showToast = useCallback((msg: string) => {
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("xea:toast", { detail: { message: msg } }));
+    }
+  }, []);
+
+  const normalizedPostStyle = useMemo(
+    () => String(ad.post_style || "standard").toLowerCase().trim(),
+    [ad.post_style]
+  );
+  const isPlainPost = normalizedPostStyle === "plain";
+
+  const {
+    activeTranslation,
+    isTranslating,
+    isTranslated,
+    translateLanguageLabel,
+    handleTranslateToggle,
+    handleShowOriginal,
+    showLanguageModal,
+    setShowLanguageModal,
+  } = useAdTranslation({
+    adId: ad.id,
+    adType: ad.ad_type,
+    productName: ad.product_name,
+    adContent: ad.ad_content,
+    title: ad.title,
+    isPlainPost,
+    showToast,
+  });
+
+  const displayedAdWordCount = useMemo(() => {
+    if (!activeTranslation) return adWordCount;
+    const trimmed = activeTranslation.body.trim();
+    return trimmed ? trimmed.split(/\s+/).length : 0;
+  }, [activeTranslation, adWordCount]);
+
   useEffect(() => {
     if (lightboxIndex === null && !isTextReaderOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (showLanguageModal) return;
       if (e.key === "Escape") {
         if (lightboxIndex !== null) closeLightbox();
         if (isTextReaderOpen) closeTextReader();
@@ -164,13 +224,7 @@ function AdCard({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [lightboxIndex, isTextReaderOpen, mediaUrls.length, closeLightbox, closeTextReader, handleSetLightboxIndex]);
-
-  const showToast = useCallback((msg: string) => {
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new CustomEvent("xea:toast", { detail: { message: msg } }));
-    }
-  }, []);
+  }, [lightboxIndex, isTextReaderOpen, showLanguageModal, mediaUrls.length, closeLightbox, closeTextReader, handleSetLightboxIndex]);
 
   const isAudioLockedRef = useRef(false);
 
@@ -219,11 +273,6 @@ function AdCard({
     []
   );
 
-  const normalizedPostStyle = useMemo(
-    () => String(ad.post_style || "standard").toLowerCase().trim(),
-    [ad.post_style]
-  );
-  const isPlainPost = normalizedPostStyle === "plain";
   const isBrandedAdminPost = useMemo(
     () =>
       normalizedPostStyle === "branded" ||
@@ -243,15 +292,18 @@ function AdCard({
       emailLower === "admin@paayh.com" ||
       emailLower === "system@paayh.com" ||
       ad.ad_type === "admin_broadcast";
+    const hasCpi = ad.cost_per_impression !== undefined && ad.cost_per_impression !== null;
+    const hasImp = ad.impressions !== undefined && ad.impressions !== null;
+    const isUnpaidByMetrics =
+      ad.is_platform_post !== false &&
+      ((hasCpi && Number(ad.cost_per_impression) <= 0) ||
+        (hasImp && Number(ad.impressions) <= 0));
     return Boolean(
       isPlatformAdmin ||
       ad.is_admin_post ||
       isPlainPost ||
       isBrandedAdminPost ||
-      !ad.cost_per_impression ||
-      Number(ad.cost_per_impression) <= 0 ||
-      !ad.impressions ||
-      Number(ad.impressions) <= 0
+      isUnpaidByMetrics
     );
   }, [
     ad.is_platform_post,
@@ -424,52 +476,32 @@ function AdCard({
   const triggerAutoSeenOnce = useCallback(() => {
     if (autoSeenDispatchedRef.current) return;
     autoSeenDispatchedRef.current = true;
+    autoSeenAttemptsRef.current += 1;
     onMarkSeen(ad)
       .then((ok) => {
-        if (ok === false) autoSeenDispatchedRef.current = false;
+        // Allow at most 1 retry on failure to avoid tight retry loops on permanent 4xx / 429 rejections
+        if (ok === false && autoSeenAttemptsRef.current < 2) {
+          autoSeenDispatchedRef.current = false;
+        }
       })
       .catch((err) => {
-        autoSeenDispatchedRef.current = false;
+        if (autoSeenAttemptsRef.current < 2) {
+          autoSeenDispatchedRef.current = false;
+        }
         console.error("Auto seen tracking error:", err);
       });
   }, [ad, onMarkSeen]);
 
-  const isCardViewableNow = isCardVisible || isPlatformViewable;
-
+  // Strictly require IAB/MRC viewability (>=50% pixels, or >=50% of viewport for tall cards)
+  // AND >=1000ms continuous dwell. Never fire seen instantaneously on scroll-out or unmount.
   useEffect(() => {
     if (!shouldAutoRecordSeen || isAdSeen || activeAction === "seen" || successAction === "seen") return;
-    if (isCardViewableNow) {
-      wasViewableForAutoSeenRef.current = true;
-      if (autoSeenDispatchedRef.current) return;
-      const timer = setTimeout(() => {
-        triggerAutoSeenOnce();
-      }, 1500);
-      return () => clearTimeout(timer);
-    }
-    if (wasViewableForAutoSeenRef.current && !autoSeenDispatchedRef.current) {
+    if (!isPlatformViewable || autoSeenDispatchedRef.current) return;
+    const timer = setTimeout(() => {
       triggerAutoSeenOnce();
-    }
-  }, [shouldAutoRecordSeen, isCardViewableNow, isAdSeen, activeAction, successAction, triggerAutoSeenOnce]);
-
-  const shouldAutoRecordSeenRef = useRef(shouldAutoRecordSeen);
-  shouldAutoRecordSeenRef.current = shouldAutoRecordSeen;
-  const isAdSeenRef = useRef(isAdSeen);
-  isAdSeenRef.current = isAdSeen;
-  const triggerAutoSeenOnceRef = useRef(triggerAutoSeenOnce);
-  triggerAutoSeenOnceRef.current = triggerAutoSeenOnce;
-
-  useEffect(() => {
-    return () => {
-      if (
-        shouldAutoRecordSeenRef.current &&
-        wasViewableForAutoSeenRef.current &&
-        !isAdSeenRef.current &&
-        !autoSeenDispatchedRef.current
-      ) {
-        triggerAutoSeenOnceRef.current();
-      }
-    };
-  }, [ad.id]);
+    }, IAB_MRC_CONTINUOUS_DWELL_MS);
+    return () => clearTimeout(timer);
+  }, [shouldAutoRecordSeen, isPlatformViewable, isAdSeen, activeAction, successAction, triggerAutoSeenOnce]);
 
   const {
     pollOptions,
@@ -492,13 +524,133 @@ function AdCard({
   });
 
   const hasPoll = !isPlainPost && pollOptions.length >= 2;
+  const ctaPointerSamplesRef = useRef<
+    Array<{ x: number; y: number; ts: number; p: number; isTrusted: boolean }>
+  >([]);
+
+  const pushCtaSample = useCallback(
+    (x: number, y: number, p: number, isTrusted: boolean, throttle = true) => {
+      const ts = typeof performance !== "undefined" ? performance.now() : Date.now();
+      const buf = ctaPointerSamplesRef.current;
+      const last = buf[buf.length - 1];
+      if (throttle && last && ts - last.ts < 8) return;
+      buf.push({
+        x: Math.round(x * 10) / 10,
+        y: Math.round(y * 10) / 10,
+        ts,
+        p: Math.round(p * 100) / 100,
+        isTrusted,
+      });
+      if (buf.length > 12) {
+        buf.shift();
+      }
+    },
+    []
+  );
+
+  const handleCardPointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      pushCtaSample(
+        e.clientX,
+        e.clientY,
+        typeof e.pressure === "number" && e.pressure > 0 ? e.pressure : 0.5,
+        resolveEventIsTrusted(e),
+        true
+      );
+    },
+    [pushCtaSample]
+  );
+
+  const handleCardPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      pushCtaSample(
+        e.clientX,
+        e.clientY,
+        typeof e.pressure === "number" && e.pressure > 0 ? e.pressure : 0.6,
+        resolveEventIsTrusted(e),
+        false
+      );
+    },
+    [pushCtaSample]
+  );
+
+  const handleCardKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      const target = e.target as HTMLElement | null;
+      const rect = target && typeof target.getBoundingClientRect === "function"
+        ? target.getBoundingClientRect()
+        : null;
+      const cx = rect ? rect.left + rect.width / 2 : 0;
+      const cy = rect ? rect.top + rect.height / 2 : 0;
+      pushCtaSample(cx, cy, 0.5, resolveEventIsTrusted(e.nativeEvent), false);
+    },
+    [pushCtaSample]
+  );
+
+  const buildCtaTelemetry = useCallback(
+    (event?: React.MouseEvent | MouseEvent | Event, isTrustedClick = true): KinematicVector[] => {
+      const nowTs = typeof performance !== "undefined" ? performance.now() : Date.now();
+      let endX = 0;
+      let endY = 0;
+      if (event && typeof event === "object") {
+        const nativeEvt =
+          "nativeEvent" in event && event.nativeEvent ? event.nativeEvent : event;
+        if ("clientX" in nativeEvt && typeof nativeEvt.clientX === "number") {
+          endX = nativeEvt.clientX;
+        }
+        if ("clientY" in nativeEvt && typeof nativeEvt.clientY === "number") {
+          endY = nativeEvt.clientY;
+        }
+        if (endX === 0 && endY === 0 && "currentTarget" in event && event.currentTarget) {
+          const el = event.currentTarget as HTMLElement;
+          if (typeof el.getBoundingClientRect === "function") {
+            const rect = el.getBoundingClientRect();
+            endX = rect.left + rect.width / 2;
+            endY = rect.top + rect.height / 2;
+          }
+        }
+      }
+
+      const recent = ctaPointerSamplesRef.current.filter((s) => nowTs - s.ts <= 5000);
+      ctaPointerSamplesRef.current = [];
+      const firstTs = recent.length > 0 ? recent[0].ts : nowTs;
+      const vectors: KinematicVector[] = recent.map((s) => ({
+        x: s.x,
+        y: s.y,
+        t: Math.max(0, Math.round(s.ts - firstTs)),
+        p: s.p,
+        mode: "tap",
+        isTrusted: isTrustedClick ? s.isTrusted : false,
+      }));
+      const endT =
+        recent.length > 0
+          ? Math.max(
+              vectors[vectors.length - 1].t + 1,
+              Math.round(nowTs - firstTs)
+            )
+          : 0;
+      vectors.push({
+        x: Math.round(endX * 10) / 10,
+        y: Math.round(endY * 10) / 10,
+        t: endT,
+        p: 0.5,
+        mode: "tap",
+        isTrusted: isTrustedClick,
+      });
+      return vectors;
+    },
+    []
+  );
 
   const handleCtaClick = useCallback(
-    (clickType: string) => {
+    (clickType: string, event?: React.MouseEvent | MouseEvent | Event) => {
       if (isBookmarkView) {
         if (clickedChannelsSessionRef.current.has(clickType)) return;
         clickedChannelsSessionRef.current.add(clickType);
       }
+      const isTrustedClick = resolveEventIsTrusted(event);
+      const telemetry = buildCtaTelemetry(event, isTrustedClick);
       const payload = JSON.stringify({
         adId: ad.id,
         clickType,
@@ -506,7 +658,8 @@ function AdCard({
         servedAt: ad.served_at || (ad as any)._served_at,
         source: isBookmarkView ? "bookmark" : "feed",
         isBookmarkView,
-        isTrusted: true,
+        isTrusted: isTrustedClick,
+        telemetry,
       });
 
       fetch("/api/campaigns/click", {
@@ -516,7 +669,15 @@ function AdCard({
         keepalive: true,
         credentials: "same-origin",
       })
-        .then((res) => (res.ok ? res.json().catch(() => null) : null))
+        .then((res) => {
+          if (!res.ok) {
+            if (isBookmarkView) {
+              clickedChannelsSessionRef.current.delete(clickType);
+            }
+            return null;
+          }
+          return res.json().catch(() => null);
+        })
         .then((data) => {
           if (!data || typeof window === "undefined") return;
           const resolvedImp =
@@ -534,26 +695,30 @@ function AdCard({
           }
           if (!isBookmarkView && typeof data.clicksCount === "number") {
             try {
-              const existing = localStorage.getItem("paayh_monetize_cache_v2");
-              const parsed = existing ? JSON.parse(existing) : {};
-              const normalizedEmail = userEmail ? userEmail.toLowerCase().trim() : parsed.email;
-              const sameUser = !parsed.email || !normalizedEmail || parsed.email === normalizedEmail;
-              const monotonicClicks = sameUser
-                ? Math.max(Number(parsed.clicksCount || 0), data.clicksCount)
-                : data.clicksCount;
-              const updated = {
-                ...(sameUser ? parsed : {}),
-                email: normalizedEmail,
-                clicksCount: monotonicClicks,
-                isMonetized:
-                  sameUser && parsed.hasCancelled
-                    ? false
-                    : Boolean(data.isMonetized || (sameUser && parsed.isMonetized)),
-                atwTier: data.atwTier || (sameUser ? parsed.atwTier : undefined),
-              };
-              const serialized = JSON.stringify(updated);
-              localStorage.setItem("paayh_monetize_cache_v2", serialized);
-              sessionStorage.setItem("paayh_monetize_cache_v2", serialized);
+              removeLegacyMonetizeCacheKeys();
+              const normalizedEmail = userEmail ? userEmail.toLowerCase().trim() : "";
+              if (normalizedEmail) {
+                const cacheKey = getMonetizeCacheKey(normalizedEmail);
+                const existing = localStorage.getItem(cacheKey) || sessionStorage.getItem(cacheKey);
+                const parsed = existing ? JSON.parse(existing) : {};
+                const sameUser = !parsed.email || String(parsed.email).toLowerCase().trim() === normalizedEmail;
+                const monotonicClicks = sameUser
+                  ? Math.max(Number(parsed.clicksCount || 0), data.clicksCount)
+                  : data.clicksCount;
+                const updated = {
+                  ...(sameUser ? parsed : {}),
+                  email: normalizedEmail,
+                  clicksCount: monotonicClicks,
+                  isMonetized:
+                    sameUser && parsed.hasCancelled
+                      ? false
+                      : Boolean(data.isMonetized || (sameUser && parsed.isMonetized)),
+                  atwTier: data.atwTier || (sameUser ? parsed.atwTier : undefined),
+                };
+                const serialized = JSON.stringify(updated);
+                localStorage.setItem(cacheKey, serialized);
+                sessionStorage.setItem(cacheKey, serialized);
+              }
             } catch {}
 
             window.dispatchEvent(
@@ -578,6 +743,9 @@ function AdCard({
           }
         })
         .catch((err) => {
+          if (isBookmarkView) {
+            clickedChannelsSessionRef.current.delete(clickType);
+          }
           if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
             try {
               if (navigator.sendBeacon("/api/campaigns/click", new Blob([payload], { type: "application/json" }))) {
@@ -598,8 +766,35 @@ function AdCard({
         ctaProgressCreditedRef.current = true;
         window.dispatchEvent(new CustomEvent("xea:click-increment", { detail: { delta: 1 } }));
       }
+
+      const normalizedChannel = String(clickType || "").toLowerCase().trim().replace(/^action_/, "");
+      if (
+        !isOwner &&
+        !isPlatformPost &&
+        (normalizedChannel === "whatsapp" ||
+          normalizedChannel === "email" ||
+          normalizedChannel === "phone") &&
+        !hasHandledInquiryOutcome(String(ad.id))
+      ) {
+        setInquiryPromptChannel(normalizedChannel);
+      }
     },
-    [ad, isBookmarkView, isPlatformPost, shouldAutoRecordSeen, isOwner, isAdSeen, triggerAutoSeenOnce, userEmail]
+    [ad, isBookmarkView, isPlatformPost, shouldAutoRecordSeen, isOwner, isAdSeen, triggerAutoSeenOnce, userEmail, buildCtaTelemetry]
+  );
+
+  const getHrefWithPoll = useCallback(
+    (type: string, value: string, adItem?: Ad) => {
+      if (!adItem) return getHref(type, value, adItem);
+      const effectiveVote =
+        typeof localUserVote === "number" && localUserVote >= 0
+          ? localUserVote
+          : (adItem as Ad).user_poll_vote;
+      return getHref(type, value, {
+        ...adItem,
+        user_poll_vote: effectiveVote,
+      });
+    },
+    [localUserVote]
   );
 
   const isVerified = useMemo(() => {
@@ -612,6 +807,7 @@ function AdCard({
     return (
       <HighlightCard
         ad={ad}
+        userEmail={userEmail}
         style={style}
         formatTimestamp={formatTimestamp}
         advertiserProfile={advertiserProfile}
@@ -623,11 +819,14 @@ function AdCard({
   const sharedModalProps = {
     ad: guardedAd, userEmail, brandName, targetLink, actionButtons,
     isPlatformPost, isOwner, isBookmarkView, isMutualTarget, isAlreadyMutual,
-    viewerProfile, isProcessing, isSuspended, seenAds, hasPoll, hasVotedPoll,
+    viewerProfile, isProcessing, isSuspended, seenAds, earnedAds, hasPoll, hasVotedPoll,
     isFocusRevealed, isAudioLocked,
     activeAction, successAction, interactionSecondsLeft, setInteractionSecondsLeft,
     interactionStage: effectiveInteractionStage, setInteractionStage, handleAction, onMarkSeen, onAdEarn,
-    onAdMutual, onShare, handleCtaClick, handleDismiss, showToast, getHref, getIcon,
+    onAdMutual, onShare, handleCtaClick, handleDismiss, showToast, getHref: getHrefWithPoll, getIcon,
+    activeTranslation, isTranslating, translateLanguageLabel,
+    onTranslateAd: handleTranslateToggle,
+    onShowOriginalTranslation: handleShowOriginal,
   };
 
   return (
@@ -640,6 +839,9 @@ function AdCard({
       style={style}
       onMouseEnter={hasVideoMedia ? preloadFullscreenVideoPlayer : undefined}
       onTouchStart={hasVideoMedia ? preloadFullscreenVideoPlayer : undefined}
+      onPointerMove={handleCardPointerMove}
+      onPointerDown={handleCardPointerDown}
+      onKeyDown={handleCardKeyDown}
       data-post-style={normalizedPostStyle}
     >
       {!isPlainPost && (
@@ -671,6 +873,10 @@ function AdCard({
             onToggleMenu={setShowThreeDotMenu}
             onDismiss={handleDismiss}
             onShowToast={showToast}
+            onTranslate={() => void handleTranslateToggle()}
+            isTranslated={isTranslated}
+            isTranslating={isTranslating}
+            translateLanguageLabel={translateLanguageLabel}
           />
         )}
 
@@ -678,11 +884,13 @@ function AdCard({
           ad={ad}
           isPlainPost={isPlainPost}
           formattedAdContent={formattedAdContent}
+          activeTranslation={activeTranslation}
+          onShowOriginalTranslation={handleShowOriginal}
           canOpenTextReader={canOpenTextReader}
           hasMedia={mediaUrls.length > 0}
           onOpenTextReader={openTextReader}
           onOpenLightboxFirst={() => openLightbox(0)}
-          onReadMoreClick={() => handleCtaClick("read_more")}
+          onReadMoreClick={(e) => handleCtaClick("read_more", e)}
         />
 
         <MediaCarousel
@@ -707,7 +915,11 @@ function AdCard({
             localPollCounts={localPollCounts}
             localPollTotal={localPollTotal}
             localUserVote={localUserVote}
-            onVote={(idx) => void handlePollVote(idx)}
+            onVote={(idx, e) => {
+              const isTrustedClick = e ? resolveEventIsTrusted(e) : true;
+              const telemetry = buildCtaTelemetry(e, isTrustedClick);
+              void handlePollVote(idx, telemetry, isTrustedClick);
+            }}
           />
         )}
 
@@ -721,6 +933,14 @@ function AdCard({
             setIsTextReaderOpen={setIsTextReaderOpen}
           />
         )}
+
+        {!isPlainPost && inquiryPromptChannel && !isOwner && !isPlatformPost && (
+          <AdInquiryOutcomePrompt
+            adId={String(ad.id)}
+            channel={inquiryPromptChannel}
+            onClose={() => setInquiryPromptChannel(null)}
+          />
+        )}
       </div>
 
       {!isFocusRevealed && (
@@ -730,8 +950,11 @@ function AdCard({
           onClick={handleRevealAd}
           aria-label={
             isOtherAdFocused
-              ? "Another ad timer is active. Finish it before viewing this ad."
-              : "Tap to reveal ad and start timer"
+              ? t(
+                  "engage.finishActiveTimerAria",
+                  "Another ad timer is active. Finish it before viewing this ad."
+                )
+              : t("engage.revealAdAria", "Tap to reveal ad and start timer")
           }
           aria-disabled={isOtherAdFocused}
           data-focus-overlay="true"
@@ -741,10 +964,10 @@ function AdCard({
             {isOtherAdFocused ? (
               <>
                 <Lock size={13} strokeWidth={2.2} aria-hidden="true" />
-                <span>Finish active ad timer first</span>
+                <span>{t("engage.finishActiveTimer", "Finish active ad timer first")}</span>
               </>
             ) : (
-              <span>Tap to reveal ad</span>
+              <span>{t("engage.revealAd", "Tap to reveal ad")}</span>
             )}
           </span>
         </button>
@@ -771,7 +994,7 @@ function AdCard({
           {...sharedModalProps}
           isTextReaderClosing={isTextReaderClosing}
           closeTextReader={closeTextReader}
-          adWordCount={adWordCount}
+          adWordCount={displayedAdWordCount}
           showReaderMenu={showReaderMenu}
           setShowReaderMenu={setShowReaderMenu}
           advertiserProfile={advertiserProfile}
@@ -789,10 +1012,20 @@ function AdCard({
                 localPollCounts={localPollCounts}
                 localPollTotal={localPollTotal}
                 localUserVote={localUserVote}
-                onVote={(idx) => void handlePollVote(idx)}
+                onVote={(idx, e) => {
+              const isTrustedClick = e ? resolveEventIsTrusted(e) : true;
+              const telemetry = buildCtaTelemetry(e, isTrustedClick);
+              void handlePollVote(idx, telemetry, isTrustedClick);
+            }}
               />
             ) : null
           }
+        />
+      )}
+      {showLanguageModal && (
+        <LanguageSelectionModal
+          isOpen={showLanguageModal}
+          onClose={() => setShowLanguageModal(false)}
         />
       )}
     </div>

@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady, scanDeletePattern } from "@/lib/redis";
+import { resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
+import {
+  ACTIVE_HIGHLIGHT_PRESERVED_SELECT_COLS,
+  isMissingColumnSelectError,
+  mergeActiveHighlightEditCounters,
+} from "@/lib/ads/activeEditMerge";
 
 export function isApprovalValidWithin72Hours(adminStatement: string | null | undefined): {
   valid: boolean;
@@ -70,7 +76,7 @@ export async function executeWalletPublishHighlight(
     ...cleanHl
   } = hlToPublish;
 
-  const isFreeAdminHl = isAdmin || Boolean(cleanHl.is_admin_post) || amountNum <= 0;
+  const isFreeAdminHl = Boolean(cleanHl.is_admin_post) || (isAdmin && amountNum <= 0);
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
   const days = Math.max(1, Math.min(90, Math.floor(Number(cleanHl.campaign_days || 1))));
@@ -85,7 +91,47 @@ export async function executeWalletPublishHighlight(
       ? new Date(existingEndMs).toISOString()
       : new Date(startMs + days * 86_400_000).toISOString();
 
-  const activeHl = {
+  const targetActiveHlId = hlToPublish.editing_id
+    ? String(hlToPublish.editing_id).trim()
+    : String(highlightId);
+  let existingActiveHl: Record<string, any> | null = null;
+  if (targetActiveHlId) {
+    let { data: activeHlLookup, error: activeHlLookupErr } = await supabaseAdmin
+      .from("newsactive")
+      .select(ACTIVE_HIGHLIGHT_PRESERVED_SELECT_COLS)
+      .eq("id", targetActiveHlId)
+      .maybeSingle();
+    if (activeHlLookupErr && isMissingColumnSelectError(activeHlLookupErr)) {
+      const fbHlLookup = await supabaseAdmin
+        .from("newsactive")
+        .select("*")
+        .eq("id", targetActiveHlId)
+        .maybeSingle();
+      activeHlLookup = fbHlLookup.data;
+      activeHlLookupErr = fbHlLookup.error;
+    }
+    if (activeHlLookupErr) {
+      console.error("❌ Error checking existing active highlight before publish:", activeHlLookupErr);
+      await rollbackWallet("publish_highlight_active_lookup_failed");
+      return NextResponse.json(
+        { error: "Failed to verify existing live highlight. Balance has been restored." },
+        { status: 500 }
+      );
+    }
+    if (activeHlLookup && (activeHlLookup as any).id) {
+      const existingOwner = String((activeHlLookup as any).user_email || "").toLowerCase().trim();
+      if (existingOwner && existingOwner !== emailLower && !isAdmin) {
+        await rollbackWallet("publish_highlight_owner_mismatch");
+        return NextResponse.json(
+          { error: "Cannot edit another user's active highlight." },
+          { status: 403 }
+        );
+      }
+      existingActiveHl = activeHlLookup as Record<string, any>;
+    }
+  }
+
+  const baseActiveHl = {
     ...cleanHl,
     admin_statement: null,
     is_paused: false,
@@ -96,16 +142,31 @@ export async function executeWalletPublishHighlight(
     ...(isFreeAdminHl
       ? {
           is_admin_post: true,
+          total_cost: 0,
+          boosted_amount: 0,
           bid_price: 0,
           is_bidded: false,
         }
       : {}),
   };
 
-  const { data: insertedHlRows, error: insertErr } = await supabaseAdmin
-    .from("newsactive")
-    .upsert([activeHl])
-    .select("*");
+  const activeHl = existingActiveHl
+    ? mergeActiveHighlightEditCounters(baseActiveHl, existingActiveHl, {
+        targetId: targetActiveHlId,
+        isFreeAdmin: isFreeAdminHl,
+      })
+    : baseActiveHl;
+
+  const { data: insertedHlRows, error: insertErr } = existingActiveHl
+    ? await supabaseAdmin
+        .from("newsactive")
+        .update(activeHl)
+        .eq("id", targetActiveHlId)
+        .select("*")
+    : await supabaseAdmin
+        .from("newsactive")
+        .upsert([activeHl])
+        .select("*");
 
   if (insertErr) {
     console.error("❌ Error activating highlight in newsactive:", insertErr);
@@ -116,13 +177,44 @@ export async function executeWalletPublishHighlight(
     );
   }
 
-  await supabaseAdmin.from("news").delete().eq("id", highlightId).eq("user_email", emailLower);
+  try {
+    const { error: delNewsErr } = await supabaseAdmin
+      .from("news")
+      .delete()
+      .eq("id", highlightId)
+      .eq("user_email", emailLower);
+    if (delNewsErr) {
+      console.error(
+        JSON.stringify({
+          level: "error",
+          event: "wallet_publish_highlight_draft_delete_failed",
+          highlightId,
+          table: "news",
+          error: delNewsErr?.message || String(delNewsErr),
+          timestamp: new Date().toISOString(),
+        })
+      );
+    }
+  } catch (delNewsThrow: any) {
+    console.error(
+      JSON.stringify({
+        level: "error",
+        event: "wallet_publish_highlight_draft_delete_failed",
+        highlightId,
+        table: "news",
+        error: delNewsThrow?.message || String(delNewsThrow),
+        timestamp: new Date().toISOString(),
+      })
+    );
+  }
   markDeductionCompleted();
 
   const publishedHl = insertedHlRows?.[0] || activeHl;
 
+  const ownerUserId = await resolveUserIdByEmail(emailLower);
   const notifRow = {
     user_email: emailLower,
+    ...(ownerUserId ? { user_id: ownerUserId } : {}),
     title: "Highlight Live",
     message: "Payment confirmed! Your highlight is now live in the feed.",
   };
@@ -145,9 +237,19 @@ export async function executeWalletPublishHighlight(
       : Promise.resolve(),
     redisConnection.incr(`statement:ver:${emailLower}`).catch(() => {}),
     redisConnection
-      .del(`statement:payments:${emailLower}`, `statement:all:${emailLower}`)
+      .del(
+        `statement:payments:${emailLower}`,
+        `statement:all:${emailLower}`,
+        `hl:meta:${targetActiveHlId}`,
+        `hl:meta:${highlightId}`
+      )
       .catch(() => {}),
-    isRedisReady() ? scanDeletePattern("highlights:*").catch(() => {}) : Promise.resolve(),
+    typeof isRedisReady === "function" && isRedisReady() && typeof scanDeletePattern === "function"
+      ? scanDeletePattern("hl:highest_bid:*").catch(() => 0)
+      : Promise.resolve(),
+    typeof isRedisReady === "function" && isRedisReady() && typeof (redisConnection as any).incr === "function"
+      ? redisConnection.incr("admin:campaigns:version").catch(() => {})
+      : Promise.resolve(),
   ]);
 
   return NextResponse.json({
@@ -305,8 +407,10 @@ export async function executeWalletHighlightSubmission(
   }
   markDeductionCompleted();
 
+  const ownerUserId = await resolveUserIdByEmail(emailLower);
   await supabaseAdmin.from("notifications").insert({
     user_email: emailLower,
+    ...(ownerUserId ? { user_id: ownerUserId } : {}),
     title: editingId ? "Highlight Updated" : "Highlight Posted",
     message: `Your highlight "${title}" has been ${editingId ? "updated" : "paid using your wallet balance"} and submitted for review. It will be published shortly!`,
   });

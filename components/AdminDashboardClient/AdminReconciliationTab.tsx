@@ -91,7 +91,7 @@ export default function AdminReconciliationTab({ renderPagination }: AdminReconc
   // Admin Balance visibility toggle
   const [showAdminBalance, setShowAdminBalance] = useState(() => {
     if (typeof window !== "undefined") {
-      const saved = localStorage.getItem("paayh_admin_show_balance");
+      const saved = localStorage.getItem("admin_show_balance");
       if (saved !== null) return saved === "true";
     }
     return true;
@@ -101,7 +101,7 @@ export default function AdminReconciliationTab({ renderPagination }: AdminReconc
     setShowAdminBalance((prev) => {
       const next = !prev;
       try {
-        localStorage.setItem("paayh_admin_show_balance", String(next));
+        localStorage.setItem("admin_show_balance", String(next));
       } catch {}
       return next;
     });

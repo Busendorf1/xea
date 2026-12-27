@@ -29,7 +29,7 @@ export interface PlatformFeeSummary {
     highlight: number;
     boost: number;
   };
-  source: "rpc" | "ledger" | "redis" | "unavailable";
+  source: "rpc" | "rollup" | "window_30d_fallback" | "ledger" | "redis" | "unavailable" | (string & {});
 }
 
 const FEE_SUMMARY_CACHE_KEY = "admin:platform_fee:summary";
@@ -110,9 +110,22 @@ export async function recordPaayhPlatformFee(params: {
       const msg = String((error as any).message || "").toLowerCase();
       if (code === "23505" || msg.includes("duplicate")) {
         duplicate = true;
+      } else {
+        console.warn("⚠️ Failed to record platform fee ledger entry:", {
+          reference: cleanRef,
+          feeType,
+          code,
+          message: (error as any).message,
+        });
       }
     }
-  } catch {}
+  } catch (err) {
+    console.warn("⚠️ Exception recording platform fee ledger entry:", {
+      reference: cleanRef,
+      feeType,
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
 
   if (recorded && isRedisReady()) {
     const dayKey = `platform_fee:day_ngn:${new Date().toISOString().slice(0, 10)}`;
@@ -180,6 +193,10 @@ export async function getPaayhPlatformFeeSummary(opts?: {
       const { data, error } = await db.rpc("get_admin_platform_fee_summary");
       if (!error && data && typeof data === "object") {
         const d = data as Record<string, any>;
+        const resolvedSource =
+          typeof d.source === "string" && d.source.trim()
+            ? (d.source.trim() as PlatformFeeSummary["source"])
+            : "rpc";
         const summary: PlatformFeeSummary = {
           totalFeeNgn: Number(Number(d.totalFeeNgn || 0).toFixed(2)),
           totalTransactions: Math.max(0, Number(d.totalTransactions || 0)),
@@ -195,9 +212,17 @@ export async function getPaayhPlatformFeeSummary(opts?: {
             highlight: Number(Number(d.byType?.highlight || 0).toFixed(2)),
             boost: Number(Number(d.byType?.boost || 0).toFixed(2)),
           },
-          source: "rpc",
+          source: resolvedSource,
         };
-        if (isRedisReady() && typeof (redisConnection as any).set === "function") {
+        const nonCacheableSource =
+          resolvedSource === "window_30d_fallback" ||
+          resolvedSource === "unavailable" ||
+          resolvedSource === "degraded";
+        if (
+          !nonCacheableSource &&
+          isRedisReady() &&
+          typeof (redisConnection as any).set === "function"
+        ) {
           await redisConnection
             .set(FEE_SUMMARY_CACHE_KEY, JSON.stringify(summary), "EX", 30)
             .catch(() => {});
@@ -245,6 +270,11 @@ export async function getPaayhPlatformFeeSummary(opts?: {
       summary.todayFeeNgn = Number(summary.todayFeeNgn.toFixed(2));
       summary.last30dFeeNgn = Number(summary.last30dFeeNgn.toFixed(2));
       summary.totalFeeUsdNative = Number(summary.totalFeeUsdNative.toFixed(4));
+      summary.byType.withdrawal = Number(summary.byType.withdrawal.toFixed(2));
+      summary.byType.p2p_transfer = Number(summary.byType.p2p_transfer.toFixed(2));
+      summary.byType.ad_payment = Number(summary.byType.ad_payment.toFixed(2));
+      summary.byType.highlight = Number(summary.byType.highlight.toFixed(2));
+      summary.byType.boost = Number(summary.byType.boost.toFixed(2));
       return summary;
     }
   } catch {}

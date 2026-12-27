@@ -98,10 +98,10 @@ describe("Full 4-Phase Audit Remediation Regression Suite (Web)", () => {
   });
 
   it("caps ATW tier calculation strictly at ATW14 (₦420,000 holding cap)", () => {
-    expect(calculateAtwTier(0)).toEqual({ tier: "ATW1", level: 1, holdingLimit: 30000 });
-    expect(calculateAtwTier(500)).toEqual({ tier: "ATW1", level: 1, holdingLimit: 30000 });
-    expect(calculateAtwTier(7000)).toEqual({ tier: "ATW14", level: 14, holdingLimit: 420000 });
-    expect(calculateAtwTier(500000)).toEqual({ tier: "ATW14", level: 14, holdingLimit: 420000 });
+    expect(calculateAtwTier(0)).toEqual({ tier: "ATW1", level: 1, holdingLimit: 30000, effectiveClicks: 0, ratingBonusClicks: 0 });
+    expect(calculateAtwTier(500)).toEqual({ tier: "ATW1", level: 1, holdingLimit: 30000, effectiveClicks: 500, ratingBonusClicks: 0 });
+    expect(calculateAtwTier(7000)).toEqual({ tier: "ATW14", level: 14, holdingLimit: 420000, effectiveClicks: 7000, ratingBonusClicks: 0 });
+    expect(calculateAtwTier(500000)).toEqual({ tier: "ATW14", level: 14, holdingLimit: 420000, effectiveClicks: 500000, ratingBonusClicks: 0 });
     expect(calculateAtwTier(0, true).holdingLimit).toBe(Infinity);
   });
 

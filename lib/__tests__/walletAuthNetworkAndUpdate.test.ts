@@ -73,9 +73,13 @@ describe("Withdrawals, Fee Tiers & Keyset History", () => {
       default: {
         set: vi.fn().mockResolvedValue("OK"),
         del: vi.fn().mockResolvedValue(1),
-        incr: vi.fn().mockResolvedValue(2),
+        incr: vi.fn().mockResolvedValue(1),
+        ttl: vi.fn().mockResolvedValue(60),
       },
       isRedisReady: vi.fn().mockReturnValue(true),
+    }));
+    vi.doMock("@/lib/edgeRateLimit", () => ({
+      checkRateLimit: vi.fn().mockResolvedValue({ allowed: true }),
     }));
     vi.doMock("@/lib/utils/cache", () => ({
       invalidateCachedProfile: vi.fn().mockResolvedValue(undefined),
@@ -83,7 +87,7 @@ describe("Withdrawals, Fee Tiers & Keyset History", () => {
     vi.doMock("@/lib/logger", () => ({
       captureApiException: vi.fn(),
     }));
-    const settleSpy = vi.fn().mockResolvedValue(undefined);
+    const settleSpy = vi.fn().mockResolvedValue({ success: true });
     vi.doMock("@/lib/services/payoutSettlementService", () => ({
       settleWithdrawalByReference: settleSpy,
     }));
@@ -125,6 +129,7 @@ describe("Withdrawals, Fee Tiers & Keyset History", () => {
       delete: vi.fn(() => genericChain),
       eq: vi.fn(() => genericChain),
       ilike: vi.fn(() => genericChain),
+      order: vi.fn(() => genericChain),
       maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
     };
 
@@ -324,6 +329,9 @@ describe("Profile Update, SSRF/XSS & Agent/HelpCenter Hardening", () => {
       getAuthenticatedEmail: vi.fn().mockResolvedValue("up@paayh.com"),
       isAdminEmail: vi.fn().mockReturnValue(false),
     }));
+    vi.doMock("@/lib/edgeRateLimit", () => ({
+      checkRateLimit: vi.fn().mockResolvedValue({ allowed: true }),
+    }));
     vi.doMock("@/lib/utils/cache", () => ({
       invalidateCachedProfile: vi.fn().mockResolvedValue(undefined),
     }));
@@ -337,6 +345,7 @@ describe("Profile Update, SSRF/XSS & Agent/HelpCenter Hardening", () => {
       encryptSensitiveField: vi.fn((v: string) => `enc:${v}`),
       hashPassphraseOneWay: vi.fn((v: string) => `hash:${v}`),
       blindHashPII: vi.fn((v: string) => `blind:${v}`),
+      getPhoneBlindHashCandidates: vi.fn((v: string) => [`blind:${v}`]),
       coarsenDobToBirthYear: vi.fn((v: string) => v),
     }));
 
@@ -398,6 +407,9 @@ describe("Profile Update, SSRF/XSS & Agent/HelpCenter Hardening", () => {
       },
       isRedisReady: vi.fn().mockReturnValue(true),
     }));
+    vi.doMock("@/lib/edgeRateLimit", () => ({
+      checkRateLimit: vi.fn().mockResolvedValue({ allowed: true }),
+    }));
     vi.doMock("@/lib/utils/cache", () => ({
       invalidateCachedProfile: vi.fn().mockResolvedValue(undefined),
     }));
@@ -447,6 +459,9 @@ describe("Profile Update, SSRF/XSS & Agent/HelpCenter Hardening", () => {
         set: vi.fn().mockResolvedValue("OK"),
       },
       isRedisReady: vi.fn().mockReturnValue(false),
+    }));
+    vi.doMock("@/lib/edgeRateLimit", () => ({
+      checkRateLimit: vi.fn().mockResolvedValue({ allowed: true }),
     }));
     vi.doMock("@/lib/utils/cache", () => ({
       invalidateCachedProfile: vi.fn().mockResolvedValue(undefined),
@@ -538,11 +553,16 @@ describe("Profile Update, SSRF/XSS & Agent/HelpCenter Hardening", () => {
       },
       isRedisReady: vi.fn().mockReturnValue(false),
     }));
+    vi.doMock("@/lib/edgeRateLimit", () => ({
+      checkRateLimit: vi.fn().mockResolvedValue({ allowed: true }),
+    }));
     vi.doMock("@/lib/utils/cache", () => ({
       invalidateCachedProfile: vi.fn().mockResolvedValue(undefined),
     }));
+    const rpcSpy = vi.fn().mockResolvedValue({ data: 0, error: null });
     vi.doMock("@/lib/utils/dbAdmin", () => ({
       default: {
+        rpc: rpcSpy,
         from: vi.fn((table: string) => (table === "referrals" ? referralsChain : usersChain)),
       },
     }));
@@ -550,7 +570,11 @@ describe("Profile Update, SSRF/XSS & Agent/HelpCenter Hardening", () => {
     const { handleAgentOptOut } = await import("../agent/agentOptOut");
     const optRes = await handleAgentOptOut({ actorEmail: "MixedCase@Paayh.Com", action: "force" });
     expect(optRes.success).toBe(true);
-    expect(filterSpy).toHaveBeenCalledWith("users", "referred_by", "mixedcase@paayh.com");
+    expect(rpcSpy).toHaveBeenCalledWith("remove_agent_followers_batch", {
+      p_agent_email: "mixedcase@paayh.com",
+      p_limit: 1000,
+    });
+    expect(filterSpy).not.toHaveBeenCalledWith("users", "referred_by", "MixedCase@Paayh.Com");
   });
 
   it("GET /api/referrals scrubs referee_email and POST /api/helpcenter requires authentication", async () => {
@@ -651,6 +675,9 @@ describe("Profile Update, SSRF/XSS & Agent/HelpCenter Hardening", () => {
         srem: vi.fn().mockResolvedValue(0),
       },
       isRedisReady: vi.fn().mockReturnValue(false),
+    }));
+    vi.doMock("@/lib/edgeRateLimit", () => ({
+      checkRateLimit: vi.fn().mockResolvedValue({ allowed: true }),
     }));
     vi.doMock("@/lib/utils/cache", () => ({
       invalidateCachedProfile: vi.fn().mockResolvedValue(undefined),

@@ -2,6 +2,7 @@
 
 import React from "react";
 import { motion } from "framer-motion";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import styles from "./page.module.css";
 
 interface CampaignKpiSummaryProps {
@@ -21,6 +22,7 @@ export default function CampaignKpiSummary({
   totalMutuals,
   totalFraudIntercepted,
 }: CampaignKpiSummaryProps) {
+  const { t } = useI18n();
   const avgCtr =
     totalImpressions > 0 ? ((totalClicks / totalImpressions) * 100).toFixed(1) : "0.0";
 
@@ -45,7 +47,7 @@ export default function CampaignKpiSummary({
         className={styles.kpiCard}
       >
         <div className={styles.kpiHeaderRow}>
-          <span className={styles.kpiLabel}>Active Campaigns</span>
+          <span className={styles.kpiLabel}>{t("myads.activeCampaigns", "Active Campaigns")}</span>
         </div>
         <span className={styles.kpiValue}>{activeCount}</span>
         <span className={styles.kpiSub}>
@@ -61,7 +63,7 @@ export default function CampaignKpiSummary({
         className={styles.kpiCard}
       >
         <div className={styles.kpiHeaderRow}>
-          <span className={styles.kpiLabel}>In Review Queue</span>
+          <span className={styles.kpiLabel}>{t("myads.inReviewQueue", "In Review Queue")}</span>
         </div>
         <span className={`${styles.kpiValue} ${reviewCount === 0 ? styles.kpiValueMuted : ""}`}>
           {reviewCount}
@@ -79,7 +81,7 @@ export default function CampaignKpiSummary({
         className={styles.kpiCard}
       >
         <div className={styles.kpiHeaderRow}>
-          <span className={styles.kpiLabel}>Verified Views</span>
+          <span className={styles.kpiLabel}>{t("myads.verifiedViews", "Verified Views")}</span>
         </div>
         <span className={styles.kpiValue}>{totalImpressions.toLocaleString()}</span>
         <span className={styles.kpiSub}>Total impressions served</span>
@@ -93,7 +95,7 @@ export default function CampaignKpiSummary({
         className={styles.kpiCard}
       >
         <div className={styles.kpiHeaderRow}>
-          <span className={styles.kpiLabel}>CTA Conversions</span>
+          <span className={styles.kpiLabel}>{t("myads.ctaConversions", "CTA Conversions")}</span>
         </div>
         <div className={styles.kpiValueGroup}>
           <span className={styles.kpiValue}>{totalClicks.toLocaleString()}</span>
@@ -110,7 +112,7 @@ export default function CampaignKpiSummary({
         className={styles.kpiCard}
       >
         <div className={styles.kpiHeaderRow}>
-          <span className={styles.kpiLabel}>Mutual+ Gained</span>
+          <span className={styles.kpiLabel}>{t("myads.mutualsGained", "Mutual+ Gained")}</span>
         </div>
         <span className={styles.kpiValue}>{totalMutuals.toLocaleString()}</span>
         <span className={styles.kpiSub}>Audience connections</span>

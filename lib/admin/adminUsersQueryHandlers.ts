@@ -1,15 +1,17 @@
-import crypto from "crypto";
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin, { supabaseReadOnly } from "../utils/dbAdmin";
 import redisConnection, { isRedisReady } from "../redis";
 import { getSpecialRoleProfile } from "../adminHelper";
-import { blindHashPII } from "../security/piiCrypto";
+import { getPhoneBlindHashCandidates } from "../security/piiCrypto";
+import { checkRateLimit } from "../edgeRateLimit";
+import { recordAdminAuditTrail } from "../security/adminGuard";
 import {
   getAdminListsVersion,
   parseSafeInt,
   sanitizeAdminUserRow,
 } from "./adminAgentsQueryHandlers";
 import { convertNgnToUsd, getAdCategoryLabel, getCurrencyConfig } from "../utils/currency";
+import { maskAdminStatementRow } from "../payment/historyHelpers";
 
 export { handleGetAgentsList, handleGetFollowersList, handleGetAffiliatesList } from "./adminAgentsQueryHandlers";
 
@@ -19,6 +21,10 @@ function escapeAdminCsvCell(val: unknown): string {
     str = `'${str}`;
   }
   return `"${str.replace(/"/g, '""')}"`;
+}
+
+function maskStatementRowMetadata(tx: any) {
+  return maskAdminStatementRow(tx);
 }
 
 export async function handleGetUserDetails(searchParams: URLSearchParams) {
@@ -82,7 +88,7 @@ export async function handleGetUserDetails(searchParams: URLSearchParams) {
     dbClient.from("newsactive").select(USER_HL_ACTIVE_COLS).eq("user_email", emailLower).order("created_at", { ascending: false }).limit(30),
     dbClient
       .from("referrals")
-      .select("id, referrer_email, referred_email, status, total_commission_earned, created_at")
+      .select("id, referrer_email, referee_email, status, total_commission_earned, created_at")
       .eq("referrer_email", emailLower)
       .order("created_at", { ascending: false })
       .limit(50),
@@ -115,7 +121,7 @@ export async function handleGetUserDetails(searchParams: URLSearchParams) {
       activeHighlightsCount: activeNewsList.length,
       totalClicksOnAds,
     },
-    statement: statementRes.data || [],
+    statement: (statementRes.data || []).map(maskStatementRowMetadata),
     network: networkTree,
     referrals: referralsRes.data || [],
     campaigns: {
@@ -133,13 +139,31 @@ export async function handleGetUserDetails(searchParams: URLSearchParams) {
   return NextResponse.json(detailPayload);
 }
 
-export async function handleExportUserStatement(searchParams: URLSearchParams) {
+export async function handleExportUserStatement(
+  searchParams: URLSearchParams,
+  context?: { adminEmail?: string; req?: NextRequest }
+) {
   const userId = searchParams.get("userId")?.trim();
   const userEmail = searchParams.get("email")?.trim();
   const exportCsv = searchParams.get("exportCsv") === "true";
 
   if (!userId && !userEmail) {
     return NextResponse.json({ error: "userId or email is required" }, { status: 400 });
+  }
+
+  if (exportCsv && context?.req) {
+    const rl = await checkRateLimit(context.req, {
+      limit: 10,
+      windowSeconds: 60,
+      identifierPrefix: "admin_user_stmt_csv",
+      identifier: context.adminEmail ? context.adminEmail.toLowerCase().trim() : undefined,
+    });
+    if (!rl.allowed) {
+      return (
+        (rl.response as NextResponse) ||
+        NextResponse.json({ error: "Rate limit exceeded for statement CSV exports." }, { status: 429 })
+      );
+    }
   }
 
   const dbClient = supabaseReadOnly || supabaseAdmin;
@@ -174,7 +198,41 @@ export async function handleExportUserStatement(searchParams: URLSearchParams) {
 
   const statementRows = rows || [];
   if (!exportCsv) {
-    return NextResponse.json({ user, statement: statementRows });
+    let auditStatus: "ok" | "failed" | "skipped" = "skipped";
+    if (context?.adminEmail) {
+      const auditRes = await recordAdminAuditTrail({
+        adminEmail: context.adminEmail,
+        action: "export_user_statement_json",
+        targetId: String(user.id || "unknown"),
+        targetType: "user_statement",
+        reason: "Exported user statement JSON",
+        newState: {
+          rowCount: statementRows.length,
+          targetUserId: String(user.id || "unknown"),
+        },
+        req: context.req,
+      });
+      if (auditRes && auditRes.ok === false) {
+        auditStatus = "failed";
+        console.error("❌ Failed to record audit log for user statement JSON export:", auditRes.error);
+      } else {
+        auditStatus = "ok";
+      }
+    }
+    return NextResponse.json(
+      {
+        user,
+        statement: statementRows.map(maskStatementRowMetadata),
+      },
+      {
+        headers: {
+          "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+          Pragma: "no-cache",
+          "X-Content-Type-Options": "nosniff",
+          "X-Audit-Log-Status": auditStatus,
+        },
+      }
+    );
   }
 
   const currencyCfg = getCurrencyConfig(user.country);
@@ -200,7 +258,8 @@ export async function handleExportUserStatement(searchParams: URLSearchParams) {
     "deposit",
   ]);
 
-  const csvLines = statementRows.map((tx: any) => {
+  const csvLines = statementRows.map((rawTx: any) => {
+    const tx = maskStatementRowMetadata(rawTx);
     const meta = tx.metadata && typeof tx.metadata === "object" ? tx.metadata : {};
     const t = String(tx.type || "").toLowerCase().trim();
     const isEarning = t === "earning" || t === "earn" || t === "ad_earning" || t === "poll_earning";
@@ -259,12 +318,38 @@ export async function handleExportUserStatement(searchParams: URLSearchParams) {
     .replace(/[^a-zA-Z0-9_-]/g, "_");
   const filename = `Paayh_Statement_${safeHandle}_${new Date().toISOString().slice(0, 10)}.csv`;
 
+  let auditStatus: "ok" | "failed" | "skipped" = "skipped";
+  if (context?.adminEmail) {
+    const auditRes = await recordAdminAuditTrail({
+      adminEmail: context.adminEmail,
+      action: "export_user_statement_csv",
+      targetId: String(user.id || "unknown"),
+      targetType: "user_statement",
+      reason: "Exported user statement CSV",
+      newState: {
+        rowCount: statementRows.length,
+        currency: currencyCfg.code,
+        targetUserId: String(user.id || "unknown"),
+      },
+      req: context.req,
+    });
+    if (auditRes && auditRes.ok === false) {
+      auditStatus = "failed";
+      console.error("❌ Failed to record audit log for user statement CSV export:", auditRes.error);
+    } else {
+      auditStatus = "ok";
+    }
+  }
+
   return new NextResponse([headers.join(","), ...csvLines].join("\n"), {
     status: 200,
     headers: {
       "Content-Type": "text/csv; charset=utf-8",
       "Content-Disposition": `attachment; filename="${filename}"`,
       "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+      Pragma: "no-cache",
+      "X-Content-Type-Options": "nosniff",
+      "X-Audit-Log-Status": auditStatus,
     },
   });
 }
@@ -368,12 +453,7 @@ export async function handleGetUsersList(searchParams: URLSearchParams) {
 
       const phoneCandidate = search.replace(/[\s\-()]/g, "");
       if (/^\+?\d{7,16}$/.test(phoneCandidate)) {
-        const digitsOnly = phoneCandidate.replace(/\D/g, "");
-        const hmacFull = blindHashPII(phoneCandidate);
-        const hmacDigits = blindHashPII(digitsOnly);
-        const shaPhoneV1 = crypto.createHash("sha256").update(`xea-phone-v1:${digitsOnly}`).digest("hex");
-
-        const hashes = Array.from(new Set([hmacFull, hmacDigits, shaPhoneV1].filter(Boolean)));
+        const hashes = getPhoneBlindHashCandidates(phoneCandidate);
         for (const h of hashes) {
           searchClauses.push(`phone_hash.eq.${h}`);
         }
@@ -440,11 +520,34 @@ export async function handleGetUsersList(searchParams: URLSearchParams) {
         });
       }
     } else {
-      const [adsRes, activeAdsRes, newsRes, activeNewsRes] = await Promise.all([
-        dbClient.from("adds").select("user_email, impression_count, mutual_adds_count").in("user_email", emails).limit(500),
-        dbClient.from("addsactive").select("user_email, impression_count, mutual_adds_count").in("user_email", emails).limit(500),
-        dbClient.from("news").select("user_email").in("user_email", emails).limit(500),
-        dbClient.from("newsactive").select("user_email").in("user_email", emails).limit(500),
+      const fetchTableRowsForEmails = async (table: string, cols: string) => {
+        const out: any[] = [];
+        const batchEmailsSize = 20;
+        const pageSize = 500;
+        for (let i = 0; i < emails.length; i += batchEmailsSize) {
+          const emailChunk = emails.slice(i, i + batchEmailsSize);
+          for (let pageIdx = 0; pageIdx < 10; pageIdx++) {
+            const baseQ: any = dbClient.from(table).select(cols).in("user_email", emailChunk);
+            const q: any = typeof baseQ?.order === "function" ? baseQ.order("id", { ascending: true }) : baseQ;
+            const hasRange = typeof q?.range === "function";
+            const res = hasRange
+              ? await q.range(pageIdx * pageSize, (pageIdx + 1) * pageSize - 1)
+              : await q.limit(pageSize);
+            if (res?.error) break;
+            const rows = Array.isArray(res?.data) ? res.data : [];
+            out.push(...rows);
+            if (!hasRange || rows.length < pageSize) break;
+          }
+        }
+        return out;
+      };
+
+      const [adsRows, activeAdsRows, newsRows, activeNewsRows] = await Promise.all([
+        // Pending `adds` table has no impression_count / mutual_adds_count columns
+        fetchTableRowsForEmails("adds", "user_email"),
+        fetchTableRowsForEmails("addsactive", "user_email, impression_count, mutual_adds_count"),
+        fetchTableRowsForEmails("news", "user_email"),
+        fetchTableRowsForEmails("newsactive", "user_email"),
       ]);
 
       for (const em of emails) {
@@ -456,15 +559,14 @@ export async function handleGetUsersList(searchParams: URLSearchParams) {
           totalClicksOnAds: 0,
         });
       }
-      for (const ad of adsRes.data || []) {
+      for (const ad of adsRows) {
         const em = String(ad.user_email || "").toLowerCase().trim();
         const entry = summaryMap.get(em);
         if (entry) {
           entry.reviewAdsCount += 1;
-          entry.totalClicksOnAds += (parseInt(ad.impression_count || 0, 10) || 0) + (parseInt(ad.mutual_adds_count || 0, 10) || 0);
         }
       }
-      for (const ad of activeAdsRes.data || []) {
+      for (const ad of activeAdsRows) {
         const em = String(ad.user_email || "").toLowerCase().trim();
         const entry = summaryMap.get(em);
         if (entry) {
@@ -472,12 +574,12 @@ export async function handleGetUsersList(searchParams: URLSearchParams) {
           entry.totalClicksOnAds += (parseInt(ad.impression_count || 0, 10) || 0) + (parseInt(ad.mutual_adds_count || 0, 10) || 0);
         }
       }
-      for (const h of newsRes.data || []) {
+      for (const h of newsRows) {
         const em = String(h.user_email || "").toLowerCase().trim();
         const entry = summaryMap.get(em);
         if (entry) entry.reviewHighlightsCount += 1;
       }
-      for (const h of activeNewsRes.data || []) {
+      for (const h of activeNewsRows) {
         const em = String(h.user_email || "").toLowerCase().trim();
         const entry = summaryMap.get(em);
         if (entry) entry.activeHighlightsCount += 1;

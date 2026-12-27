@@ -1,0 +1,111 @@
+-- ==============================================================================
+-- ClickHouse Blueprint 008: HyperLogLog Scale (10M+/day viral ads) & GDPR CDC
+--
+-- STATUS: FORWARD-LOOKING BLUEPRINT ONLY — DO NOT RUN AUTOMATICALLY.
+--         Preserves live compatibility with 005_dedup_ad_daily_stats_views.sql.
+--         All migration DDL below is commented out intentionally so operators
+--         can benchmark and schedule cutover deliberately.
+--
+-- Problem 1: Exact `uniqExactStateIf` memory pressure on mega-viral ads
+--   `default.ad_daily_stats_dedup` (005) stores exact per-day `event_id` sets
+--   in memory per `(ad_id, event_date)`. At 10M+ views/ad/day, exact states
+--   can spike merge memory. Switching analytical dashboards to HyperLogLog
+--   (`uniqStateIf`, ~12 KB fixed state per group, ~0.81% typical error) cuts
+--   memory by >100x while keeping `ad_daily_stats_dedup` reserved for billing
+--   reconciliation or lower-volume campaigns.
+--
+-- Problem 2: `eraseClickHouseUserHash` filtering 4th sort-key column `user_hash`
+--   In `ad_impressions_v2` and `ad_cta_clicks`, ORDER BY leads with
+--   `(event_date, ad_id, interaction_type/click_type, user_hash, event_id)`.
+--   `ALTER TABLE ... DELETE WHERE user_hash = ...` scans all active partitions.
+--   At 500M+ rows:
+--     a) Prefer async mutations (`CLICKHOUSE_ASYNC_GDPR_MUTATIONS=true`, i.e.
+--        `mutations_sync=0`) or batched periodic deletion sweeps grouped by
+--        `user_hash IN (...)` instead of per-request synchronous mutations.
+--     b) Consider adding a `bloom_filter` data-skipping index on `user_hash`
+--        (`GRANULARITY 1`) so DELETE mutations skip granules without the hash.
+--     c) Audit any `supabase_cdc.*` replication tables: if CDC mirrors Postgres
+--        tables containing `email` or `user_id` into ClickHouse, apply matching
+--        GDPR tombstone/delete policies or TTL caps (never leave raw PII outside
+--        `eraseClickHouseUserHash` coverage!).
+-- ==============================================================================
+
+-- ------------------------------------------------------------------------------
+-- Section A: Optional HyperLogLog Daily Rollup Table & Materialized View
+-- ------------------------------------------------------------------------------
+-- CREATE TABLE IF NOT EXISTS default.ad_daily_stats_hll
+-- (
+--     ad_id              String,
+--     event_date         Date,
+--     views_hll          AggregateFunction(uniq, String),
+--     mutual_views_hll   AggregateFunction(uniq, String),
+--     earns_hll          AggregateFunction(uniq, String)
+-- )
+-- ENGINE = AggregatingMergeTree()
+-- PARTITION BY toYYYYMM(event_date)
+-- ORDER BY (ad_id, event_date)
+-- TTL event_date + INTERVAL 730 DAY DELETE;
+--
+-- CREATE MATERIALIZED VIEW IF NOT EXISTS default.ad_daily_stats_hll_impressions_mv
+-- TO default.ad_daily_stats_hll
+-- AS
+-- SELECT
+--     ad_id,
+--     event_date,
+--     uniqStateIf(event_id, lower(interaction_type) IN ('view', 'seen', 'impression', 'earn_view')) AS views_hll,
+--     uniqStateIf(event_id, lower(interaction_type) IN ('mutual_view', 'mutual_impression')) AS mutual_views_hll,
+--     uniqStateIf(event_id, lower(interaction_type) IN ('earn_claim', 'earn')) AS earns_hll
+-- FROM default.ad_impressions_v2
+-- WHERE lower(interaction_type) IN ('view', 'seen', 'impression', 'earn_view', 'mutual_view', 'mutual_impression', 'earn_claim', 'earn')
+-- GROUP BY ad_id, event_date;
+--
+-- Example read (no FINAL required, bounded ~12 KB memory per ad/day):
+-- SELECT
+--     event_date,
+--     uniqMerge(views_hll)        AS est_views,
+--     uniqMerge(mutual_views_hll) AS est_mutual_views,
+--     uniqMerge(earns_hll)        AS est_earns
+-- FROM default.ad_daily_stats_hll
+-- WHERE event_date >= today() - 30
+-- GROUP BY event_date
+-- ORDER BY event_date ASC;
+
+-- ------------------------------------------------------------------------------
+-- Section B: Data-Skipping Bloom Filter Index on `user_hash` (Accelerates GDPR Deletes)
+-- ------------------------------------------------------------------------------
+-- ALTER TABLE default.ad_impressions_v2
+--   ADD INDEX IF NOT EXISTS idx_user_hash_bf user_hash TYPE bloom_filter(0.001) GRANULARITY 1;
+-- ALTER TABLE default.ad_impressions_v2
+--   MATERIALIZE INDEX idx_user_hash_bf;
+--
+-- ALTER TABLE default.ad_cta_clicks
+--   ADD INDEX IF NOT EXISTS idx_user_hash_bf user_hash TYPE bloom_filter(0.001) GRANULARITY 1;
+-- ALTER TABLE default.ad_cta_clicks
+--   MATERIALIZE INDEX idx_user_hash_bf;
+
+-- ------------------------------------------------------------------------------
+-- Section C: Read-Only `supabase_cdc` & Pending Mutation Audit Queries
+-- ------------------------------------------------------------------------------
+-- 1. List any tables inside `supabase_cdc` (or any non-system database) that hold PII columns:
+-- SELECT database, table, name, type
+-- FROM system.columns
+-- WHERE database NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA')
+--   AND (
+--     database ILIKE '%cdc%'
+--     OR lower(name) IN ('email', 'user_email', 'phone', 'user_id', 'user_hash')
+--   )
+-- ORDER BY database, table, name;
+--
+-- 2. Monitor stuck/pending GDPR delete mutations:
+-- SELECT database, table, mutation_id, command, create_time, is_done, latest_fail_reason
+-- FROM system.mutations
+-- WHERE is_done = 0
+-- ORDER BY create_time ASC
+-- LIMIT 50;
+--
+-- 3. Inspect top-memory ad_daily_stats_dedup partitions before enabling HLL cutover:
+-- SELECT partition, rows, formatReadableSize(bytes_on_disk) AS disk_size
+-- FROM system.parts
+-- WHERE database = 'default' AND table = 'ad_daily_stats_dedup' AND active = 1
+-- ORDER BY bytes_on_disk DESC
+-- LIMIT 20;

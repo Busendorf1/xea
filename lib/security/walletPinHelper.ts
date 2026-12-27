@@ -1,12 +1,222 @@
 import crypto from "crypto";
 import redisConnection, { isRedisReady } from "../redis";
-import { hashWalletPinAsync, verifyWalletPinDetailedAsync } from "./piiCrypto";
+import {
+  emitWalletPinDiagnostic,
+  hashWalletPinAsync,
+  isLegacyPinHashV1Disabled,
+  verifyWalletPinDetailedAsync,
+} from "./piiCrypto";
 
 export const WALLET_UNLOCK_TOKEN_PREFIX = "wut:v1:";
 export const WALLET_UNLOCK_TOKEN_TTL_MS = 5 * 60 * 1000; // 5 min max while entering recipient/bank; wiped 10s post-tx on client
+// Shared mutex TTL (10s) with Edge user-action/pin.ts and _shared/walletPin.ts:
+// covers cold Deno/Node 210k PBKDF2-SHA-512 + DB round-trips without stalling retries for 15s.
+export const PIN_VERIFY_MUTEX_TTL_SECONDS = 10;
 
-const localPinVerifyLocks = new Map<string, number>();
+const MAX_LOCAL_REVOCATIONS = 5000;
+const WALLET_REV_L1_TTL_MS = 5_000;
+const WALLET_REV_DB_TIMEOUT_MS = 2_000;
+const MIN_REVOCATION_EPOCH_MS = 1_000_000_000_000;
+const localPinVerifyLocks = new Map<string, { owner: string; expiresAt: number }>();
 const localUnlockRevokedBefore = new Map<string, number>();
+const localUnlockRevokedEmailVersion = new Map<string, number>();
+const unlockRevL1Cache = new Map<string, { revokedAtMs: number | null; expiresAt: number }>();
+const inFlightUnlockRevLookups = new Map<string, Promise<number | null>>();
+
+function getUnlockRevEmailVersion(cleanEmail: string): number {
+  return localUnlockRevokedEmailVersion.get(cleanEmail) || 0;
+}
+
+function bumpUnlockRevEmailVersion(cleanEmail: string): number {
+  if (localUnlockRevokedEmailVersion.has(cleanEmail)) {
+    const next = (localUnlockRevokedEmailVersion.get(cleanEmail) || 0) + 1;
+    localUnlockRevokedEmailVersion.delete(cleanEmail);
+    localUnlockRevokedEmailVersion.set(cleanEmail, next);
+    return next;
+  }
+  if (localUnlockRevokedEmailVersion.size >= MAX_LOCAL_REVOCATIONS) {
+    const oldest = localUnlockRevokedEmailVersion.keys().next().value;
+    if (oldest !== undefined) localUnlockRevokedEmailVersion.delete(oldest);
+  }
+  localUnlockRevokedEmailVersion.set(cleanEmail, 1);
+  return 1;
+}
+
+function setUnlockRevL1Cache(cleanEmail: string, revokedAtMs: number | null): void {
+  if (unlockRevL1Cache.has(cleanEmail)) {
+    unlockRevL1Cache.delete(cleanEmail);
+  } else if (unlockRevL1Cache.size >= MAX_LOCAL_REVOCATIONS) {
+    const now = Date.now();
+    for (const [k, v] of unlockRevL1Cache) {
+      if (v.expiresAt <= now) unlockRevL1Cache.delete(k);
+    }
+    if (unlockRevL1Cache.size >= MAX_LOCAL_REVOCATIONS) {
+      const oldest = unlockRevL1Cache.keys().next().value;
+      if (oldest !== undefined) unlockRevL1Cache.delete(oldest);
+    }
+  }
+  unlockRevL1Cache.set(cleanEmail, {
+    revokedAtMs,
+    expiresAt: Date.now() + WALLET_REV_L1_TTL_MS,
+  });
+}
+
+function parseSessionRevokedAtMs(rawRevoked: unknown): number | null {
+  if (rawRevoked == null) return null;
+  const trimmed = String(rawRevoked).trim();
+  if (!trimmed) return null;
+  const parsedMs = /^\d+$/.test(trimmed) ? Number(trimmed) : Date.parse(trimmed);
+  if (!Number.isFinite(parsedMs) || parsedMs < MIN_REVOCATION_EPOCH_MS) {
+    return null;
+  }
+  return Math.floor(parsedMs);
+}
+
+function recordLocalUnlockRevocation(cleanEmail: string, revokedAtMs: number): void {
+  const key = String(cleanEmail || "").toLowerCase().trim();
+  const ts = Number(revokedAtMs);
+  if (!key || !Number.isFinite(ts) || ts <= 0) return;
+  const existing = localUnlockRevokedBefore.get(key);
+  if (existing !== undefined && ts <= existing) return;
+  bumpUnlockRevEmailVersion(key);
+  unlockRevL1Cache.delete(key);
+  inFlightUnlockRevLookups.delete(key);
+  if (localUnlockRevokedBefore.size >= MAX_LOCAL_REVOCATIONS && existing === undefined) {
+    const cutoff = Date.now() - WALLET_UNLOCK_TOKEN_TTL_MS - 60_000;
+    for (const [k, v] of localUnlockRevokedBefore) {
+      if (v < cutoff) localUnlockRevokedBefore.delete(k);
+    }
+    if (localUnlockRevokedBefore.size >= MAX_LOCAL_REVOCATIONS) {
+      const oldest = localUnlockRevokedBefore.keys().next().value;
+      if (oldest !== undefined) localUnlockRevokedBefore.delete(oldest);
+    }
+  }
+  localUnlockRevokedBefore.delete(key);
+  localUnlockRevokedBefore.set(key, ts);
+}
+
+interface SessionRevocationQueryResult {
+  data: Array<{ revoked_at?: unknown }> | null;
+  error: { code?: string; message?: string } | null;
+}
+
+interface SessionRevocationQueryChain {
+  not?: (
+    column: string,
+    operator: string,
+    value: null
+  ) => {
+    order: (
+      column: string,
+      opts: { ascending: boolean }
+    ) => {
+      limit: (count: number) => Promise<SessionRevocationQueryResult>;
+    };
+  };
+}
+
+async function getLatestSessionRevokedAtMs(cleanEmail: string): Promise<number | null> {
+  const now = Date.now();
+  const cached = unlockRevL1Cache.get(cleanEmail);
+  if (cached) {
+    if (cached.expiresAt > now) {
+      unlockRevL1Cache.delete(cleanEmail);
+      unlockRevL1Cache.set(cleanEmail, cached);
+      return cached.revokedAtMs;
+    }
+    unlockRevL1Cache.delete(cleanEmail);
+  }
+
+  const existing = inFlightUnlockRevLookups.get(cleanEmail);
+  if (existing) {
+    return existing;
+  }
+
+  const capturedVersion = getUnlockRevEmailVersion(cleanEmail);
+  const lookupPromise = (async (): Promise<number | null> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const { default: supabaseAdmin } = await import("../utils/dbAdmin");
+      if (typeof supabaseAdmin?.from !== "function") return null;
+      const baseQ = supabaseAdmin
+        .from("user_sessions")
+        .select("revoked_at")
+        .eq("user_email", cleanEmail) as unknown as SessionRevocationQueryChain;
+      if (typeof baseQ?.not !== "function") return null;
+      const queryPromise = Promise.resolve(
+        baseQ
+          .not("revoked_at", "is", null)
+          .order("revoked_at", { ascending: false })
+          .limit(1)
+      );
+      // Prevent unhandledRejection if the DB query rejects after timeoutPromise wins the race.
+      queryPromise.catch(() => {});
+
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("user_sessions wallet revocation lookup timed out")),
+          WALLET_REV_DB_TIMEOUT_MS
+        );
+      });
+
+      const { data, error } = await Promise.race([queryPromise, timeoutPromise]);
+      if (error) {
+        const msg = String(error.message || "").toLowerCase();
+        if (
+          error.code === "42P01" ||
+          error.code === "PGRST205" ||
+          msg.includes('relation "public.user_sessions" does not exist') ||
+          msg.includes('relation "user_sessions" does not exist') ||
+          msg.includes("could not find the table 'public.user_sessions'")
+        ) {
+          if (getUnlockRevEmailVersion(cleanEmail) === capturedVersion) {
+            setUnlockRevL1Cache(cleanEmail, null);
+          }
+          return null;
+        }
+        console.warn(
+          "[walletPin] Postgres user_sessions revocation fallback failed during Redis outage:",
+          error.message || error.code || error
+        );
+        return null;
+      }
+
+      if (!Array.isArray(data)) return null;
+      if (data.length === 0) {
+        if (getUnlockRevEmailVersion(cleanEmail) === capturedVersion) {
+          setUnlockRevL1Cache(cleanEmail, null);
+        }
+        return null;
+      }
+
+      const revokedMs = parseSessionRevokedAtMs(data[0]?.revoked_at);
+      if (revokedMs === null) {
+        return null;
+      }
+      const stillCurrent = getUnlockRevEmailVersion(cleanEmail) === capturedVersion;
+      recordLocalUnlockRevocation(cleanEmail, revokedMs);
+      if (stillCurrent) {
+        setUnlockRevL1Cache(cleanEmail, revokedMs);
+      }
+      return revokedMs;
+    } catch {
+      return null;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  })().finally(() => {
+    if (inFlightUnlockRevLookups.get(cleanEmail) === lookupPromise) {
+      inFlightUnlockRevLookups.delete(cleanEmail);
+    }
+  });
+
+  if (inFlightUnlockRevLookups.size >= MAX_LOCAL_REVOCATIONS) {
+    const oldest = inFlightUnlockRevLookups.keys().next().value;
+    if (oldest !== undefined) inFlightUnlockRevLookups.delete(oldest);
+  }
+  inFlightUnlockRevLookups.set(cleanEmail, lookupPromise);
+  return lookupPromise;
+}
 
 export function parseWalletUnlockTokenExpMs(token: string | null | undefined): number | null {
   const raw = String(token || "").trim();
@@ -18,23 +228,36 @@ export function parseWalletUnlockTokenExpMs(token: string | null | undefined): n
   return Number.isFinite(expMs) ? expMs : null;
 }
 
-export async function revokeWalletUnlockTokens(email: string): Promise<void> {
+export async function revokeWalletUnlockTokens(
+  email: string,
+  revokedAtMs: number = Date.now()
+): Promise<boolean> {
   const cleanEmail = String(email || "").toLowerCase().trim();
-  if (!cleanEmail) return;
-  const revokedAtMs = Date.now();
-  if (localUnlockRevokedBefore.size > 5000) {
-    const cutoff = revokedAtMs - WALLET_UNLOCK_TOKEN_TTL_MS - 60_000;
-    for (const [k, ts] of localUnlockRevokedBefore) {
-      if (ts < cutoff) localUnlockRevokedBefore.delete(k);
-    }
-  }
-  localUnlockRevokedBefore.set(cleanEmail, revokedAtMs);
-  if (!isRedisReady()) return;
+  if (!cleanEmail) return false;
+  const ts =
+    typeof revokedAtMs === "number" && Number.isFinite(revokedAtMs) && revokedAtMs > 0
+      ? Math.floor(revokedAtMs)
+      : Date.now();
+  recordLocalUnlockRevocation(cleanEmail, ts);
+  if (!isRedisReady()) return false;
   try {
-    await redisConnection
-      .set(`wallet_unlock_revoked_before:${cleanEmail}`, String(revokedAtMs), "EX", 600)
-      .catch(() => {});
-  } catch {}
+    const res = await redisConnection
+      .set(`wallet_unlock_revoked_before:${cleanEmail}`, String(ts), "EX", 600)
+      .catch((err) => {
+        console.warn(
+          "[walletPin] Failed to persist wallet_unlock_revoked_before in Redis; local cache and Postgres user_sessions.revoked_at remain active:",
+          err instanceof Error ? err.message : String(err)
+        );
+        return null;
+      });
+    return res === "OK" || res === true || res === 1;
+  } catch (err) {
+    console.warn(
+      "[walletPin] Redis error while persisting wallet_unlock_revoked_before:",
+      err instanceof Error ? err.message : String(err)
+    );
+    return false;
+  }
 }
 
 export async function isWalletUnlockTokenRevoked(
@@ -43,7 +266,7 @@ export async function isWalletUnlockTokenRevoked(
 ): Promise<boolean> {
   const cleanEmail = String(email || "").toLowerCase().trim();
   const expMs = parseWalletUnlockTokenExpMs(token);
-  if (!cleanEmail || !expMs) return true;
+  if (!cleanEmail || !expMs || expMs <= 0) return true;
   const issuedAtApproxMs = expMs - WALLET_UNLOCK_TOKEN_TTL_MS;
 
   const localRevokedMs = localUnlockRevokedBefore.get(cleanEmail);
@@ -51,58 +274,127 @@ export async function isWalletUnlockTokenRevoked(
     return true;
   }
 
-  if (!isRedisReady()) {
-    // Cryptographic HMAC-SHA-384 signature, 5-min expiry, and sha384(storedPinHash) binding
-    // are already verified before calling this check. During a temporary Redis outage (e.g. quota
-    // circuit breaker), rely on local in-process revocation rather than rejecting every valid unlock.
-    return false;
-  }
-  try {
-    const rawRevoked = await redisConnection
-      .get(`wallet_unlock_revoked_before:${cleanEmail}`)
-      .catch(() => null);
-    if (rawRevoked) {
-      const revokedMs = Number(rawRevoked);
-      if (Number.isFinite(revokedMs) && issuedAtApproxMs < revokedMs) {
-        localUnlockRevokedBefore.set(cleanEmail, revokedMs);
-        return true;
+  let redisErrored = false;
+  if (isRedisReady()) {
+    try {
+      const rawRevoked = await redisConnection
+        .get(`wallet_unlock_revoked_before:${cleanEmail}`)
+        .catch(() => {
+          redisErrored = true;
+          return null;
+        });
+      if (!redisErrored) {
+        if (rawRevoked != null) {
+          const trimmed = String(rawRevoked).trim();
+          if (trimmed) {
+            const revokedMs = parseSessionRevokedAtMs(trimmed);
+            if (revokedMs === null) {
+              // Fail closed on corrupt / non-numeric / legacy boolean "1" values
+              return true;
+            }
+            // Cache any newer remote revocation timestamp even if the current token is fresh,
+            // so a later transient Redis outage on this process still rejects pre-lock tokens.
+            recordLocalUnlockRevocation(cleanEmail, revokedMs);
+            if (issuedAtApproxMs < revokedMs) {
+              return true;
+            }
+          }
+        }
+        return false;
       }
+    } catch {
+      redisErrored = true;
     }
-  } catch {}
+  }
+
+  // Redis is offline or errored: check bounded L1-cached Postgres user_sessions.revoked_at so
+  // device-revocation-triggered walletUnlockToken revocations hold across replicas.
+  // Non-revoked users (or partial schema / transient DB blip) retain Rec #6 outage continuity
+  // because HMAC-SHA-384, 5-min expiry, and sha384(storedPinHash) are already verified.
+  const pgRevokedMs = await getLatestSessionRevokedAtMs(cleanEmail);
+  if (pgRevokedMs && issuedAtApproxMs < pgRevokedMs) {
+    return true;
+  }
   return false;
 }
 
+const PIN_LOCK_RELEASE_LUA =
+  "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
+
 export async function acquirePinVerificationMutex(
   email: string
-): Promise<{ acquired: boolean; release: () => Promise<void> }> {
+): Promise<{ acquired: boolean; unavailable?: boolean; release: () => Promise<void> }> {
   const cleanEmail = String(email || "").toLowerCase().trim();
+  const prodLike = isProdLikeEnv();
   const now = Date.now();
   const existingLocal = localPinVerifyLocks.get(cleanEmail);
-  if (existingLocal && existingLocal > now) {
+  if (existingLocal && existingLocal.expiresAt > now) {
     return { acquired: false, release: async () => {} };
   }
-  localPinVerifyLocks.set(cleanEmail, now + 5000);
+  const lockOwner = crypto.randomUUID();
+  localPinVerifyLocks.set(cleanEmail, {
+    owner: lockOwner,
+    expiresAt: now + PIN_VERIFY_MUTEX_TTL_SECONDS * 1000,
+  });
+
+  const releaseLocalIfOwned = () => {
+    if (localPinVerifyLocks.get(cleanEmail)?.owner === lockOwner) {
+      localPinVerifyLocks.delete(cleanEmail);
+    }
+  };
 
   let redisKey = "";
   let redisAcquired = false;
-  if (isRedisReady() && typeof (redisConnection as any).set === "function") {
+  const redisCanSet = isRedisReady() && typeof (redisConnection as any).set === "function";
+  if (!redisCanSet) {
+    if (prodLike) {
+      releaseLocalIfOwned();
+      return { acquired: false, unavailable: true, release: async () => {} };
+    }
+  } else {
     try {
       redisKey = `lock:pin_verify:${cleanEmail}`;
-      const setRes = await redisConnection.set(redisKey, "1", "EX", 5, "NX");
+      const setRes = await redisConnection.set(
+        redisKey,
+        lockOwner,
+        "EX",
+        PIN_VERIFY_MUTEX_TTL_SECONDS,
+        "NX"
+      );
       if (setRes === null) {
-        localPinVerifyLocks.delete(cleanEmail);
+        releaseLocalIfOwned();
         return { acquired: false, release: async () => {} };
       }
       redisAcquired = setRes === "OK" || setRes === 1 || setRes === true;
-    } catch {}
+      if (!redisAcquired && prodLike) {
+        releaseLocalIfOwned();
+        return { acquired: false, unavailable: true, release: async () => {} };
+      }
+    } catch {
+      if (prodLike) {
+        releaseLocalIfOwned();
+        return { acquired: false, unavailable: true, release: async () => {} };
+      }
+    }
   }
 
   return {
     acquired: true,
     release: async () => {
-      localPinVerifyLocks.delete(cleanEmail);
-      if (redisAcquired && redisKey && typeof (redisConnection as any).del === "function") {
-        await redisConnection.del(redisKey).catch(() => {});
+      releaseLocalIfOwned();
+      if (!redisAcquired || !redisKey || !lockOwner) return;
+      if (typeof (redisConnection as any).eval === "function") {
+        await (redisConnection as any)
+          .eval(PIN_LOCK_RELEASE_LUA, 1, redisKey, lockOwner)
+          .catch(() => {});
+      } else if (
+        typeof (redisConnection as any).get === "function" &&
+        typeof (redisConnection as any).del === "function"
+      ) {
+        const current = await redisConnection.get(redisKey).catch(() => null);
+        if (current === lockOwner) {
+          await redisConnection.del(redisKey).catch(() => {});
+        }
       }
     },
   };
@@ -144,13 +436,14 @@ function getWalletUnlockCandidateSecrets(): string[] {
     process.env.RENDER === "true";
 
   const rawCandidates = [
+    normalizeSecretValue(process.env.WALLET_UNLOCK_TOKEN_SECRET),
     normalizeSecretValue(process.env.PII_ENCRYPTION_KEY),
     ...parseCsvUnlockSecrets(process.env.PII_ENCRYPTION_KEY_PREVIOUS),
     ...parseCsvUnlockSecrets(process.env.PII_ENCRYPTION_KEY_OLD),
     normalizeSecretValue(process.env.EARN_TOKEN_SECRET),
     normalizeSecretValue(process.env.AUTH0_SECRET),
     ...parseCsvUnlockSecrets(process.env.AUTH0_SECRET_PREVIOUS),
-  ].filter(Boolean);
+  ].filter((s) => s.length >= 16);
 
   const unique: string[] = [];
   for (const s of rawCandidates) {
@@ -274,13 +567,14 @@ function isDbBackedPinBucket(bucketKey: string): boolean {
   );
 }
 
-// Atomic Redis Lua script: increments failure count, sets/resets TTL on first attempt or lockout trigger,
-// and returns [count, ttlSeconds] in a single round-trip with zero INCR/EXPIRE race condition.
+// Atomic Redis Lua script: increments failure count, sets EXPIRE on the first attempt or when
+// crossing maxAttempts (and repairs orphan keys with ttl < 0), and returns [count, ttlSeconds]
+// in a single round-trip with zero INCR/EXPIRE race condition or indefinite lockout extension.
 const ATOMIC_PIN_FAIL_LUA = `
 local current = redis.call("INCR", KEYS[1])
 local maxAttempts = tonumber(ARGV[1])
 local lockoutSecs = tonumber(ARGV[2])
-if current == 1 or current >= maxAttempts then
+if current == 1 or current == maxAttempts then
   redis.call("EXPIRE", KEYS[1], lockoutSecs)
 end
 local ttl = redis.call("TTL", KEYS[1])
@@ -352,15 +646,42 @@ export interface PinDbLockState {
   wallet_pin_failed_attempts?: number | null;
 }
 
-export async function getPinLockoutStatus(
-  bucketKey: string,
-  dbLockState?: PinDbLockState | null
-): Promise<{
+function isProdLikeEnv(): boolean {
+  return (
+    process.env.NODE_ENV === "production" ||
+    process.env.VERCEL_ENV === "production" ||
+    process.env.RENDER === "true"
+  );
+}
+
+function canUseMemoryLockoutFallback(supabaseAdmin: any): boolean {
+  if (isProdLikeEnv()) return false;
+  return (
+    !process.env.NEXT_PUBLIC_SUPABASE_URL &&
+    supabaseAdmin?.supabaseUrl === "https://placeholder.supabase.co"
+  );
+}
+
+interface PinLockoutStatusDetailed {
   locked: boolean;
   secondsLeft: number;
   minsLeft: number;
-}> {
+  failedCount: number;
+  checkedRedis: boolean;
+  dbAttempts: number;
+  checkedDb: boolean;
+  serviceUnavailable?: boolean;
+}
+
+async function getPinLockoutStatusDetailed(
+  bucketKey: string,
+  dbLockState?: PinDbLockState | null
+): Promise<PinLockoutStatusDetailed> {
   const now = Date.now();
+  let failedCount = 0;
+  let checkedRedis = false;
+  let dbAttempts = 0;
+  let checkedDb = false;
 
   if (dbLockState) {
     const lockedUntilRaw = dbLockState.wallet_pin_locked_until;
@@ -372,8 +693,15 @@ export async function getPinLockoutStatus(
           locked: true,
           secondsLeft,
           minsLeft: Math.max(1, Math.ceil(secondsLeft / 60)),
+          failedCount: 0,
+          checkedRedis: false,
+          dbAttempts: Math.max(MAX_FAILED_PIN_ATTEMPTS, Number(dbLockState.wallet_pin_failed_attempts ?? 0)),
+          checkedDb: true,
         };
       }
+      // Expired lock timestamp still requires clearing in Postgres
+      dbAttempts = Math.max(1, Number(dbLockState.wallet_pin_failed_attempts ?? 0));
+      checkedDb = true;
     } else if (
       lockedUntilRaw === undefined &&
       Number(dbLockState.wallet_pin_failed_attempts ?? 0) >= MAX_FAILED_PIN_ATTEMPTS
@@ -382,14 +710,24 @@ export async function getPinLockoutStatus(
         locked: true,
         secondsLeft: PIN_LOCKOUT_SECONDS,
         minsLeft: PIN_LOCKOUT_MINUTES,
+        failedCount: 0,
+        checkedRedis: false,
+        dbAttempts: Math.max(MAX_FAILED_PIN_ATTEMPTS, Number(dbLockState.wallet_pin_failed_attempts ?? 0)),
+        checkedDb: true,
       };
+    } else if (dbLockState.wallet_pin_failed_attempts !== undefined) {
+      dbAttempts = Math.max(0, Number(dbLockState.wallet_pin_failed_attempts ?? 0));
+      checkedDb = true;
     }
   }
 
+  let redisErrored = false;
   if (isRedisReady()) {
     try {
       const rawCount = await redisConnection.get(bucketKey);
       const count = Number(rawCount || 0);
+      checkedRedis = true;
+      failedCount = Number.isFinite(count) && count > 0 ? count : 0;
       if (count >= MAX_FAILED_PIN_ATTEMPTS) {
         const ttl = await redisConnection.ttl(bucketKey);
         const secondsLeft = ttl > 0 ? ttl : PIN_LOCKOUT_SECONDS;
@@ -397,48 +735,117 @@ export async function getPinLockoutStatus(
           locked: true,
           secondsLeft,
           minsLeft: Math.max(1, Math.ceil(secondsLeft / 60)),
+          failedCount,
+          checkedRedis,
+          dbAttempts,
+          checkedDb,
         };
       }
       if (dbLockState) {
-        return { locked: false, secondsLeft: 0, minsLeft: 0 };
+        return {
+          locked: false,
+          secondsLeft: 0,
+          minsLeft: 0,
+          failedCount,
+          checkedRedis,
+          dbAttempts,
+          checkedDb,
+        };
       }
     } catch {
+      redisErrored = true;
       // Fallback to DB / in-memory store
     }
   }
 
-  // Cross-instance DB fallback when Redis < max or unavailable (unless caller already supplied DB lock state)
+  // Cross-instance DB fallback when Redis < max, unavailable, or errored (ignore stale dbLockState on Redis error)
   const cleanEmail = extractEmailFromBucket(bucketKey);
-  if (!dbLockState && cleanEmail.includes("@") && isDbBackedPinBucket(bucketKey)) {
+  if ((!dbLockState || redisErrored) && cleanEmail.includes("@") && isDbBackedPinBucket(bucketKey)) {
     try {
       const { default: supabaseAdmin } = await import("../utils/dbAdmin");
       if (typeof supabaseAdmin?.rpc === "function") {
         const { data, error } = await supabaseAdmin.rpc("check_wallet_pin_lockout", {
           p_user_email: cleanEmail,
         });
-        if (!error && data && Boolean(data.is_locked ?? data.locked)) {
-          const secondsLeft = Math.max(1, Number(data.remaining_seconds ?? data.seconds_left ?? PIN_LOCKOUT_SECONDS));
+        if (!error && data && !data.error) {
+          if (Boolean(data.is_locked ?? data.locked)) {
+            const secondsLeft = Math.max(1, Number(data.remaining_seconds ?? data.seconds_left ?? PIN_LOCKOUT_SECONDS));
+            return {
+              locked: true,
+              secondsLeft,
+              minsLeft: Math.max(1, Math.ceil(secondsLeft / 60)),
+              failedCount,
+              checkedRedis,
+              dbAttempts: Math.max(MAX_FAILED_PIN_ATTEMPTS, Number(data.failed_attempts ?? data.attempts ?? 0)),
+              checkedDb: true,
+            };
+          }
+          if (data.failed_attempts !== undefined || data.attempts !== undefined || data.locked_until !== undefined) {
+            const rawAttempts = Math.max(0, Number(data.failed_attempts ?? data.attempts ?? 0));
+            // Preserve non-zero flag when an expired locked_until timestamp still needs DB clearing
+            dbAttempts = data.locked_until ? Math.max(1, rawAttempts) : rawAttempts;
+            checkedDb = true;
+          }
+        } else if ((error || !data || data?.error) && !canUseMemoryLockoutFallback(supabaseAdmin)) {
           return {
-            locked: true,
-            secondsLeft,
-            minsLeft: Math.max(1, Math.ceil(secondsLeft / 60)),
+            locked: false,
+            serviceUnavailable: true,
+            secondsLeft: 0,
+            minsLeft: 0,
+            failedCount,
+            checkedRedis,
+            dbAttempts: 0,
+            checkedDb: false,
           };
         }
+      } else if (!canUseMemoryLockoutFallback(supabaseAdmin)) {
+        return {
+          locked: false,
+          serviceUnavailable: true,
+          secondsLeft: 0,
+          minsLeft: 0,
+          failedCount,
+          checkedRedis,
+          dbAttempts: 0,
+          checkedDb: false,
+        };
       }
     } catch {
-      // Fall through to bounded in-memory store
+      const { default: supabaseAdmin } = await import("../utils/dbAdmin").catch(() => ({ default: null as any }));
+      if (!canUseMemoryLockoutFallback(supabaseAdmin)) {
+        return {
+          locked: false,
+          serviceUnavailable: true,
+          secondsLeft: 0,
+          minsLeft: 0,
+          failedCount,
+          checkedRedis,
+          dbAttempts: 0,
+          checkedDb: false,
+        };
+      }
     }
   }
 
   if (isRedisReady() && isDbBackedPinBucket(bucketKey)) {
-    return { locked: false, secondsLeft: 0, minsLeft: 0 };
+    return {
+      locked: false,
+      secondsLeft: 0,
+      minsLeft: 0,
+      failedCount,
+      checkedRedis,
+      dbAttempts,
+      checkedDb,
+    };
   }
 
   const rec = memoryPinFailStore.get(bucketKey);
-  if (!rec) return { locked: false, secondsLeft: 0, minsLeft: 0 };
+  if (!rec) {
+    return { locked: false, secondsLeft: 0, minsLeft: 0, failedCount, checkedRedis, dbAttempts, checkedDb };
+  }
   if (rec.expiresAt <= now) {
     memoryPinFailStore.delete(bucketKey);
-    return { locked: false, secondsLeft: 0, minsLeft: 0 };
+    return { locked: false, secondsLeft: 0, minsLeft: 0, failedCount, checkedRedis, dbAttempts, checkedDb };
   }
   if (rec.count >= MAX_FAILED_PIN_ATTEMPTS) {
     const secondsLeft = Math.max(1, Math.ceil((rec.expiresAt - now) / 1000));
@@ -446,18 +853,52 @@ export async function getPinLockoutStatus(
       locked: true,
       secondsLeft,
       minsLeft: Math.max(1, Math.ceil(secondsLeft / 60)),
+      failedCount: rec.count,
+      checkedRedis,
+      dbAttempts,
+      checkedDb,
     };
   }
-  return { locked: false, secondsLeft: 0, minsLeft: 0 };
+  return {
+    locked: false,
+    secondsLeft: 0,
+    minsLeft: 0,
+    failedCount: Math.max(failedCount, rec.count),
+    checkedRedis,
+    dbAttempts,
+    checkedDb,
+  };
 }
 
-export async function recordFailedPinAttempt(bucketKey: string): Promise<{
+export async function getPinLockoutStatus(
+  bucketKey: string,
+  dbLockState?: PinDbLockState | null
+): Promise<{
+  locked: boolean;
+  secondsLeft: number;
+  minsLeft: number;
+  serviceUnavailable?: boolean;
+}> {
+  const status = await getPinLockoutStatusDetailed(bucketKey, dbLockState);
+  return {
+    locked: status.locked,
+    secondsLeft: status.secondsLeft,
+    minsLeft: status.minsLeft,
+    ...(status.serviceUnavailable ? { serviceUnavailable: true } : {}),
+  };
+}
+
+export async function recordFailedPinAttempt(
+  bucketKey: string,
+  options?: { userId?: string | null }
+): Promise<{
   locked: boolean;
   attemptsRemaining: number;
   secondsLeft: number;
   minsLeft: number;
+  serviceUnavailable?: boolean;
 }> {
-  const result = await recordFailedPinAttemptInner(bucketKey);
+  const result = await recordFailedPinAttemptInner(bucketKey, options);
   try {
     const email = extractEmailFromBucket(bucketKey);
     const bucketKind = String(bucketKey).split(":")[0] || "pin";
@@ -479,11 +920,15 @@ export async function recordFailedPinAttempt(bucketKey: string): Promise<{
   return result;
 }
 
-async function recordFailedPinAttemptInner(bucketKey: string): Promise<{
+async function recordFailedPinAttemptInner(
+  bucketKey: string,
+  options?: { userId?: string | null }
+): Promise<{
   locked: boolean;
   attemptsRemaining: number;
   secondsLeft: number;
   minsLeft: number;
+  serviceUnavailable?: boolean;
 }> {
   const now = Date.now();
 
@@ -491,6 +936,7 @@ async function recordFailedPinAttemptInner(bucketKey: string): Promise<{
     try {
       let count = 0;
       let ttl = -1;
+      let usedAtomicLua = false;
       if (typeof (redisConnection as any).eval === "function") {
         const evalRes = await (redisConnection as any).eval(
           ATOMIC_PIN_FAIL_LUA,
@@ -502,52 +948,174 @@ async function recordFailedPinAttemptInner(bucketKey: string): Promise<{
         if (Array.isArray(evalRes)) {
           count = Number(evalRes[0] || 0);
           ttl = Number(evalRes[1] ?? PIN_LOCKOUT_SECONDS);
+          if (count > 0) {
+            usedAtomicLua = true;
+          }
         }
       }
       if (!count) {
         count = await redisConnection.incr(bucketKey);
-        if (count === 1 || count >= MAX_FAILED_PIN_ATTEMPTS) {
+        if (count === 1 || count === MAX_FAILED_PIN_ATTEMPTS) {
           await redisConnection.expire(bucketKey, PIN_LOCKOUT_SECONDS);
+          ttl = PIN_LOCKOUT_SECONDS;
+        } else if (typeof (redisConnection as any).ttl === "function") {
+          ttl = await redisConnection.ttl(bucketKey);
+          if (!Number.isFinite(ttl) || ttl < 0) {
+            await redisConnection.expire(bucketKey, PIN_LOCKOUT_SECONDS);
+            ttl = PIN_LOCKOUT_SECONDS;
+          }
+        } else {
+          ttl = PIN_LOCKOUT_SECONDS;
         }
-        ttl = count >= MAX_FAILED_PIN_ATTEMPTS ? await redisConnection.ttl(bucketKey) : PIN_LOCKOUT_SECONDS;
       }
 
-      // Always mirror PIN & reset failures to Postgres so Redis eviction/restart cannot reset brute-force counters
+      // Sync EVERY failed PIN/reset attempt (1..MAX_FAILED_PIN_ATTEMPTS) to Postgres via
+      // `record_wallet_pin_attempt` so cross-runtime Web->Edge transitions, Redis evictions,
+      // and mixed reset/verify attempts can NEVER exceed 5 total failed attempts.
+      // Only skip already-locked floods (count > MAX) once the durable DB lock marker is confirmed.
       const cleanDbEmail = extractEmailFromBucket(bucketKey);
       if (cleanDbEmail.includes("@") && isDbBackedPinBucket(bucketKey)) {
-        try {
-          const { default: supabaseAdmin } = await import("../utils/dbAdmin");
-          if (typeof supabaseAdmin?.rpc === "function") {
-            const { data: dbData } = await supabaseAdmin.rpc("record_wallet_pin_attempt", {
-              p_user_email: cleanDbEmail,
-              p_success: false,
-              p_max_attempts: MAX_FAILED_PIN_ATTEMPTS,
-              p_lock_minutes: PIN_LOCKOUT_MINUTES,
-            });
-            const dbAttempts = Number(dbData?.failed_attempts ?? 0);
-            if (dbAttempts > count) {
-              count = dbAttempts;
-            }
-            if (dbData && Boolean(dbData.is_locked) && count < MAX_FAILED_PIN_ATTEMPTS) {
-              const dbSecs = Math.max(1, Number(dbData.remaining_seconds ?? PIN_LOCKOUT_SECONDS));
+        const lockPersistedKey = `pin_db_locked:${bucketKey}`;
+        let shouldSyncDb =
+          !usedAtomicLua ||
+          ttl <= 0 ||
+          count <= MAX_FAILED_PIN_ATTEMPTS;
+
+        if (!shouldSyncDb && count > MAX_FAILED_PIN_ATTEMPTS) {
+          let lockAlreadyPersisted = false;
+          if (typeof (redisConnection as any).get === "function") {
+            const persisted = await redisConnection.get(lockPersistedKey).catch(() => null);
+            lockAlreadyPersisted = persisted === "1";
+          }
+          if (!lockAlreadyPersisted) {
+            shouldSyncDb = true;
+          }
+        }
+
+        if (shouldSyncDb) {
+          let supabaseAdmin: any = null;
+          try {
+            ({ default: supabaseAdmin } = await import("../utils/dbAdmin"));
+            if (typeof supabaseAdmin?.rpc === "function") {
+              const { data: dbData, error: dbErr } = await supabaseAdmin.rpc("record_wallet_pin_attempt", {
+                p_user_email: cleanDbEmail,
+                p_success: false,
+                p_max_attempts: MAX_FAILED_PIN_ATTEMPTS,
+                p_lock_minutes: PIN_LOCKOUT_MINUTES,
+              });
+              if (dbErr || dbData?.error) {
+                if (count < MAX_FAILED_PIN_ATTEMPTS && !canUseMemoryLockoutFallback(supabaseAdmin)) {
+                  return {
+                    locked: false,
+                    serviceUnavailable: true,
+                    attemptsRemaining: 0,
+                    secondsLeft: 0,
+                    minsLeft: 0,
+                  };
+                }
+              } else if (!dbData && !canUseMemoryLockoutFallback(supabaseAdmin)) {
+                if (count < MAX_FAILED_PIN_ATTEMPTS) {
+                  return {
+                    locked: false,
+                    serviceUnavailable: true,
+                    attemptsRemaining: 0,
+                    secondsLeft: 0,
+                    minsLeft: 0,
+                  };
+                }
+              } else {
+                const dbAttempts = Number(dbData?.failed_attempts ?? 0);
+                if (dbAttempts > count) {
+                  if (
+                    dbAttempts < MAX_FAILED_PIN_ATTEMPTS &&
+                    typeof (redisConnection as any).set === "function"
+                  ) {
+                    await redisConnection
+                      .set(bucketKey, String(dbAttempts), "EX", ttl > 0 ? ttl : PIN_LOCKOUT_SECONDS)
+                      .catch(() => {});
+                  }
+                  count = dbAttempts;
+                }
+                if (dbData && Boolean(dbData.is_locked)) {
+                  const dbSecs = Math.max(1, Number(dbData.remaining_seconds ?? PIN_LOCKOUT_SECONDS));
+                  if (typeof (redisConnection as any).set === "function") {
+                    await redisConnection
+                      .set(lockPersistedKey, "1", "EX", dbSecs)
+                      .catch(() => {});
+                  }
+                  return {
+                    locked: true,
+                    attemptsRemaining: 0,
+                    secondsLeft: dbSecs,
+                    minsLeft: Math.max(1, Math.ceil(dbSecs / 60)),
+                  };
+                }
+                // If Redis was ahead of Postgres (e.g., partial outage), force-persist the lockout
+                // timestamp using exact user `id` when available (case-insensitive safe, indexed,
+                // no wildcard matching) with a `.gt("wallet_pin_failed_attempts", 0)` CAS guard so a
+                // concurrent PIN reset/success is never re-locked.
+                if (
+                  dbData &&
+                  (dbData.failed_attempts === undefined || dbAttempts > 0) &&
+                  count >= MAX_FAILED_PIN_ATTEMPTS &&
+                  typeof supabaseAdmin?.from === "function"
+                ) {
+                  const lockSecs = ttl > 0 ? ttl : PIN_LOCKOUT_SECONDS;
+                  const lockedUntilIso = new Date(Date.now() + lockSecs * 1000).toISOString();
+                  const targetUserId =
+                    typeof options?.userId === "string" && options.userId.trim()
+                      ? options.userId.trim()
+                      : typeof dbData?.user_id === "string" && dbData.user_id.trim()
+                      ? dbData.user_id.trim()
+                      : null;
+                  let updQ: any = supabaseAdmin
+                    .from("users")
+                    .update({
+                      wallet_pin_failed_attempts: Math.max(count, MAX_FAILED_PIN_ATTEMPTS),
+                      wallet_pin_locked_until: lockedUntilIso,
+                    });
+                  updQ = targetUserId
+                    ? updQ.eq("id", targetUserId)
+                    : updQ.eq("email", cleanDbEmail);
+                  if (typeof updQ?.gt === "function") {
+                    updQ = updQ.gt("wallet_pin_failed_attempts", 0);
+                  } else if (dbAttempts > 0 && typeof updQ?.eq === "function") {
+                    updQ = updQ.eq("wallet_pin_failed_attempts", dbAttempts);
+                  }
+                  const updRes =
+                    typeof updQ?.select === "function"
+                      ? await updQ.select("id")
+                      : await updQ;
+                  const updatedRow =
+                    !updRes?.error && (!Array.isArray(updRes?.data) || updRes.data.length > 0);
+                  if (updatedRow && typeof (redisConnection as any).set === "function") {
+                    await redisConnection
+                      .set(lockPersistedKey, "1", "EX", lockSecs)
+                      .catch(() => {});
+                  }
+                }
+              }
+            } else if (!canUseMemoryLockoutFallback(supabaseAdmin) && count < MAX_FAILED_PIN_ATTEMPTS) {
               return {
-                locked: true,
+                locked: false,
+                serviceUnavailable: true,
                 attemptsRemaining: 0,
-                secondsLeft: dbSecs,
-                minsLeft: Math.max(1, Math.ceil(dbSecs / 60)),
+                secondsLeft: 0,
+                minsLeft: 0,
               };
             }
-            if (dbData && Boolean(dbData.is_locked)) {
-              const dbSecs = Math.max(1, Number(dbData.remaining_seconds ?? PIN_LOCKOUT_SECONDS));
+          } catch {
+            if (count < MAX_FAILED_PIN_ATTEMPTS && !canUseMemoryLockoutFallback(supabaseAdmin)) {
               return {
-                locked: true,
+                locked: false,
+                serviceUnavailable: true,
                 attemptsRemaining: 0,
-                secondsLeft: dbSecs,
-                minsLeft: Math.max(1, Math.ceil(dbSecs / 60)),
+                secondsLeft: 0,
+                minsLeft: 0,
               };
             }
           }
-        } catch {}
+        }
       }
 
       if (count >= MAX_FAILED_PIN_ATTEMPTS) {
@@ -570,11 +1138,13 @@ async function recordFailedPinAttemptInner(bucketKey: string): Promise<{
     }
   }
 
-  // Cross-instance DB persistence when Redis is unavailable
+  // Cross-instance DB persistence when Redis is unavailable (fail closed on DB errors —
+  // never rely solely on process-local memoryPinFailStore across isolates).
   const cleanEmail = extractEmailFromBucket(bucketKey);
   if (cleanEmail.includes("@") && isDbBackedPinBucket(bucketKey)) {
+    let supabaseAdmin: any = null;
     try {
-      const { default: supabaseAdmin } = await import("../utils/dbAdmin");
+      ({ default: supabaseAdmin } = await import("../utils/dbAdmin"));
       if (typeof supabaseAdmin?.rpc === "function") {
         const { data, error } = await supabaseAdmin.rpc("record_wallet_pin_attempt", {
           p_user_email: cleanEmail,
@@ -582,7 +1152,7 @@ async function recordFailedPinAttemptInner(bucketKey: string): Promise<{
           p_max_attempts: MAX_FAILED_PIN_ATTEMPTS,
           p_lock_minutes: PIN_LOCKOUT_MINUTES,
         });
-        if (!error && data) {
+        if (!error && data && !data.error) {
           const attempts = Math.max(1, Number(data.failed_attempts ?? 1));
           const locked = Boolean(data.is_locked ?? attempts >= MAX_FAILED_PIN_ATTEMPTS);
           const secondsLeft = Math.max(1, Number(data.remaining_seconds ?? PIN_LOCKOUT_SECONDS));
@@ -594,8 +1164,25 @@ async function recordFailedPinAttemptInner(bucketKey: string): Promise<{
           };
         }
       }
+      if (!canUseMemoryLockoutFallback(supabaseAdmin)) {
+        return {
+          locked: false,
+          serviceUnavailable: true,
+          attemptsRemaining: 0,
+          secondsLeft: 0,
+          minsLeft: 0,
+        };
+      }
     } catch {
-      // Fall through to bounded in-memory store
+      if (!canUseMemoryLockoutFallback(supabaseAdmin)) {
+        return {
+          locked: false,
+          serviceUnavailable: true,
+          attemptsRemaining: 0,
+          secondsLeft: 0,
+          minsLeft: 0,
+        };
+      }
     }
   }
 
@@ -606,7 +1193,7 @@ async function recordFailedPinAttemptInner(bucketKey: string): Promise<{
   if (existing && existing.expiresAt > now) {
     count = existing.count + 1;
     expiresAt =
-      count >= MAX_FAILED_PIN_ATTEMPTS ? now + PIN_LOCKOUT_SECONDS * 1000 : existing.expiresAt;
+      count === MAX_FAILED_PIN_ATTEMPTS ? now + PIN_LOCKOUT_SECONDS * 1000 : existing.expiresAt;
   }
 
   setMemoryPinEntry(bucketKey, { count, expiresAt });
@@ -644,10 +1231,27 @@ export async function clearFailedPinAttempts(
 
   if (isRedisReady()) {
     try {
-      if (resetBucket) {
-        await redisConnection.del(pinBucket, resetBucket);
+      const keysToDelete = resetBucket
+        ? [
+            pinBucket,
+            resetBucket,
+            `pin_db_locked:${pinBucket}`,
+            `pin_db_locked:${resetBucket}`,
+          ]
+        : [bucketKey, `pin_db_locked:${bucketKey}`];
+      const pipe =
+        typeof (redisConnection as any).pipeline === "function"
+          ? (redisConnection as any).pipeline()
+          : null;
+      if (pipe && typeof pipe.del === "function" && typeof pipe.exec === "function") {
+        for (const k of keysToDelete) {
+          pipe.del(k);
+        }
+        await pipe.exec().catch(() => {});
       } else {
-        await redisConnection.del(bucketKey);
+        await Promise.all(
+          keysToDelete.map((k) => redisConnection.del(k).catch(() => {}))
+        );
       }
     } catch {}
   }
@@ -698,11 +1302,26 @@ export async function verifyTransactionPin({
   pin,
   storedPinHash,
   walletUnlockToken,
+  usePassphraseFallback = false,
+  dbLockState,
+  hasPendingFailures,
+  userId,
 }: {
   email: string;
   pin?: string | null;
   storedPinHash?: string | null;
   walletUnlockToken?: string | null;
+  /**
+   * True when `storedPinHash` originated from the zero-downtime `passphrase` fallback
+   * column rather than `wallet_pin_hash`, preventing wasted 210k PBKDF2 + 0-row updates.
+   */
+  usePassphraseFallback?: boolean;
+  /** Optional pre-fetched DB lock/attempt columns to avoid redundant clear RPCs on healthy accounts. */
+  dbLockState?: PinDbLockState | null;
+  /** Optional explicit override when caller already knows whether failure counters are pending. */
+  hasPendingFailures?: boolean;
+  /** Optional verified users.id for case-insensitive exact-PK CAS lockout fallback. */
+  userId?: string | null;
 }): Promise<VerifyPinResult> {
   const cleanEmail = email.toLowerCase().trim();
 
@@ -725,9 +1344,18 @@ export async function verifyTransactionPin({
 
   // Run lockout check and token revocation check in parallel when a cryptographically valid token is supplied
   const [lockout, tokenRevoked] = await Promise.all([
-    getPinLockoutStatus(bucketKey),
+    getPinLockoutStatusDetailed(bucketKey, dbLockState),
     tokenSignatureValid ? isWalletUnlockTokenRevoked(cleanEmail, cleanToken) : Promise.resolve(true),
   ]);
+
+  if (lockout.serviceUnavailable) {
+    return {
+      valid: false,
+      error: "Wallet PIN verification is temporarily unavailable. Please try again in a moment.",
+      statusCode: 503,
+      code: "PIN_SERVICE_UNAVAILABLE",
+    };
+  }
 
   if (lockout.locked) {
     return {
@@ -736,7 +1364,19 @@ export async function verifyTransactionPin({
         lockout.minsLeft === 1 ? "" : "s"
       }.`,
       statusCode: 429,
+      code: "PIN_LOCKED",
       retryAfter: lockout.secondsLeft,
+    };
+  }
+
+  // Enforce DISABLE_LEGACY_PIN_HASH_V1 even if a pre-existing walletUnlockToken is supplied
+  if (storedPinHash.trim().startsWith("hash:v1:") && isLegacyPinHashV1Disabled()) {
+    emitWalletPinDiagnostic("legacy_hash_v1_disabled", storedPinHash);
+    return {
+      valid: false,
+      error: "For your security, your legacy Wallet PIN format is no longer supported. Please reset your Wallet PIN to continue.",
+      statusCode: 403,
+      code: "PIN_RESET_REQUIRED",
     };
   }
 
@@ -768,16 +1408,36 @@ export async function verifyTransactionPin({
   // Serialize PIN verification per account to prevent parallel PBKDF2 brute-force bursts
   const mutex = await acquirePinVerificationMutex(cleanEmail);
   if (!mutex.acquired) {
+    if (mutex.unavailable) {
+      return {
+        valid: false,
+        error: "Wallet PIN verification is temporarily unavailable. Please try again in a moment.",
+        statusCode: 503,
+        code: "PIN_SERVICE_UNAVAILABLE",
+      };
+    }
     return {
       valid: false,
       error: "PIN check in progress. Try again.",
       statusCode: 429,
+      code: "PIN_CHECK_IN_PROGRESS",
     };
   }
 
   try {
-    // Re-check lockout inside mutex
-    const postMutexLock = await getPinLockoutStatus(bucketKey);
+    // Re-check lockout inside mutex; always fetch fresh DB state when Redis is unavailable
+    const postMutexLock = await getPinLockoutStatusDetailed(
+      bucketKey,
+      isRedisReady() ? dbLockState : undefined
+    );
+    if (postMutexLock.serviceUnavailable) {
+      return {
+        valid: false,
+        error: "Wallet PIN verification is temporarily unavailable. Please try again in a moment.",
+        statusCode: 503,
+        code: "PIN_SERVICE_UNAVAILABLE",
+      };
+    }
     if (postMutexLock.locked) {
       return {
         valid: false,
@@ -785,13 +1445,14 @@ export async function verifyTransactionPin({
           postMutexLock.minsLeft === 1 ? "" : "s"
         }.`,
         statusCode: 429,
+        code: "PIN_LOCKED",
         retryAfter: postMutexLock.secondsLeft,
       };
     }
 
     // Verify hash (supports primary + configured fallback/previous secrets & legacy formats)
     const verifyRes = await verifyWalletPinDetailedAsync(pin.trim(), cleanEmail, storedPinHash);
-    if (verifyRes.configError) {
+    if (verifyRes.configError || verifyRes.matchedKid === false) {
       return {
         valid: false,
         error: "Wallet security service is temporarily unavailable. Please try again shortly.",
@@ -799,8 +1460,24 @@ export async function verifyTransactionPin({
         code: "PIN_CONFIG_ERROR",
       };
     }
+    if (!verifyRes.valid && verifyRes.legacyFormat === "hash:v1") {
+      return {
+        valid: false,
+        error: "For your security, your legacy Wallet PIN format is no longer supported. Please reset your Wallet PIN to continue.",
+        statusCode: 403,
+        code: "PIN_RESET_REQUIRED",
+      };
+    }
     if (!verifyRes.valid) {
-      const failInfo = await recordFailedPinAttempt(bucketKey);
+      const failInfo = await recordFailedPinAttempt(bucketKey, { userId });
+      if (failInfo.serviceUnavailable) {
+        return {
+          valid: false,
+          error: "Wallet PIN verification is temporarily unavailable. Please try again in a moment.",
+          statusCode: 503,
+          code: "PIN_SERVICE_UNAVAILABLE",
+        };
+      }
       if (failInfo.locked) {
         return {
           valid: false,
@@ -822,27 +1499,61 @@ export async function verifyTransactionPin({
     }
 
     // Best-effort transparent upgrade to current-secret CNSA 2.0 `pin:v2:` (no 24h hold).
-    // Compare-and-swap on `wallet_pin_hash` so a concurrent PIN change/reset is never clobbered.
+    // Compare-and-swap on the active column so a concurrent PIN change/reset is never clobbered
+    // and passphrase-fallback users do not waste 210k PBKDF2 + 0-row updates on `wallet_pin_hash`.
     if (verifyRes.needsUpgrade) {
       try {
+        const cleanStoredHash = storedPinHash.trim();
         const upgradedHash = await hashWalletPinAsync(pin.trim(), cleanEmail);
         const { default: supabaseAdmin } = await import("../utils/dbAdmin");
         if (typeof supabaseAdmin?.from === "function") {
-          const baseQ = supabaseAdmin
-            .from("users")
-            .update({ wallet_pin_hash: upgradedHash })
-            .eq("email", cleanEmail);
-          if (typeof (baseQ as any)?.eq === "function") {
-            await (baseQ as any).eq("wallet_pin_hash", storedPinHash.trim());
+          if (usePassphraseFallback) {
+            const baseQ = supabaseAdmin
+              .from("users")
+              .update({ passphrase: upgradedHash })
+              .eq("email", cleanEmail);
+            if (typeof (baseQ as any)?.eq === "function") {
+              await (baseQ as any).eq("passphrase", cleanStoredHash);
+            } else {
+              await baseQ;
+            }
           } else {
-            await baseQ;
+            const baseQ = supabaseAdmin
+              .from("users")
+              .update({ wallet_pin_hash: upgradedHash })
+              .eq("email", cleanEmail);
+            if (typeof (baseQ as any)?.eq === "function") {
+              await (baseQ as any).eq("wallet_pin_hash", storedPinHash.trim());
+            } else {
+              await baseQ;
+            }
           }
         }
       } catch {}
     }
 
-    // Clear attempts on success
-    await clearFailedPinAttempts(bucketKey);
+    // Skip redundant Postgres/Redis clear writes when both stores confirm 0 pending failures
+    const hasPendingInRedis = postMutexLock.checkedRedis ? postMutexLock.failedCount > 0 : null;
+    const hasPendingInDb =
+      hasPendingFailures !== undefined
+        ? hasPendingFailures
+        : dbLockState !== undefined && dbLockState !== null
+        ? Number(dbLockState.wallet_pin_failed_attempts ?? 0) > 0 ||
+          Boolean(dbLockState.wallet_pin_locked_until)
+        : postMutexLock.checkedDb
+        ? postMutexLock.dbAttempts > 0
+        : null;
+
+    if (
+      hasPendingInRedis === null ||
+      hasPendingInDb === null ||
+      hasPendingInRedis ||
+      hasPendingInDb
+    ) {
+      await clearFailedPinAttempts(bucketKey, {
+        skipDb: hasPendingInDb === false,
+      });
+    }
     return { valid: true };
   } finally {
     await mutex.release();

@@ -14,11 +14,13 @@ import { computeEarnRetargetSpacingMs } from "@/lib/ads/eightHourWindowCap";
 import { syncPostEarnCaches, publishEarnSideEffects } from "./redisSync";
 import { runEarnClaimFallback } from "./claimFallback";
 import { bufferAdImpressionTelemetry } from "@/lib/admin/marketTelemetryBuffer";
+import { resolveClickHouseCountry, resolveClickHouseDeviceType } from "@/lib/utils/deviceType";
 import {
   checkPreEarnMonetizationGate,
   checkRetargetCooldownGate,
   evictExhaustedAdCaches,
   notifyAtomicEarnMilestones,
+  recordEarningLedgerSealWeb,
   syncClaimLedgerRow,
 } from "./claimPostProcess";
 
@@ -55,6 +57,10 @@ export interface EarnClaimInput {
   cachedProf?: Record<string, any> | null;
   adDetail?: Record<string, any> | null;
   liveClicksHint?: number;
+  progressAlreadyCounted?: boolean;
+  mutualOnlyProgress?: boolean;
+  progressBurnedWithoutViewTelemetry?: boolean;
+  tokenHash?: string;
 }
 
 export interface EarnClaimOutput {
@@ -73,13 +79,30 @@ export interface EarnClaimOutput {
   pacingSynced?: boolean;
 }
 
+export function maskEmailForLog(email: string): string {
+  const clean = String(email || "").trim().toLowerCase();
+  const atIdx = clean.indexOf("@");
+  if (atIdx <= 0) return "***";
+  const local = clean.slice(0, atIdx);
+  const domain = clean.slice(atIdx + 1);
+  const visible = local.length <= 2 ? local[0] || "*" : local.slice(0, 2);
+  return `${visible}***@${domain}`;
+}
+
 export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaimOutput> {
   const { request, adId, emailKey, deviceId, bonusSeconds, attentionSharePercent, now, logToTerminal } = input;
   let rawCpi = input.rawCpi;
 
-  let earnedRateNumber = Math.round(rawCpi * attentionSharePercent * 100) / 100;
+  const clampedBonusSeconds = Math.min(
+    20,
+    Math.max(0, Math.floor(Number.isFinite(bonusSeconds) ? bonusSeconds : 0))
+  );
+  // Derive expected share strictly from bounded integer bonusSeconds (never trust unchecked attentionSharePercent)
+  const authoritativeShare = 0.492 + (clampedBonusSeconds / 20.0) * 0.328;
+  void attentionSharePercent;
+  let earnedRateNumber = Math.round(rawCpi * authoritativeShare * 100) / 100;
   if (earnedRateNumber <= 0) {
-    earnedRateNumber = Math.round(25.0 * attentionSharePercent * 100) / 100;
+    earnedRateNumber = Math.round(25.0 * authoritativeShare * 100) / 100;
   }
 
   let adIdToUnlock: string | null = null;
@@ -194,7 +217,7 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
   }
 
   logToTerminal(
-    `\n========================================================================\n🟢 [EARN CLAIM INITIATED]\n   👤 User Email : ${emailKey}\n   📢 Ad ID      : ${adId}\n   📊 Base CPI   : ₦${rawCpi.toFixed(2)}\n   ⏱️ Focus Bonus: +${bonusSeconds}s (${Math.round(attentionSharePercent * 100)}% Rate: ₦${earnedRateNumber.toFixed(2)})\n========================================================================\n`
+    `\n========================================================================\n🟢 [EARN CLAIM INITIATED]\n   👤 User       : ${maskEmailForLog(emailKey)}\n   📢 Ad ID      : ${adId}\n   📊 Base CPI   : ₦${rawCpi.toFixed(2)}\n   ⏱️ Focus Bonus: +${clampedBonusSeconds}s (${Math.round(authoritativeShare * 100)}% Rate: ₦${earnedRateNumber.toFixed(2)})\n========================================================================\n`
   );
 
   // 1a. Enforce unified strict retargeting cadence (`24h / dailyUserCap`) via Redis (or DB fallback)
@@ -229,7 +252,20 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
     return retargetError;
   }
 
-  // 1b. Atomic Redis Budget Guard (C-05): Reserve 1 paid impression slot BEFORE allowing p_skip_ad_counter=true
+  // 1b. Atomic Redis Budget Guard (C-05): Reserve 1 paid impression slot BEFORE allowing p_skip_ad_counter=true.
+  // Rec #15: When used:feed_progress was already burned for this exact feed token (via /api/seen,
+  // CTA click, or Poll vote), that action ALREADY reserved/decremented ad:budget_rem and counted
+  // the impression + monetization_clicks — so skip reserving a second slot to avoid double-counting!
+  // P0 #3: When Mutual+ burned used:feed_progress FIRST (`mutualOnlyProgress = true`), Mutual+ did NOT
+  // reserve ad:budget_rem or increment paid impression_count — so Earn+ MUST still reserve budget and
+  // increment paid impression_count (while keeping p_skip_progress_counter = true so clicks stay +1!).
+  const progressAlreadyCounted = Boolean(input.progressAlreadyCounted);
+  const mutualOnlyProgress = Boolean(input.mutualOnlyProgress);
+  const paidImpressionAlreadyCounted = progressAlreadyCounted && !mutualOnlyProgress;
+  // True when /api/campaigns/click, /api/campaigns/poll/vote, or Mutual+ (NOT /api/seen) burned
+  // used:feed_progress, so ClickHouse "view" & bufferAdImpressionTelemetry were never recorded yet.
+  const shouldEmitViewTelemetry =
+    !paidImpressionAlreadyCounted || Boolean(input.progressBurnedWithoutViewTelemetry);
   let budgetReservedInRedis = false;
   let reserveSlotFn: typeof impressionBuffer.reserveAdBudgetSlot | undefined;
   let releaseSlotFn: typeof impressionBuffer.releaseAdBudgetSlot | undefined;
@@ -238,7 +274,7 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
     releaseSlotFn = impressionBuffer.releaseAdBudgetSlot;
   } catch {}
 
-  if (isRedisReady() && typeof reserveSlotFn === "function") {
+  if (!paidImpressionAlreadyCounted && isRedisReady() && typeof reserveSlotFn === "function") {
     const budgetCheck = await reserveSlotFn(adId);
     if (budgetCheck.exhausted) {
       await evictExhaustedAdCaches(adId);
@@ -263,13 +299,64 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
   }
 
   // 2. Authoritative Atomic Transaction in PostgreSQL (Single ACID RPC)
-  const { data: atomicResult, error: atomicErr } = await supabaseAdmin.rpc("claim_ad_earning_atomic", {
-    p_ad_id: adId,
-    p_user_email: emailKey,
-    p_expected_rate: earnedRateNumber,
-    p_device_id: deviceId || null,
-    p_skip_ad_counter: budgetReservedInRedis,
-  });
+  // SQL computes payout strictly from addsactive.cost_per_impression + bounded p_bonus_seconds
+  // and ignores p_expected_rate (passed as null on 7/6-arg calls; sent strictly on legacy 5-arg retry).
+  const skipAdCounterArg = budgetReservedInRedis || paidImpressionAlreadyCounted;
+  const isSignatureMismatchErr = (err: any): boolean => {
+    const code = String(err?.code || "");
+    const msg = String(err?.message || "").toLowerCase();
+    return (
+      code === "42883" ||
+      code === "PGRST202" ||
+      msg.includes("could not find the function")
+    );
+  };
+
+  let { data: atomicResult, error: atomicErr } = progressAlreadyCounted
+    ? await supabaseAdmin.rpc("claim_ad_earning_atomic", {
+        p_ad_id: adId,
+        p_user_email: emailKey,
+        p_expected_rate: null,
+        p_device_id: deviceId || null,
+        p_skip_ad_counter: skipAdCounterArg,
+        p_bonus_seconds: clampedBonusSeconds,
+        p_skip_progress_counter: true,
+      })
+    : await supabaseAdmin.rpc("claim_ad_earning_atomic", {
+        p_ad_id: adId,
+        p_user_email: emailKey,
+        p_expected_rate: null,
+        p_device_id: deviceId || null,
+        p_skip_ad_counter: skipAdCounterArg,
+        p_bonus_seconds: clampedBonusSeconds,
+      });
+
+  // Pre-Rec #15 6-arg fallback if p_skip_progress_counter is not yet deployed
+  if (atomicErr && progressAlreadyCounted && isSignatureMismatchErr(atomicErr)) {
+    const retry6 = await supabaseAdmin.rpc("claim_ad_earning_atomic", {
+      p_ad_id: adId,
+      p_user_email: emailKey,
+      p_expected_rate: null,
+      p_device_id: deviceId || null,
+      p_skip_ad_counter: skipAdCounterArg,
+      p_bonus_seconds: clampedBonusSeconds,
+    });
+    atomicResult = retry6.data;
+    atomicErr = retry6.error;
+  }
+
+  // Legacy pre-Rec #11 5-arg fallback
+  if (atomicErr && isSignatureMismatchErr(atomicErr)) {
+    const retryRes = await supabaseAdmin.rpc("claim_ad_earning_atomic", {
+      p_ad_id: adId,
+      p_user_email: emailKey,
+      p_expected_rate: earnedRateNumber,
+      p_device_id: deviceId || null,
+      p_skip_ad_counter: skipAdCounterArg,
+    });
+    atomicResult = retryRes.data;
+    atomicErr = retryRes.error;
+  }
 
   if (budgetReservedInRedis && (atomicErr || !atomicResult || !atomicResult.success)) {
     if (typeof releaseSlotFn === "function") {
@@ -327,9 +414,10 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
       emailKey,
       adIdToUnlock,
       rawCpi,
-      bonusSeconds,
+      bonusSeconds: clampedBonusSeconds,
       now,
       evictExhaustedAdCaches,
+      progressAlreadyCounted,
     });
 
     if (fb.errorResponse) {
@@ -359,6 +447,12 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
     atwUpgraded = fb.atwUpgraded;
     fallbackTxRef = fb.transactionReference ?? null;
     fallbackEarningMeta = fb.earningMetadata ?? null;
+    if (atomicCap > 1 && isRedisReady()) {
+      const spacingMs = computeEarnRetargetSpacingMs(Math.max(1, Number(dailyRetargetCap || 1)));
+      const spacingTtlSec = Math.max(60, Math.floor(spacingMs / 1000) - 120);
+      const nextAtMs = now + spacingMs - 120_000;
+      await redisConnection.set(earnCdKey, String(nextAtMs), "EX", spacingTtlSec).catch(() => {});
+    }
   } else if (atomicResult && !atomicResult.success) {
     console.warn("⚠️ [POST /api/earn] Atomic DB claim rejected:", atomicResult);
     const rejViews = Number(atomicResult.views ?? atomicResult.views_used ?? 0);
@@ -406,16 +500,34 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
       atomicCap: 1,
     };
   } else if (atomicResult && atomicResult.success) {
-    updatedBalance = Number(atomicResult.balance ?? atomicResult.new_balance);
+    const rawAtomicBalance = atomicResult.balance ?? atomicResult.new_balance;
+    const parsedAtomicBalance =
+      typeof rawAtomicBalance === "number"
+        ? Number.isFinite(rawAtomicBalance)
+          ? rawAtomicBalance
+          : null
+        : typeof rawAtomicBalance === "string" && rawAtomicBalance.trim() !== ""
+          ? Number.isFinite(Number(rawAtomicBalance))
+            ? Number(rawAtomicBalance)
+            : null
+          : null;
+    updatedBalance = parsedAtomicBalance;
     liveClicks = Number(atomicResult.clicks ?? atomicResult.new_clicks);
     earnedRateNumber = Number(
       atomicResult.net_credited ?? atomicResult.amount ?? atomicResult.earned_amount ?? 0
     );
     atomicViews = Number(atomicResult.views_used ?? atomicResult.views ?? atomicResult.ad_views ?? 1);
     attentionWorthScore = atomicResult.attention_worth_score;
-    isEarnerNowMonetized = Boolean(
-      atomicResult.is_monetized ?? atomicResult.monetized ?? liveClicks >= 500
-    );
+    const atomicHasCancelled =
+      atomicResult.has_cancelled_monetization === true ||
+      String(atomicResult.has_cancelled_monetization ?? "").trim().toLowerCase() === "true";
+    const rawAtomicMonetized = atomicResult.is_monetized ?? atomicResult.monetized;
+    isEarnerNowMonetized =
+      !atomicHasCancelled &&
+      (rawAtomicMonetized === undefined || rawAtomicMonetized === null
+        ? liveClicks >= 500
+        : rawAtomicMonetized === true ||
+          ["true", "yes", "1", "t"].includes(String(rawAtomicMonetized).trim().toLowerCase()));
     if (atomicResult.raw_cpi && Number(atomicResult.raw_cpi) > 0) {
       rawCpi = Number(atomicResult.raw_cpi);
     }
@@ -429,8 +541,17 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
       await evictExhaustedAdCaches(adId);
     }
     // Only buffer impression in Redis when SQL skipped incrementing addsactive.impression_count
-    if (budgetReservedInRedis && isRedisReady()) {
+    // AND a paid impression was not already counted by /api/seen, CTA click, or Poll vote.
+    if (budgetReservedInRedis && !paidImpressionAlreadyCounted && isRedisReady()) {
       bufferAdImpression(adId).catch(() => {});
+    }
+    if (mutualOnlyProgress && isRedisReady()) {
+      const earnTokHash = String(input.tokenHash || "").trim();
+      if (earnTokHash) {
+        redisConnection
+          .set(`used:feed_progress_paid:${earnTokHash}`, "1", "EX", 7500, "NX")
+          .catch(() => {});
+      }
     }
     if (atomicCap > 1 && isRedisReady()) {
       const resolvedDailyCap = Math.max(
@@ -445,27 +566,35 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
     if (!atomicResult.affiliate_credited && isEarnerNowMonetized && earnedRateNumber > 0) {
       await creditAffiliatePlatformShare(rawCpi, adId, emailKey).catch(() => {});
     }
-
-    const ua = request.headers.get("user-agent") || "";
-    const deviceType = /Mobile|Android|iP(hone|od|ad)/i.test(ua) ? "mobile" : "desktop";
-    const geoCountry =
-      request.headers.get("x-vercel-ip-country") || request.headers.get("cf-ipcountry") || "Global";
-    const { streamImpressionsToClickHouse } = await import("@/lib/clickhouse");
-    streamImpressionsToClickHouse([
-      {
-        ad_id: adId,
-        user_email: emailKey,
-        cost_per_impression: rawCpi,
-        interaction_type: "view",
-        device_type: deviceType,
-        country: geoCountry,
-      },
-    ]).catch(() => {});
   }
 
+  // Emit ClickHouse telemetry on BOTH primary atomic RPC and direct DB fallback paths
+  // (all rejection/error branches above returned early).
+  const deviceType = resolveClickHouseDeviceType(request);
+  const geoCountry = resolveClickHouseCountry(request);
+  const earnTokenHash = String(input.tokenHash || "").trim();
+  const clickHouseEventId = earnTokenHash
+    ? `${shouldEmitViewTelemetry ? "view" : "earn"}_${adId}_${earnTokenHash.slice(0, 32)}`
+    : undefined;
+  const { streamImpressionsToClickHouse } = await import("@/lib/clickhouse");
+  streamImpressionsToClickHouse([
+    {
+      ...(clickHouseEventId ? { event_id: clickHouseEventId } : {}),
+      ad_id: adId,
+      user_email: emailKey,
+      cost_per_impression: shouldEmitViewTelemetry ? rawCpi : 0,
+      interaction_type: shouldEmitViewTelemetry ? "view" : "earn_claim",
+      device_type: deviceType,
+      country: geoCountry,
+    },
+  ]).catch(() => {});
+
   // 3. Agent commission deduction & direct referrer credit
-  const clampedBonusSeconds = Math.min(20, Math.max(0, Math.round(bonusSeconds || 0)));
-  const focusDurationSeconds = 20 + clampedBonusSeconds;
+  const authoritativeBonusSeconds =
+    typeof atomicResult?.bonus_seconds === "number" && Number.isFinite(atomicResult.bonus_seconds)
+      ? Math.min(20, Math.max(0, Math.floor(atomicResult.bonus_seconds)))
+      : clampedBonusSeconds;
+  const focusDurationSeconds = 20 + authoritativeBonusSeconds;
   const txRef: string | null =
     (typeof atomicResult?.transaction_reference === "string" && atomicResult.transaction_reference.trim()
       ? atomicResult.transaction_reference.trim()
@@ -474,10 +603,23 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
     (atomicResult?.earning_metadata && typeof atomicResult.earning_metadata === "object"
       ? atomicResult.earning_metadata
       : null) || fallbackEarningMeta;
-  let agentDeductedForLedger = 0;
+  const commissionAppliedAtomically = Boolean(atomicResult?.agent_commission_applied);
+  const rawAtomicCommAmount = Number(atomicResult?.agent_commission_amount ?? 0);
+  const atomicCommAmount =
+    commissionAppliedAtomically && Number.isFinite(rawAtomicCommAmount) && rawAtomicCommAmount > 0
+      ? rawAtomicCommAmount
+      : 0;
+  const rawAtomicGross = Number(atomicResult?.gross_credited);
+  const grossEarnedBeforeAgent =
+    commissionAppliedAtomically && Number.isFinite(rawAtomicGross) && rawAtomicGross >= earnedRateNumber
+      ? rawAtomicGross
+      : commissionAppliedAtomically
+      ? Math.round((earnedRateNumber + atomicCommAmount) * 100) / 100
+      : earnedRateNumber;
+  let agentDeductedForLedger = atomicCommAmount;
 
   if (
-    !atomicResult?.agent_commission_applied &&
+    !commissionAppliedAtomically &&
     isEarnerNowMonetized &&
     earnedRateNumber > 0 &&
     updatedBalance !== null &&
@@ -499,27 +641,82 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
     } catch (agentSplitErr) {
       console.warn("⚠️ Agent earning split warning in /api/earn:", agentSplitErr);
     }
+  } else if (
+    commissionAppliedAtomically &&
+    atomicCommAmount > 0 &&
+    isRedisReady() &&
+    typeof (redisConnection as any).set === "function"
+  ) {
+    const uplineEmailAtomic =
+      typeof atomicResult?.agent_email === "string" && atomicResult.agent_email.trim()
+        ? atomicResult.agent_email.toLowerCase().trim()
+        : null;
+    if (uplineEmailAtomic) {
+      const gateOk = await redisConnection
+        .set(`agent:inv_gate:${uplineEmailAtomic}`, "1", "EX", 5, "NX")
+        .catch(() => null);
+      if (gateOk === "OK") {
+        await Promise.allSettled([
+          typeof cacheUtils.invalidateCachedProfile === "function"
+            ? Promise.resolve(cacheUtils.invalidateCachedProfile(uplineEmailAtomic)).catch(() => {})
+            : Promise.resolve(),
+          typeof (redisConnection as any).del === "function"
+            ? redisConnection
+                .del(`agent:upline_fast:${uplineEmailAtomic}`, `agent:net_cache:${uplineEmailAtomic}`)
+                .catch(() => {})
+            : Promise.resolve(),
+        ]);
+      }
+      if (typeof (redisConnection as any).del === "function") {
+        await redisConnection
+          .del(`agent:upline_fast:${emailKey}`, `agent:net_cache:${emailKey}`)
+          .catch(() => {});
+      }
+    }
   }
 
-  // Non-blocking impression dwell-time & earned telemetry (for Admin Audience Intelligence)
+  // Non-blocking impression dwell-time & earned telemetry (for Admin Audience Intelligence).
+  // When /api/seen already recorded this feed token (`!shouldEmitViewTelemetry`), do NOT
+  // double-count the view delta or the 20s base dwell already buffered by /api/seen; still credit
+  // `earnedDelta` and any incremental dwell time beyond 20s.
+  // When CTA/Poll burned `used:feed_progress` without `/api/seen` (`progressBurnedWithoutViewTelemetry`),
+  // record the full dwell time and viewDelta = 1 since neither CTA click nor Poll vote records them.
+  const telemetryFocusDelta = shouldEmitViewTelemetry
+    ? focusDurationSeconds
+    : Math.max(0, focusDurationSeconds - 20);
+  const telemetryViewDelta = shouldEmitViewTelemetry ? 1 : 0;
   bufferAdImpressionTelemetry(
     adId,
     emailKey,
-    focusDurationSeconds,
+    telemetryFocusDelta,
     Math.max(0, Number(earnedRateNumber) || 0),
-    1
+    telemetryViewDelta
   ).catch(() => {});
 
-  // Synchronize earning statement ledger row when agent commission applied or brand fell back to "Advertiser"
+  // Synchronize earning statement ledger row when legacy commission applied or brand fell back to "Advertiser".
+  // When agent_commission_applied = true, SQL already wrote payments.amount = earner_net matching ledger_entries.
   await syncClaimLedgerRow({
     txRef,
     emailKey,
     agentDeductedForLedger,
     earnedRateNumber,
     focusDurationSeconds,
-    clampedBonusSeconds,
+    clampedBonusSeconds: authoritativeBonusSeconds,
     resolvedEarningMeta,
+    skipAmountUpdate: commissionAppliedAtomically,
   });
+
+  // Record tamper-evident chained HMAC-SHA-256 seal (`op_type = 'earning'`)
+  // after final net amount & agent commission fee are known.
+  if (txRef && grossEarnedBeforeAgent > 0 && isEarnerNowMonetized) {
+    await recordEarningLedgerSealWeb({
+      txRef,
+      emailKey,
+      grossAmountNgn: grossEarnedBeforeAgent,
+      netAmountNgn: earnedRateNumber,
+      agentFeeNgn: agentDeductedForLedger,
+    });
+  }
 
   // Capture pre-update cached profile metadata before syncPostEarnCaches overwrites it
   const prevCachedProf =
@@ -552,6 +749,7 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
     cachedProf: prevCachedProf,
     includePacingAndSeen: true,
     hasCancelledMonetization: hasCancelledResolved,
+    skipImpressionFreqIncrement: paidImpressionAlreadyCounted,
   });
 
   const isExemptEarn = isExemptFromBarriersAndInactivity(emailKey, prevCachedProf);

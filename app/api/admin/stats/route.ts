@@ -21,6 +21,9 @@ const LEGACY_CLICK_COLUMNS = ALL_CLICK_COLUMNS.filter((col) => col !== "clicks_p
 
 interface DbCampaignAggregates {
   succeeded: boolean;
+  degraded: boolean;
+  truncated: boolean;
+  source: "rpc_aggregates" | "bounded_fallback" | "unavailable";
   totalViews: number;
   totalCtaClicks: number;
   totalPollVotes: number;
@@ -28,9 +31,14 @@ interface DbCampaignAggregates {
   totalAdSpend: number;
 }
 
+const FALLBACK_AGGREGATE_ROW_LIMIT = 1000;
+
 async function fetchDbCampaignAggregates(dbClient: any): Promise<DbCampaignAggregates> {
   const empty: DbCampaignAggregates = {
     succeeded: false,
+    degraded: true,
+    truncated: false,
+    source: "unavailable",
     totalViews: 0,
     totalCtaClicks: 0,
     totalPollVotes: 0,
@@ -45,8 +53,12 @@ async function fetchDbCampaignAggregates(dbClient: any): Promise<DbCampaignAggre
     try {
       const { data: rpcAgg, error: rpcAggErr } = await dbClient.rpc("get_admin_campaign_aggregates");
       if (!rpcAggErr && rpcAgg && typeof rpcAgg === "object") {
+        const aggDegraded = Boolean(rpcAgg.metricsDegraded ?? rpcAgg.metrics_degraded);
         return {
           succeeded: true,
+          degraded: aggDegraded,
+          truncated: false,
+          source: "rpc_aggregates",
           totalViews: Math.max(0, Number(rpcAgg.totalViews ?? rpcAgg.total_views ?? 0) || 0),
           totalCtaClicks: Math.max(0, Number(rpcAgg.totalCtaClicks ?? rpcAgg.total_cta_clicks ?? 0) || 0),
           totalPollVotes: Math.max(0, Number(rpcAgg.totalPollVotes ?? rpcAgg.total_poll_votes ?? 0) || 0),
@@ -65,6 +77,7 @@ async function fetchDbCampaignAggregates(dbClient: any): Promise<DbCampaignAggre
   if (typeof dbClient.from !== "function") return empty;
 
   const baseCols = [
+    "id",
     "impression_count",
     "total_cost",
     "boosted_amount",
@@ -81,12 +94,12 @@ async function fetchDbCampaignAggregates(dbClient: any): Promise<DbCampaignAggre
 
   const queryTable = async (table: "addsactive" | "completed_ads") => {
     try {
-      let res = await dbClient.from(table).select(fullSelect).limit(1000);
+      let res = await dbClient.from(table).select(fullSelect).limit(FALLBACK_AGGREGATE_ROW_LIMIT);
       if (
         res?.error &&
         (res.error.code === "42703" || String(res.error.message || "").includes("does not exist"))
       ) {
-        res = await dbClient.from(table).select(fallbackSelect).limit(1000);
+        res = await dbClient.from(table).select(fallbackSelect).limit(FALLBACK_AGGREGATE_ROW_LIMIT);
       }
       if (res?.error || !Array.isArray(res?.data)) return null;
       return res.data as Array<Record<string, any>>;
@@ -102,14 +115,18 @@ async function fetchDbCampaignAggregates(dbClient: any): Promise<DbCampaignAggre
 
   if (!activeRows && !completedRows) return empty;
 
+  const truncated =
+    (activeRows?.length || 0) >= FALLBACK_AGGREGATE_ROW_LIMIT ||
+    (completedRows?.length || 0) >= FALLBACK_AGGREGATE_ROW_LIMIT;
+
   let totalViews = 0;
   let totalCtaClicks = 0;
   let totalPollVotes = 0;
   let totalFraudIntercepted = 0;
   let totalAdSpend = 0;
+  const activeIds = new Set<string>();
 
-  for (const row of [...(activeRows || []), ...(completedRows || [])]) {
-    if (!row) continue;
+  const accumulateRow = (row: Record<string, any>) => {
     totalViews += Math.max(0, Number(row.impression_count || 0));
     for (const col of ALL_CLICK_COLUMNS) {
       totalCtaClicks += Math.max(0, Number(row[col] || 0));
@@ -124,10 +141,29 @@ async function fetchDbCampaignAggregates(dbClient: any): Promise<DbCampaignAggre
       totalAdSpend +=
         Math.max(0, Number(row.total_cost || 0)) + Math.max(0, Number(row.boosted_amount || 0));
     }
+  };
+
+  for (const row of activeRows || []) {
+    if (!row) continue;
+    if (row.id !== undefined && row.id !== null && String(row.id) !== "") {
+      activeIds.add(String(row.id));
+    }
+    accumulateRow(row);
+  }
+  for (const row of completedRows || []) {
+    if (!row) continue;
+    const id = row.id !== undefined && row.id !== null ? String(row.id) : "";
+    if (id && activeIds.has(id)) continue;
+    accumulateRow(row);
   }
 
+  // Bounded JS fallback can never guarantee deduplicated platform-wide accuracy at scale;
+  // ALWAYS flag degraded: true (and truncated: true when hitting the row cap).
   return {
     succeeded: true,
+    degraded: true,
+    truncated,
+    source: "bounded_fallback",
     totalViews,
     totalCtaClicks,
     totalPollVotes,
@@ -136,7 +172,30 @@ async function fetchDbCampaignAggregates(dbClient: any): Promise<DbCampaignAggre
   };
 }
 
-async function applyLiveRedisMetricsOverlay(baseStats: Record<string, any>) {
+const PENDING_OVERLAY_CACHE_KEY = "admin:overview:pending_overlay:v1";
+const PENDING_OVERLAY_CACHE_TTL_SEC = 15;
+
+interface PendingOverlaySnapshot {
+  pendingImpressions: number;
+  pendingClicks: number;
+  pendingClicksByType: Record<string, number>;
+  pendingHighlightImpressions: number;
+  pendingFraud: number;
+}
+
+async function getPendingOverlaySnapshot(useCache: boolean): Promise<PendingOverlaySnapshot> {
+  if (useCache && typeof (redisConnection as any)?.get === "function") {
+    try {
+      const raw = await redisConnection.get(PENDING_OVERLAY_CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as PendingOverlaySnapshot;
+        if (parsed && typeof parsed.pendingImpressions === "number") {
+          return parsed;
+        }
+      }
+    } catch {}
+  }
+
   const [pendingMetrics, pendingFraud] = await Promise.all([
     getGlobalPendingMetricsTotals().catch(() => ({
       pendingImpressions: 0,
@@ -146,6 +205,29 @@ async function applyLiveRedisMetricsOverlay(baseStats: Record<string, any>) {
     })),
     getGlobalPendingFraudInterceptedTotal().catch(() => 0),
   ]);
+
+  const snapshot: PendingOverlaySnapshot = {
+    pendingImpressions: Math.max(0, Number(pendingMetrics.pendingImpressions || 0)),
+    pendingClicks: Math.max(0, Number(pendingMetrics.pendingClicks || 0)),
+    pendingClicksByType: (pendingMetrics.pendingClicksByType || {}) as Record<string, number>,
+    pendingHighlightImpressions: Math.max(0, Number(pendingMetrics.pendingHighlightImpressions || 0)),
+    pendingFraud: Math.max(0, Number(pendingFraud || 0)),
+  };
+
+  if (typeof (redisConnection as any)?.set === "function") {
+    redisConnection
+      .set(PENDING_OVERLAY_CACHE_KEY, JSON.stringify(snapshot), "EX", PENDING_OVERLAY_CACHE_TTL_SEC)
+      .catch(() => {});
+  }
+
+  return snapshot;
+}
+
+async function applyLiveRedisMetricsOverlay(
+  baseStats: Record<string, any>,
+  options?: { usePendingCache?: boolean }
+) {
+  const pending = await getPendingOverlaySnapshot(Boolean(options?.usePendingCache));
 
   const baseViews = Math.max(
     0,
@@ -162,13 +244,13 @@ async function applyLiveRedisMetricsOverlay(baseStats: Record<string, any>) {
 
   const pendingPollClicks = Math.max(
     0,
-    Number((pendingMetrics.pendingClicksByType as Record<string, number> | undefined)?.poll || 0)
+    Number(pending.pendingClicksByType?.poll || 0)
   );
-  const liveViews = baseViews + Math.max(0, Number(pendingMetrics.pendingImpressions || 0));
-  const liveCtaClicks = baseCtaClicks + Math.max(0, Number(pendingMetrics.pendingClicks || 0));
+  const liveViews = baseViews + pending.pendingImpressions;
+  const liveCtaClicks = baseCtaClicks + pending.pendingClicks;
   const livePollVotes = basePollVotes + pendingPollClicks;
   const liveCtr = liveViews > 0 ? Number(((liveCtaClicks / liveViews) * 100).toFixed(2)) : 0;
-  const liveFraud = baseFraud + Math.max(0, Number(pendingFraud || 0));
+  const liveFraud = baseFraud + pending.pendingFraud;
 
   const { _legacyActiveImpressions: _omit, ...rest } = baseStats;
 
@@ -183,7 +265,7 @@ async function applyLiveRedisMetricsOverlay(baseStats: Record<string, any>) {
     clickRate: liveCtr,
     totalFraudIntercepted: liveFraud,
     totalAdSpend: Number(baseSpend.toFixed(2)),
-    pendingHighlightImpressions: Math.max(0, Number(pendingMetrics.pendingHighlightImpressions || 0)),
+    pendingHighlightImpressions: pending.pendingHighlightImpressions,
   };
 }
 
@@ -199,16 +281,24 @@ export async function GET(req: NextRequest) {
     const cacheKey = "admin:overview:stats:v2";
 
     // 1. Try fetching base DB stats from Redis cache (60-second TTL unless fresh requested),
-    //    then ALWAYS overlay live un-flushed Redis impression/click/fraud buffers before returning.
+    //    then overlay cached/bounded live Redis impression/click/fraud deltas before returning.
     if (!fresh) {
       try {
         const cachedStats = await redisConnection.get(cacheKey);
         if (cachedStats) {
           const parsed = JSON.parse(cachedStats);
-          const overlaid = await applyLiveRedisMetricsOverlay(parsed);
+          const hasCachedFeeSummary =
+            parsed?.platformFeeSummary !== undefined && parsed?.platformFeeSummary !== null;
+          const [overlaid, platformFeeSummary] = await Promise.all([
+            applyLiveRedisMetricsOverlay(parsed, { usePendingCache: true }),
+            hasCachedFeeSummary
+              ? Promise.resolve(parsed.platformFeeSummary)
+              : getPaayhPlatformFeeSummary().catch(() => null),
+          ]);
           return NextResponse.json(
             {
               ...overlaid,
+              platformFeeSummary,
               cached: true,
             },
             { headers: NO_STORE_HEADERS }
@@ -237,7 +327,7 @@ export async function GET(req: NextRequest) {
 
       const resolvedBaseViews = dbAgg?.succeeded
         ? Math.max(dbAgg.totalViews, Number(rpcStats.totalViews ?? rpcStats.totalSeen ?? 0) || 0)
-        : Number(rpcStats.totalViews ?? rpcStats.totalSeen ?? rpcStats.totalClicks ?? 0) || 0;
+        : Number(rpcStats.totalViews ?? rpcStats.totalSeen ?? 0) || 0;
       const resolvedBaseCtaClicks = dbAgg?.succeeded
         ? Math.max(dbAgg.totalCtaClicks, Number(rpcStats.totalCtaClicks ?? 0) || 0)
         : Number(rpcStats.totalCtaClicks ?? 0) || 0;
@@ -251,32 +341,55 @@ export async function GET(req: NextRequest) {
         ? Math.max(dbAgg.totalAdSpend, Number(rpcStats.totalAdSpend ?? 0) || 0)
         : Number(rpcStats.totalAdSpend ?? 0) || 0;
 
+      // Preserve the legacy rollup active_impressions + active_mutuals value under an unambiguous field
+      // while keeping totalClicks aligned to totalCtaClicks for existing UI & API consumers.
+      const legacyActiveImpressionsAndMutuals =
+        rpcStats.source === "rollup" && typeof rpcStats.totalClicks === "number"
+          ? Math.max(0, Number(rpcStats.totalClicks) || 0)
+          : undefined;
+
+      const rpcDegraded =
+        Boolean(rpcStats.metricsDegraded) ||
+        (!hasRpcAggregates && (!dbAgg?.succeeded || dbAgg.degraded));
+      const rpcTruncated = Boolean(dbAgg?.truncated);
+
       const baseStatsData = {
         ...rpcStats,
         totalViews: resolvedBaseViews,
         totalSeen: resolvedBaseViews,
         totalCtaClicks: resolvedBaseCtaClicks,
         totalClicks: resolvedBaseCtaClicks,
+        ...(legacyActiveImpressionsAndMutuals !== undefined
+          ? { legacyActiveImpressionsAndMutuals }
+          : {}),
         totalPollVotes: resolvedBasePollVotes,
         totalFraudIntercepted: resolvedBaseFraud,
         totalAdSpend: resolvedBaseSpend,
+        metricsSource: hasRpcAggregates ? (rpcStats.source || "rollup") : (dbAgg?.source || "unavailable"),
+        ...(rpcDegraded ? { metricsDegraded: true } : {}),
+        ...(rpcTruncated ? { truncated: true } : {}),
         cached: false,
       };
 
-      // Cache PRE-overlay DB snapshot so subsequent cache hits never double-count pending Redis deltas
-      try {
-        await Promise.allSettled([
-          redisConnection.set(cacheKey, JSON.stringify(baseStatsData), "EX", 60),
-          redisConnection.set("admin:overview:stats", JSON.stringify(baseStatsData), "EX", 60),
-        ]);
-      } catch (e) {
-        console.warn("⚠️ Redis admin stats cache write error:", e);
+      const [liveStats, platformFeeSummary] = await Promise.all([
+        applyLiveRedisMetricsOverlay(baseStatsData, { usePendingCache: false }),
+        getPaayhPlatformFeeSummary({ bypassCache: fresh }).catch(() => null),
+      ]);
+
+      // Cache PRE-overlay DB snapshot + platformFeeSummary only when non-degraded so
+      // transient RPC/aggregate failures never poison Redis for 60s.
+      if (!rpcDegraded) {
+        const cachePayload = { ...baseStatsData, platformFeeSummary };
+        try {
+          await Promise.allSettled([
+            redisConnection.set(cacheKey, JSON.stringify(cachePayload), "EX", 60),
+            redisConnection.set("admin:overview:stats", JSON.stringify(cachePayload), "EX", 60),
+          ]);
+        } catch (e) {
+          console.warn("⚠️ Redis admin stats cache write error:", e);
+        }
       }
 
-      const [liveStats, platformFeeSummary] = await Promise.all([
-        applyLiveRedisMetricsOverlay(baseStatsData),
-        getPaayhPlatformFeeSummary().catch(() => null),
-      ]);
       return NextResponse.json(
         { ...liveStats, platformFeeSummary, cached: false },
         { headers: NO_STORE_HEADERS }
@@ -301,16 +414,25 @@ export async function GET(req: NextRequest) {
       { count: ticketsCnt },
     ] = await Promise.all([
       dbClient.from("users").select("id", { count: "estimated", head: true }),
-      dbClient.from("users").select("id", { count: "estimated", head: true }).or("monetized.eq.yes,monetized.eq.true"),
+      dbClient
+        .from("users")
+        .select("id", { count: "estimated", head: true })
+        .or("monetized.eq.yes,monetized.eq.true,monetized.eq.1,monetized.eq.t"),
       dbClient.from("users").select("id", { count: "estimated", head: true }).gt("suspended_until", new Date().toISOString()),
-      dbClient.from("adds").select("id", { count: "estimated", head: true }),
-      dbClient.from("addsactive").select("id", { count: "estimated", head: true }),
+      dbClient.from("adds").select("id", { count: "estimated", head: true }).is("completed_at", null),
+      dbClient.from("addsactive").select("id", { count: "estimated", head: true }).is("completed_at", null),
       dbClient.from("news").select("id", { count: "estimated", head: true }),
       dbClient.from("newsactive").select("id", { count: "estimated", head: true }),
-      dbClient.from("adds").select("id", { count: "estimated", head: true }).eq("is_paused", true),
-      dbClient.from("addsactive").select("id", { count: "estimated", head: true }).eq("is_paused", true),
-      dbClient.from("ad_reports").select("id", { count: "estimated", head: true }),
-      dbClient.from("help_tickets").select("id", { count: "estimated", head: true }),
+      dbClient.from("adds").select("id", { count: "estimated", head: true }).eq("is_paused", true).is("completed_at", null),
+      dbClient.from("addsactive").select("id", { count: "estimated", head: true }).eq("is_paused", true).is("completed_at", null),
+      dbClient
+        .from("ad_reports")
+        .select("id", { count: "estimated", head: true })
+        .or("status.eq.pending,status.is.null"),
+      dbClient
+        .from("help_tickets")
+        .select("id", { count: "estimated", head: true })
+        .or("status.neq.closed,status.is.null"),
     ]);
 
     const baseStatsData = {
@@ -336,23 +458,18 @@ export async function GET(req: NextRequest) {
       reportedCount: reportsCnt || 0,
       helpTicketsCount: ticketsCnt || 0,
       pausedAdsCount: (pausedAddsCnt || 0) + (pausedActiveCnt || 0),
+      metricsSource: dbAgg.source,
       metricsDegraded: true,
+      ...(dbAgg.truncated ? { truncated: true } : {}),
       timestamp: new Date().toISOString(),
     };
 
-    try {
-      await Promise.allSettled([
-        redisConnection.set(cacheKey, JSON.stringify(baseStatsData), "EX", 60),
-        redisConnection.set("admin:overview:stats", JSON.stringify(baseStatsData), "EX", 60),
-      ]);
-    } catch (e) {
-      console.warn("⚠️ Redis admin stats cache write error:", e);
-    }
-
     const [liveStats, platformFeeSummary] = await Promise.all([
-      applyLiveRedisMetricsOverlay(baseStatsData),
-      getPaayhPlatformFeeSummary().catch(() => null),
+      applyLiveRedisMetricsOverlay(baseStatsData, { usePendingCache: false }),
+      getPaayhPlatformFeeSummary({ bypassCache: fresh }).catch(() => null),
     ]);
+
+    // Never cache degraded fallback responses (metricsDegraded: true).
     return NextResponse.json(
       {
         ...liveStats,

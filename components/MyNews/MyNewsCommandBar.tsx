@@ -4,6 +4,7 @@ import React from "react";
 import { Search } from "lucide-react";
 import { HighlightItem } from "./types";
 import { HighlightFilterTab, HighlightSortOption } from "./newsDashboardUtils";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import styles from "../MyAds/page.module.css";
 
 interface MyNewsCommandBarProps {
@@ -31,6 +32,7 @@ export default function MyNewsCommandBar({
   activeLiveCount,
   pausedCount,
 }: MyNewsCommandBarProps) {
+  const { t } = useI18n();
   const pendingReviewCount = reviewNews.filter(
     (h) => !(h.admin_statement && h.admin_statement.startsWith("APPROVED:"))
   ).length;
@@ -47,7 +49,7 @@ export default function MyNewsCommandBar({
           className={`${styles.tabTrigger} ${activeTab === "all" ? styles.tabTriggerActive : ""}`}
           onClick={() => onTabChange("all")}
         >
-          All <span className={styles.tabCount}>{activeNews.length + reviewNews.length}</span>
+          {t("myads.all", "All")} <span className={styles.tabCount}>{activeNews.length + reviewNews.length}</span>
         </button>
         <button
           type="button"
@@ -56,7 +58,7 @@ export default function MyNewsCommandBar({
           className={`${styles.tabTrigger} ${activeTab === "active" ? styles.tabTriggerActive : ""}`}
           onClick={() => onTabChange("active")}
         >
-          Active <span className={styles.tabCount}>{activeLiveCount}</span>
+          {t("myads.active", "Active")} <span className={styles.tabCount}>{activeLiveCount}</span>
         </button>
         <button
           type="button"
@@ -65,7 +67,7 @@ export default function MyNewsCommandBar({
           className={`${styles.tabTrigger} ${activeTab === "pending" ? styles.tabTriggerActive : ""}`}
           onClick={() => onTabChange("pending")}
         >
-          Pending <span className={styles.tabCount}>{pendingReviewCount}</span>
+          {t("myads.pending", "Pending")} <span className={styles.tabCount}>{pendingReviewCount}</span>
         </button>
         <button
           type="button"
@@ -74,7 +76,7 @@ export default function MyNewsCommandBar({
           className={`${styles.tabTrigger} ${activeTab === "approved" ? styles.tabTriggerActive : ""}`}
           onClick={() => onTabChange("approved")}
         >
-          Approved <span className={styles.tabCount}>{approvedCount}</span>
+          {t("myads.approved", "Approved")} <span className={styles.tabCount}>{approvedCount}</span>
         </button>
         <button
           type="button"
@@ -83,7 +85,7 @@ export default function MyNewsCommandBar({
           className={`${styles.tabTrigger} ${activeTab === "paused" ? styles.tabTriggerActive : ""}`}
           onClick={() => onTabChange("paused")}
         >
-          Paused <span className={styles.tabCount}>{pausedCount}</span>
+          {t("myads.paused", "Paused")} <span className={styles.tabCount}>{pausedCount}</span>
         </button>
       </div>
 
@@ -106,7 +108,7 @@ export default function MyNewsCommandBar({
             className={styles.sortSelect}
             aria-label="Sort highlights"
           >
-            <option value="newest">Sort: Newest First</option>
+            <option value="newest">{t("myads.sortNewest", "Sort: Newest First")}</option>
             <option value="bid">Sort: Highest Bid (/day)</option>
             <option value="duration">Sort: Longest Duration</option>
           </select>

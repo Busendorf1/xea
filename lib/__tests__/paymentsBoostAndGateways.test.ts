@@ -298,6 +298,7 @@ describe("KoraPay, Paystack Mobile Callback Bridge & Boost Payment Verification"
       success: true,
       status: "success",
       amount: 5000,
+      currency: "NGN",
       reference: "kora_pay_hl_999",
       metadata: {},
     });
@@ -427,6 +428,7 @@ describe("KoraPay, Paystack Mobile Callback Bridge & Boost Payment Verification"
         verifyCharge: vi.fn().mockResolvedValue({
           status: "success",
           amount: 3000,
+          currency: "NGN",
           reference: "kora_pay_wh_2",
         }),
         verifyPayout: vi.fn(),

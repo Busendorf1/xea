@@ -10,6 +10,7 @@ import {
   isExplicitPreDispatchQueueableError,
   isTerminalBankAccountError,
 } from "./initiateGuards";
+import { resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
 
 export interface DispatchWithdrawalParams {
   reference: string;
@@ -111,13 +112,15 @@ async function enqueueWithdrawalPayout(params: {
     skipRedisQueue || securityStatus === "blocked" || securityStatus === "hold_review";
 
   const postUpdateJobs: Promise<unknown>[] = [
-    Promise.resolve(
-      supabaseAdmin.from("notifications").insert({
+    (async () => {
+      const notifUserId = await resolveUserIdByEmail(emailLower).catch(() => null);
+      await supabaseAdmin.from("notifications").insert({
         user_email: emailLower,
+        ...(notifUserId ? { user_id: notifUserId } : {}),
         title: notificationTitle,
         message: notificationMessage,
-      })
-    ),
+      });
+    })(),
     invalidateWithdrawalSyncCaches(emailLower),
   ];
 
@@ -399,12 +402,33 @@ export async function dispatchImmediateOrQueuedWithdrawal(
 
     // 1) Terminal beneficiary rejection ONLY: Atomically refund user's full gross balance
     if (isTerminalBankAccountError(errMsg)) {
-      await settleWithdrawalByReference(reference, "failed", errMsg, {
+      const settleRes = await settleWithdrawalByReference(reference, "failed", errMsg, {
         error: errMsg,
         refunded_at: new Date().toISOString(),
       });
       await invalidateWithdrawalSyncCaches(emailLower);
       onDebitSettled();
+
+      if (!settleRes || !settleRes.success) {
+        console.error(
+          JSON.stringify({
+            level: "critical",
+            event: "withdrawal_terminal_refund_failed",
+            reference,
+            error: settleRes?.error || "settleWithdrawalByReference returned unsuccessful",
+            timestamp: new Date().toISOString(),
+          })
+        );
+        return NextResponse.json(
+          {
+            error:
+              "Bank rejected beneficiary account, and your automatic refund could not be confirmed. It has been flagged for immediate reconciliation; please check your statement or contact support.",
+            needsReconciliation: true,
+            reference,
+          },
+          { status: 500 }
+        );
+      }
 
       return NextResponse.json(
         {
@@ -460,9 +484,11 @@ export async function dispatchImmediateOrQueuedWithdrawal(
       })
       .eq("reference", reference);
 
+    const notifUserId = await resolveUserIdByEmail(emailLower).catch(() => null);
     await Promise.all([
       supabaseAdmin.from("notifications").insert({
         user_email: emailLower,
+        ...(notifUserId ? { user_id: notifUserId } : {}),
         title: "Withdrawal Pending Verification",
         message: `Your withdrawal of ₦${withdrawAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} was submitted and is pending confirmation with our payment partner.`,
       }),
@@ -485,9 +511,11 @@ export async function dispatchImmediateOrQueuedWithdrawal(
   onDebitSettled();
 
   // Send user notification & immediately bump caches in parallel so notification + statement update live
+  const notifUserId = await resolveUserIdByEmail(emailLower).catch(() => null);
   await Promise.all([
     supabaseAdmin.from("notifications").insert({
       user_email: emailLower,
+      ...(notifUserId ? { user_id: notifUserId } : {}),
       title: payoutStatus === "success" ? "Withdrawal Completed" : "Withdrawal Processing",
       message:
         payoutStatus === "success"

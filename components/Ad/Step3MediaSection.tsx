@@ -2,6 +2,7 @@
 
 import React from "react";
 import { FileText, Image as ImageIcon, Video, Layers } from "lucide-react";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
 import { AdFormSelections, AdMediaType } from "./types";
 import styles from "./page.module.css";
@@ -76,6 +77,7 @@ export default function Step3MediaSection({
   formSelections,
   setFormSelections,
 }: Step3MediaSectionProps) {
+  const { t } = useI18n();
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
@@ -175,28 +177,28 @@ export default function Step3MediaSection({
   const mediaFormats = [
     {
       value: "text",
-      title: "Text Only",
+      title: t("ad.textOnly", "Text Only"),
       badge: "Up to 1,500 Words",
       desc: "Up to 1,500 words with full reader.",
       icon: <FileText size={15} color="var(--foreground)" />,
     },
     {
       value: "image",
-      title: "Image(s)",
+      title: t("ad.images", "Image(s)"),
       badge: "Up to 4 Photos",
       desc: "1–4 photos (JPG, PNG · max 5MB).",
       icon: <ImageIcon size={15} color="var(--foreground)" />,
     },
     {
       value: "video",
-      title: "Video(s)",
+      title: t("ad.videos", "Video(s)"),
       badge: "1–2 Videos (≤3m)",
       desc: "1–2 videos (MP4, MOV · max 180s / 50MB).",
       icon: <Video size={15} color="var(--foreground)" />,
     },
     {
       value: "mixed",
-      title: "Mixed Media",
+      title: t("ad.mixedMedia", "Mixed Media"),
       badge: "Max 4 (≤2 Videos)",
       desc: "Up to 4 files (max 2 videos).",
       icon: <Layers size={15} color="var(--foreground)" />,
@@ -206,7 +208,7 @@ export default function Step3MediaSection({
   return (
     <div className={styles.modernSectionCard}>
       <div className={styles.modernSectionHeader}>
-        <span className={styles.modernSectionTitle}>Media Assets</span>
+        <span className={styles.modernSectionTitle}>{t("ad.mediaAssets", "Media Assets")}</span>
         <span className={styles.modernSectionBadge}>
           {formSelections.adMediaType ? formSelections.adMediaType.toUpperCase() : "Select Format"}
         </span>
@@ -243,7 +245,7 @@ export default function Step3MediaSection({
         {formSelections.adMediaType && formSelections.adMediaType !== "text" && (
           <div className={styles.formGroup}>
             <label className={styles.fieldLabelBold}>
-              Upload Files{" "}
+              {t("ad.uploadFiles", "Upload Files")}{" "}
               <span className={styles.charCount}>
                 ({formSelections.adMediaFiles.length}/4 selected • max 2 videos, up to 3 mins / 180s each)
               </span>

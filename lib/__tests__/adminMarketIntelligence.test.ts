@@ -641,8 +641,8 @@ describe("Admin Market & Financial Intelligence Suite", () => {
       await bufferAdCtaClick(adId, "user1@paayh.com", "whatsapp");
       await bufferAdImpressionTelemetry(adId, "user1@paayh.com", 28, 35.5, 1);
 
-      expect(hashes["buffer:admin_ad_cta_clicks"]?.[`${adId}|user1@paayh.com|whatsapp`]).toBe("2");
-      expect(hashes["buffer:admin_imp_focus"]?.[`${adId}|user1@paayh.com`]).toBe("28");
+      expect(hashes["buffer:{admin_ad_cta_clicks}"]?.[`${adId}|user1@paayh.com|whatsapp`]).toBe("2");
+      expect(hashes["buffer:{admin_imp_focus}"]?.[`${adId}|user1@paayh.com`]).toBe("28");
 
       const flushed = await flushMarketTelemetryBuffersToDB();
       expect(flushed.flushedCtaClicks).toBe(2);
@@ -1607,6 +1607,7 @@ describe("Admin Market & Financial Intelligence Suite", () => {
             id: "adv-hl-2",
             user_email: "brand@example.com",
             is_admin_post: false,
+            payment_status: "paid",
             total_cost: 2000,
             campaign_days: 2,
             created_at: nowIso,
@@ -1689,14 +1690,14 @@ describe("Admin Market & Financial Intelligence Suite", () => {
       expect(viewsJson.total).toBe(14);
       expect(viewsJson.allTimeTotal).toBe(54);
 
-      // 5. category_spend for "highlights" must ONLY sum highlights (3500), NOT leak regular ads
+      // 5. category_spend for "highlights" must ONLY sum paid highlights (3500 newsactive + 2000 paid news = 5500), NOT leak regular ads
       const catHlRes = await GET(
         new NextRequest(
           "http://localhost/api/admin/timeseries?metric=category_spend&entityId=highlights&granularity=days&fresh=true"
         )
       );
       const catHlJson = await catHlRes.json();
-      expect(catHlJson.total).toBe(3500);
+      expect(catHlJson.total).toBe(5500);
     });
 
     it("enforces focused entity pages (no global market metrics sidebar), metrics terminology instead of coin, and race-safe chart fetching", async () => {

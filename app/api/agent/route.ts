@@ -1,6 +1,8 @@
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import { checkRateLimit, getTrustedClientIp } from "@/lib/edgeRateLimit";
+import { getRawDeviceIdFromRequest, hashDeviceId } from "@/lib/security/deviceSessions";
 import {
   decryptSensitiveField,
   encryptSensitiveField,
@@ -30,6 +32,27 @@ function sanitizeAgentNetworkForClient<T extends Record<string, any>>(networkDat
             opaqueKey = inv?.id || "";
           }
         }
+        const rawInviteId = typeof inv?.inviteId === "string" ? inv.inviteId.trim() : "";
+        let stableInviteId = rawInviteId && !rawInviteId.includes("@") ? rawInviteId : "";
+        if (!stableInviteId) {
+          const fallbackSeed = rawKey || String(inv?.id || "").trim();
+          const hmacKey = String(process.env.PII_ENCRYPTION_KEY || process.env.AUTH0_SECRET || "").trim();
+          if (fallbackSeed && hmacKey) {
+            stableInviteId = `inv_${crypto
+              .createHmac("sha256", hmacKey)
+              .update(`invite:${fallbackSeed.toLowerCase()}`)
+              .digest("hex")
+              .slice(0, 24)}`;
+          } else if (fallbackSeed && !fallbackSeed.includes("@")) {
+            stableInviteId = fallbackSeed;
+          } else if (fallbackSeed) {
+            stableInviteId = `inv_${crypto
+              .createHash("sha256")
+              .update(`invite:${fallbackSeed.toLowerCase()}`)
+              .digest("hex")
+              .slice(0, 24)}`;
+          }
+        }
         const safeProfile = inv?.profile && typeof inv.profile === "object"
           ? (() => {
               const p = { ...inv.profile };
@@ -38,7 +61,12 @@ function sanitizeAgentNetworkForClient<T extends Record<string, any>>(networkDat
               return p;
             })()
           : inv?.profile;
-        const nextInv = { ...inv, refereeKey: opaqueKey, profile: safeProfile };
+        const nextInv = {
+          ...inv,
+          ...(stableInviteId ? { inviteId: stableInviteId } : {}),
+          refereeKey: opaqueKey,
+          profile: safeProfile,
+        };
         delete nextInv.email;
         delete nextInv.refereeEmail;
         return nextInv;
@@ -109,14 +137,23 @@ export async function GET(req: NextRequest) {
       return rl.response;
     }
 
+    let shouldClearRefCookie = false;
     if (codeToBind) {
       const ipAddress = getTrustedClientIp(req);
+      const rawDev = getRawDeviceIdFromRequest(req);
+      const deviceHash = rawDev ? hashDeviceId(rawDev) : null;
 
-      await bindUserToAgentByCode({
-        refereeEmail: emailLower,
-        referralCode: codeToBind,
-        ipAddress,
-      }).catch(() => {});
+      try {
+        const bindRes = await bindUserToAgentByCode({
+          refereeEmail: emailLower,
+          referralCode: codeToBind,
+          ipAddress,
+          deviceHash,
+        });
+        shouldClearRefCookie = Boolean(bindRes.success || !bindRes.retryable);
+      } catch {
+        shouldClearRefCookie = false;
+      }
     }
 
     const fresh = req.nextUrl.searchParams.get("fresh") === "1" || Boolean(codeToBind);
@@ -135,8 +172,13 @@ export async function GET(req: NextRequest) {
       ...sanitizeAgentNetworkForClient(networkData),
     });
 
-    if (pendingRefCookie) {
-      response.cookies.set("paayh_ref_code", "", { path: "/", maxAge: 0 });
+    if (pendingRefCookie && shouldClearRefCookie) {
+      response.cookies.set("paayh_ref_code", "", {
+        path: "/",
+        maxAge: 0,
+        sameSite: "lax",
+        secure: process.env.NODE_ENV === "production",
+      });
     }
 
     return response;
@@ -173,6 +215,12 @@ export async function POST(req: NextRequest) {
     if (action === "register" || action === "agent_register") {
       // Short-circuit cleanly ONLY when authoritative DB status confirms already an active agent
       const currentStatus = await checkIsUserAgent(emailLower, { bypassCache: true });
+      if (currentStatus.lookupFailed) {
+        return NextResponse.json(
+          { error: "Something went wrong, please try again." },
+          { status: 503 }
+        );
+      }
       if (currentStatus.isBanned) {
         return NextResponse.json(
           {
@@ -233,22 +281,38 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "bind") {
-      if (!referralCode) {
+      if (typeof referralCode !== "string" || !referralCode.trim()) {
         return NextResponse.json({ error: "Referral code is required" }, { status: 400 });
       }
       const ipAddress = getTrustedClientIp(req);
+      const rawDev = getRawDeviceIdFromRequest(req);
+      const deviceHash = rawDev ? hashDeviceId(rawDev) : null;
 
       const bindResult = await bindUserToAgentByCode({
         refereeEmail: emailLower,
-        referralCode: String(referralCode),
+        referralCode: referralCode.trim(),
         ipAddress,
+        deviceHash,
       });
 
       if (!bindResult.success) {
-        return NextResponse.json(
-          { error: bindResult.error || "Could not bind referral code" },
-          { status: 400 }
+        const status = bindResult.statusCode || 400;
+        const errResponse = NextResponse.json(
+          {
+            error: bindResult.error || "Could not bind referral code",
+            ...(bindResult.retryable ? { retryable: true } : {}),
+          },
+          { status }
         );
+        if (!bindResult.retryable && status >= 400 && status < 500) {
+          errResponse.cookies.set("paayh_ref_code", "", {
+            path: "/",
+            maxAge: 0,
+            sameSite: "lax",
+            secure: process.env.NODE_ENV === "production",
+          });
+        }
+        return errResponse;
       }
 
       const networkData = await getAgentNetworkData(emailLower, {
@@ -257,10 +321,16 @@ export async function POST(req: NextRequest) {
       });
       const response = NextResponse.json({
         success: true,
+        ...(bindResult.alreadyBound ? { alreadyBound: true } : {}),
         message: "Referral code linked successfully!",
         ...sanitizeAgentNetworkForClient(networkData),
       });
-      response.cookies.set("paayh_ref_code", "", { path: "/", maxAge: 0 });
+      response.cookies.set("paayh_ref_code", "", {
+        path: "/",
+        maxAge: 0,
+        sameSite: "lax",
+        secure: process.env.NODE_ENV === "production",
+      });
       return response;
     }
 
@@ -321,6 +391,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         success: true,
         message: optOutResult.message,
+        ...(optOutAction === "force"
+          ? {
+              removedCount: optOutResult.removedCount,
+              hasMore: optOutResult.hasMore,
+            }
+          : {}),
         ...sanitizeAgentNetworkForClient(networkData),
       });
     }

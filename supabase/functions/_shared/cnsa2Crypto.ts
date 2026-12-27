@@ -13,6 +13,7 @@ export const WALLET_PIN_PREFIX_V2 = "pin:v2:" as const;
 
 export const CNSA2_HKDF_INFO_PII_V2 = "xea-cnsa2-aes256gcm-pii-v2";
 export const CNSA2_HKDF_INFO_PIN_SALT_V2 = "xea-cnsa2-wallet-pin-salt-v2";
+export const CNSA2_HKDF_INFO_BLIND_INDEX_V2 = "xea-cnsa2-blind-index-v2";
 
 const encoder = new TextEncoder();
 

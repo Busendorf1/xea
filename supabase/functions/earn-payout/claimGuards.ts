@@ -1,4 +1,5 @@
 import { decryptSensitiveFieldEdge } from "../_shared/crypto.ts";
+import { getBufferRoutedAndLegacyKeysEdge } from "../_shared/bufferShards.ts";
 import { upstashPipeline } from "../_shared/rateLimit.ts";
 
 export const MAX_POH_RETRIES = 2;
@@ -47,9 +48,14 @@ export async function reserveEdgeAdBudgetSlot(
 
   if (code === -1) {
     // Subtract unflushed buffered impressions before re-seeding ad:budget_rem so 30m TTL expiry cannot over-deliver
-    const bufRes = await upstashPipeline([["HGET", "buffer:ad_impressions", adId]]);
-    const bufferedCount =
-      bufRes && !bufRes[0]?.error ? Math.max(0, Number(bufRes[0]?.result || 0) || 0) : 0;
+    const impKeys = getBufferRoutedAndLegacyKeysEdge("buffer:{ad_impressions}", adId);
+    const bufRes = await upstashPipeline(impKeys.map((k) => ["HGET", k, adId]));
+    const bufferedCount = Array.isArray(bufRes)
+      ? bufRes.reduce(
+          (sum, r) => sum + (!r?.error ? Math.max(0, Number(r?.result || 0) || 0) : 0),
+          0,
+        )
+      : 0;
     const remaining = Math.max(0, target - Number(adRow.impression_count || 0) - bufferedCount);
     const initRes = await upstashPipeline([
       ["SET", budgetKey, String(remaining), "EX", 1800, "NX"],
@@ -163,8 +169,18 @@ export async function enrichRpcEarningPaymentMetadata(params: {
   baseMeta: Record<string, unknown> | null;
   agentCommissionDeducted: number;
   netCredited: number;
+  skipAmountUpdate?: boolean;
 }): Promise<void> {
-  const { supabase, cleanEmail, rpcTxRef, baseMeta, agentCommissionDeducted, netCredited } = params;
+  const {
+    supabase,
+    cleanEmail,
+    rpcTxRef,
+    baseMeta,
+    agentCommissionDeducted,
+    netCredited,
+    skipAmountUpdate = false,
+  } = params;
+  const shouldUpdateAmount = !skipAmountUpdate && agentCommissionDeducted > 0;
   try {
     const nextMeta = baseMeta ? { ...baseMeta } : {};
     let resolvedBrand = typeof nextMeta.brand_name === "string" ? nextMeta.brand_name : "Advertiser";
@@ -192,7 +208,7 @@ export async function enrichRpcEarningPaymentMetadata(params: {
       } catch {}
     }
     nextMeta.brand_name = resolvedBrand;
-    if (agentCommissionDeducted > 0) {
+    if (shouldUpdateAmount) {
       nextMeta.agent_commission_deducted = agentCommissionDeducted;
       nextMeta.net_amount = netCredited;
     }
@@ -200,14 +216,27 @@ export async function enrichRpcEarningPaymentMetadata(params: {
       typeof nextMeta.earning_source_label === "string" ? nextMeta.earning_source_label : "Ad View";
     const categoryLabel =
       typeof nextMeta.ad_category_label === "string" ? nextMeta.ad_category_label : "Business";
-    await supabase
+    const { error: updateErr } = await supabase
       .from("payments")
       .update({
-        ...(agentCommissionDeducted > 0 ? { amount: netCredited } : {}),
+        ...(shouldUpdateAmount ? { amount: netCredited } : {}),
         description: `Earned from ${resolvedBrand} (${categoryLabel} • ${sourceLabel})`,
         metadata: nextMeta,
       })
       .eq("reference", rpcTxRef)
       .eq("user_email", cleanEmail);
-  } catch {}
+    if (updateErr) {
+      console.error("Failed to enrich earning payment metadata:", {
+        rpcTxRef,
+        cleanEmail,
+        error: updateErr.message || updateErr,
+      });
+    }
+  } catch (err) {
+    console.error("Exception enriching earning payment metadata:", {
+      rpcTxRef,
+      cleanEmail,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
 }

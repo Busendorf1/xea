@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { getAuthenticatedEmail, revokeUserTokensLocally } from "@/lib/authHelper";
+import * as authHelper from "@/lib/authHelper";
+import { revokeUserTokensLocally } from "@/lib/authHelper";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import {
@@ -30,7 +31,19 @@ const revokeSchema = z
 
 export async function GET(req: NextRequest) {
   try {
-    const email = await getAuthenticatedEmail(req);
+    let email: string | null = null;
+    let tokenIatMs: number | undefined;
+    let getEmailWithBlockInfoFn: typeof authHelper.getAuthenticatedEmailWithBlockInfo | undefined;
+    try {
+      getEmailWithBlockInfoFn = authHelper.getAuthenticatedEmailWithBlockInfo;
+    } catch {}
+    if (typeof getEmailWithBlockInfoFn === "function") {
+      const authRes = await getEmailWithBlockInfoFn(req);
+      email = authRes?.email ?? null;
+      tokenIatMs = authRes?.iatMs;
+    } else {
+      email = await authHelper.getAuthenticatedEmail(req);
+    }
     if (!email) {
       return NextResponse.json(
         { error: "Please sign in again to continue." },
@@ -61,10 +74,11 @@ export async function GET(req: NextRequest) {
     const cursorIso = rawCursor && Number.isFinite(Date.parse(rawCursor)) ? new Date(Date.parse(rawCursor)).toISOString() : null;
 
     // Only write immediately on explicit fresh login (`x-session-start: 1`); regular GETs use the 5-min Redis touch throttle.
+    // Pass the verified token issuance timestamp on non-start polls so Postgres can distinguish newer logins from revoked sessions.
     const touch = await recordActiveDeviceSession(req, emailLower, rawDeviceId, {
       force: forceNewSession,
       forceNew: forceNewSession,
-      sessionEpoch: forceNewSession ? Date.now() : null,
+      sessionEpoch: forceNewSession ? Date.now() : (tokenIatMs ?? null),
     });
     if (touch.revoked) {
       const code =
@@ -147,7 +161,7 @@ export async function GET(req: NextRequest) {
 
 async function handleRevoke(req: NextRequest) {
   try {
-    const email = await getAuthenticatedEmail(req);
+    const email = await authHelper.getAuthenticatedEmail(req);
     if (!email) {
       return NextResponse.json(
         { error: "Please sign in again to continue." },
@@ -198,7 +212,10 @@ async function handleRevoke(req: NextRequest) {
       : [];
 
     if (revokedDeviceIds.length > 0) {
-      await markDevicesRevokedInRedis(emailLower, revokedDeviceIds);
+      const revokedAtMs = Date.now();
+      // Also revokes pre-existing wut:v1 unlock tokens locally and in Redis
+      // so a revoked device cannot keep authorizing transfers/wallet-pay/withdrawals for 5m.
+      await markDevicesRevokedInRedis(emailLower, revokedDeviceIds, revokedAtMs);
       revokeUserTokensLocally(emailLower);
     }
 

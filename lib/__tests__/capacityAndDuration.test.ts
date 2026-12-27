@@ -542,8 +542,14 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
       resolveStoredWalletPinHash: vi.fn().mockReturnValue("hashed"),
     }));
     vi.doMock("@/lib/redis", () => ({
-      default: { get: vi.fn(), set: vi.fn(), del: vi.fn() },
-      isRedisReady: () => false,
+      default: {
+        get: vi.fn(async () => null),
+        set: vi.fn(async () => "OK"),
+        del: vi.fn(async () => 1),
+        incr: vi.fn(async () => 1),
+        eval: vi.fn(async () => 1),
+      },
+      isRedisReady: () => true,
     }));
 
     const { POST: boostPost } = await import("../../app/api/campaigns/boost/route");
@@ -1377,8 +1383,14 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
       resolveStoredWalletPinHash: vi.fn().mockReturnValue("hashed"),
     }));
     vi.doMock("@/lib/redis", () => ({
-      default: { get: vi.fn(), set: vi.fn(), del: vi.fn() },
-      isRedisReady: () => false,
+      default: {
+        get: vi.fn(async () => null),
+        set: vi.fn(async () => "OK"),
+        del: vi.fn(async () => 1),
+        incr: vi.fn(async () => 1),
+        eval: vi.fn(async () => 1),
+      },
+      isRedisReady: () => true,
     }));
 
     const { POST: boostPost } = await import("../../app/api/campaigns/boost/route");
@@ -1636,6 +1648,9 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
           if (name === "get_ad_capacity_counts") {
             return { data: { available: true, global_users: 8, country_users: 8, strict_users: 8 }, error: null };
           }
+          if (name === "apply_ad_boost_atomic") {
+            return { data: null, error: { code: "PGRST202", message: "Could not find the function public.apply_ad_boost_atomic" } };
+          }
           return { data: null, error: null };
         },
         from(table: string) {
@@ -1647,6 +1662,9 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
             async maybeSingle() {
               if (table === "addsactive") return { data: { ...adRow }, error: null };
               if (table === "users") return { data: { ad_account_status: "active", balance: 100000 }, error: null };
+              if (table === "system_controls") {
+                return { data: { transfers_paused: false, withdrawals_paused: false }, error: null };
+              }
               return { data: null, error: null };
             },
             update(payload: any) {
@@ -1936,6 +1954,9 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
             async maybeSingle() {
               if (table === "addsactive") return { data: { ...adRow }, error: null };
               if (table === "users") return { data: { ad_account_status: "active", balance: 100000 }, error: null };
+              if (table === "system_controls") {
+                return { data: { transfers_paused: false, withdrawals_paused: false }, error: null };
+              }
               return { data: null, error: null };
             },
             update() { return builder; },

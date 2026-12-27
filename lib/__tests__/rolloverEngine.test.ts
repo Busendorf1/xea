@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
 import {
@@ -459,9 +460,20 @@ describe("Ad Rollover Mode: Correctness, Cap Expansion & 500M+ Scale", () => {
         },
       }));
 
+      process.env.EARN_TOKEN_SECRET = "test-rollover-seen-secret";
+      const servedAt = Date.now() - 25_000;
+      const token = crypto
+        .createHmac("sha256", process.env.EARN_TOKEN_SECRET)
+        .update(`ad-roll:viewer@paayh.com:${servedAt}`)
+        .digest("hex");
+
       const { POST } = await import("../../app/api/seen/route");
       const res = await POST(
-        makeJsonReq("http://localhost:3000/api/seen", "POST", { adId: "ad-roll" })
+        makeJsonReq("http://localhost:3000/api/seen", "POST", {
+          adId: "ad-roll",
+          token,
+          servedAt,
+        })
       );
       const json = await res.json();
 

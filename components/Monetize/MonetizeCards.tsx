@@ -11,10 +11,12 @@ import {
 } from "lucide-react";
 import Button from "@/components/ui/Button";
 import VerifiedBadge from "@/components/ui/VerifiedBadge";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import styles from "./page.module.css";
 
 interface MonetizeStatusCardProps {
   hasCancelled: boolean;
+  monetizationDisabled?: boolean;
   isMonetized: boolean;
   isUnlimited: boolean;
   isMaxTier: boolean;
@@ -29,6 +31,7 @@ interface MonetizeStatusCardProps {
 
 export function MonetizeStatusCard({
   hasCancelled,
+  monetizationDisabled = false,
   isMonetized,
   isUnlimited,
   isMaxTier,
@@ -40,6 +43,7 @@ export function MonetizeStatusCard({
   onResume,
   onOpenCancel,
 }: MonetizeStatusCardProps) {
+  const { t } = useI18n();
   return (
     <div
       className={`${styles.statusCard} ${
@@ -58,18 +62,22 @@ export function MonetizeStatusCard({
           <div>
             <h2 className={styles.statusTitle}>
               {hasCancelled
-                ? "Opted Out • Browsing Only"
+                ? t("monetize.optedOut", "Opted Out • Browsing Only")
+                : monetizationDisabled
+                ? "Monetization Disabled"
                 : isMonetized
                 ? isUnlimited
                   ? "Active • Unlimited Tier"
                   : isMaxTier
                   ? "Active • ATW Level 14 (Peak Tier)"
                   : `Active • ATW Level ${atwLevelNum}`
-                : "Not Monetized"}
+                : t("monetize.notMonetized", "Not Monetized")}
             </h2>
             <p className={styles.statusSub}>
               {hasCancelled
                 ? "Monetization is paused. Seen counts continue; reapply anytime to earn."
+                : monetizationDisabled
+                ? "Monetization has been disabled for this account by an administrator."
                 : isMonetized
                 ? isUnlimited
                   ? "Your account is monetized at Unlimited Tier (Unlimited holding balance cap)."
@@ -81,9 +89,9 @@ export function MonetizeStatusCard({
           </div>
         </div>
         <div className={styles.statusActionsRow}>
-          {hasCancelled ? (
+          {hasCancelled && !monetizationDisabled ? (
             <>
-              <span className={styles.badgeOptedOut}>Browsing Only</span>
+              <span className={styles.badgeOptedOut}>{t("monetize.browsingOnly", "Browsing Only")}</span>
               <Button
                 type="button"
                 variant="primary"
@@ -93,13 +101,15 @@ export function MonetizeStatusCard({
                 disabled={isResuming}
                 className={styles.resumeBtn}
               >
-                Reapply for Monetization
+                {t("monetize.reapply", "Reapply for Monetization")}
               </Button>
             </>
+          ) : monetizationDisabled ? (
+            <span className={styles.badgeOptedOut}>Disabled</span>
           ) : (
             <>
               <span className={isMonetized ? styles.badgeActive : styles.badgeProgress}>
-                {isMonetized ? "Monetized" : `${clicksPercent}% Complete`}
+                {isMonetized ? t("profile.monetized", "Monetized") : `${clicksPercent}% Complete`}
               </span>
               {isMonetized && (
                 <Button
@@ -110,7 +120,7 @@ export function MonetizeStatusCard({
                   className={styles.cancelBtn}
                   icon={<AlertTriangle size={14} />}
                 >
-                  Cancel
+                  {t("common.cancel", "Cancel")}
                 </Button>
               )}
             </>
@@ -123,6 +133,7 @@ export function MonetizeStatusCard({
 
 interface MonetizeProgressCardProps {
   hasCancelled: boolean;
+  monetizationDisabled?: boolean;
   isUnlimited: boolean;
   isMaxTier: boolean;
   clicksCount: number;
@@ -137,6 +148,7 @@ interface MonetizeProgressCardProps {
 
 export function MonetizeProgressCard({
   hasCancelled,
+  monetizationDisabled = false,
   isUnlimited,
   isMaxTier,
   clicksCount,
@@ -172,10 +184,15 @@ export function MonetizeProgressCard({
         </div>
 
         <p className={styles.cardInstructionText}>
-          {hasCancelled ? (
+          {hasCancelled && !monetizationDisabled ? (
             <>
               Browsing-only mode. Click <strong>Reapply for Monetization</strong> above and complete
               500 verified views to earn again.
+            </>
+          ) : monetizationDisabled ? (
+            <>
+              Monetization is currently disabled by an administrator. Contact support if you believe
+              this was a mistake.
             </>
           ) : isUnlimited ? (
             <>

@@ -352,9 +352,13 @@ export async function POST(req: NextRequest) {
         }));
         const fallbackRes = await supabaseAdmin.from("notifications").insert(directRows);
         if (!fallbackRes.error) {
-          await Promise.all(
-            customEmailsList.slice(0, 50).map((e) => invalidateUserNotificationCaches(e))
-          ).catch(() => {});
+          const INVALIDATION_CHUNK_SIZE = 50;
+          for (let i = 0; i < customEmailsList.length; i += INVALIDATION_CHUNK_SIZE) {
+            const chunk = customEmailsList.slice(i, i + INVALIDATION_CHUNK_SIZE);
+            await Promise.allSettled(
+              chunk.map((e) => invalidateUserNotificationCaches(e))
+            );
+          }
           await recordAdminAuditTrail({
             adminEmail: admin.email,
             action: "send_custom_emails_fallback_notification",

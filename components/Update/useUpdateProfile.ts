@@ -392,25 +392,79 @@ export function useUpdateProfile(email: string) {
       }
 
       let imageUrl = dbProfile.profileImage;
+      let uploadedAvatarPath: string | null = null;
+      const previousProfileImage = dbProfile.profileImage;
 
       if (imageFile) {
-        const fileExt = imageFile.name.split(".").pop();
-        const fileName = `${Date.now()}-${dbProfile.email}.${fileExt}`;
-        const filePath = `public/${fileName}`;
-
-        if (dbProfile.profileImage?.includes("storage.supabase")) {
-          try {
-            const parts = dbProfile.profileImage.split("/");
-            const existingPath = `${parts.at(-2)}/${parts.at(-1)}`;
-            await supabase.storage.from("dp").remove([existingPath]);
-          } catch {}
+        const ALLOWED_AVATAR_EXTS = new Set(["png", "jpg", "jpeg", "webp", "heic"]);
+        const ALLOWED_AVATAR_MIMES = new Set([
+          "image/png",
+          "image/jpeg",
+          "image/webp",
+          "image/heic",
+          "image/heif",
+        ]);
+        const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
+        const rawExt = (imageFile.name.split(".").pop() || "").trim().toLowerCase();
+        const fileMime = String(imageFile.type || "").split(";")[0].trim().toLowerCase();
+        if (!ALLOWED_AVATAR_EXTS.has(rawExt)) {
+          setStatus("Profile photo must be a PNG, JPG, JPEG, WebP, or HEIC image.");
+          window.scrollTo({ top: 0, behavior: "smooth" });
+          return;
         }
+        if (fileMime && !ALLOWED_AVATAR_MIMES.has(fileMime)) {
+          setStatus("Unsupported image format. Please choose a PNG, JPG, WebP, or HEIC image.");
+          window.scrollTo({ top: 0, behavior: "smooth" });
+          return;
+        }
+        if (typeof imageFile.size === "number" && imageFile.size > MAX_AVATAR_BYTES) {
+          setStatus("Profile photo must be 5MB or smaller.");
+          window.scrollTo({ top: 0, behavior: "smooth" });
+          return;
+        }
+
+        // Hash email so raw user email never appears in public storage URLs (matches deactivation owner-prefix check)
+        let ownerPrefix = "";
+        try {
+          if (typeof crypto !== "undefined" && crypto.subtle) {
+            const digest = await crypto.subtle.digest(
+              "SHA-256",
+              new TextEncoder().encode(String(dbProfile.email || "").toLowerCase().trim())
+            );
+            ownerPrefix = Array.from(new Uint8Array(digest))
+              .map((b) => b.toString(16).padStart(2, "0"))
+              .join("");
+          }
+        } catch {}
+        if (!ownerPrefix) {
+          ownerPrefix =
+            typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+              ? crypto.randomUUID().replace(/-/g, "")
+              : `u${Date.now()}`;
+        }
+        const nonce =
+          typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+            ? crypto.randomUUID().slice(0, 8)
+            : Math.random().toString(36).slice(2, 10);
+        const contentType =
+          fileMime && ALLOWED_AVATAR_MIMES.has(fileMime)
+            ? fileMime
+            : rawExt === "png"
+            ? "image/png"
+            : rawExt === "webp"
+            ? "image/webp"
+            : rawExt === "heic"
+            ? "image/heic"
+            : "image/jpeg";
+        const fileName = `${ownerPrefix}_${Date.now()}_${nonce}.${rawExt}`;
+        const filePath = `public/${fileName}`;
 
         const { error: uploadError } = await supabase.storage
           .from("dp")
           .upload(filePath, imageFile, {
             cacheControl: "3600",
-            upsert: true,
+            contentType,
+            upsert: false,
           });
 
         if (uploadError) {
@@ -421,6 +475,7 @@ export function useUpdateProfile(email: string) {
         }
 
         const { data: publicUrlData } = supabase.storage.from("dp").getPublicUrl(filePath);
+        uploadedAvatarPath = filePath;
         imageUrl = publicUrlData?.publicUrl || imageUrl;
       }
 
@@ -479,10 +534,33 @@ export function useUpdateProfile(email: string) {
           throw new Error(toClientFriendlyApiError(response.status, errData, "Try again later"));
         }
       } catch (updateError: any) {
+        // Save failed — clean up newly uploaded orphan file and keep the previous avatar intact
+        if (uploadedAvatarPath) {
+          try {
+            await supabase.storage.from("dp").remove([uploadedAvatarPath]);
+          } catch {}
+        }
         console.error("Update failed:", updateError?.message);
         setStatus(toClientFriendlyError(updateError, "Try again later"));
         window.scrollTo({ top: 0, behavior: "smooth" });
         return;
+      }
+
+      // DB update succeeded — now safely remove the previous avatar from Supabase `dp` bucket
+      if (
+        uploadedAvatarPath &&
+        previousProfileImage &&
+        previousProfileImage !== imageUrl &&
+        previousProfileImage.includes(".supabase.co/storage")
+      ) {
+        try {
+          const cleaned = previousProfileImage.split("?")[0].split("#")[0];
+          const match = /\/dp\/(.+)$/i.exec(cleaned);
+          const existingPath = match?.[1] ? decodeURIComponent(match[1]).replace(/^\/+/, "") : "";
+          if (existingPath && existingPath !== uploadedAvatarPath && !existingPath.includes("..")) {
+            await supabase.storage.from("dp").remove([existingPath]);
+          }
+        } catch {}
       }
 
       const updatedIso = new Date().toISOString();

@@ -1,13 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import { getOrComputeFallbackSnapshot } from "./snapshot";
-import { handleSummaryView } from "./rollups";
+import { handleSummaryView, triggerLockedMarketRollupsRefresh } from "./rollups";
 import {
   handleAdvertiserAdsView,
   handleAdvertisersView,
   handleCampaignsView,
   handleListenersView,
 } from "./views";
+import { checkRateLimit } from "@/lib/edgeRateLimit";
 
 export const dynamic = "force-dynamic";
 
@@ -16,6 +17,7 @@ const NO_STORE_HEADERS = {
 };
 
 import { requireAdminAccess } from "@/lib/security/adminRbac";
+import { recordAdminAuditTrail } from "@/lib/security/adminGuard";
 
 export async function GET(req: NextRequest) {
   try {
@@ -99,6 +101,59 @@ export async function GET(req: NextRequest) {
     console.error("Error in GET /api/admin/market-intelligence:", err);
     return NextResponse.json(
       { error: "Failed to load market intelligence" },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
+  }
+}
+
+/**
+ * Explicit rate-limited & Redis-locked rollup refresh endpoint.
+ * Replaces un-locked RPC writes previously triggered from HTTP GET.
+ */
+export async function POST(req: NextRequest) {
+  try {
+    const gate = await requireAdminAccess(req, "reconciliation:manage");
+    if (gate.response) return gate.response;
+
+    const rl = await checkRateLimit(req, {
+      limit: 2,
+      windowSeconds: 60,
+      identifierPrefix: "admin_market_rollup_refresh",
+      identifier: gate.admin.email.toLowerCase().trim(),
+    });
+    if (!rl.allowed) {
+      return (
+        rl.response ||
+        NextResponse.json(
+          { error: "Too many rollup refresh requests. Try again shortly." },
+          { status: 429, headers: NO_STORE_HEADERS }
+        )
+      );
+    }
+
+    const result = await triggerLockedMarketRollupsRefresh();
+    const status = result.refreshed ? 200 : result.skipped ? 409 : 500;
+    await recordAdminAuditTrail({
+      adminEmail: gate.admin.email,
+      action: "refresh_market_intelligence_rollups",
+      targetId: "market_intelligence_rollups",
+      targetType: "system_rollup",
+      reason: "Manual market intelligence rollup refresh",
+      newState: {
+        refreshed: Boolean(result.refreshed),
+        skipped: Boolean(result.skipped),
+        status,
+      },
+      req,
+    });
+    return NextResponse.json(
+      { success: result.refreshed, ...result },
+      { status, headers: NO_STORE_HEADERS }
+    );
+  } catch (err) {
+    console.error("Error in POST /api/admin/market-intelligence:", err);
+    return NextResponse.json(
+      { error: "Failed to refresh market rollups" },
       { status: 500, headers: NO_STORE_HEADERS }
     );
   }

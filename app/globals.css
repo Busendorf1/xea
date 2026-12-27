@@ -459,14 +459,14 @@ video::-webkit-media-controls {
 
   .applePageShell {
     max-width: calc(env(viewport-segment-width 0 0, 50vw) - 20px);
-    margin-left: max(10px, var(--safe-left, 0px));
-    margin-right: auto;
+    margin-inline-start: max(10px, var(--safe-left, 0px));
+    margin-inline-end: auto;
   }
 
   .appleModalSurface {
     max-width: calc(env(viewport-segment-width 0 0, 50vw) - 24px);
-    margin-left: max(12px, var(--safe-left, 0px));
-    margin-right: auto;
+    margin-inline-start: max(12px, var(--safe-left, 0px));
+    margin-inline-end: auto;
   }
 
   .globalToastHud {
@@ -498,12 +498,14 @@ video::-webkit-media-controls {
   }
 }
 
-@media (max-width: 380px) {
-  html,
-  body {
-    overflow-x: clip;
-  }
+/* Root viewport containment across both LTR and RTL (Arabic) so popovers/modals never push horizontal overflow */
+html,
+body {
+  max-width: 100%;
+  overflow-x: clip;
+}
 
+@media (max-width: 380px) {
   body {
     padding-top: var(--safe-top);
     padding-bottom: var(--safe-bottom);

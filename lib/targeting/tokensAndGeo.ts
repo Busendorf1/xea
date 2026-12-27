@@ -14,8 +14,17 @@ export const WILDCARD_VALUES = new Set([
   "*",
 ]);
 
+let warnedEarnSecretFallback = false;
+let warnedEarnSecretReuse = false;
+
 /**
- * Shared secret resolver for HMAC-SHA256 earn/impression tokens.
+ * Shared secret resolver for HMAC-SHA-384 earn/impression tokens.
+ *
+ * Security isolation: when `EARN_TOKEN_SECRET` is configured, it is the EXCLUSIVE
+ * signing/verification key — `AUTH0_SECRET` and `NEXTAUTH_SECRET` are NOT included
+ * in candidate keys, eliminating cross-domain key-reuse blast radius.
+ * A deprecation-warning fallback to `AUTH0_SECRET`/`NEXTAUTH_SECRET` is preserved
+ * ONLY when `EARN_TOKEN_SECRET` is unset during rolling deploys or local dev.
  */
 export function getEarnTokenCandidateSecrets(): string[] {
   const isProduction =
@@ -23,15 +32,39 @@ export function getEarnTokenCandidateSecrets(): string[] {
     process.env.VERCEL_ENV === "production" ||
     process.env.RENDER === "true";
 
-  const rawCandidates = [
-    process.env.EARN_TOKEN_SECRET,
-    env.AUTH0_SECRET,
-    process.env.AUTH0_SECRET,
-    process.env.NEXTAUTH_SECRET,
-  ].filter((val): val is string => Boolean(val && val.trim() && val !== "xea-default-auth0-secret-key-32ch"));
+  const dedicated = (process.env.EARN_TOKEN_SECRET || "").trim();
+  if (dedicated && dedicated !== "xea-default-auth0-secret-key-32ch") {
+    const auth0Secret = (process.env.AUTH0_SECRET || "").trim();
+    const nextAuthSecret = (process.env.NEXTAUTH_SECRET || "").trim();
+    if (
+      !warnedEarnSecretReuse &&
+      ((auth0Secret && dedicated === auth0Secret) ||
+        (nextAuthSecret && dedicated === nextAuthSecret))
+    ) {
+      warnedEarnSecretReuse = true;
+      console.warn(
+        "⚠️ SECURITY: EARN_TOKEN_SECRET matches AUTH0_SECRET/NEXTAUTH_SECRET. Rotate EARN_TOKEN_SECRET to a distinct 32+ byte secret."
+      );
+    }
+    return [dedicated];
+  }
 
-  const unique = Array.from(new Set(rawCandidates));
+  const legacyCandidates = [
+    process.env.AUTH0_SECRET,
+    env.AUTH0_SECRET,
+    process.env.NEXTAUTH_SECRET,
+  ]
+    .map((val) => (val || "").trim())
+    .filter((val) => Boolean(val && val !== "xea-default-auth0-secret-key-32ch"));
+
+  const unique = Array.from(new Set(legacyCandidates));
   if (unique.length > 0) {
+    if (!warnedEarnSecretFallback) {
+      warnedEarnSecretFallback = true;
+      console.warn(
+        "⚠️ DEPRECATION: EARN_TOKEN_SECRET is unset; temporarily falling back to AUTH0_SECRET/NEXTAUTH_SECRET. Set a dedicated EARN_TOKEN_SECRET in all Web and Edge environments."
+      );
+    }
     return unique;
   }
 

@@ -5,9 +5,12 @@ import {
   REDIS_KEY_MUTUAL_ADDS,
   REDIS_KEY_MUTUAL_IMPRESSIONS,
   REDIS_KEY_POLL_VOTES,
+  REDIS_KEY_USER_AD_IMPRESSIONS,
+  REDIS_KEY_USER_CLICK_PROGRESS,
 } from "./impressions/constants";
 import { drainL1CoalescedBuffers } from "./impressions/coalescer";
 import { flushHighlightImpressionsBufferToDB } from "./impressions/highlightBuffer";
+import { flushPendingFraudIntercepted } from "./security/fraudTelemetry";
 
 /**
  * High-Throughput Impression & Click Buffer for 100M+ Users.
@@ -23,6 +26,7 @@ export {
 export {
   reserveAdBudgetSlot,
   releaseAdBudgetSlot,
+  invalidateAdBudgetCache,
 } from "./impressions/budgetReservation";
 
 export {
@@ -36,6 +40,8 @@ export {
   bufferAdClick,
   bufferAdPollVote,
   bufferAdMutualAdd,
+  bufferUserAdImpression,
+  bufferUserClickProgress,
 } from "./impressions/bufferWrites";
 
 export {
@@ -63,7 +69,15 @@ export {
  * Bulk Flush Worker: Flushes accumulated Redis impression & click counts to PostgreSQL safely.
  * Guarantees Zero Data Loss via Two-Phase In-Flight Archiving & Rollback.
  */
-export async function flushImpressionBuffersToDB(): Promise<{ flushedImpressions: number; flushedClicks: number }> {
+export async function flushImpressionBuffersToDB(options?: {
+  shouldAbort?: () => boolean;
+}): Promise<{
+  flushedImpressions: number;
+  flushedClicks: number;
+  flushedUserAdImpressions?: number;
+  flushedUserClickProgress?: number;
+  aborted?: boolean;
+}> {
   const result = await runTwoPhaseImpressionAndClickFlush({
     drainL1: drainL1CoalescedBuffers,
     redisKeyImpressions: REDIS_KEY_IMPRESSIONS,
@@ -71,7 +85,15 @@ export async function flushImpressionBuffersToDB(): Promise<{ flushedImpressions
     clickBufferRedisKeys: CLICK_BUFFER_REDIS_KEYS,
     redisKeyPollVotes: REDIS_KEY_POLL_VOTES,
     redisKeyMutualAdds: REDIS_KEY_MUTUAL_ADDS,
+    redisKeyUserAdImpressions: REDIS_KEY_USER_AD_IMPRESSIONS,
+    redisKeyUserClickProgress: REDIS_KEY_USER_CLICK_PROGRESS,
+    shouldAbort: options?.shouldAbort,
   });
-  await flushHighlightImpressionsBufferToDB().catch(() => 0);
+  if (!result.aborted && !options?.shouldAbort?.()) {
+    await Promise.allSettled([
+      flushHighlightImpressionsBufferToDB({ shouldAbort: options?.shouldAbort }).catch(() => 0),
+      flushPendingFraudIntercepted().catch(() => 0),
+    ]);
+  }
   return result;
 }

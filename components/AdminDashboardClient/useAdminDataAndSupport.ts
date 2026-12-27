@@ -5,6 +5,7 @@ import type { AdminTab } from "./AdminLayoutAndCampaignTabs";
 import { useAdminReportedAndDlqActions } from "./useAdminReportedAndDlqActions";
 import { useAdminSupportAndNotifications } from "./useAdminSupportAndNotifications";
 import type { AdminNotificationTarget } from "@/lib/targeting/behavioralSegmentDefs";
+import { showAppleAlert } from "@/components/ui/AppleAlert";
 
 export function useAdminDataAndSupport(params: {
   activeTab: AdminTab;
@@ -280,10 +281,15 @@ export function useAdminDataAndSupport(params: {
             sessionStorage.setItem("paayh_admin_stats_cache", JSON.stringify(nextStats));
           } catch {}
         }
+      } else {
+        const errorData = await res.json().catch(() => null);
+        if (seq !== overviewSeqRef.current) return;
+        showAppleAlert(errorData?.error || `Failed to load overview stats (HTTP ${res.status}).`, "error");
       }
     } catch (e: any) {
       if (e?.name === "AbortError" || seq !== overviewSeqRef.current) return;
       console.error("Error fetching overview stats:", e);
+      showAppleAlert("Network error while loading overview stats.", "error");
     } finally {
       if (seq === overviewSeqRef.current) {
         setOverviewLoaded?.(true);
@@ -328,6 +334,7 @@ export function useAdminDataAndSupport(params: {
     } catch (e: any) {
       if (e?.name === "AbortError" || seq !== tabSeqRef.current) return;
       console.error("Error fetching users page:", e);
+      showAppleAlert(e?.message || "Failed to load user accounts.", "error");
       if (users.length === 0) setUsers([]);
     } finally {
       if (seq === tabSeqRef.current && !silent) setLoading(false);
@@ -363,7 +370,10 @@ export function useAdminDataAndSupport(params: {
       if (pendingSeq !== pendingAdsSeqRef.current) return;
       if (isPrefetch && activeTabRef.current === "ad-approvals") return;
       if (!silent && seq !== tabSeqRef.current) return;
-      if (!res.ok) throw new Error("Failed to fetch pending ads");
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => null);
+        throw new Error(errorData?.error || `Failed to fetch pending ads (HTTP ${res.status})`);
+      }
       const json = await res.json();
       if (pendingSeq !== pendingAdsSeqRef.current) return;
       if (isPrefetch && activeTabRef.current === "ad-approvals") return;
@@ -374,6 +384,7 @@ export function useAdminDataAndSupport(params: {
       if (e?.name === "AbortError" || pendingSeq !== pendingAdsSeqRef.current) return;
       if (!silent && seq !== tabSeqRef.current) return;
       console.error("Error fetching pending ads:", e);
+      if (!isPrefetch) showAppleAlert(e?.message || "Failed to load pending ads.", "error");
     } finally {
       if (!silent && seq === tabSeqRef.current) setLoading(false);
     }
@@ -394,7 +405,10 @@ export function useAdminDataAndSupport(params: {
         { cache: "no-store", signal: controller.signal }
       );
       if (seq !== tabSeqRef.current) return;
-      if (!res.ok) throw new Error("Failed to fetch active ads");
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => null);
+        throw new Error(errorData?.error || `Failed to fetch active ads (HTTP ${res.status})`);
+      }
       const json = await res.json();
       if (seq !== tabSeqRef.current) return;
       setActiveAds(json.data || []);
@@ -402,6 +416,7 @@ export function useAdminDataAndSupport(params: {
     } catch (e: any) {
       if (e?.name === "AbortError" || seq !== tabSeqRef.current) return;
       console.error("Error fetching active ads:", e);
+      showAppleAlert(e?.message || "Failed to load active ads.", "error");
     } finally {
       if (seq === tabSeqRef.current && !silent) setLoading(false);
     }
@@ -436,7 +451,10 @@ export function useAdminDataAndSupport(params: {
       if (pendingSeq !== pendingHighlightsSeqRef.current) return;
       if (isPrefetch && activeTabRef.current === "highlight-approvals") return;
       if (!silent && seq !== tabSeqRef.current) return;
-      if (!res.ok) throw new Error("Failed to fetch pending highlights");
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => null);
+        throw new Error(errorData?.error || `Failed to fetch pending highlights (HTTP ${res.status})`);
+      }
       const json = await res.json();
       if (pendingSeq !== pendingHighlightsSeqRef.current) return;
       if (isPrefetch && activeTabRef.current === "highlight-approvals") return;
@@ -447,6 +465,7 @@ export function useAdminDataAndSupport(params: {
       if (e?.name === "AbortError" || pendingSeq !== pendingHighlightsSeqRef.current) return;
       if (!silent && seq !== tabSeqRef.current) return;
       console.error("Error fetching pending highlights:", e);
+      if (!isPrefetch) showAppleAlert(e?.message || "Failed to load pending highlights.", "error");
     } finally {
       if (!silent && seq === tabSeqRef.current) setLoading(false);
     }
@@ -467,7 +486,10 @@ export function useAdminDataAndSupport(params: {
         { cache: "no-store", signal: controller.signal }
       );
       if (seq !== tabSeqRef.current) return;
-      if (!res.ok) throw new Error("Failed to fetch active highlights");
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => null);
+        throw new Error(errorData?.error || `Failed to fetch active highlights (HTTP ${res.status})`);
+      }
       const json = await res.json();
       if (seq !== tabSeqRef.current) return;
       setActiveHighlights(json.data || []);
@@ -475,6 +497,7 @@ export function useAdminDataAndSupport(params: {
     } catch (e: any) {
       if (e?.name === "AbortError" || seq !== tabSeqRef.current) return;
       console.error("Error fetching active highlights:", e);
+      showAppleAlert(e?.message || "Failed to load active highlights.", "error");
     } finally {
       if (seq === tabSeqRef.current && !silent) setLoading(false);
     }

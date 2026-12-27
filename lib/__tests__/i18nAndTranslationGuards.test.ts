@@ -84,7 +84,9 @@ describe("Hybrid i18n dictionaries, English-only safeguards & /api/translate", (
     expect(translateUiKey("fr", "nav.home")).toBe("Accueil");
     expect(translateUiKey("ar", "nav.language")).toBe("اللغة");
     expect(translateUiKey("yo", "nav.logout")).toBe("Jáde");
-    expect(translateUiKey("de", "nav.home")).toBe("Home");
+    expect(translateUiKey("de", "nav.home")).toBe("Startseite");
+    expect(translateUiKey("zh-CN", "nav.home")).toBe("首页");
+    expect(translateUiKey("hi", "nav.home")).toBe("होम");
   });
 
   it("locks web legal, financial statement, receipt, wallet, and numeric chart sections with translate='no' and notranslate", () => {
@@ -100,6 +102,43 @@ describe("Hybrid i18n dictionaries, English-only safeguards & /api/translate", (
       "components/Monetize/MonetizationCharts.tsx",
     ];
     for (const rel of files) {
+      const src = fs.readFileSync(path.join(process.cwd(), rel), "utf8");
+      expect(src, rel).toContain('translate="no"');
+      expect(src, rel).toContain("notranslate");
+    }
+  });
+
+  it("protects portaled root elements directly inside createPortal across financial, auth, session, and UI chrome modals", () => {
+    const strictPortalFiles: Array<{ file: string; snippet: string }> = [
+      { file: "components/DashboardClient/DashboardWalletCard.tsx", snippet: 'createPortal(\n            <div className="notranslate" translate="no" lang="en" dir="ltr">' },
+      { file: "components/DashboardClient/DashboardModalsPortal.tsx", snippet: 'createPortal(\n    <div className="notranslate" translate="no" lang="en" dir="ltr">' },
+      { file: "components/DashboardClient/ActiveSessionsModal.tsx", snippet: 'className={`${styles.backdrop} notranslate`}\n      translate="no"\n      lang="en"\n      dir="ltr"' },
+      { file: "components/DashboardClient/LanguageSelectionModal.tsx", snippet: 'className={`${styles.backdrop} notranslate`}\n      translate="no"\n      lang="en"\n      dir="ltr"' },
+      { file: "components/AgentSystem/AgentProfileStats.tsx", snippet: 'createPortal(\n          <div className="notranslate" translate="no" lang="en" dir="ltr">' },
+      { file: "components/AgentSystem/BecomeAgentPage.tsx", snippet: 'createPortal(\n          <div className="notranslate" translate="no" lang="en" dir="ltr">' },
+      { file: "components/ui/SignInModal/SignInModal.tsx", snippet: 'className={`${styles.backdrop} notranslate`}\n          translate="no"\n          lang="en"\n          dir="ltr"' },
+      { file: "components/FrontText/page.tsx", snippet: 'className={`${styles.modalOverlay} notranslate`}\n      translate="no"\n      lang="en"\n      dir="ltr"' },
+      { file: "components/MyAds/MultimediaLightbox.tsx", snippet: 'className={`${styles.lightboxOverlay} notranslate' },
+      { file: "components/ui/AdOptionsMenu.tsx", snippet: 'className={`${styles.adCardDropdown} notranslate`}\n            translate="no"\n            lang="en"\n            dir="ltr"' },
+      { file: "components/ui/AdOptionsMenu.tsx", snippet: 'className={`${styles.reportOverlay} notranslate`}\n            translate="no"\n            lang="en"\n            dir="ltr"' },
+    ];
+    for (const { file, snippet } of strictPortalFiles) {
+      const normalized = fs.readFileSync(path.join(process.cwd(), file), "utf8").replace(/\r\n/g, "\n");
+      expect(normalized, file).toContain(snippet);
+      expect(normalized, file).toContain('translate="no"');
+      expect(normalized, file).toContain('lang="en"');
+      expect(normalized, file).toContain('dir="ltr"');
+      expect(normalized, file).toContain("notranslate");
+    }
+
+    // Content portals must lock root/chrome without forcing lang="en" on arbitrary user copy
+    const contentPortalFiles = [
+      "components/ui/ad-card/AdTextReaderModal.tsx",
+      "components/ui/AdCardModals.tsx",
+      "components/ui/AdvertiserHoverCard.tsx",
+      "components/ui/HighlightCard.tsx",
+    ];
+    for (const rel of contentPortalFiles) {
       const src = fs.readFileSync(path.join(process.cwd(), rel), "utf8");
       expect(src, rel).toContain('translate="no"');
       expect(src, rel).toContain("notranslate");
@@ -159,11 +198,12 @@ describe("Hybrid i18n dictionaries, English-only safeguards & /api/translate", (
     expect(unconfiguredRes.status).toBe(503);
     const unconfiguredJson = await unconfiguredRes.json();
     expect(unconfiguredJson.code).toBe("TRANSLATION_PROVIDER_NOT_CONFIGURED");
+    expect(unconfiguredJson.message).toBe("Translation unavailable. Try again later.");
     expect(unconfiguredJson.translatedText).toBe("Fresh sneakers for ₦15,000 today!");
   });
 
-  it("POST /api/translate preserves figures via provider, caches in Redis, and skips LibreTranslate for pcm", async () => {
-    process.env.LIBRETRANSLATE_URL = "https://libre.example.test";
+  it("POST /api/translate preserves figures via DeepL, caches in Redis, and rejects unsupported pcm gracefully", async () => {
+    process.env.DEEPL_API_KEY = "test-key:fx";
     const redisSet = vi.fn(async () => "OK");
     const redisGet = vi.fn(async () => null);
     vi.doMock("@/lib/authHelper", () => ({
@@ -179,10 +219,15 @@ describe("Hybrid i18n dictionaries, English-only safeguards & /api/translate", (
 
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
       const parsed = JSON.parse(String(init?.body || "{}"));
-      expect(parsed.q).not.toContain("₦15,000");
+      expect(parsed.text[0]).not.toContain("₦15,000");
       return new Response(
         JSON.stringify({
-          translatedText: parsed.q.replace("Fresh sneakers for", "Baskets neuves pour"),
+          translations: [
+            {
+              text: parsed.text[0].replace("Fresh sneakers for", "Baskets neuves pour"),
+              detected_source_language: "EN",
+            },
+          ],
         }),
         { status: 200, headers: { "Content-Type": "application/json" } }
       );
@@ -203,12 +248,12 @@ describe("Hybrid i18n dictionaries, English-only safeguards & /api/translate", (
     const okRes = await POST(okReq);
     expect(okRes.status).toBe(200);
     const okJson = await okRes.json();
-    expect(okJson.provider).toBe("libretranslate");
+    expect(okJson.provider).toBe("deepl");
     expect(okJson.integrityFallback).toBe(false);
     expect(okJson.translatedText).toBe("Baskets neuves pour ₦15,000!");
     expect(redisSet).toHaveBeenCalledTimes(1);
 
-    // Ensure LibreTranslate is skipped for unsupported pcm
+    // Unsupported pcm with DeepL-only fails cleanly with short friendly copy
     const pcmReq = new NextRequest("http://localhost/api/translate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -220,6 +265,8 @@ describe("Hybrid i18n dictionaries, English-only safeguards & /api/translate", (
     });
     const pcmRes = await POST(pcmReq);
     expect(pcmRes.status).toBe(502);
+    const pcmJson = await pcmRes.json();
+    expect(pcmJson.message).toBe("Translation unavailable. Try again later.");
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

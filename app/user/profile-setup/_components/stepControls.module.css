@@ -65,6 +65,12 @@
   gap: 8px;
 }
 
+.phoneFormatHint {
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--text-muted);
+  margin-top: 4px;
+}
+
 .noticeIcon {
   flex-shrink: 0;
   margin-top: 2px;

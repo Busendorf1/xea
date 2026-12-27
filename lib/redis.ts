@@ -263,10 +263,12 @@ function createSafeRedisProxy(client: Redis): Redis {
             }
           }
 
-          // Helper for safe offline/error return values — CRITICAL: SET NX MUST fail closed (null), never "OK"!
-          const isSetNxLock =
+          // Helper for safe offline/error return values — CRITICAL: SET NX locks and the emergency
+          // circuit breaker key MUST fail closed (null), never fake "OK"!
+          const isCriticalSet =
             method === "set" &&
-            args.some((a) => typeof a === "string" && a.toUpperCase() === "NX");
+            (args.some((a) => typeof a === "string" && a.toUpperCase() === "NX") ||
+              args[0] === "system:transfers_paused");
 
           const offlineFallback = () => {
             if (method === "hgetall") return {};
@@ -295,8 +297,9 @@ function createSafeRedisProxy(client: Redis): Redis {
               return 0;
             }
             if (method === "set") {
-              // Fail closed for NX distributed locks / idempotency gates so Redis outage never grants duplicate locks
-              return isSetNxLock ? null : "OK";
+              // Fail closed for NX distributed locks, idempotency gates, and circuit breaker flags
+              // so Redis outages/timeouts never grant duplicate locks or fake unpause success.
+              return isCriticalSet ? null : "OK";
             }
             if (method === "hset" || method === "setex" || method === "expire") {
               return null;

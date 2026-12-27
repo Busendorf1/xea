@@ -73,6 +73,8 @@ export function evictAdFromL1FeedCachesInternal(adId?: string) {
   } else {
     l1SharedCampaignsPool.clear();
     l1UserFeedCache.clear();
+    l1AdDetailsCache.clear();
+    l1PublisherProfilesCache.clear();
   }
 }
 

@@ -291,9 +291,57 @@ describe("XEA Video/HLS Pipeline Wiring & Worker Role Isolation", () => {
     });
   });
 
-  describe("2. POST /api/campaigns/upload-video-url delayed HLS enqueueing", () => {
-    it("enqueues a delayed (15s) HlsJobData job when issuing a signed video upload URL for verified owner row", async () => {
-      const hlsAdd = vi.fn().mockResolvedValue({ id: "hls_delayed_1" });
+  describe("2. POST /api/campaigns/upload-video-url post-verify HLS enqueueing", () => {
+    function buildTinyMp4Buffer(durationSeconds = 30): Buffer {
+      const ftyp = Buffer.alloc(16);
+      ftyp.writeUInt32BE(16, 0);
+      ftyp.write("ftyp", 4, "ascii");
+      ftyp.write("isom", 8, "ascii");
+      ftyp.writeUInt32BE(512, 12);
+
+      const mdat = Buffer.alloc(24);
+      mdat.writeUInt32BE(24, 0);
+      mdat.write("mdat", 4, "ascii");
+
+      const mvhd = Buffer.alloc(108);
+      mvhd.writeUInt32BE(108, 0);
+      mvhd.write("mvhd", 4, "ascii");
+      mvhd.writeUInt8(0, 8); // version 0
+      mvhd.writeUInt32BE(1000, 20); // timescale = 1000 Hz
+      mvhd.writeUInt32BE(durationSeconds * 1000, 24); // duration in ms
+
+      const moov = Buffer.alloc(8 + mvhd.length);
+      moov.writeUInt32BE(moov.length, 0);
+      moov.write("moov", 4, "ascii");
+      mvhd.copy(moov, 8);
+
+      return Buffer.concat([ftyp, mdat, moov]);
+    }
+
+    function stubRangeFetch(buf: Buffer, contentType = "video/mp4") {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+          const range = new Headers(init?.headers).get("range") || "";
+          const m = /bytes=(\d+)-(\d+)/i.exec(range);
+          const start = m ? Number(m[1]) : 0;
+          const end = m ? Math.min(buf.length - 1, Number(m[2])) : buf.length - 1;
+          const slice = buf.subarray(start, end + 1);
+          return new Response(slice, {
+            status: 206,
+            headers: {
+              "Content-Type": contentType,
+              "Content-Range": `bytes ${start}-${end}/${buf.length}`,
+            },
+          });
+        })
+      );
+    }
+
+    it("does NOT enqueue HLS on signed URL issuance, and enqueues only after action:'verify' succeeds for verified owner row", async () => {
+      const hlsAdd = vi.fn().mockResolvedValue({ id: "hls_verified_1" });
+      const checkRl = vi.fn().mockResolvedValue({ allowed: true });
+      const downloadSpy = vi.fn();
       const fromSpy = vi.fn(() => ({
         select: vi.fn().mockReturnThis(),
         eq: vi.fn().mockReturnThis(),
@@ -306,7 +354,7 @@ describe("XEA Video/HLS Pipeline Wiring & Worker Role Isolation", () => {
         getAuthenticatedEmail: vi.fn().mockResolvedValue("brand@paayh.com"),
       }));
       vi.doMock("@/lib/edgeRateLimit", () => ({
-        checkRateLimit: vi.fn().mockResolvedValue({ allowed: true }),
+        checkRateLimit: checkRl,
       }));
       vi.doMock("@/lib/queue", () => ({
         hlsQueue: { add: hlsAdd },
@@ -323,6 +371,14 @@ describe("XEA Video/HLS Pipeline Wiring & Worker Role Isolation", () => {
                 },
                 error: null,
               })),
+              createSignedUrl: vi.fn(async (filePath: string) => ({
+                data: {
+                  signedUrl: `https://proj.supabase.co/storage/v1/object/sign/${bucket}/${filePath}?token=read123`,
+                },
+                error: null,
+              })),
+              download: downloadSpy,
+              remove: vi.fn().mockResolvedValue({ error: null }),
               getPublicUrl: vi.fn((filePath: string) => ({
                 data: {
                   publicUrl: `https://proj.supabase.co/storage/v1/object/public/${bucket}/${filePath}`,
@@ -333,9 +389,10 @@ describe("XEA Video/HLS Pipeline Wiring & Worker Role Isolation", () => {
         },
       }));
 
+      stubRangeFetch(buildTinyMp4Buffer(75));
       const { POST } = await import("../../app/api/campaigns/upload-video-url/route");
 
-      const res = await POST(
+      const signRes = await POST(
         new NextRequest("http://localhost:3000/api/campaigns/upload-video-url", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -349,29 +406,56 @@ describe("XEA Video/HLS Pipeline Wiring & Worker Role Isolation", () => {
           }),
         })
       );
-      const json = await res.json();
+      const signJson = await signRes.json();
 
-      expect(res.status).toBe(200);
-      expect(json.success).toBe(true);
+      expect(signRes.status).toBe(200);
+      expect(signJson.success).toBe(true);
+      expect(hlsAdd).not.toHaveBeenCalled();
+      expect(checkRl).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          identifierPrefix: "upload_video_url",
+          identifier: "brand@paayh.com",
+        })
+      );
+
+      const verifyRes = await POST(
+        new NextRequest("http://localhost:3000/api/campaigns/upload-video-url", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "verify",
+            bucket: "ad-media",
+            path: signJson.path,
+            tableName: "addsactive",
+            recordId: "ad_99",
+          }),
+        })
+      );
+      const verifyJson = await verifyRes.json();
+
+      expect(verifyRes.status).toBe(200);
+      expect(verifyJson.verified).toBe(true);
+      expect(verifyJson.durationSeconds).toBe(75);
+      expect(downloadSpy).not.toHaveBeenCalled();
       expect(fromSpy).toHaveBeenCalledWith("addsactive");
       expect(hlsAdd).toHaveBeenCalledTimes(1);
 
       const [jobName, jobData, jobOpts] = hlsAdd.mock.calls[0];
       expect(jobName).toBe("transcode-video");
       expect(jobData).toEqual({
-        sourceUrl: `https://proj.supabase.co/storage/v1/object/public/ad-media/${json.path}`,
+        sourceUrl: `https://proj.supabase.co/storage/v1/object/public/ad-media/${signJson.path}`,
         mediaId: expect.stringMatching(/^[a-zA-Z0-9_-]+$/),
         bucketName: "ad-media",
         tableName: "addsactive",
         recordId: "ad_99",
       });
       expect(jobOpts).toEqual({
-        delay: 15000,
         jobId: `hls_${jobData.mediaId}`,
       });
     });
 
-    it("blocks cross-user IDOR on upload-video-url by omitting tableName/recordId when unowned or lookup throws", async () => {
+    it("blocks cross-user IDOR on upload-video-url verify by omitting tableName/recordId when unowned or lookup throws", async () => {
       const hlsAdd = vi.fn().mockResolvedValue({ id: "hls_idor" });
       let shouldThrow = false;
       const fromSpy = vi.fn(() => ({
@@ -404,6 +488,13 @@ describe("XEA Video/HLS Pipeline Wiring & Worker Role Isolation", () => {
                 },
                 error: null,
               })),
+              createSignedUrl: vi.fn(async (filePath: string) => ({
+                data: {
+                  signedUrl: `https://proj.supabase.co/storage/v1/object/sign/${bucket}/${filePath}?token=read789`,
+                },
+                error: null,
+              })),
+              remove: vi.fn().mockResolvedValue({ error: null }),
               getPublicUrl: vi.fn((filePath: string) => ({
                 data: {
                   publicUrl: `https://proj.supabase.co/storage/v1/object/public/${bucket}/${filePath}`,
@@ -414,7 +505,24 @@ describe("XEA Video/HLS Pipeline Wiring & Worker Role Isolation", () => {
         },
       }));
 
+      stubRangeFetch(buildTinyMp4Buffer(30));
       const { POST } = await import("../../app/api/campaigns/upload-video-url/route");
+
+      const sign1 = await (
+        await POST(
+          new NextRequest("http://localhost:3000/api/campaigns/upload-video-url", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              bucket: "news",
+              fileName: "hijack.mp4",
+              durationSeconds: 30,
+              fileSizeBytes: 5_000_000,
+            }),
+          })
+        )
+      ).json();
+      expect(hlsAdd).not.toHaveBeenCalled();
 
       // 1. Unowned target row -> fail closed (omit tableName/recordId)
       const res1 = await POST(
@@ -422,10 +530,9 @@ describe("XEA Video/HLS Pipeline Wiring & Worker Role Isolation", () => {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            action: "verify",
             bucket: "news",
-            fileName: "hijack.mp4",
-            durationSeconds: 30,
-            fileSizeBytes: 5_000_000,
+            path: sign1.path,
             tableName: "newsactive",
             recordId: "other_hl_1",
           }),
@@ -443,10 +550,9 @@ describe("XEA Video/HLS Pipeline Wiring & Worker Role Isolation", () => {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            action: "verify",
             bucket: "news",
-            fileName: "err.mp4",
-            durationSeconds: 30,
-            fileSizeBytes: 5_000_000,
+            path: sign1.path,
             tableName: "news",
             recordId: "hl_err",
           }),
@@ -464,10 +570,9 @@ describe("XEA Video/HLS Pipeline Wiring & Worker Role Isolation", () => {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            action: "verify",
             bucket: "ad-media",
-            fileName: "clean.mp4",
-            durationSeconds: 30,
-            fileSizeBytes: 5_000_000,
+            path: sign1.path,
           }),
         })
       );
@@ -475,7 +580,7 @@ describe("XEA Video/HLS Pipeline Wiring & Worker Role Isolation", () => {
       expect(fromSpy.mock.calls.length).toBe(callsBefore);
     });
 
-    it("never fails signed URL issuance if hlsQueue.add fails and does not enqueue on invalid requests", async () => {
+    it("never fails verify if hlsQueue.add fails and does not enqueue on invalid requests", async () => {
       const hlsAdd = vi.fn().mockRejectedValue(new Error("Upstash offline"));
       vi.doMock("@/lib/authHelper", () => ({
         getAuthenticatedEmail: vi.fn().mockResolvedValue("brand@paayh.com"),
@@ -497,6 +602,13 @@ describe("XEA Video/HLS Pipeline Wiring & Worker Role Isolation", () => {
                 },
                 error: null,
               })),
+              createSignedUrl: vi.fn(async (filePath: string) => ({
+                data: {
+                  signedUrl: `https://proj.supabase.co/storage/v1/object/sign/${bucket}/${filePath}?token=read456`,
+                },
+                error: null,
+              })),
+              remove: vi.fn().mockResolvedValue({ error: null }),
               getPublicUrl: vi.fn((filePath: string) => ({
                 data: {
                   publicUrl: `https://proj.supabase.co/storage/v1/object/public/${bucket}/${filePath}`,
@@ -507,6 +619,7 @@ describe("XEA Video/HLS Pipeline Wiring & Worker Role Isolation", () => {
         },
       }));
 
+      stubRangeFetch(buildTinyMp4Buffer(40));
       const { POST } = await import("../../app/api/campaigns/upload-video-url/route");
 
       // Invalid duration (>180s) must not enqueue
@@ -525,20 +638,36 @@ describe("XEA Video/HLS Pipeline Wiring & Worker Role Isolation", () => {
       expect(badRes.status).toBe(400);
       expect(hlsAdd).not.toHaveBeenCalled();
 
-      // Valid request still returns HTTP 200 despite hlsQueue failure
+      // Valid signed URL issuance does not enqueue yet
       const okRes = await POST(
         new NextRequest("http://localhost:3000/api/campaigns/upload-video-url", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             bucket: "ad-media",
-            fileName: "promo.webm",
+            fileName: "promo.mp4",
             durationSeconds: 40,
             fileSizeBytes: 10_000_000,
           }),
         })
       );
+      const okJson = await okRes.json();
       expect(okRes.status).toBe(200);
+      expect(hlsAdd).not.toHaveBeenCalled();
+
+      // Verify still returns HTTP 200 despite hlsQueue failure
+      const verifyRes = await POST(
+        new NextRequest("http://localhost:3000/api/campaigns/upload-video-url", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "verify",
+            bucket: "ad-media",
+            path: okJson.path,
+          }),
+        })
+      );
+      expect(verifyRes.status).toBe(200);
       expect(hlsAdd).toHaveBeenCalledTimes(1);
     });
   });

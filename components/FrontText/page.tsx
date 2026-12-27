@@ -33,7 +33,10 @@ export default function FrontText() {
   const modal = (
     <div
       role="presentation"
-      className={styles.modalOverlay}
+      className={`${styles.modalOverlay} notranslate`}
+      translate="no"
+      lang="en"
+      dir="ltr"
       onClick={() => setIsOpen(false)}
     >
       <div

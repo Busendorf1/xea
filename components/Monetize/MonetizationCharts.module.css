@@ -445,13 +445,12 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Clean left-accent editorial explanation caption — no rounded card */
+/* Clean editorial explanation caption — no rounded card or left stripe */
 .explainBox {
   border: none;
-  border-left: 2px solid var(--mc-accent);
   border-radius: 0;
   background: transparent;
-  padding: 0.15rem 0 0.15rem 0.85rem;
+  padding: 0.15rem 0;
   font-size: var(--font-size-sm);
   line-height: 1.55;
   color: var(--text-muted);

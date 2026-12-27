@@ -5,7 +5,11 @@ import { Archive, Trash2, RefreshCw, TrendingUp, AlertTriangle, FolderArchive } 
 import styles from "./adminStyles";
 import insightStyles from "./AdminCampaignInsights.module.css";
 import { buildCampaignPerformanceReport } from "@/lib/ads/campaignReport";
+import type { CampaignInsightsRollup } from "@/lib/ads/campaignInsightsRollup";
+import AdminCampaignInsightsRollup from "./AdminCampaignInsightsRollup";
+import { getAdTotalSpend } from "./adminMetricsHelpers";
 import { formatCurrency } from "@/lib/utils/currency";
+import { parseMediaUrls } from "@/lib/utils/parsers";
 
 type InsightBucket = "successful" | "unsuccessful" | "archived";
 
@@ -22,6 +26,7 @@ interface AdminCampaignInsightsTabProps {
 export default function AdminCampaignInsightsTab({ renderPagination }: AdminCampaignInsightsTabProps) {
   const [bucket, setBucket] = useState<InsightBucket>("successful");
   const [rows, setRows] = useState<any[]>([]);
+  const [summaryRollup, setSummaryRollup] = useState<CampaignInsightsRollup | null>(null);
   const [counts, setCounts] = useState({ successful: 0, unsuccessful: 0, archived: 0 });
   const [totalCount, setTotalCount] = useState(0);
   const [page, setPage] = useState(0);
@@ -49,6 +54,7 @@ export default function AdminCampaignInsightsTab({ renderPagination }: AdminCamp
         throw new Error(json.error || "Failed to load campaign insights.");
       }
       setRows(Array.isArray(json.data) ? json.data : []);
+      setSummaryRollup(json.summaryRollup || null);
       setTotalCount(Number(json.count || 0));
       if (json.counts) {
         setCounts({
@@ -102,14 +108,15 @@ export default function AdminCampaignInsightsTab({ renderPagination }: AdminCamp
 
   const renderCreativeMedia = (row: any) => {
     const rawUrl = String(row.ad_media_url || row.raw_payload?.ad_media || "").trim();
-    if (!rawUrl || rawUrl.toLowerCase() === "text") {
+    const urls = parseMediaUrls(rawUrl);
+    if (urls.length === 0) {
       return (
         <div className={insightStyles.creativePlaceholder}>
           Text-only campaign
         </div>
       );
     }
-    const firstUrl = rawUrl.split(",")[0].trim();
+    const firstUrl = urls[0];
     const isVideo =
       row.ad_media_type === "video" || /\.(mp4|webm|mov|avi|mkv|3gp)$/i.test(firstUrl);
     if (isVideo) {
@@ -183,7 +190,7 @@ export default function AdminCampaignInsightsTab({ renderPagination }: AdminCamp
             setSearch(e.target.value);
             setPage(0);
           }}
-          placeholder="Filter by category, copy, rating, email, country..."
+          placeholder="Filter by exact ID, email, ad type, rating, or country..."
           className={insightStyles.searchInput}
         />
       </div>
@@ -193,6 +200,8 @@ export default function AdminCampaignInsightsTab({ renderPagination }: AdminCamp
           {errorMsg}
         </div>
       )}
+
+      <AdminCampaignInsightsRollup rollup={summaryRollup} totalCount={totalCount} />
 
       {loading && rows.length === 0 ? (
         <div className={insightStyles.loadingState}>
@@ -250,8 +259,25 @@ export default function AdminCampaignInsightsTab({ renderPagination }: AdminCamp
                 <div className={insightStyles.reportBox}>
                   <div><strong>Report:</strong> {summary}</div>
                   <div className={insightStyles.reportMetaRow}>
-                    Spend: {formatCurrency(Number(row.total_cost || 0), row.country, { convertFromNgn: true })} • Advertiser: {row.user_email || "—"} • Archived: {row.archived_at ? new Date(row.archived_at).toLocaleDateString() : "—"}
+                    Spend: {formatCurrency(getAdTotalSpend(row), row.country, { convertFromNgn: true })} • Advertiser: {row.user_email || "—"} • Archived: {row.archived_at ? new Date(row.archived_at).toLocaleDateString() : "—"}
                   </div>
+                  {(report.bookmarkCount > 0 ||
+                    report.pitchRequestCount > 0 ||
+                    report.fraudInterceptedCount > 0 ||
+                    report.inquiryBoughtCount > 0 ||
+                    report.inquiryTalkingCount > 0 ||
+                    report.inquiryNotYetCount > 0) && (
+                    <div
+                      className={insightStyles.reportMetaRow}
+                      title="Replies (B/T/N): Bought or booked / Talking / Not yet"
+                    >
+                      Bookmarks: {report.bookmarkCount.toLocaleString()} • Pitches: {report.pitchRequestCount.toLocaleString()} • Blocked: {report.fraudInterceptedCount.toLocaleString()}
+                      {(report.inquiryBoughtCount > 0 ||
+                        report.inquiryTalkingCount > 0 ||
+                        report.inquiryNotYetCount > 0) &&
+                        ` • Replies (B/T/N): ${report.inquiryBoughtCount}/${report.inquiryTalkingCount}/${report.inquiryNotYetCount}`}
+                    </div>
+                  )}
                 </div>
 
                 {segments.length > 0 && (

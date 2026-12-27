@@ -1,17 +1,55 @@
-import { getVerifiedUserEmail } from "../_shared/auth.ts";
+import { getVerifiedUserEmail, invalidateEdgeAuthCacheForUser } from "../_shared/auth.ts";
 import { computeAtwTierDetails } from "../_shared/atwEngine.ts";
 import { errorResponse, isAdminEmail, jsonResponse, RESERVED_USERNAMES } from "../_shared/cors.ts";
 import { decryptProfilePIIEdge } from "../_shared/crypto.ts";
 import { maskPhoneNumberUnifiedEdge } from "../_shared/phoneFormat.ts";
-import { checkEdgeRateLimit } from "../_shared/rateLimit.ts";
+import { checkEdgeRateLimit, upstashPipeline } from "../_shared/rateLimit.ts";
 
 const PROFILE_COOLDOWN_MS = 15 * 24 * 60 * 60 * 1000;
-const PERMANENT_BAN_REASONS = new Set(["admin_perm_banned", "perm_banned"]);
+const PERMANENT_BAN_REASONS = new Set(["admin_perm_banned", "perm_banned", "banned"]);
+
+function isMissingProfileColError(err: unknown, col: string): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { code?: unknown; message?: unknown };
+  const code = String(e.code || "").toUpperCase();
+  const msg = String(e.message || "");
+  return (
+    code === "42703" ||
+    code === "PGRST204" ||
+    (msg.toLowerCase().includes(col.toLowerCase()) &&
+      /does not exist|could not find|schema cache/i.test(msg))
+  );
+}
 
 export interface DeactivationState {
   isDeactivated: boolean;
   isPermBanned: boolean;
   deactivatedAtMs: number | null;
+  rejoinedCount: number;
+  lookupError?: boolean;
+}
+
+function evaluateDeactRow(
+  // deno-lint-ignore no-explicit-any
+  d: Record<string, any> | null | undefined,
+): DeactivationState {
+  if (!d) {
+    return { isDeactivated: false, isPermBanned: false, deactivatedAtMs: null, rejoinedCount: 0 };
+  }
+  const reason = typeof d.reason === "string" ? d.reason.trim().toLowerCase() : "";
+  const isPermBanned = PERMANENT_BAN_REASONS.has(reason);
+  const rejoined = d.rejoined_at !== null && d.rejoined_at !== undefined && d.rejoined_at !== "";
+  const rejoinedCount = Math.max(0, Number(d.rejoined_count || 0));
+  if (rejoined && !isPermBanned) {
+    return { isDeactivated: false, isPermBanned: false, deactivatedAtMs: null, rejoinedCount };
+  }
+  const parsedAt = d.deactivated_at ? new Date(String(d.deactivated_at)).getTime() : NaN;
+  return {
+    isDeactivated: true,
+    isPermBanned,
+    deactivatedAtMs: Number.isFinite(parsedAt) ? parsedAt : null,
+    rejoinedCount,
+  };
 }
 
 export async function getDeactivationState(
@@ -19,23 +57,39 @@ export async function getDeactivationState(
   supabase: any,
   email: string,
 ): Promise<DeactivationState> {
-  const { data } = await supabase
-    .from("deactivated_users")
-    .select("email, reason, deactivated_at")
-    .eq("email", email)
-    .maybeSingle();
+  let cols = "email, reason, deactivated_at, rejoined_at, rejoined_count";
+  for (let i = 0; i < 3; i++) {
+    const { data, error } = await supabase
+      .from("deactivated_users")
+      .select(cols)
+      .eq("email", email)
+      .maybeSingle();
 
-  if (!data) {
-    return { isDeactivated: false, isPermBanned: false, deactivatedAtMs: null };
+    if (!error) {
+      return evaluateDeactRow(data);
+    }
+    if (cols.includes("rejoined_count") && isMissingProfileColError(error, "rejoined_count")) {
+      cols = "email, reason, deactivated_at, rejoined_at";
+      continue;
+    }
+    if (cols.includes("rejoined_at") && isMissingProfileColError(error, "rejoined_at")) {
+      cols = "email, reason, deactivated_at";
+      continue;
+    }
+    return {
+      isDeactivated: true,
+      isPermBanned: false,
+      deactivatedAtMs: null,
+      rejoinedCount: 0,
+      lookupError: true,
+    };
   }
-
-  const reason = typeof data.reason === "string" ? data.reason.trim().toLowerCase() : "";
-  const isPermBanned = PERMANENT_BAN_REASONS.has(reason);
-  const parsedAt = data.deactivated_at ? new Date(data.deactivated_at).getTime() : NaN;
   return {
     isDeactivated: true,
-    isPermBanned,
-    deactivatedAtMs: Number.isFinite(parsedAt) ? parsedAt : null,
+    isPermBanned: false,
+    deactivatedAtMs: null,
+    rejoinedCount: 0,
+    lookupError: true,
   };
 }
 
@@ -71,15 +125,43 @@ function getBearerIssuedAtMs(req?: Request): number | null {
   }
 }
 
+function sanitizeProfileClientIp(raw: string): string {
+  const clean = raw.trim().toLowerCase();
+  if (!clean) return "unknown";
+  if (/^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(clean)) {
+    if (clean === "0.0.0.0") return "unknown";
+    return clean.split(".").every((o) => Number(o) <= 255) ? clean : "unknown";
+  }
+  if (!clean.includes(":") || clean.length > 45 || !/^[0-9a-f:.]+$/.test(clean)) {
+    return "unknown";
+  }
+  try {
+    const parsed = new URL(`http://[${clean}]/`).hostname;
+    if (!parsed.startsWith("[") || !parsed.endsWith("]")) return "unknown";
+    const ipv6 = parsed.slice(1, -1);
+    if (ipv6 === "::") return "unknown";
+    const mapped = ipv6.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (mapped) {
+      const hi = parseInt(mapped[1], 16);
+      const lo = parseInt(mapped[2], 16);
+      const v4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      return v4 === "0.0.0.0" ? "unknown" : v4;
+    }
+    return ipv6;
+  } catch {
+    return "unknown";
+  }
+}
+
 function getProfileClientIp(req: Request): string {
   const cfIp = (req.headers.get("cf-connecting-ip") || "").trim();
-  if (cfIp) return cfIp;
+  if (cfIp) return sanitizeProfileClientIp(cfIp);
   const realIp = (req.headers.get("x-real-ip") || "").trim();
-  if (realIp) return realIp;
+  if (realIp) return sanitizeProfileClientIp(realIp);
   const xff = (req.headers.get("x-forwarded-for") || "").trim();
   if (xff) {
     const parts = xff.split(",").map((p) => p.trim()).filter(Boolean);
-    if (parts.length > 0) return parts[parts.length - 1];
+    if (parts.length > 0) return sanitizeProfileClientIp(parts[parts.length - 1]);
   }
   return "unknown";
 }
@@ -178,20 +260,10 @@ export async function fetchProfileData(
 > {
   const [deactState, fetchedUserRes] = await Promise.all([
     preloaded?.hasDeact
-      ? Promise.resolve((() => {
-          const d = preloaded.deactRow;
-          if (!d) return { isDeactivated: false, isPermBanned: false, deactivatedAtMs: null };
-          const reason = typeof d.reason === "string" ? d.reason.trim().toLowerCase() : "";
-          const parsedAt = d.deactivated_at ? new Date(String(d.deactivated_at)).getTime() : NaN;
-          return {
-            isDeactivated: true,
-            isPermBanned: PERMANENT_BAN_REASONS.has(reason),
-            deactivatedAtMs: Number.isFinite(parsedAt) ? parsedAt : null,
-          };
-        })())
+      ? Promise.resolve(evaluateDeactRow(preloaded.deactRow))
       : getDeactivationState(supabase, cleanEmail),
     preloaded?.hasUser
-      ? Promise.resolve({ data: preloaded.userRow ?? null })
+      ? Promise.resolve({ data: preloaded.userRow ?? null, error: null })
       : supabase
           .from("users")
           .select("*")
@@ -199,17 +271,83 @@ export async function fetchProfileData(
           .maybeSingle(),
   ]);
 
-  let userRow = fetchedUserRes.data ?? null;
+  if (deactState.lookupError || fetchedUserRes?.error) {
+    return {
+      ok: false,
+      response: errorResponse(
+        "Unable to verify account status right now. Please try again shortly.",
+        503,
+      ),
+    };
+  }
 
-  if (deactState.isPermBanned || userRow?.ad_account_status === "perm_banned") {
+  let userRow = fetchedUserRes.data ?? null;
+  const userStatus = String(userRow?.ad_account_status || "").toLowerCase().trim();
+  const banReason = userRow?.ad_ban_reason ? String(userRow.ad_ban_reason).trim() : null;
+
+  if (
+    deactState.isPermBanned ||
+    userStatus === "perm_banned" ||
+    userStatus === "banned"
+  ) {
     return {
       ok: false,
       response: errorResponse(
         "This account has been permanently banned and cannot be accessed.",
         403,
-        { code: "ACCOUNT_PERM_BANNED" },
+        {
+          code: "ACCOUNT_PERM_BANNED",
+          blocked: true,
+          blockType: "permanent",
+          blockedUntil: null,
+          reason: banReason,
+        },
       ),
     };
+  }
+
+  if (
+    userStatus === "temp_blocked" ||
+    userStatus === "temp_banned" ||
+    userStatus === "suspended"
+  ) {
+    const rawUntil = userRow?.suspended_until || userRow?.ad_ban_until || null;
+    const untilMs = rawUntil ? new Date(rawUntil).getTime() : NaN;
+    if (Number.isFinite(untilMs) && untilMs <= Date.now()) {
+      if (userRow?.id) {
+        await supabase
+          .from("users")
+          .update({ ad_account_status: "active", suspended_until: null, ad_ban_reason: null })
+          .eq("id", userRow.id);
+        userRow = { ...userRow, ad_account_status: "active", suspended_until: null, ad_ban_reason: null };
+        invalidateEdgeAuthCacheForUser(cleanEmail);
+        await upstashPipeline([["DEL", `auth:status:${cleanEmail}`]], 1500).catch(() => null);
+      }
+    } else {
+      const untilLabel =
+        rawUntil && Number.isFinite(untilMs)
+          ? ` until ${new Date(untilMs).toLocaleDateString("en-US", {
+              year: "numeric",
+              month: "short",
+              day: "numeric",
+            })}`
+          : "";
+      const reasonSuffix = banReason ? ` Reason: ${banReason}` : "";
+      return {
+        ok: false,
+        response: errorResponse(
+          `Your account has been temporarily blocked${untilLabel} and cannot access Paayh right now.${reasonSuffix}`,
+          403,
+          {
+            code: "ACCOUNT_BLOCKED",
+            blocked: true,
+            blockType: "temporary",
+            blockedUntil: rawUntil,
+            reason: banReason,
+          },
+        ),
+      };
+    }
   }
 
   if (deactState.isDeactivated) {
@@ -230,21 +368,151 @@ export async function fetchProfileData(
       };
     }
 
-    await supabase
-      .from("deactivated_users")
-      .delete()
-      .eq("email", cleanEmail)
-      .not("reason", "in", '("admin_perm_banned","perm_banned")');
+    // Preserve the `deactivated_users` row for AML `email <-> pseudonym` linkage:
+    // mark `rejoined_at` (never DELETE the row, and never modify permanent-ban rows).
+    const nextRejoinedCount = Math.max(0, Number(deactState.rejoinedCount || 0)) + 1;
+    const rejoinPayload: Record<string, unknown> = {
+      rejoined_at: new Date().toISOString(),
+      rejoined_count: nextRejoinedCount,
+    };
+    let rejoinUpdErr: unknown = null;
+    let rejoinUpdatedRows: unknown = undefined;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let q = supabase
+        .from("deactivated_users")
+        .update(rejoinPayload)
+        .eq("email", cleanEmail);
+      // Include reason.is.null so legacy rows with NULL reason still update while permanent bans stay excluded.
+      if (typeof q?.or === "function") {
+        q = q.or("reason.is.null,reason.not.in.(admin_perm_banned,perm_banned,banned)");
+      } else if (typeof q?.not === "function") {
+        q = q.not("reason", "in", '("admin_perm_banned","perm_banned","banned")');
+      }
+      const res = typeof q?.select === "function" ? await q.select("email") : await q;
+      const error = res?.error ?? null;
+      if (!error) {
+        rejoinUpdErr = null;
+        rejoinUpdatedRows = res?.data;
+        break;
+      }
+      if ("rejoined_count" in rejoinPayload && isMissingProfileColError(error, "rejoined_count")) {
+        delete rejoinPayload.rejoined_count;
+        continue;
+      }
+      rejoinUpdErr = error;
+      break;
+    }
 
-    if (userRow?.ad_account_status === "deactivated") {
-      await supabase
+    if (rejoinUpdErr) {
+      if (String((rejoinUpdErr as { message?: unknown }).message || "").includes("PERM_BAN_TOMBSTONE_PROTECTED")) {
+        return {
+          ok: false,
+          response: errorResponse(
+            "This account has been permanently banned and cannot be accessed.",
+            403,
+            {
+              code: "ACCOUNT_PERM_BANNED",
+              blocked: true,
+              blockType: "permanent",
+              blockedUntil: null,
+              reason: banReason,
+            },
+          ),
+        };
+      }
+      if (isMissingProfileColError(rejoinUpdErr, "rejoined_at")) {
+        console.warn("deactivated_users.rejoined_at column not yet migrated; refusing to delete AML tombstone on rejoin.");
+      }
+      return {
+        ok: false,
+        response: errorResponse(
+          "Unable to complete account reactivation right now. Please try again shortly.",
+          503,
+        ),
+      };
+    }
+
+    // Detect concurrent permanent-ban race when PostgREST returns 0 updated rows.
+    if (Array.isArray(rejoinUpdatedRows) && rejoinUpdatedRows.length === 0) {
+      const recheck = await getDeactivationState(supabase, cleanEmail);
+      if (recheck.lookupError) {
+        return {
+          ok: false,
+          response: errorResponse(
+            "Unable to verify account status right now. Please try again shortly.",
+            503,
+          ),
+        };
+      }
+      if (recheck.isPermBanned) {
+        return {
+          ok: false,
+          response: errorResponse(
+            "This account has been permanently banned and cannot be accessed.",
+            403,
+            {
+              code: "ACCOUNT_PERM_BANNED",
+              blocked: true,
+              blockType: "permanent",
+              blockedUntil: null,
+              reason: banReason,
+            },
+          ),
+        };
+      }
+      if (recheck.isDeactivated) {
+        return {
+          ok: false,
+          response: errorResponse(
+            "Unable to complete account reactivation right now. Please try again shortly.",
+            503,
+          ),
+        };
+      }
+    }
+
+    if (userStatus === "deactivated") {
+      const { error: delLeftoverErr } = await supabase
         .from("users")
         .delete()
         .eq("email", cleanEmail)
-        .eq("ad_account_status", "deactivated");
+        .eq("ad_account_status", userRow.ad_account_status);
+      if (delLeftoverErr) {
+        const ts = Date.now();
+        await supabase
+          .from("users")
+          .update({
+            ad_account_status: "active",
+            has_updated_profile: false,
+            country: "PLACEHOLDER",
+            state: "PLACEHOLDER",
+            location: "PLACEHOLDER",
+            phone: `PLACEHOLDER_PHONE_${ts}`,
+            passphrase: `PLACEHOLDER_PASS_${ts}`,
+            balance: 0,
+            monetized: "false",
+            monetization_clicks: 0,
+            is_agent: false,
+            referred_by: null,
+          })
+          .eq("email", cleanEmail)
+          .eq("ad_account_status", userRow.ad_account_status);
+      }
       userRow = null;
     }
-  } else if (userRow?.ad_account_status === "deactivated") {
+
+    invalidateEdgeAuthCacheForUser(cleanEmail);
+    await upstashPipeline(
+      [
+        ["DEL", `deactivated:${cleanEmail}`],
+        ["SREM", "deactivated:users", cleanEmail],
+        ["DEL", `auth:status:${cleanEmail}`],
+        ["DEL", `user:profile:${cleanEmail}`],
+        ["DEL", `profile:${cleanEmail}`],
+      ],
+      2000,
+    ).catch(() => null);
+  } else if (userStatus === "deactivated") {
     return {
       ok: false,
       response: errorResponse(
@@ -260,6 +528,7 @@ export async function fetchProfileData(
     const dummyPhone = `PLACEHOLDER_PHONE_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
     const dummyPassphrase = `PLACEHOLDER_PASS_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
     const defaultUsername = `user_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    let newlyProvisioned = false;
 
     const { error: rpcErr } = await supabase.rpc("auto_provision_user", {
       p_email: cleanEmail,
@@ -271,8 +540,10 @@ export async function fetchProfileData(
       p_passphrase: dummyPassphrase,
     });
 
-    if (rpcErr) {
-      await supabase.from("users").insert([
+    if (!rpcErr) {
+      newlyProvisioned = true;
+    } else {
+      const { error: insertErr } = await supabase.from("users").insert([
         {
           email: cleanEmail,
           username: defaultUsername,
@@ -292,6 +563,13 @@ export async function fetchProfileData(
           created_at: new Date().toISOString(),
         },
       ]);
+      if (!insertErr) {
+        newlyProvisioned = true;
+      }
+    }
+
+    if (newlyProvisioned) {
+      await upstashPipeline([["DEL", "public:member_count:v1"]], 1500).catch(() => null);
     }
 
     const { data: created } = await supabase

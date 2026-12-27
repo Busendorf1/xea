@@ -151,6 +151,10 @@ export const KORA_MIN_PAYOUT_NGN = 100;
 export const KORA_MAX_PAYOUT_NGN = 2_000_000;
 export const MIN_WITHDRAWAL_USD = 1;
 export const MIN_WITHDRAWAL_USD_EQUIVALENT_NGN = NGN_PER_USD * MIN_WITHDRAWAL_USD;
+export const MIN_WALLET_RESERVE_USD = Math.ceil((MIN_WALLET_RESERVE_NGN / NGN_PER_USD) * 100) / 100; // $0.07
+export const MIN_WITHDRAWAL_BALANCE_USD_NGN = MIN_WITHDRAWAL_USD_EQUIVALENT_NGN + MIN_WALLET_RESERVE_NGN; // ₦1,600
+export const MIN_WITHDRAWAL_BALANCE_USD =
+  Math.ceil((MIN_WITHDRAWAL_BALANCE_USD_NGN / NGN_PER_USD) * 100) / 100; // $1.07 (ceil so UI never under-quotes)
 
 // Paayh Platform Fee charged per transaction: ₦10 (Nigeria) or $0.01 (Global / USD)
 export const PAAYH_PLATFORM_FEE_NGN = 10;
@@ -201,6 +205,55 @@ export function getMinWithdrawalAmount(country?: string | null): {
     amountNgn: MIN_WITHDRAWAL_NGN,
     formatted: `₦${MIN_WITHDRAWAL_NGN.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
   };
+}
+
+/**
+ * Single source of truth for the minimum wallet balance required before any
+ * withdrawal can succeed (min withdrawal + mandatory ₦100 reserve).
+ * USD uses ceil ($1.07 for ₦1,600) so the UI never unlocks/promises too early.
+ */
+export function getMinWithdrawableBalance(country?: string | null): {
+  currency: PlatformCurrency;
+  amountLocal: number;
+  amountNgn: number;
+  reserveLocal: number;
+  reserveNgn: number;
+  formatted: string;
+  reserveFormatted: string;
+  requiredMessage: string;
+} {
+  const isUSD = getUserCurrency(country) === "USD";
+  if (isUSD) {
+    const formatted = `$${MIN_WITHDRAWAL_BALANCE_USD.toFixed(2)}`;
+    const reserveFormatted = `$${MIN_WALLET_RESERVE_USD.toFixed(2)}`;
+    return {
+      currency: "USD",
+      amountLocal: MIN_WITHDRAWAL_BALANCE_USD,
+      amountNgn: MIN_WITHDRAWAL_BALANCE_USD_NGN,
+      reserveLocal: MIN_WALLET_RESERVE_USD,
+      reserveNgn: MIN_WALLET_RESERVE_NGN,
+      formatted,
+      reserveFormatted,
+      requiredMessage: `Need ${formatted} (₦${MIN_WITHDRAWAL_BALANCE_USD_NGN.toLocaleString("en-NG")}) balance ($${MIN_WITHDRAWAL_USD.toFixed(2)} min + ${reserveFormatted} reserve).`,
+    };
+  }
+  const formatted = `₦${MIN_WITHDRAWAL_BALANCE_NGN.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const reserveFormatted = `₦${MIN_WALLET_RESERVE_NGN.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return {
+    currency: "NGN",
+    amountLocal: MIN_WITHDRAWAL_BALANCE_NGN,
+    amountNgn: MIN_WITHDRAWAL_BALANCE_NGN,
+    reserveLocal: MIN_WALLET_RESERVE_NGN,
+    reserveNgn: MIN_WALLET_RESERVE_NGN,
+    formatted,
+    reserveFormatted,
+    requiredMessage: `Need ${formatted} balance (₦${MIN_WITHDRAWAL_NGN.toFixed(2)} min + ${reserveFormatted} reserve).`,
+  };
+}
+
+export function getMaxWithdrawableAmountNgn(balanceNgn: number): number {
+  const safeBal = Number.isFinite(balanceNgn) ? balanceNgn : 0;
+  return Math.max(0, Math.round((safeBal - MIN_WALLET_RESERVE_NGN) * 100) / 100);
 }
 
 // Selectable floor rates in NGN (religion removed; creators_and_artist added)

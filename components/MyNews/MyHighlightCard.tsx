@@ -30,6 +30,7 @@ import { HighlightItem, getHighlightScheduleInfo } from "./types";
 import Button from "@/components/ui/Button";
 import MultimediaCarousel from "../MyAds/MultimediaCarousel";
 import AiContentTag from "@/components/ui/AiContentTag";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import cardStyles from "../MyAds/MyAdCard.module.css";
 import footerStyles from "../MyAds/MyAdCardFooter.module.css";
 import specsStyles from "../MyAds/CampaignSpecsDrawer.module.css";
@@ -39,6 +40,7 @@ const styles = { ...cardStyles, ...footerStyles, ...specsStyles };
 interface MyHighlightCardProps {
   item: HighlightItem;
   status: "review" | "active";
+  userCountry?: string | null;
   isSpecsOpen: boolean;
   onToggleSpecs: () => void;
   onTogglePause: (item: HighlightItem) => void;
@@ -83,6 +85,7 @@ function getAdminCustomNote(stmt: string | null | undefined): string | null {
 function MyHighlightCard({
   item,
   status,
+  userCountry,
   isSpecsOpen,
   onToggleSpecs,
   onTogglePause,
@@ -94,6 +97,7 @@ function MyHighlightCard({
   onDelete,
   timeNow,
 }: MyHighlightCardProps) {
+  const { t } = useI18n();
   const rawMediaUrl = item.image_url || "";
   const isVideoMedia = /\.(mp4|webm|mov|avi|mkv|3gp)$/i.test(rawMediaUrl);
   const boostedAmount = Number((item as any).boosted_amount || 0);
@@ -101,7 +105,8 @@ function MyHighlightCard({
   const isBoosted = Boolean((item as any).is_boosted || boostedAmount > 0 || boostedAt);
   const hlType = normalizeHighlightType((item as any).highlight_type);
   const dailyRetargetCap = hlType === "feed" ? clampDailyRetargetCap((item as any).daily_retarget_cap) : 1;
-  const floorRateNgn = getCanonicalHighlightFloorRateNgn(item.country || null, hlType);
+  const pricingCountry = userCountry || null;
+  const floorRateNgn = getCanonicalHighlightFloorRateNgn(pricingCountry, hlType);
   const tierFloorNgn =
     hlType === "feed" ? computeFeedRetargetDailyCost(dailyRetargetCap, floorRateNgn) : floorRateNgn;
   const isBidded = isBoosted || !!item.is_bidded || Number(item.bid_price || 0) > tierFloorNgn;
@@ -111,7 +116,19 @@ function MyHighlightCard({
     ? Math.max(tierFloorNgn, Number(item.bid_price || 0))
     : tierFloorNgn;
   const scheduleInfo = getHighlightScheduleInfo(item, timeNow);
-  const totalCost = dailyRate * scheduleInfo.scheduledDays;
+  const explicitTotalSpend = Number((item as any).total_spend);
+  const rawBaseCost = Number((item as any).total_cost);
+  const hasStoredBase =
+    (item as any).total_cost !== undefined &&
+    (item as any).total_cost !== null &&
+    Number.isFinite(rawBaseCost);
+  const totalCost = item.is_admin_post
+    ? 0
+    : Number.isFinite(explicitTotalSpend) && explicitTotalSpend > 0
+    ? Number(explicitTotalSpend.toFixed(2))
+    : (hasStoredBase && rawBaseCost > 0) || boostedAmount > 0
+    ? Number((Math.max(0, hasStoredBase ? rawBaseCost : 0) + Math.max(0, boostedAmount)).toFixed(2))
+    : dailyRate * scheduleInfo.scheduledDays;
   const impressionCount = Math.max(0, Number(item.impression_count ?? 0), Number(item.views ?? 0));
 
   const geoText =
@@ -184,7 +201,7 @@ function MyHighlightCard({
             {status === "active" ? (
               item.is_paused ? (
                 <span className={`${styles.tagPill} ${styles.tagPillReview}`}>
-                  Paused
+                  {t("myads.paused", "Paused")}
                 </span>
               ) : isExpired ? (
                 <span className={`${styles.tagPill} ${styles.tagPillReview}`}>
@@ -197,7 +214,7 @@ function MyHighlightCard({
               )
             ) : isApproved ? (
               <span className={`${styles.tagPill} ${styles.tagPillApproved}`}>
-                Approved{approvedCountdownText ? ` • ${approvedCountdownText}` : ""}
+                {t("myads.approved", "Approved")}{approvedCountdownText ? ` • ${approvedCountdownText}` : ""}
               </span>
             ) : isRejected ? (
               <span className={`${styles.tagPill} ${styles.tagPillRejected}`}>
@@ -205,7 +222,7 @@ function MyHighlightCard({
               </span>
             ) : (
               <span className={`${styles.tagPill} ${styles.tagPillReview}`}>
-                Pending review
+                {t("myads.pendingReview", "Pending review")}
               </span>
             )}
 
@@ -217,11 +234,11 @@ function MyHighlightCard({
                 {isBoosted ? (
                   <>
                     Boosted •{" "}
-                    {formatCurrency(boostedAmount > 0 ? boostedAmount : dailyRate, item.country, { convertFromNgn: true })}
+                    {formatCurrency(boostedAmount > 0 ? boostedAmount : dailyRate, pricingCountry, { convertFromNgn: true })}
                     {boostedAt ? ` • ${formatTimestamp(boostedAt)}` : ""}
                   </>
                 ) : (
-                  <>Spotlight Bid • {formatCurrency(dailyRate, item.country, { convertFromNgn: true })}/day</>
+                  <>Spotlight Bid • {formatCurrency(dailyRate, pricingCountry, { convertFromNgn: true })}/day</>
                 )}
               </span>
             )}
@@ -330,7 +347,7 @@ function MyHighlightCard({
           <div className={styles.metricCell}>
             <span className={styles.metricTitle}>Daily Rate</span>
             <span className={styles.metricVal}>
-              {formatCurrency(dailyRate, item.country, { convertFromNgn: true })}
+              {formatCurrency(dailyRate, pricingCountry, { convertFromNgn: true })}
               <span className={styles.metricSubVal}>/d</span>
             </span>
           </div>
@@ -357,11 +374,11 @@ function MyHighlightCard({
           <button type="button" className={styles.toggleSpecsBtn} onClick={onToggleSpecs}>
             {isSpecsOpen ? (
               <span className={styles.specsBtnInner}>
-                <ChevronUp size={13} /> Hide Specs
+                <ChevronUp size={13} /> {t("myads.hideSpecs", "Hide Specs")}
               </span>
             ) : (
               <span className={styles.specsBtnInner}>
-                <SlidersHorizontal size={13} /> Specs &amp; Budget
+                <SlidersHorizontal size={13} /> {t("myads.specs", "Specs & Budget")}
               </span>
             )}
           </button>
@@ -380,7 +397,9 @@ function MyHighlightCard({
                   onClick={() => onPublish && onPublish(item)}
                   title={item.is_admin_post || totalCost <= 0 ? "Publish highlight live" : "Make payment and publish highlight live"}
                 >
-                  {item.is_admin_post || totalCost <= 0 ? "Publish" : "Publish & Pay"}
+                  {item.is_admin_post || totalCost <= 0
+                    ? t("myads.publish", "Publish")
+                    : t("myads.publishAndPay", "Publish & Pay")}
                 </Button>
               )}
 
@@ -393,7 +412,7 @@ function MyHighlightCard({
                     onEdit(item.id);
                   }}
                 >
-                  Adjust &amp; Resubmit
+                  {t("myads.adjustAndResubmit", "Adjust & Resubmit")}
                 </a>
               )}
 
@@ -406,7 +425,7 @@ function MyHighlightCard({
                     onEdit(item.id);
                   }}
                 >
-                  Edit
+                  {t("myads.edit", "Edit")}
                 </a>
               )}
 
@@ -420,7 +439,7 @@ function MyHighlightCard({
                 className={`${styles.cancelBtn} ${styles.cancelBtnStyling}`}
                 title="Delete highlight draft"
               >
-                Delete
+                {t("myads.delete", "Delete")}
               </Button>
             </>
           )}
@@ -436,7 +455,7 @@ function MyHighlightCard({
                 onClick={() => onTogglePause(item)}
                 className={item.is_paused ? styles.resumeBtn : styles.pauseBtn}
               >
-                {item.is_paused ? "Resume" : "Pause"}
+                {item.is_paused ? t("myads.resume", "Resume") : t("myads.pause", "Pause")}
               </Button>
               <Button
                 type="button"
@@ -447,7 +466,7 @@ function MyHighlightCard({
                 className={styles.boostBtn}
                 title={item.is_paused ? "Resume highlight to boost" : "Boost highlight priority bid and duration"}
               >
-                Boost
+                {t("myads.boost", "Boost")}
               </Button>
             </>
           )}
@@ -460,7 +479,7 @@ function MyHighlightCard({
               if (!actionLoading) onEdit(item.id);
             }}
           >
-            <Pencil size={12} /> Edit
+            <Pencil size={12} /> {t("myads.edit", "Edit")}
           </a>
 
           <button
@@ -511,12 +530,12 @@ function MyHighlightCard({
 
               <div className={styles.specItem}>
                 <span className={styles.specLabel}>Total Highlight Budget</span>
-                <span className={styles.specVal}>{formatCurrency(totalCost, item.country, { convertFromNgn: true })}</span>
+                <span className={styles.specVal}>{formatCurrency(totalCost, pricingCountry, { convertFromNgn: true })}</span>
               </div>
 
               <div className={styles.specItem}>
                 <span className={styles.specLabel}>Daily Rate</span>
-                <span className={styles.specVal}>{formatCurrency(dailyRate, item.country, { convertFromNgn: true })} / day</span>
+                <span className={styles.specVal}>{formatCurrency(dailyRate, pricingCountry, { convertFromNgn: true })} / day</span>
               </div>
 
               <div className={styles.specItem}>

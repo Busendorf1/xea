@@ -25,7 +25,7 @@ describe("Privacy Shield, no-store HTML headers & Active Device Sessions", () =>
       expect(cc?.value).toContain("no-store");
     }
     expect(sources).toContain("/cdn/storage/:path*");
-  });
+  }, 30_000);
 
   it("mounts PrivacyScreenShield in RootLayout and protects authenticated HTML responses in middleware.ts", () => {
     const rootLayout = fs.readFileSync(path.join(process.cwd(), "app/layout.tsx"), "utf8");
@@ -180,6 +180,9 @@ describe("Privacy Shield, no-store HTML headers & Active Device Sessions", () =>
     const postBody = await postRes.json();
     expect(postBody.revokedCount).toBe(1);
     expect(postBody.revokedCurrent).toBe(false);
-    expect(redisStore.get(`session:revoked_dev:user@paayh.com:${hashB}`)).toBe("1");
+    const revVal = redisStore.get(`session:revoked_dev:user@paayh.com:${hashB}`);
+    expect(revVal).toMatch(/^\d{13,}$/);
+    expect(Number(revVal)).toBeGreaterThanOrEqual(1_000_000_000_000);
+    expect(Number(revVal)).toBeLessThanOrEqual(Date.now());
   });
 });

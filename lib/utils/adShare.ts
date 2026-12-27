@@ -3,6 +3,16 @@
  * and backwards-compatible extraction of shared ad IDs from URL parameters.
  */
 
+import {
+  buildCleanAdSnippet,
+  resolvePollInquiryContext,
+  type PollInquiryContext,
+  type PollInquiryIntent,
+} from "./adInquiryTailoring";
+
+export { buildCleanAdSnippet, resolvePollInquiryContext };
+export type { PollInquiryContext, PollInquiryIntent };
+
 export const CANONICAL_WEB_ORIGIN = "https://paayh.com";
 export const APP_CUSTOM_SCHEME = "xea-auth";
 export const AD_UNAVAILABLE_MESSAGE = "This ad is no longer available";
@@ -14,6 +24,9 @@ export interface ShareableAdSummary {
   product_name?: string | null;
   custom_sponsor_name?: string | null;
   country?: string | null;
+  poll_question?: string | null;
+  poll_options?: unknown;
+  user_poll_vote?: number | null;
 }
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -164,9 +177,15 @@ export function buildAdInquiryMessage(ad?: ShareableAdSummary | null, origin?: s
     (ad?.product_name && ad.product_name.trim()) ||
     (ad?.ad_content && ad.ad_content.trim()) ||
     "";
-  const cleanSnippet = rawSnippet.replace(/\s+/g, " ").trim();
-  const truncated =
-    cleanSnippet.length > 70 ? `${cleanSnippet.slice(0, 67).trim()}...` : cleanSnippet;
+  const truncated = buildCleanAdSnippet(rawSnippet, 70);
+  const pollContext = resolvePollInquiryContext(ad);
+
+  if (pollContext) {
+    const header = truncated
+      ? `Hi, I'm interested in your ad on Paayh: "${truncated}"`
+      : "Hi, I'm interested in your ad on Paayh.";
+    return `${header}\n${pollContext.followUpLine}\n${shareUrl}`;
+  }
 
   if (truncated) {
     return `Hi, I'm interested in your ad on Paayh: "${truncated}"\nTell me more: ${shareUrl}`;
@@ -181,8 +200,7 @@ export function buildAdSharePayload(ad: ShareableAdSummary, origin?: string): {
 } {
   const url = ad?.id ? buildAdShareUrl(ad, origin) : getPublicShareOrigin();
   const sponsor = ad?.custom_sponsor_name?.trim();
-  const rawSnippet = (ad?.product_name || ad?.ad_content || "").replace(/\s+/g, " ").trim();
-  const snippet = rawSnippet.length > 90 ? `${rawSnippet.slice(0, 87).trim()}...` : rawSnippet;
+  const snippet = buildCleanAdSnippet(ad?.product_name || ad?.ad_content || "", 90);
 
   const title = sponsor ? `${sponsor} on Paayh` : "Check out this ad on Paayh";
   const text = snippet
@@ -259,35 +277,12 @@ export async function shareAdToDeviceOrClipboard(
 }
 
 const COUNTRY_CALLING_CODES: Record<string, string> = {
-  nigeria: "234",
-  ghana: "233",
-  kenya: "254",
-  "south africa": "27",
-  "united kingdom": "44",
-  uk: "44",
-  "united states": "1",
-  usa: "1",
-  us: "1",
-  canada: "1",
-  india: "91",
-  "united arab emirates": "971",
-  uae: "971",
-  cameroon: "237",
-  uganda: "256",
-  tanzania: "255",
-  rwanda: "250",
-  egypt: "20",
-  france: "33",
-  germany: "49",
-  spain: "34",
-  italy: "39",
-  netherlands: "31",
-  australia: "61",
-  brazil: "55",
-  mexico: "52",
-  pakistan: "92",
-  philippines: "63",
-  indonesia: "62",
+  nigeria: "234", ghana: "233", kenya: "254", "south africa": "27", "united kingdom": "44",
+  uk: "44", "united states": "1", usa: "1", us: "1", canada: "1", india: "91",
+  "united arab emirates": "971", uae: "971", cameroon: "237", uganda: "256", tanzania: "255",
+  rwanda: "250", egypt: "20", france: "33", germany: "49", spain: "34", italy: "39",
+  netherlands: "31", australia: "61", brazil: "55", mexico: "52", pakistan: "92",
+  philippines: "63", indonesia: "62",
 };
 
 /**
@@ -388,8 +383,9 @@ export function buildAdActionHref(
   if (type === "action_email") {
     const rawEmail = value.replace(/[\r\n\u0000-\u001F]+/g, "").trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) return "#";
-    const subject = ad?.product_name?.trim()
-      ? `I'm interested: ${ad.product_name.trim().slice(0, 60)}`
+    const cleanProduct = buildCleanAdSnippet(ad?.product_name, 60);
+    const subject = cleanProduct
+      ? `I'm interested: ${cleanProduct}`
       : "I'm interested in your ad on Paayh";
     const body = buildAdInquiryMessage(ad);
     return `mailto:${rawEmail}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;

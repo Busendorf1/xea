@@ -160,7 +160,12 @@ export default function AdminSecuritySignalsSection({
     mountedRef.current = true;
     void load(false);
     const id = setInterval(() => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (
+        typeof document !== "undefined" &&
+        (document.hidden === true || document.visibilityState === "hidden")
+      ) {
+        return;
+      }
       void load(false);
     }, POLL_INTERVAL_MS);
     return () => {

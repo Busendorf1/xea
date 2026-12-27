@@ -1,0 +1,35 @@
+-- ==============================================================================
+-- Migration: 20261226090000_unique_ad_impressions_ad_user_index.sql
+-- Purpose:
+--   Add the missing non-partial UNIQUE B-tree index on
+--   public.ad_impressions (ad_id, user_email) required as the ON CONFLICT
+--   arbiter by:
+--     - public.claim_ad_earning_atomic(...)
+--     - public.record_user_ad_impressions_batch(...)
+--     - public.record_user_ad_impression_atomic(...)
+--     - public.record_ad_seen(...)
+--
+--   Previously, idx_ad_impressions_ad_id_user_email_exact was non-unique, and
+--   the older archive UNIQUE index was on (user_email, ad_id) (and dropped in
+--   Rec #27), causing claim_ad_earning_atomic to fail with PostgreSQL 42P10:
+--   "there is no unique or exclusion constraint matching the ON CONFLICT
+--    specification".
+--
+-- IMPORTANT EXECUTION NOTES:
+--   - Intentionally NOT wrapped in BEGIN;/COMMIT; and contains NO DO $$ block
+--     so PostgreSQL executes CREATE UNIQUE INDEX CONCURRENTLY without blocking
+--     concurrent reads/writes on public.ad_impressions.
+--   - Run this statement ALONE in the Supabase SQL Editor.
+--   - Before creating, verify 0 duplicate (ad_id, user_email) pairs exist:
+--       SELECT ad_id, user_email, count(*)
+--       FROM public.ad_impressions
+--       GROUP BY ad_id, user_email
+--       HAVING count(*) > 1
+--       LIMIT 20;
+--   - After confirming indisvalid = true, the redundant non-unique index can be
+--     dropped separately (optional cleanup):
+--       DROP INDEX CONCURRENTLY IF EXISTS public.idx_ad_impressions_ad_id_user_email_exact;
+-- ==============================================================================
+
+CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS uq_ad_impressions_ad_id_user_email
+  ON public.ad_impressions (ad_id, user_email);

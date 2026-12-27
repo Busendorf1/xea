@@ -294,7 +294,10 @@ describe("500M+ Scale Agent, Earn, Mutuals, Edge & SQL Hardening", () => {
     }));
     vi.doMock("@/lib/utils/dbAdmin", () => ({
       default: {
-        rpc: vi.fn(async () => ({ data: null, error: null })),
+        rpc: vi.fn(async (fn: string) => ({
+          data: fn === "remove_agent_followers_batch" ? 0 : null,
+          error: null,
+        })),
         from: vi.fn((table: string) => {
           if (table === "referrals") {
             let isBulkRefereeSelect = false;
@@ -556,9 +559,10 @@ describe("500M+ Scale Agent, Earn, Mutuals, Edge & SQL Hardening", () => {
 
   // ---------------------------------------------------------------------------
   // 6. mutualHandler uses record_mutual_click_atomic(p_skip_ad_impression:true)
-  //    & buffers buffer:ad_mutual_adds while preserving has_cancelled_monetization
+  //    without double-buffering buffer:{ad_mutual_adds} (MAM #2) and never
+  //    flips monetized='true' or bumps user:live_clicks:v2 when cancelled
   // ---------------------------------------------------------------------------
-  it("processMutualClaim passes p_skip_ad_impression:true, buffers buffer:ad_mutual_adds, and never flips monetized='true' when cancelled", async () => {
+  it("processMutualClaim passes p_skip_ad_impression:true, does not double-buffer buffer:{ad_mutual_adds}, and never flips monetized='true' or bumps user:live_clicks:v2 when cancelled", async () => {
     const rpcSpy = vi.fn(async () => ({
       data: {
         success: true,
@@ -614,6 +618,7 @@ describe("500M+ Scale Agent, Earn, Mutuals, Edge & SQL Hardening", () => {
     }));
     vi.doMock("@/lib/impressionBuffer", () => ({
       bufferAdImpression: vi.fn(async () => 11),
+      bufferAdMutualImpression: vi.fn(async () => {}),
     }));
     const webhookSpy = vi.fn(async () => {});
     vi.doMock("@/lib/webhookDispatcher", () => ({
@@ -637,7 +642,8 @@ describe("500M+ Scale Agent, Earn, Mutuals, Edge & SQL Hardening", () => {
       p_user_email: "cancelleduser@paayh.com",
       p_skip_ad_impression: true,
     });
-    expect(pipeOps.some((p) => p.op === "hincrby" && p.args[0] === "buffer:ad_mutual_adds")).toBe(true);
+    expect(pipeOps.some((p) => p.op === "hincrby" && p.args[0] === "buffer:{ad_mutual_adds}")).toBe(false);
+    expect(pipeOps.some((p) => p.op === "set" && p.args[0] === "user:live_clicks:v2:cancelleduser@paayh.com")).toBe(false);
     expect(
       pipeOps.some((p) => p.op === "del" && p.args.includes("monetize:status:v2:cancelleduser@paayh.com"))
     ).toBe(true);

@@ -3,6 +3,7 @@ import { getAuthenticatedEmail } from "@/lib/authHelper";
 import * as dbAdmin from "@/lib/utils/dbAdmin";
 import redisConnection from "@/lib/redis";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
+import { resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
 import {
   aggregateWithdrawalBeneficiaries,
   type RawWithdrawalPaymentRow,
@@ -61,10 +62,13 @@ export async function GET(req: NextRequest) {
     })();
     const db = forceRefresh && primaryDb ? primaryDb : dbAdmin.supabaseReadOnly;
 
-    const { data: rows, error } = await db
+    const userId = await resolveUserIdByEmail(emailLower);
+    const baseQuery = db
       .from("payments")
-      .select("id, reference, amount, status, type, description, metadata, created_at")
-      .eq("user_email", emailLower)
+      .select("id, reference, amount, status, type, description, metadata, created_at");
+    const { data: rows, error } = await (
+      userId ? baseQuery.eq("user_id", userId) : baseQuery.eq("user_email", emailLower)
+    )
       .eq("type", "withdrawal")
       .order("created_at", { ascending: false })
       .limit(MAX_WITHDRAWAL_ROWS);

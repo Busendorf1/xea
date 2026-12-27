@@ -1,5 +1,6 @@
 import { decryptSensitiveFieldEdge } from "../_shared/crypto.ts";
 import { isAdminEmail } from "../_shared/cors.ts";
+import { upstashPipeline } from "../_shared/rateLimit.ts";
 
 function isEmailLikeEdge(value: unknown): boolean {
   if (typeof value !== "string") return false;
@@ -49,10 +50,70 @@ export async function getOpaquePublisherKeyEdge(email: string | null | undefined
 
 const MAX_EDGE_PROFILE_CACHE = 5000;
 const EDGE_PROFILE_CACHE_TTL_MS = 5 * 60 * 1000;
+const EDGE_PROFILE_REDIS_TTL_SECONDS = 300;
+const SENSITIVE_PROFILE_FIELDS = [
+  "passphrase",
+  "wallet_pin_hash",
+  "bvn_hash",
+  "nin_hash",
+  "password",
+  "email",
+  "user_email",
+  "ad_account_status",
+  "suspended_until",
+  "ad_ban_reason",
+  "_blocked",
+  "blocked",
+] as const;
+
 const edgePublisherProfileCache = new Map<
   string,
-  { profile: Record<string, unknown>; expiresAt: number }
+  { profile: Record<string, unknown>; blocked?: boolean; expiresAt: number }
 >();
+
+const edgeBlockedPublisherCache = new Map<
+  string,
+  { blocked: boolean; expiresAt: number }
+>();
+
+function setBoundedEdgeCache<V>(
+  cache: Map<string, V>,
+  key: string,
+  value: V,
+  maxEntries = MAX_EDGE_PROFILE_CACHE,
+): void {
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= maxEntries) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, value);
+}
+
+function stripSensitivePublisherProfileFields(
+  raw: Record<string, unknown>,
+): Record<string, unknown> {
+  const cleaned: Record<string, unknown> = { ...raw };
+  for (const field of SENSITIVE_PROFILE_FIELDS) {
+    delete cleaned[field];
+  }
+  return cleaned;
+}
+
+export function isEdgePublisherAccountBlocked(email: string | null | undefined): boolean {
+  if (!email) return false;
+  const lower = String(email).toLowerCase().trim();
+  const cached = edgeBlockedPublisherCache.get(lower);
+  if (!cached) return false;
+  if (Date.now() >= cached.expiresAt) {
+    edgeBlockedPublisherCache.delete(lower);
+    return false;
+  }
+  edgeBlockedPublisherCache.delete(lower);
+  edgeBlockedPublisherCache.set(lower, cached);
+  return Boolean(cached.blocked);
+}
 
 export async function hydrateEdgePublisherProfiles(
   // deno-lint-ignore no-explicit-any
@@ -66,12 +127,15 @@ export async function hydrateEdgePublisherProfiles(
   if (uniqueLower.length === 0) return profilesMap;
 
   const now = Date.now();
-  const missingEmails: string[] = [];
+  const missingFromL1: string[] = [];
   for (const lower of uniqueLower) {
     const cached = edgePublisherProfileCache.get(lower);
     if (cached && cached.expiresAt > now) {
       edgePublisherProfileCache.delete(lower);
       edgePublisherProfileCache.set(lower, cached);
+      if (cached.blocked) {
+        continue;
+      }
       const pubKey = String(cached.profile.publisher_key || "");
       if (pubKey) {
         profilesMap[pubKey] = cached.profile;
@@ -80,22 +144,91 @@ export async function hydrateEdgePublisherProfiles(
     } else if (cached) {
       edgePublisherProfileCache.delete(lower);
     }
-    missingEmails.push(lower);
+    missingFromL1.push(lower);
+  }
+
+  if (missingFromL1.length === 0) return profilesMap;
+
+  // L2 Upstash Redis batch MGET (`publisher:profile:${email}`)
+  let missingEmails = missingFromL1;
+  try {
+    const l2Res = await upstashPipeline(
+      [["MGET", ...missingFromL1.map((e) => `publisher:profile:${e}`)]],
+      800,
+    );
+    const rawValues = l2Res?.[0]?.result;
+    if (Array.isArray(rawValues) && rawValues.length === missingFromL1.length) {
+      const stillMissing: string[] = [];
+      const l1Exp = Date.now() + EDGE_PROFILE_CACHE_TTL_MS;
+      for (let i = 0; i < missingFromL1.length; i++) {
+        const lower = missingFromL1[i];
+        const rawEntry = rawValues[i];
+        if (typeof rawEntry !== "string" || !rawEntry) {
+          stillMissing.push(lower);
+          continue;
+        }
+        try {
+          const parsed = JSON.parse(rawEntry) as Record<string, unknown> | null;
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            stillMissing.push(lower);
+            continue;
+          }
+          const status = String(parsed.ad_account_status || "").toLowerCase().trim();
+          const isBlocked =
+            parsed._blocked === true ||
+            parsed.blocked === true ||
+            status === "deactivated" ||
+            status === "perm_banned";
+          const safeProfile = stripSensitivePublisherProfileFields(parsed);
+          const pubKey =
+            (typeof safeProfile.publisher_key === "string" && safeProfile.publisher_key.trim()) ||
+            (await getOpaquePublisherKeyEdge(lower));
+          safeProfile.publisher_key = pubKey;
+
+          setBoundedEdgeCache(edgeBlockedPublisherCache, lower, {
+            blocked: isBlocked,
+            expiresAt: l1Exp,
+          });
+          setBoundedEdgeCache(edgePublisherProfileCache, lower, {
+            profile: safeProfile,
+            blocked: isBlocked,
+            expiresAt: l1Exp,
+          });
+          if (!isBlocked && pubKey) {
+            profilesMap[pubKey] = safeProfile;
+          }
+        } catch {
+          stillMissing.push(lower);
+        }
+      }
+      missingEmails = stillMissing;
+    }
+  } catch {
+    // Non-fatal: fall through to DB query for all missingFromL1
   }
 
   if (missingEmails.length === 0) return profilesMap;
 
   const selectCols =
-    'email, username, business_name, "firstName", "lastName", "profileImage", gender, bio, location, country, created_at, monetized, monetization_clicks, has_cancelled_monetization, is_career, is_affiliate, affiliate_role';
+    'email, username, business_name, "firstName", "lastName", "profileImage", gender, bio, location, country, created_at, monetized, monetization_clicks, has_cancelled_monetization, is_career, is_affiliate, affiliate_role, ad_account_status';
 
-  const { data: exactRows } = await supabase
+  const { data: exactRows, error: exactErr } = await supabase
     .from("users")
     .select(selectCols)
     .in("email", missingEmails);
 
-  for (const p of exactRows || []) {
+  if (exactErr || !Array.isArray(exactRows) || exactRows.length === 0) {
+    return profilesMap;
+  }
+
+  const redisWriteCommands: Array<Array<string | number>> = [];
+  const l1Exp = Date.now() + EDGE_PROFILE_CACHE_TTL_MS;
+
+  for (const p of exactRows) {
     const lower = String(p.email || "").toLowerCase().trim();
     if (!lower) continue;
+    const status = String(p.ad_account_status || "active").toLowerCase().trim();
+    const isBlocked = status === "deactivated" || status === "perm_banned";
     const pubKey = await getOpaquePublisherKeyEdge(lower);
     const rawFirst =
       typeof p.firstName === "string"
@@ -114,7 +247,7 @@ export async function hydrateEdgePublisherProfiles(
       p.monetized === true ||
       ["true", "yes", "1", "t"].includes(String(p.monetized || "").toLowerCase().trim());
     const clicks = Number(p.monetization_clicks || 0);
-    const profileObj: Record<string, unknown> = {
+    const profileObj = stripSensitivePublisherProfileFields({
       publisher_key: pubKey,
       username: safeUsername,
       business_name: safeBiz,
@@ -130,23 +263,89 @@ export async function hydrateEdgePublisherProfiles(
       is_affiliate: Boolean(p.is_affiliate),
       affiliate_role: p.affiliate_role || null,
       isExemptFromBarriersAndInactivity: isExempt,
-    };
-    profilesMap[pubKey] = profileObj;
-
-    if (edgePublisherProfileCache.has(lower)) {
-      edgePublisherProfileCache.delete(lower);
-    } else if (edgePublisherProfileCache.size >= MAX_EDGE_PROFILE_CACHE) {
-      const oldest = edgePublisherProfileCache.keys().next().value;
-      if (oldest) edgePublisherProfileCache.delete(oldest);
-    }
-    edgePublisherProfileCache.set(lower, {
-      profile: profileObj,
-      expiresAt: Date.now() + EDGE_PROFILE_CACHE_TTL_MS,
     });
+
+    setBoundedEdgeCache(edgeBlockedPublisherCache, lower, {
+      blocked: isBlocked,
+      expiresAt: l1Exp,
+    });
+    setBoundedEdgeCache(edgePublisherProfileCache, lower, {
+      profile: profileObj,
+      blocked: isBlocked,
+      expiresAt: l1Exp,
+    });
+
+    if (!isBlocked) {
+      profilesMap[pubKey] = profileObj;
+    }
+
+    const redisPayload = isBlocked
+      ? { ...profileObj, _blocked: true }
+      : profileObj;
+    redisWriteCommands.push([
+      "SET",
+      `publisher:profile:${lower}`,
+      JSON.stringify(redisPayload),
+      "EX",
+      EDGE_PROFILE_REDIS_TTL_SECONDS,
+    ]);
+  }
+
+  if (redisWriteCommands.length > 0) {
+    upstashPipeline(redisWriteCommands, 1000).catch(() => null);
   }
 
   return profilesMap;
 }
+
+export const PUBLIC_FEED_STRIPPED_FIELDS = [
+  "user_email",
+  "email",
+  "user_id",
+  "mutual_targets",
+  "target_user_emails",
+  "target_behavior_segments",
+  "bid_price",
+  "is_bidded",
+  "is_boosted",
+  "boosted_amount",
+  "boosted_at",
+  "daily_impression_count",
+  "daily_impression_cap",
+  "rollover_balance",
+  "rollover_started_at",
+  "last_reset_date",
+  "is_rollover",
+  "admin_statement",
+  "mutual_impression_count",
+  "broadening_stage",
+  "is_paused",
+  "scheduled_start_at",
+  "scheduled_end_at",
+  "expires_at",
+  "completed_at",
+  "approved_at",
+  "interest",
+  "industry",
+  "behavior",
+  "lifestyle",
+  "personality",
+  "state",
+  "province",
+  "gender",
+  "employment_status",
+  "age_range",
+  "targeting_all",
+  "cost_per_impression",
+  "impressions",
+  "impression_count",
+  "clicks_poll",
+  "bookmark_count",
+  "mutual_adds_count",
+  "views",
+  "is_highest_bidder",
+  "guaranteed_hold_mins",
+] as const;
 
 export async function sanitizeEdgePublicFeedItems<T extends Record<string, unknown>>(
   items: T[],
@@ -164,12 +363,31 @@ export async function sanitizeEdgePublicFeedItems<T extends Record<string, unkno
       const pubKey =
         (typeof item?.publisher_key === "string" && item.publisher_key.trim()) ||
         (rawEmail ? await getOpaquePublisherKeyEdge(rawEmail) : "");
-      const isOwnAd = Boolean(viewerLower && rawEmail && rawEmail === viewerLower);
-      const isPlatformPost = Boolean(
-        item?.is_admin_post ||
-          (rawEmail && isAdminEmail(rawEmail)) ||
-          item?.ad_type === "admin_broadcast",
+      const isOwnAd =
+        item?.is_own_ad === true ||
+        Boolean(viewerLower && rawEmail && rawEmail === viewerLower);
+      const hasCpiField =
+        item?.cost_per_impression !== undefined && item?.cost_per_impression !== null;
+      const hasImpressionsField =
+        item?.impressions !== undefined && item?.impressions !== null;
+      const isHighlightItem = Boolean(
+        item?.is_highlight || item?.isHighlightAd || item?.feedType === "highlight",
       );
+      const isUnpaidByBudget =
+        !isHighlightItem &&
+        ((hasCpiField && Number(item.cost_per_impression) <= 0) ||
+          (hasImpressionsField && Number(item.impressions) <= 0));
+      const normalizedStyle = String(item?.post_style || "standard").toLowerCase().trim();
+      const isPlatformPost =
+        item?.is_platform_post === true ||
+        Boolean(
+          item?.is_admin_post ||
+            (rawEmail && isAdminEmail(rawEmail)) ||
+            item?.ad_type === "admin_broadcast" ||
+            normalizedStyle === "plain" ||
+            normalizedStyle === "branded" ||
+            isUnpaidByBudget,
+        );
       const rawMutualTargets = parseMutualTargetsEdge(item?.mutual_targets);
       const isMutualTarget =
         item?.is_mutual_target === true ||
@@ -197,11 +415,9 @@ export async function sanitizeEdgePublicFeedItems<T extends Record<string, unkno
         typeof matchedProfile?.profileImage === "string" ? matchedProfile.profileImage.trim() : "";
 
       const cloned: Record<string, unknown> = { ...item };
-      delete cloned.user_email;
-      delete cloned.email;
-      delete cloned.mutual_targets;
-      delete cloned.target_user_emails;
-      delete cloned.target_behavior_segments;
+      for (const field of PUBLIC_FEED_STRIPPED_FIELDS) {
+        delete cloned[field];
+      }
       if (pubKey) cloned.publisher_key = pubKey;
 
       const neutralFallbackName = isPlatformPost
@@ -251,17 +467,44 @@ export async function sanitizeEdgePublicFeedItems<T extends Record<string, unkno
   );
 }
 
+let warnedFeedProfileEarnFallback = false;
+let warnedFeedProfileEarnReuse = false;
+
 export async function signEarnTokenEdge(
   adId: string,
   viewerEmail: string,
   servedAt: number,
   scope: "feed" | "bookmark" | "shared" = "feed",
 ): Promise<string | null> {
-  const secret =
-    Deno.env.get("EARN_TOKEN_SECRET") ||
-    Deno.env.get("AUTH0_SECRET") ||
-    Deno.env.get("NEXTAUTH_SECRET") ||
-    "";
+  const dedicated = (Deno.env.get("EARN_TOKEN_SECRET") || "").trim();
+  let secret = dedicated !== "xea-default-auth0-secret-key-32ch" ? dedicated : "";
+  if (secret) {
+    const auth0Secret = (Deno.env.get("AUTH0_SECRET") || "").trim();
+    const nextAuthSecret = (Deno.env.get("NEXTAUTH_SECRET") || "").trim();
+    if (
+      !warnedFeedProfileEarnReuse &&
+      ((auth0Secret && secret === auth0Secret) ||
+        (nextAuthSecret && secret === nextAuthSecret))
+    ) {
+      warnedFeedProfileEarnReuse = true;
+      console.warn(
+        "⚠️ SECURITY: EARN_TOKEN_SECRET matches AUTH0_SECRET/NEXTAUTH_SECRET in Edge feedProfiles. Rotate EARN_TOKEN_SECRET to a distinct 32+ byte secret."
+      );
+    }
+  } else {
+    secret = [
+      Deno.env.get("AUTH0_SECRET"),
+      Deno.env.get("NEXTAUTH_SECRET"),
+    ]
+      .map((v) => (v || "").trim())
+      .find((v) => Boolean(v && v !== "xea-default-auth0-secret-key-32ch")) || "";
+    if (secret && !warnedFeedProfileEarnFallback) {
+      warnedFeedProfileEarnFallback = true;
+      console.warn(
+        "⚠️ DEPRECATION: EARN_TOKEN_SECRET is unset in Edge feedProfiles; temporarily falling back to AUTH0_SECRET/NEXTAUTH_SECRET. Set a dedicated EARN_TOKEN_SECRET."
+      );
+    }
+  }
   if (!secret || !viewerEmail || !adId) return null;
   try {
     const enc = new TextEncoder();

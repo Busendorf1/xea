@@ -17,6 +17,7 @@ import RevealOnScrollCard from "../MyAds/RevealOnScrollCard";
 import MyNewsCommandBar from "./MyNewsCommandBar";
 import MyNewsPagination from "./MyNewsPagination";
 import { useMyNewsDashboard } from "./useMyNewsDashboard";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import styles from "../MyAds/page.module.css";
 
 type MyNewsProps = {
@@ -24,6 +25,7 @@ type MyNewsProps = {
 };
 
 export default function MyNewsDashboard({ session }: MyNewsProps) {
+  const { t } = useI18n();
   const {
     reviewNews,
     activeNews,
@@ -94,9 +96,9 @@ export default function MyNewsDashboard({ session }: MyNewsProps) {
     <div className={styles.feedContainer}>
       <div className={styles.headerBar}>
         <div className={styles.headerTitleGroup}>
-          <h2 className={styles.headerTitle}>Highlights</h2>
+          <h2 className={styles.headerTitle}>{t("campaigns.highlights", "Highlights")}</h2>
           <p className={styles.headerSubtitle}>
-            Flash highlights, 1–90 day scheduled expiry, and spotlight placement.
+            {t("highlights.subtitle", "Flash highlights, 1–90 day scheduled expiry, and spotlight placement.")}
           </p>
         </div>
 
@@ -115,7 +117,11 @@ export default function MyNewsDashboard({ session }: MyNewsProps) {
             >
               <RotateCw size={13} />
             </motion.span>
-            <span>{refreshing ? "Refreshing..." : "Refresh"}</span>
+            <span>
+              {refreshing
+                ? t("common.refreshing", "Refreshing...")
+                : t("common.refresh", "Refresh")}
+            </span>
           </button>
 
           <Link
@@ -127,7 +133,7 @@ export default function MyNewsDashboard({ session }: MyNewsProps) {
             }}
           >
             <Plus size={14} />
-            <span>New Highlight</span>
+            <span>{t("campaigns.newHighlight", "New Highlight")}</span>
           </Link>
         </div>
       </div>
@@ -174,7 +180,7 @@ export default function MyNewsDashboard({ session }: MyNewsProps) {
             disabled={refreshing}
             className={styles.retryInlineBtn}
           >
-            Retry
+            {t("common.retry", "Retry")}
           </button>
         </div>
       )}
@@ -216,6 +222,7 @@ export default function MyNewsDashboard({ session }: MyNewsProps) {
                       <MyHighlightCard
                         item={item}
                         status="review"
+                        userCountry={userCountry}
                         isSpecsOpen={!!expandedSpecsMap[item.id]}
                         onToggleSpecs={() => toggleSpecsDrawer(item.id)}
                         onTogglePause={handleTogglePause}
@@ -302,6 +309,7 @@ export default function MyNewsDashboard({ session }: MyNewsProps) {
                       <MyHighlightCard
                         item={item}
                         status="active"
+                        userCountry={userCountry}
                         isSpecsOpen={!!expandedSpecsMap[item.id]}
                         onToggleSpecs={() => toggleSpecsDrawer(item.id)}
                         onTogglePause={handleTogglePause}

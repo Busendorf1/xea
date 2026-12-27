@@ -31,6 +31,10 @@ import {
   getCampaignEffectiveCpc,
   resolveAdBookmarkModerationBanner,
 } from "./adUtils";
+import {
+  MODERATION_BOOST_FREEZE_THRESHOLD,
+  isBoostFrozenByReports,
+} from "@/lib/ads/moderationConstants";
 import MultimediaCarousel from "./MultimediaCarousel";
 import AdPerformanceChart from "./AdPerformanceChart";
 import CampaignSpecsDrawer from "./CampaignSpecsDrawer";
@@ -44,6 +48,7 @@ interface MyAdCardProps {
   ad: Ad;
   status: "review" | "active";
   reportsCount: number;
+  hasEscalatedReport?: boolean;
   dismissalsCount: number;
   advertiserBlockCount: number;
   bookmarkRestriction?: BookmarkRestrictionInfo | null;
@@ -61,6 +66,7 @@ interface MyAdCardProps {
   onPublish?: (ad: Ad) => void;
   onOpenBookmarkReminder?: (ad: Ad) => void;
   actionLoading?: boolean;
+  userCountry?: string | null;
   ratedAdIds: Set<string>;
   timeNow: number;
 }
@@ -69,6 +75,7 @@ function MyAdCard({
   ad,
   status,
   reportsCount,
+  hasEscalatedReport = false,
   dismissalsCount,
   advertiserBlockCount,
   bookmarkRestriction,
@@ -86,9 +93,11 @@ function MyAdCard({
   onPublish,
   onOpenBookmarkReminder,
   actionLoading = false,
+  userCountry = null,
   ratedAdIds,
   timeNow,
 }: MyAdCardProps) {
+  const pricingCountry = userCountry || null;
   const rawMediaString = ad.ad_media || ad.ad_media_url || (ad as any).image_url || (ad as any).media_url || "";
   const isVideoMedia = ad.ad_media_type === "video" || /\.(mp4|webm|mov|avi|mkv|3gp)$/i.test(rawMediaString);
   const mediaType = isVideoMedia ? "video" : "image";
@@ -114,6 +123,7 @@ function MyAdCard({
   const phoneClicks = ad.clicks_phone ?? 0;
   const whatsappClicks = ad.clicks_whatsapp ?? 0;
   const websiteClicks = ad.clicks_website ?? 0;
+  const shareClicks = ad.clicks_share ?? 0;
   const emailClicks = ad.clicks_email ?? 0;
   const productCtaClicks = ad.clicks_product_cta ?? 0;
   const iosClicks = ad.clicks_ios ?? 0;
@@ -222,13 +232,13 @@ function MyAdCard({
                 {isBoosted ? (
                   <>
                     Boosted •{" "}
-                    {formatCurrency(boostedAmount > 0 ? boostedAmount : ad.cost_per_impression, ad.country, { convertFromNgn: true })}
+                    {formatCurrency(boostedAmount > 0 ? boostedAmount : ad.cost_per_impression, pricingCountry, { convertFromNgn: true })}
                     {boostedAt ? ` • ${formatAdTimestamp(boostedAt)}` : ""}
                   </>
                 ) : (
                   <>
                     {ad.is_bidded ? "Priority" : "Boosted"} •{" "}
-                    {formatCurrency(ad.cost_per_impression, ad.country, { convertFromNgn: true })}/attention
+                    {formatCurrency(ad.cost_per_impression, pricingCountry, { convertFromNgn: true })}/attention
                   </>
                 )}
               </span>
@@ -455,6 +465,9 @@ function MyAdCard({
                   Website: <strong>{websiteClicks.toLocaleString()}</strong>
                 </span>
               )}
+              <span className={styles.ctaClickItem}>
+                Share: <strong>{shareClicks.toLocaleString()}</strong>
+              </span>
               {(isCtaButtonAllowedForCategory(ad.ad_type, "email") || emailClicks > 0) && (
                 <span className={styles.ctaClickItem}>
                   Email: <strong>{emailClicks.toLocaleString()}</strong>
@@ -570,22 +583,37 @@ function MyAdCard({
             <span className={styles.metricTitle}>Total Spend</span>
             <span className={styles.metricVal}>
               {ad.is_admin_post
-                ? `${formatCurrency(0, ad.country, { convertFromNgn: true })} (Platform)`
-                : formatCurrency(totalSpend, ad.country, { convertFromNgn: true })}
+                ? `${formatCurrency(0, pricingCountry, { convertFromNgn: true })} (Platform)`
+                : formatCurrency(totalSpend, pricingCountry, { convertFromNgn: true })}
             </span>
           </div>
           <div className={styles.metricCell}>
             <span className={styles.metricTitle}>Eff. CPC</span>
             <span className={styles.metricVal}>
-              {effectiveCpc !== null ? formatCurrency(effectiveCpc, ad.country, { convertFromNgn: true }) : "—"}
+              {effectiveCpc !== null ? formatCurrency(effectiveCpc, pricingCountry, { convertFromNgn: true }) : "—"}
             </span>
           </div>
           <div className={styles.metricCell}>
             <span className={styles.metricTitle}>Safety Status</span>
-            {reportsCount === 0 && advertiserBlockCount === 0 ? (
-              <span className={`${styles.metricVal} ${styles.metricValGreen}`}>Clean</span>
+            {isBoostFrozenByReports(reportsCount, hasEscalatedReport) ? (
+              <span className={`${styles.metricVal} ${styles.metricValRed}`}>
+                {hasEscalatedReport
+                  ? "Hold Active"
+                  : `${reportsCount} Flags (Frozen)`}
+              </span>
+            ) : reportsCount > 0 ? (
+              <span
+                className={`${styles.metricVal} ${styles.metricValAmber}`}
+                title={`Pending viewer reports below boost freeze threshold (${MODERATION_BOOST_FREEZE_THRESHOLD}).`}
+              >
+                {reportsCount}/{MODERATION_BOOST_FREEZE_THRESHOLD} Pending
+              </span>
+            ) : advertiserBlockCount > 0 ? (
+              <span className={`${styles.metricVal} ${styles.metricValAmber}`}>
+                {advertiserBlockCount} {advertiserBlockCount === 1 ? "Block" : "Blocks"}
+              </span>
             ) : (
-              <span className={`${styles.metricVal} ${styles.metricValRed}`}>{reportsCount} Flags</span>
+              <span className={`${styles.metricVal} ${styles.metricValGreen}`}>Clean</span>
             )}
           </div>
           <div className={styles.metricCell}>
@@ -618,6 +646,7 @@ function MyAdCard({
         deletionCountdown={deletionCountdown}
         actionButtons={actionButtons}
         reportsCount={reportsCount}
+        hasEscalatedReport={hasEscalatedReport}
         isSpecsOpen={isSpecsOpen}
         actionLoading={actionLoading}
         ratedAdIds={ratedAdIds}
@@ -640,8 +669,10 @@ function MyAdCard({
 
       <CampaignSpecsDrawer
         ad={ad}
+        userCountry={pricingCountry}
         isOpen={isSpecsOpen}
         reportsCount={reportsCount}
+        hasEscalatedReport={hasEscalatedReport}
         dismissalsCount={dismissalsCount}
         advertiserBlockCount={advertiserBlockCount}
         daysInfo={daysInfo}

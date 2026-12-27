@@ -1,0 +1,38 @@
+/**
+ * Canonical reserved username blocklist matching Edge `supabase/functions/_shared/cors.ts`.
+ * Shared across Web `/api/update` and `/api/profile/check-username`.
+ */
+export const RESERVED_USERNAMES = new Set<string>([
+  "admin",
+  "administrator",
+  "paayh",
+  "paayhofficial",
+  "paayh_official",
+  "paayh_support",
+  "paayh_admin",
+  "support",
+  "help",
+  "helpcenter",
+  "moderator",
+  "mod",
+  "staff",
+  "official",
+  "system",
+  "security",
+  "billing",
+  "payments",
+  "finance",
+  "treasury",
+  "root",
+  "api",
+  "auth",
+  "login",
+  "logout",
+  "xea",
+  "xea_admin",
+  "xea_support",
+  "noreply",
+  "no-reply",
+  "postmaster",
+  "abuse",
+]);

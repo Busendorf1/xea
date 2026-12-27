@@ -2,6 +2,11 @@ import type { TargetableAd, ViewerTargetingProfile } from "./types";
 import { computeCampaignBroadeningPlan } from "./broadeningPlan";
 import { evaluateAdTargeting } from "./matchEvaluator";
 import {
+  getEffectiveBidPrice,
+  isBiddedAdCandidate,
+  resolveAdPoolCategory,
+} from "../feed/categoryPoolKeys";
+import {
   WILDCARD_VALUES,
   getViewerAge,
   isUnrestrictedTarget,
@@ -101,9 +106,19 @@ export function rankAndFilterTargetedAds<T extends TargetableAd>(
   const nowMs = Date.now();
   const disableNearestFallback = options.allowNearestFallback === false;
 
-  const strictMatches: Array<{ ad: T; totalScore: number; bidPrice: number; createdAtMs: number }> = [];
-  const geoDemoMatches: Array<{ ad: T; totalScore: number; bidPrice: number; createdAtMs: number }> = [];
-  const nearestFallbackMatches: Array<{ ad: T; totalScore: number; bidPrice: number; createdAtMs: number }> = [];
+  interface ScoredMatch<M> {
+    ad: M;
+    category: string;
+    totalScore: number;
+    relevanceScore: number;
+    effectivePrice: number;
+    bidPrice: number;
+    createdAtMs: number;
+  }
+
+  const strictMatches: Array<ScoredMatch<T>> = [];
+  const geoDemoMatches: Array<ScoredMatch<T>> = [];
+  const nearestFallbackMatches: Array<ScoredMatch<T>> = [];
 
   for (const ad of ads) {
     if (!ad || !ad.id) continue;
@@ -125,21 +140,25 @@ export function rankAndFilterTargetedAds<T extends TargetableAd>(
       allowRolloverPsychographics: false,
       broadeningStage: 0,
     });
-    const rawBid = Number(ad.bid_price || 0);
-    const rawCpi = Number(ad.cost_per_impression || ad.impression || 25);
-    const isBiddedAd = Boolean(ad.is_bidded) || (rawBid > 0 && rawBid > rawCpi);
-    const bidPrice = rawBid > 0 ? rawBid : rawCpi;
-    // Tier-aware bid bonus: prevents unbidded high-tier floor ads (e.g. Politics ₦748)
-    // from outranking bidded ads (e.g. Individual ₦26) and preserves relative bid differences above ₦250.
+    const category = resolveAdPoolCategory(ad);
+    const isBiddedAd = isBiddedAdCandidate(ad);
+    const bidPrice = getEffectiveBidPrice(ad);
+    const effectivePrice = Math.max(0, bidPrice);
+    // Per-category bid bonus: strictly separates bidded ads from floor ads WITHIN the same
+    // category bucket. Cross-category ordering below compares raw relevance & effectivePrice
+    // so a bidded Individual ad (₦26) can NEVER outrank an unbidded Politics floor ad (₦748).
     const bidBonus = isBiddedAd
-      ? (150 + Math.max(0, bidPrice)) * plan.urgencyMultiplier
-      : Math.min(100, Math.max(0, bidPrice) * 0.1) * plan.urgencyMultiplier;
+      ? (150 + effectivePrice) * plan.urgencyMultiplier
+      : Math.min(100, effectivePrice * 0.1) * plan.urgencyMultiplier;
     const createdAtMs = ad.created_at ? new Date(ad.created_at).getTime() || 0 : 0;
 
     if (strictEval.matches && strictEval.isStrictMatch) {
       strictMatches.push({
         ad,
+        category,
         totalScore: strictEval.relevanceScore * 2 * plan.urgencyMultiplier + bidBonus,
+        relevanceScore: strictEval.relevanceScore * 2 * plan.urgencyMultiplier,
+        effectivePrice,
         bidPrice,
         createdAtMs,
       });
@@ -166,7 +185,10 @@ export function rankAndFilterTargetedAds<T extends TargetableAd>(
         const combinedRelevance = Math.max(broadenedEval.relevanceScore, nearestScore);
         strictMatches.push({
           ad,
+          category,
           totalScore: combinedRelevance * 1.35 * plan.urgencyMultiplier + bidBonus * 0.85,
+          relevanceScore: combinedRelevance * 1.35 * plan.urgencyMultiplier,
+          effectivePrice,
           bidPrice,
           createdAtMs,
         });
@@ -174,64 +196,94 @@ export function rankAndFilterTargetedAds<T extends TargetableAd>(
       }
     }
 
-    const relaxedEval = evaluateAdTargeting(ad, viewer, {
-      allowRolloverPsychographics: true,
-      broadeningStage: 0,
-    });
-    if (relaxedEval.matches) {
-      geoDemoMatches.push({
-        ad,
-        totalScore: relaxedEval.relevanceScore * plan.urgencyMultiplier + bidBonus * 0.5,
-        bidPrice,
-        createdAtMs,
-      });
-      continue;
-    }
+    // Stage 0 campaigns strictly preserve paid psychographic targeting — relaxation only begins
+    // once a campaign enters broadeningStage >= 1 (handled directly in broadenedEval above).
 
     if (!disableNearestFallback) {
       const nearestScore = scoreNearestAvailableMatch(ad, viewer);
       nearestFallbackMatches.push({
         ad,
+        category,
         totalScore:
           plan.broadeningStage === 2 || plan.durationRatio >= 1.0
             ? (nearestScore + bidBonus * 0.35) * plan.urgencyMultiplier
             : nearestScore + bidBonus * 0.25,
+        relevanceScore: nearestScore * plan.urgencyMultiplier,
+        effectivePrice,
         bidPrice,
         createdAtMs,
       });
     }
   }
 
-  const sortByScoreThenBid = (
-    a: { totalScore: number; bidPrice: number; createdAtMs: number },
-    b: { totalScore: number; bidPrice: number; createdAtMs: number }
-  ) => b.totalScore - a.totalScore || b.bidPrice - a.bidPrice || b.createdAtMs - a.createdAtMs;
+  const sortByScoreThenBid = (a: ScoredMatch<T>, b: ScoredMatch<T>) =>
+    b.totalScore - a.totalScore || b.bidPrice - a.bidPrice || b.createdAtMs - a.createdAtMs;
 
-  strictMatches.sort(sortByScoreThenBid);
+  const orderByCategoryRoundRobin = (items: Array<ScoredMatch<T>>): T[] => {
+    const byCategory = new Map<string, Array<ScoredMatch<T>>>();
+    for (const item of items) {
+      const arr = byCategory.get(item.category);
+      if (arr) arr.push(item);
+      else byCategory.set(item.category, [item]);
+    }
+    const buckets = Array.from(byCategory.entries()).map(([category, list]) => {
+      list.sort(sortByScoreThenBid);
+      const maxRelevance = Math.max(...list.map((i) => i.relevanceScore));
+      const maxEffectivePrice = Math.max(...list.map((i) => i.effectivePrice));
+      const latestCreatedAtMs = Math.max(...list.map((i) => i.createdAtMs));
+      return { category, list, maxRelevance, maxEffectivePrice, latestCreatedAtMs };
+    });
+    buckets.sort(
+      (a, b) =>
+        b.maxRelevance - a.maxRelevance ||
+        b.maxEffectivePrice - a.maxEffectivePrice ||
+        b.latestCreatedAtMs - a.latestCreatedAtMs ||
+        a.category.localeCompare(b.category)
+    );
+    const out: T[] = [];
+    let cursor = 0;
+    while (buckets.some((b) => b.list.length > 0)) {
+      const bucket = buckets[cursor % buckets.length];
+      cursor++;
+      if (bucket.list.length > 0) {
+        const picked = bucket.list.shift()!;
+        out.push({ ...picked.ad, _relevanceScore: picked.relevanceScore } as T);
+      }
+    }
+    return out;
+  };
 
   if (strictMatches.length >= minResults) {
-    return spaceFeedAdsByAdvertiser(strictMatches.map((item) => item.ad));
+    return spaceFeedAdsByAdvertiser(orderByCategoryRoundRobin(strictMatches));
   }
 
-  geoDemoMatches.sort(sortByScoreThenBid);
-  const combined = [
-    ...strictMatches.map((item) => item.ad),
-    ...geoDemoMatches.slice(0, minResults - strictMatches.length).map((item) => item.ad),
+  const geoDemoMatchByAd = new Map<T, ScoredMatch<T>>(geoDemoMatches.map((m) => [m.ad, m]));
+  const combinedMatches: Array<ScoredMatch<T>> = [
+    ...strictMatches,
+    ...orderByCategoryRoundRobin(geoDemoMatches)
+      .slice(0, minResults - strictMatches.length)
+      .map((ad) => geoDemoMatchByAd.get((ad as any)) || geoDemoMatches.find((m) => m.ad.id === ad.id)!)
+      .filter(Boolean),
   ];
 
   if (
     !disableNearestFallback &&
-    (options.allowNearestFallback || combined.length === 0) &&
-    combined.length < minResults &&
+    (options.allowNearestFallback || combinedMatches.length === 0) &&
+    combinedMatches.length < minResults &&
     nearestFallbackMatches.length > 0
   ) {
-    nearestFallbackMatches.sort(sortByScoreThenBid);
-    combined.push(
-      ...nearestFallbackMatches.slice(0, minResults - combined.length).map((item) => item.ad)
+    const extraAds = orderByCategoryRoundRobin(nearestFallbackMatches).slice(
+      0,
+      minResults - combinedMatches.length
+    );
+    combinedMatches.push(
+      ...extraAds
+        .map((ad) => nearestFallbackMatches.find((m) => m.ad.id === ad.id)!)
+        .filter(Boolean)
     );
   }
 
-  return spaceFeedAdsByAdvertiser(combined);
+  return spaceFeedAdsByAdvertiser(orderByCategoryRoundRobin(combinedMatches));
 }
 
 export function spaceFeedAdsByAdvertiser<T extends TargetableAd>(ads: T[], minGap = 2): T[] {

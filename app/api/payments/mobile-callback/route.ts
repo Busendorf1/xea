@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { sanitizeRedirectUrl } from "@/lib/security/redirectHelper";
+import { generateCspNonce } from "@/lib/security/csp";
 
 export const dynamic = "force-dynamic";
 
@@ -36,6 +37,7 @@ export async function GET(req: NextRequest) {
     .replace(/\u2028/g, "\\u2028")
     .replace(/\u2029/g, "\\u2029");
 
+  const nonce = generateCspNonce();
   const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -94,7 +96,7 @@ export async function GET(req: NextRequest) {
     <p>Taking you back into the app to confirm your payment...</p>
     <a id="returnBtn" class="btn" href="${safeHref}">Open Paayh App</a>
   </div>
-  <script>
+  <script nonce="${nonce}">
     (function () {
       var target = ${safeJsUrl};
       var fallbackTimer = null;
@@ -128,7 +130,7 @@ export async function GET(req: NextRequest) {
       "Referrer-Policy": "no-referrer",
       "X-Frame-Options": "DENY",
       "X-Content-Type-Options": "nosniff",
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
+      "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; base-uri 'none'; frame-ancestors 'none'`,
     },
   });
 }

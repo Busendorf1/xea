@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { motion } from "framer-motion";
 import { Activity, BarChart3, Globe2, RefreshCw } from "lucide-react";
 import styles from "./ClientAnalyticsPage.module.css";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import ClientAnalyticsMarketTab from "./ClientAnalyticsMarketTab";
 import ClientAnalyticsPersonalTab from "./ClientAnalyticsPersonalTab";
 import {
@@ -151,6 +152,7 @@ export default function ClientAnalyticsPage({ user }: ClientAnalyticsPageProps) 
   };
 
   const isRefreshing = activeTab === "market" ? loadingMarket : loadingPersonal;
+  const { t } = useI18n();
   const unitOrder = marketData?.unitOrder?.length
     ? marketData.unitOrder
     : CLIENT_ATTENTION_UNIT_ORDER;
@@ -173,10 +175,12 @@ export default function ClientAnalyticsPage({ user }: ClientAnalyticsPageProps) 
       >
         <div className={styles.headerTitleBlock}>
          
-          <h1 className={styles.pageTitle}>Analytics</h1>
+          <h1 className={styles.pageTitle}>{t("analytics.title", "Analytics")}</h1>
           <p className={styles.pageSubtitle}>
-            Live attention worth unit rates, marketplace demand intensity, and your verified
-            listener and campaign performance.
+            {t(
+              "analytics.subtitle",
+              "Live attention worth unit rates, marketplace demand intensity, and your verified listener and campaign performance."
+            )}
           </p>
         </div>
 
@@ -194,7 +198,7 @@ export default function ClientAnalyticsPage({ user }: ClientAnalyticsPageProps) 
             className={styles.refreshBtn}
           >
             <RefreshCw size={14} className={isRefreshing ? styles.spinIcon : undefined} />
-            <span>{isRefreshing ? "Updating..." : "Refresh"}</span>
+            <span>{isRefreshing ? t("common.updating", "Updating...") : t("common.refresh", "Refresh")}</span>
           </button>
         </div>
       </motion.header>
@@ -204,8 +208,8 @@ export default function ClientAnalyticsPage({ user }: ClientAnalyticsPageProps) 
         <div className={styles.segmentedTabs} role="tablist" aria-label="Analytics sections">
           {(
             [
-              { id: "market" as const, label: "Attention Market", Icon: Activity },
-              { id: "me" as const, label: "My Analytics", Icon: BarChart3 },
+              { id: "market" as const, label: t("analytics.marketTab", "Attention Market"), Icon: Activity },
+              { id: "me" as const, label: t("analytics.personalTab", "My Analytics"), Icon: BarChart3 },
             ] as const
           ).map(({ id, label, Icon }) => {
             const active = activeTab === id;
@@ -237,7 +241,7 @@ export default function ClientAnalyticsPage({ user }: ClientAnalyticsPageProps) 
         </div>
 
         {generatedStamp && (
-          <span className={styles.syncCaption}>Updated {generatedStamp}</span>
+          <span className={styles.syncCaption}>{t("analytics.updated", "Updated")} {generatedStamp}</span>
         )}
       </div>
 
@@ -245,7 +249,7 @@ export default function ClientAnalyticsPage({ user }: ClientAnalyticsPageProps) 
         <div className={styles.errorBanner} role="alert">
           <span>{errorMsg}</span>
           <button type="button" onClick={handleManualRefresh} className={styles.retryBtn}>
-            Retry
+            {t("common.retry", "Retry")}
           </button>
         </div>
       )}

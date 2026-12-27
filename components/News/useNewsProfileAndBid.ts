@@ -102,15 +102,19 @@ export function useHighestBidSync(
     let cancelled = false;
     const fetchTopBid = async () => {
       try {
+        const countryParam =
+          billingCountry && billingCountry.trim()
+            ? `&country=${encodeURIComponent(billingCountry.trim())}`
+            : "";
         const res = await fetch(
-          `/api/highlights?highestBid=true&highlightType=${highlightType}&interest=${encodeURIComponent(interest)}`
+          `/api/highlights?highestBid=true&highlightType=${highlightType}&interest=${encodeURIComponent(interest)}${countryParam}`
         );
         if (res.ok && !cancelled) {
           const data = await res.json().catch(() => ({}));
           const top = Math.max(defaultFloor, Number(data.highestBid || defaultFloor));
           setHighestBid(top);
           if (!preserveBid) {
-            setBidPriceRef.current((prev) => (top >= prev ? top + (highlightType === "feed" ? 1000 : 200) : prev));
+            setBidPriceRef.current((prev) => (top >= prev ? top + (highlightType === "feed" ? 2500 : 200) : prev));
           }
         }
       } catch {}
@@ -119,7 +123,7 @@ export function useHighestBidSync(
     return () => {
       cancelled = true;
     };
-  }, [interest, highlightType, defaultFloor]);
+  }, [interest, highlightType, defaultFloor, billingCountry]);
 
   return highestBid;
 }
