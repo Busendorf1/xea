@@ -232,7 +232,7 @@ services:
       targetMemoryPercent: 80
     # Ensure ffmpeg binary is available on PATH (node_modules/.bin is automatically added by yarn)
     buildCommand: >-
-      yarn install --frozen-lockfile && (command -v ffmpeg >/dev/null 2>&1 || (yarn add --no-lockfile ffmpeg-static && ln -sf "$(node -e 'console.log(require("ffmpeg-static"))')" ./node_modules/.bin/ffmpeg))
+      yarn install --frozen-lockfile && (command -v ffmpeg >/dev/null 2>&1 || (yarn add --no-lockfile ffmpeg-static && FFMPEG_BIN="$(node -e 'console.log(require("ffmpeg-static") || "")')" && test -n "$FFMPEG_BIN" && test -x "$FFMPEG_BIN" && mkdir -p ./node_modules/.bin && ln -sf "$FFMPEG_BIN" ./node_modules/.bin/ffmpeg))
     startCommand: WORKER_ROLE=hls yarn worker
     envVars:
       - key: NODE_ENV

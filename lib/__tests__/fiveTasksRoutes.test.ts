@@ -118,7 +118,7 @@ describe("Route Regression Guards: /api/profile & /api/feed", () => {
     };
 
     const ad2 = {
-      id: "ad_shared_2",
+      id: "22222222-2222-4222-8222-222222222202",
       user_email: "pub1@paayh.com",
       ad_content: "Shared ad already in feed at index 1",
       is_paused: false,
@@ -130,7 +130,7 @@ describe("Route Regression Guards: /api/profile & /api/feed", () => {
     };
 
     const adExternal = {
-      id: "ad_shared_ext",
+      id: "33333333-3333-4333-8333-333333333303",
       user_email: "extpub@paayh.com",
       ad_content: "Shared ad not in initial pool",
       is_paused: false,
@@ -175,7 +175,12 @@ describe("Route Regression Guards: /api/profile & /api/feed", () => {
                 eq: vi.fn((col: string, val: unknown) => {
                   if (col === "id") {
                     sharedPkLookupSpy(val);
-                    const found = val === "ad_shared_2" ? ad2 : val === "ad_shared_ext" ? adExternal : null;
+                    const found =
+                      val === "22222222-2222-4222-8222-222222222202"
+                        ? ad2
+                        : val === "33333333-3333-4333-8333-333333333303"
+                        ? adExternal
+                        : null;
                     return {
                       maybeSingle: vi.fn().mockResolvedValue({ data: found, error: null }),
                     };
@@ -232,27 +237,27 @@ describe("Route Regression Guards: /api/profile & /api/feed", () => {
     expect(sharedPkLookupSpy).not.toHaveBeenCalled();
 
     // 2. Valid sharedAdId renders ONLY that single ad (zero other feed ads leaked)
-    const goodRes = await GET(new NextRequest("https://paayh.com/api/feed?sharedAdId=ad_shared_2"));
+    const goodRes = await GET(new NextRequest("https://paayh.com/api/feed?sharedAdId=22222222-2222-4222-8222-222222222202"));
     const goodJson = await goodRes.json();
     expect(goodRes.status).toBe(200);
     expect(goodJson.sharedAdMode).toBe(true);
     expect(goodJson.ads).toHaveLength(1);
-    expect(goodJson.ads?.[0]?.id).toBe("ad_shared_2");
+    expect(goodJson.ads?.[0]?.id).toBe("22222222-2222-4222-8222-222222222202");
 
     // 3. Pagination (offset > 0) in sharedAdId mode returns empty array (no extra ads around it)
-    const pagedRes = await GET(new NextRequest("https://paayh.com/api/feed?sharedAdId=ad_shared_2&offset=10"));
+    const pagedRes = await GET(new NextRequest("https://paayh.com/api/feed?sharedAdId=22222222-2222-4222-8222-222222222202&offset=10"));
     const pagedJson = await pagedRes.json();
     expect(pagedRes.status).toBe(200);
     expect(pagedJson.sharedAdMode).toBe(true);
     expect(pagedJson.ads).toHaveLength(0);
 
     // 4. Valid sharedAdId outside pool renders ONLY that single ad and hydrates its publisher profile via opaque publisher_key
-    const extRes = await GET(new NextRequest("https://paayh.com/api/feed?sharedAdId=ad_shared_ext"));
+    const extRes = await GET(new NextRequest("https://paayh.com/api/feed?sharedAdId=33333333-3333-4333-8333-333333333303"));
     const extJson = await extRes.json();
     expect(extRes.status).toBe(200);
     expect(extJson.sharedAdMode).toBe(true);
     expect(extJson.ads).toHaveLength(1);
-    expect(extJson.ads?.[0]?.id).toBe("ad_shared_ext");
+    expect(extJson.ads?.[0]?.id).toBe("33333333-3333-4333-8333-333333333303");
     expect(extJson.ads?.[0]?.user_email).toBeUndefined();
     const extPubKey = extJson.ads?.[0]?.publisher_key;
     expect(extPubKey).toMatch(/^pub_[a-f0-9]{16}$/);

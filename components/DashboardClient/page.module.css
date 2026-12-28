@@ -137,12 +137,17 @@
 }
 
 .desktopLeftHeader:hover {
+  background-color: rgba(15, 20, 25, 0.07);
+}
+
+:global([data-theme='dark']) .desktopLeftHeader:hover {
   background-color: rgba(255, 255, 255, 0.08);
 }
 
-[data-theme='white'] .desktopLeftHeader:hover,
-[data-theme='light'] .desktopLeftHeader:hover {
-  background-color: rgba(15, 20, 25, 0.07);
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .desktopLeftHeader:hover {
+    background-color: rgba(255, 255, 255, 0.08);
+  }
 }
 
 .desktopLeftHeaderLeft {
@@ -260,14 +265,19 @@
 }
 
 .menuButton:hover {
-  background-color: rgba(255, 255, 255, 0.08);
+  background-color: rgba(15, 20, 25, 0.07);
   color: var(--foreground);
   font-weight: 600;
 }
 
-[data-theme='white'] .menuButton:hover,
-[data-theme='light'] .menuButton:hover {
-  background-color: rgba(15, 20, 25, 0.07);
+:global([data-theme='dark']) .menuButton:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .menuButton:hover {
+    background-color: rgba(255, 255, 255, 0.08);
+  }
 }
 
 .menuButton:hover svg {
@@ -602,13 +612,18 @@
 }
 
 .termsSubLink:hover {
-  background-color: rgba(255, 255, 255, 0.08);
+  background-color: rgba(15, 20, 25, 0.07);
   color: var(--foreground);
 }
 
-[data-theme='white'] .termsSubLink:hover,
-[data-theme='light'] .termsSubLink:hover {
-  background-color: rgba(15, 20, 25, 0.07);
+:global([data-theme='dark']) .termsSubLink:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .termsSubLink:hover {
+    background-color: rgba(255, 255, 255, 0.08);
+  }
 }
 
 @media screen and (min-width: 1440px) {

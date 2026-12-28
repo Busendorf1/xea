@@ -93,7 +93,7 @@ describe("Five User Fixes Regression Suite", () => {
       })
     );
 
-    expect(html).toContain('placeholder="Title"');
+    expect(html).toContain('placeholder="Highlight Title"');
     expect(html).not.toContain("Grand Opening Sale");
   });
 

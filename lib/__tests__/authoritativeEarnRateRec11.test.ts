@@ -106,6 +106,29 @@ function loadRealSharedBufferShards(): Record<string, unknown> {
   return mod.exports;
 }
 
+function loadRealSharedTelemetryReplay(): Record<string, unknown> {
+  const absPath = path.join(process.cwd(), "supabase/functions/_shared/telemetryReplay.ts");
+  const raw = fs.readFileSync(absPath, "utf8");
+  const transpiled = ts.transpileModule(raw, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      esModuleInterop: true,
+    },
+    fileName: absPath,
+  }).outputText;
+  const mod = { exports: {} as Record<string, unknown> };
+  const fn = new Function("require", "module", "exports", transpiled);
+  fn(
+    (s: string) => {
+      throw new Error(`Unexpected import in telemetryReplay.ts: ${s}`);
+    },
+    mod,
+    mod.exports,
+  );
+  return mod.exports;
+}
+
 function loadEdgeModule(
   relPath: string,
   moduleExports: Record<string, Record<string, unknown>>,
@@ -136,6 +159,9 @@ function loadEdgeModule(
     if (specifier === "../_shared/bufferShards.ts") {
       return loadRealSharedBufferShards();
     }
+    if (specifier === "../_shared/telemetryReplay.ts") {
+      return loadRealSharedTelemetryReplay();
+    }
     throw new Error(`Unexpected import in ${relPath}: ${specifier}`);
   };
 
@@ -165,6 +191,15 @@ describe("Recommendation #11: Authoritative earn rate computation in SQL", () =>
     const migDir = path.join(process.cwd(), "supabase/migrations");
     const files = fs.readdirSync(migDir).filter((f) => f.endsWith(".sql")).sort();
     const legacyKnownDuplicates = new Set(["003", "008", "20261220020000"]);
+    const EXACT_NOT_ILIKE_INDEX_ALLOWLIST = new Map([
+      [
+        "20261226140000_auto_restore_withdrawal_indexes_rec1.sql",
+        new Set([
+          "OR (metadata->>'gateway_status') NOT ILIKE 'success'",
+          "OR (metadata->>'security_status') NOT ILIKE 'expired_restored'",
+        ]),
+      ],
+    ]);
     const seen = new Map<string, string>();
     const lintErrors: string[] = [];
 
@@ -190,7 +225,16 @@ describe("Recommendation #11: Authoritative earn rate computation in SQL", () =>
             lintErrors.push(`SECURITY DEFINER missing REVOKE ALL in ${file}`);
           }
         }
-        if (/\bILIKE\b/i.test(stripped)) lintErrors.push(`ILIKE found in ${file}`);
+        if (/\bILIKE\b/i.test(stripped)) {
+          const allowedLines = EXACT_NOT_ILIKE_INDEX_ALLOWLIST.get(file);
+          const disallowedIlikeLines = stripped
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter((l) => /\bILIKE\b/i.test(l) && (!allowedLines || !allowedLines.has(l) || l.includes("%")));
+          if (disallowedIlikeLines.length > 0) {
+            lintErrors.push(`ILIKE found in ${file}`);
+          }
+        }
         const bareIndexes = rawSql.split(/\r?\n/).filter(
           (l) =>
             /^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\b/i.test(l) &&
@@ -661,6 +705,11 @@ describe("Recommendation #11: Authoritative earn rate computation in SQL", () =>
           acquireEdgeEarnClaimLockAndPace: async () => ({ ok: true, lockedInRedis: false, lockOwner: "o" }),
           archiveExhaustedAd: async () => {},
           buildEdgeTelemetryReplayKey: async () => "used:telemetry:earner@paayh.com:000000000000000000000000",
+          buildEdgeTelemetryReplayKeys: async () => ({
+            primary: "used:telemetry:earner@paayh.com:000000000000000000000000",
+            coarse: "",
+            extraKeys: [],
+          }),
           checkEdgeEarnTokenReplay: async () => ({ ok: true, tokenHash: "h" }),
           commitEdgeEarnTokens: async () => {},
           extractFeedTokenParams: () => ({ token: "t" }),

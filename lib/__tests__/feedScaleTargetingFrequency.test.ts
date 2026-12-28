@@ -198,6 +198,13 @@ describe("Feed Scale, Schema Resilience, Targeting & Frequency Cap (500M+)", () 
             },
           };
         }
+        if (table === "deactivated_users") {
+          return {
+            select: () => ({
+              in: async () => ({ data: [], error: null }),
+            }),
+          };
+        }
         return {};
       });
 
@@ -205,7 +212,6 @@ describe("Feed Scale, Schema Resilience, Targeting & Frequency Cap (500M+)", () 
       expect(selectHistory).toContain(AD_SELECT_FIELDS);
       expect(selectHistory).toContain(AD_SELECT_FIELDS_FALLBACK);
       expect(selectHistory).toContain(AD_SELECT_FIELDS_MINIMAL);
-      expect(queriedTables).not.toContain("deactivated_users");
       expect(mocks.redisSmismember).toHaveBeenCalled();
       expect(pool.map((a) => a.id)).toEqual(["ad-active"]);
     });
@@ -434,10 +440,13 @@ describe("Feed Scale, Schema Resilience, Targeting & Frequency Cap (500M+)", () 
           [null, {}],                             // lastViewedHashKey
         ]),
       });
-      mocks.redisMget.mockResolvedValue([
-        JSON.stringify(adStage0Relaxed),
-        JSON.stringify(adStage1Broadened),
-      ]);
+      mocks.redisMget.mockImplementation(async (...rawKeys: any[]) =>
+        rawKeys.flat().map((k) => {
+          if (k === `ad:detail:${adStage0Relaxed.id}`) return JSON.stringify(adStage0Relaxed);
+          if (k === `ad:detail:${adStage1Broadened.id}`) return JSON.stringify(adStage1Broadened);
+          return null;
+        })
+      );
       mocks.redisSmembers.mockResolvedValue([]);
       mocks.redisHgetall.mockResolvedValue({});
 

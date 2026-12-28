@@ -880,7 +880,8 @@ describe("Step 4 (P0-8, P0-9, P0-10) — Wallet PIN Step-Up Auth, Lockout Integr
         expect((await badRes.json()).code, badPayload).toBe("STEP_UP_AUTH_REQUIRED");
       }
 
-      // 6. Deployed Deno production without Upstash configured -> stepUpOtpToken fails closed
+      // 6. Deployed Deno production without Upstash configured -> reset fails closed
+      // (acquirePinVerifyLock runs first and rejects with 503 PIN_SERVICE_UNAVAILABLE).
       installDenoEnv({
         PII_ENCRYPTION_KEY: TEST_MASTER_KEY,
         PIN_RESET_OTP_SECRET: TEST_OTP_SECRET,
@@ -900,8 +901,8 @@ describe("Step 4 (P0-8, P0-9, P0-10) — Wallet PIN Step-Up Auth, Lockout Integr
         },
         new Request("https://edge.test/user-action"),
       );
-      expect(unconfOtpRes.status).toBe(403);
-      expect((await unconfOtpRes.json()).code).toBe("STEP_UP_AUTH_REQUIRED");
+      expect(unconfOtpRes.status).toBe(503);
+      expect((await unconfOtpRes.json()).code).toBe("PIN_SERVICE_UNAVAILABLE");
     });
 
     it("Edge _shared/walletPin.ts fails closed on DB lock_timeout and honors Redis wallet_pin_fail + wallet_pin_reset_fail with Math.max", async () => {

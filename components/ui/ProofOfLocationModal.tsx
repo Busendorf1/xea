@@ -13,7 +13,9 @@ import {
 } from "@/lib/utils/locationHelper";
 import {
   LOCATION_SKIPPED_LEGACY_KEY,
+  getScopedStorageKey,
   readLocationSkippedForViewer,
+  readManualLocationPendingForViewer,
   setLocationSkippedForViewer,
 } from "@/lib/utils/scopedClientStorage";
 import styles from "./ProofOfLocationModal.module.css";
@@ -72,15 +74,14 @@ export default function ProofOfLocationModal({
         return;
       }
 
-      const manualPending = localStorage.getItem(MANUAL_LOCATION_PENDING_KEY);
-      if (manualPending === "true") {
+      if (readManualLocationPendingForViewer(cleanEmail)) {
         setVisible(true);
         return;
       }
 
-      const rawAttestation =
-        localStorage.getItem(`${PROOF_OF_LOCATION_KEY_PREFIX}${cleanEmail}`) ||
-        localStorage.getItem(`${PROOF_OF_LOCATION_KEY_PREFIX}active`);
+      const rawAttestation = localStorage.getItem(
+        `${PROOF_OF_LOCATION_KEY_PREFIX}${cleanEmail}`
+      );
 
       if (!rawAttestation) {
         setVisible(true);
@@ -126,15 +127,13 @@ export default function ProofOfLocationModal({
   useEffect(() => {
     if (typeof window === "undefined") return;
     const handleOpen = () => {
-      try {
-        sessionStorage.removeItem(LOCATION_SKIPPED_KEY);
-      } catch {}
+      setLocationSkippedForViewer(email, false);
       setErrorMsg(null);
       setVisible(true);
     };
     window.addEventListener("paayh:open_location_modal", handleOpen);
     return () => window.removeEventListener("paayh:open_location_modal", handleOpen);
-  }, []);
+  }, [email]);
 
   // Lock background scroll & block Escape key while Proof of Location modal is active
   useEffect(() => {
@@ -231,7 +230,10 @@ export default function ProofOfLocationModal({
         longitude: gpsResult.longitude,
       });
 
-      localStorage.setItem("paayh_last_geo_recalibrate", String(Date.now()));
+      localStorage.setItem(
+        getScopedStorageKey("paayh_last_geo_recalibrate", email),
+        String(Date.now())
+      );
       setLocationSkippedForViewer(email, false);
       window.dispatchEvent(new CustomEvent("paayh:location_verified"));
 

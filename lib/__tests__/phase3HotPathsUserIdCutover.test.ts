@@ -1049,6 +1049,7 @@ describe("Phase 3.2 — Hot-Path UUID user_id Cutover & Dual-Write Parity", () =
           jsonResponse: (d: unknown, status = 200) => new Response(JSON.stringify(d), { status }),
         },
         "../_shared/rateLimit.ts": {
+          checkEdgeRateLimit: async () => ({ allowed: true }),
           upstashPipeline: async () => null,
         },
         "../_shared/userIdResolver.ts": {
@@ -1108,6 +1109,11 @@ describe("Phase 3.2 — Hot-Path UUID user_id Cutover & Dual-Write Parity", () =
           acquireEdgeEarnClaimLockAndPace: async () => ({ ok: true, lockKey: "k", lockOwner: "o", lockedInRedis: false }),
           archiveExhaustedAd: async () => {},
           buildEdgeTelemetryReplayKey: async () => "replay:key:test",
+          buildEdgeTelemetryReplayKeys: async () => ({
+            primary: "replay:key:test",
+            coarse: "",
+            extraKeys: [],
+          }),
           checkEdgeEarnTokenReplay: async () => ({ ok: true }),
           commitEdgeEarnTokens: async () => ({ ok: true }),
           extractFeedTokenParams: () => ({ token: "t", servedAtRaw: String(Date.now()) }),

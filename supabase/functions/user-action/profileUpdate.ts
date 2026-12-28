@@ -1004,16 +1004,6 @@ export async function handleRecalibrateLocation(
   }
 
   const adminUser = isAdminEmail(cleanEmail);
-  if (!adminUser) {
-    const recalLimit = await checkEdgeRateLimit(`recalibrate_loc:${cleanEmail}`, 10, 86_400);
-    if (!recalLimit.allowed) {
-      return errorResponse(
-        "Location recalibration limit reached for today. Please try again later.",
-        429,
-        { retryAfter: recalLimit.retryAfter },
-      );
-    }
-  }
 
   const country = String(body?.country || "").trim();
   const state = String(body?.state || "").trim();

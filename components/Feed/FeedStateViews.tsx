@@ -6,6 +6,7 @@ import Button from "@/components/ui/Button";
 import styles from "./FeedStateViews.module.css";
 import { getLocalizedWelcomeMessage } from "@/lib/utils/welcomeMessage";
 import { setLocationSkippedForViewer } from "@/lib/utils/scopedClientStorage";
+import { PROOF_OF_LOCATION_KEY_PREFIX } from "@/lib/utils/locationHelper";
 import { useI18n } from "@/lib/i18n/I18nProvider";
 
 interface PullIndicatorProps {
@@ -102,7 +103,12 @@ export const FeedLocationSkippedState: React.FC<{ userEmail?: string | null }> =
         onClick={() => {
           if (typeof window !== "undefined") {
             try {
-              localStorage.removeItem("paayh_proof_of_location_active");
+              localStorage.removeItem(`${PROOF_OF_LOCATION_KEY_PREFIX}active`);
+              if (userEmail && userEmail.trim()) {
+                localStorage.removeItem(
+                  `${PROOF_OF_LOCATION_KEY_PREFIX}${userEmail.toLowerCase().trim()}`
+                );
+              }
               setLocationSkippedForViewer(userEmail, false);
             } catch {}
             window.dispatchEvent(new CustomEvent("paayh:open_location_modal"));

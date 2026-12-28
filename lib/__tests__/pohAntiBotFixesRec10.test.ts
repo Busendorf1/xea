@@ -63,6 +63,29 @@ function loadRealSharedBufferShards(): Record<string, unknown> {
   return mod.exports;
 }
 
+function loadRealSharedTelemetryReplay(): Record<string, unknown> {
+  const absPath = path.join(process.cwd(), "supabase/functions/_shared/telemetryReplay.ts");
+  const raw = fs.readFileSync(absPath, "utf8");
+  const transpiled = ts.transpileModule(raw, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      esModuleInterop: true,
+    },
+    fileName: absPath,
+  }).outputText;
+  const mod = { exports: {} as Record<string, unknown> };
+  const fn = new Function("require", "module", "exports", transpiled);
+  fn(
+    (s: string) => {
+      throw new Error(`Unexpected import in telemetryReplay.ts: ${s}`);
+    },
+    mod,
+    mod.exports,
+  );
+  return mod.exports;
+}
+
 function loadEdgeModule(
   relPath: string,
   mocks: {
@@ -97,6 +120,9 @@ function loadEdgeModule(
     }
     if (specifier === "../_shared/bufferShards.ts") {
       return loadRealSharedBufferShards();
+    }
+    if (specifier === "../_shared/telemetryReplay.ts") {
+      return loadRealSharedTelemetryReplay();
     }
     throw new Error(`Unexpected import in ${relPath}: ${specifier}`);
   };
@@ -536,16 +562,11 @@ describe("Recommendation #10: PoH & Anti-Bot Parity Fixes", () => {
 
     it("blocks replayed telemetry with POH_RETRY then FRAUD_INTERCEPTED without clearing retry count", async () => {
       const h = setupClaimHarness({
-        pipeImpl: async () => [
-          { result: null },
-          { result: null },
-          { result: null },
-          { result: 0 }, // EXISTS used:feed_progress
-          { result: 0 }, // EXISTS used:feed_progress_mutual
-          { result: 0 }, // EXISTS used:feed_progress_paid
-          { result: "earner@paayh.com" }, // used:telemetry (primary) already set!
-          { result: null }, // used:telemetry (coarse)
-        ],
+        pipeImpl: async (cmds) => {
+          const out = cmds.map((c) => (c[0] === "EXISTS" ? { result: 0 } : { result: null as unknown }));
+          if (out.length > 6) out[6] = { result: "earner@paayh.com" }; // used:telemetry (primary) already set!
+          return out;
+        },
       });
 
       const r1 = await h.handleEarnClaim(h.sb, "ad-10", "earner@paayh.com", "earner@paayh.com", {
@@ -580,16 +601,11 @@ describe("Recommendation #10: PoH & Anti-Bot Parity Fixes", () => {
 
     it("blocks coarse-signature replay hit (boundary-straddling +26ms stretch) with POH_RETRY", async () => {
       const h = setupClaimHarness({
-        pipeImpl: async () => [
-          { result: null },
-          { result: null },
-          { result: null },
-          { result: 0 }, // EXISTS used:feed_progress
-          { result: 0 }, // EXISTS used:feed_progress_mutual
-          { result: 0 }, // EXISTS used:feed_progress_paid
-          { result: null }, // primary telemetry key missed
-          { result: "earner@paayh.com" }, // coarse telemetry key HIT!
-        ],
+        pipeImpl: async (cmds) => {
+          const out = cmds.map((c) => (c[0] === "EXISTS" ? { result: 0 } : { result: null as unknown }));
+          if (out.length > 7) out[7] = { result: "earner@paayh.com" }; // coarse telemetry key HIT!
+          return out;
+        },
       });
 
       const res = await h.handleEarnClaim(h.sb, "ad-10", "earner@paayh.com", "earner@paayh.com", {
@@ -615,7 +631,7 @@ describe("Recommendation #10: PoH & Anti-Bot Parity Fixes", () => {
           suspended_until: futureIso,
           mutuals: [],
         },
-        pipeImpl: async () => [{ result: null }, { result: null }, { result: null }, { result: 0 }, { result: 0 }, { result: 0 }, { result: null }, { result: null }],
+        pipeImpl: async (cmds) => cmds.map((c) => (c[0] === "EXISTS" ? { result: 0 } : { result: null })),
       });
       const suspRes = await hSusp.handleEarnClaim(hSusp.sb, "ad-10", "earner@paayh.com", "earner@paayh.com", {
         token: "tok-1",
@@ -635,7 +651,7 @@ describe("Recommendation #10: PoH & Anti-Bot Parity Fixes", () => {
               { result: "0" },
             ];
           }
-          return [{ result: null }, { result: null }, { result: null }, { result: 0 }, { result: 0 }, { result: 0 }, { result: null }, { result: null }];
+          return cmds.map((c) => (c[0] === "EXISTS" ? { result: 0 } : { result: null }));
         },
       });
       const cdRes = await hCd.handleEarnClaim(hCd.sb, "ad-10", "earner@paayh.com", "earner@paayh.com", {
@@ -663,7 +679,7 @@ describe("Recommendation #10: PoH & Anti-Bot Parity Fixes", () => {
             recordedCooldownCmds.push(...cmds);
             return cmds.map(() => ({ result: "OK" }));
           }
-          return [{ result: null }, { result: null }, { result: null }, { result: 0 }, { result: 0 }, { result: 0 }, { result: null }, { result: null }];
+          return cmds.map((c) => (c[0] === "EXISTS" ? { result: 0 } : { result: null }));
         },
       });
       const burstRes = await hBurst.handleEarnClaim(hBurst.sb, "ad-10", "earner@paayh.com", "earner@paayh.com", {
@@ -693,7 +709,7 @@ describe("Recommendation #10: PoH & Anti-Bot Parity Fixes", () => {
           if (cmds[0]?.[0] === "SET" && cmds[0]?.[1] === "user:cooldown:earner@paayh.com") {
             return cmds.map(() => ({ result: "OK" }));
           }
-          return [{ result: null }, { result: null }, { result: null }, { result: 0 }, { result: 0 }, { result: 0 }, { result: null }, { result: null }];
+          return cmds.map((c) => (c[0] === "EXISTS" ? { result: 0 } : { result: null }));
         },
       });
       const repRes = await hRepeat.handleEarnClaim(hRepeat.sb, "ad-10", "earner@paayh.com", "earner@paayh.com", {
@@ -714,7 +730,7 @@ describe("Recommendation #10: PoH & Anti-Bot Parity Fixes", () => {
       const h = setupClaimHarness({
         pipeImpl: async (cmds) => {
           if (cmds[0]?.[0] === "GET" && String(cmds[0]?.[1]).startsWith("used:feed_token:")) {
-            return [{ result: null }, { result: null }, { result: null }, { result: 0 }, { result: 0 }, { result: 0 }, { result: null }, { result: null }];
+            return cmds.map((c) => (c[0] === "EXISTS" ? { result: 0 } : { result: null }));
           }
           if (cmds[0]?.[0] === "GET" && cmds[0]?.[1] === "user:cooldown:earner@paayh.com") {
             return [{ result: null }, { result: [] }, { result: "0" }];
@@ -723,7 +739,7 @@ describe("Recommendation #10: PoH & Anti-Bot Parity Fixes", () => {
             return cmds.map(() => ({ result: 0 }));
           }
           if (cmds[0]?.[0] === "SET" && String(cmds[0]?.[1]).startsWith("lock:earn_claim:")) {
-            return [{ result: "OK" }, { result: "OK" }, { result: null }, { result: "OK" }];
+            return cmds.map((_c, idx) => ({ result: idx === 2 ? null : "OK" }));
           }
           if (cmds[0]?.[0] === "EVAL") {
             return cmds.map(() => ({ result: 1 }));
@@ -748,7 +764,7 @@ describe("Recommendation #10: PoH & Anti-Bot Parity Fixes", () => {
         pipeImpl: async (cmds) => {
           seenPipelines.push(cmds);
           if (cmds[0]?.[0] === "GET" && String(cmds[0]?.[1]).startsWith("used:feed_token:")) {
-            return [{ result: null }, { result: null }, { result: null }, { result: 0 }, { result: 0 }, { result: 0 }, { result: null }, { result: null }];
+            return cmds.map((c) => (c[0] === "EXISTS" ? { result: 0 } : { result: null }));
           }
           if (cmds[0]?.[0] === "GET" && cmds[0]?.[1] === "user:cooldown:earner@paayh.com") {
             return [{ result: null }, { result: [] }, { result: "0" }];
@@ -856,7 +872,7 @@ describe("Recommendation #10: PoH & Anti-Bot Parity Fixes", () => {
         pipeImpl: async (cmds) => {
           seenSuccess.push(cmds);
           if (cmds[0]?.[0] === "GET" && String(cmds[0]?.[1]).startsWith("used:feed_token:")) {
-            return [{ result: null }, { result: null }, { result: null }, { result: 0 }, { result: 0 }, { result: 0 }, { result: null }, { result: null }];
+            return cmds.map((c) => (c[0] === "EXISTS" ? { result: 0 } : { result: null }));
           }
           if (cmds[0]?.[0] === "GET" && cmds[0]?.[1] === "user:cooldown:earner@paayh.com") {
             return [{ result: null }, { result: [] }, { result: "0" }];
@@ -885,7 +901,7 @@ describe("Recommendation #10: PoH & Anti-Bot Parity Fixes", () => {
         pipeImpl: async (cmds) => {
           seenFail.push(cmds);
           if (cmds[0]?.[0] === "GET" && String(cmds[0]?.[1]).startsWith("used:feed_token:")) {
-            return [{ result: null }, { result: null }, { result: null }, { result: 0 }, { result: 0 }, { result: 0 }, { result: null }, { result: null }];
+            return cmds.map((c) => (c[0] === "EXISTS" ? { result: 0 } : { result: null }));
           }
           if (cmds[0]?.[0] === "GET" && cmds[0]?.[1] === "user:cooldown:earner@paayh.com") {
             return [{ result: null }, { result: [] }, { result: "0" }];

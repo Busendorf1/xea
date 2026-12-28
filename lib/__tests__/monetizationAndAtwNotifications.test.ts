@@ -51,6 +51,7 @@ describe("Monetization (500 Clicks/Seen) & ATW Milestone Notifications", () => {
         redisStore.delete(k);
         return 1;
       }),
+      eval: vi.fn(async () => [1, 1, 28800]),
       hget: vi.fn(async () => "0"),
       hset: vi.fn(async () => 1),
       sadd: vi.fn(async () => 1),
@@ -210,6 +211,7 @@ describe("Monetization (500 Clicks/Seen) & ATW Milestone Notifications", () => {
         redisStore.delete(k);
         return 1;
       }),
+      eval: vi.fn(async () => [1, 1, 28800]),
       hget: vi.fn(async () => "0"),
       hset: vi.fn(async () => 1),
       sadd: vi.fn(async () => 1),

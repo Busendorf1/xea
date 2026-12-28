@@ -345,7 +345,21 @@ export async function acquirePinVerificationMutex(
 
   let redisKey = "";
   let redisAcquired = false;
-  const redisCanSet = isRedisReady() && typeof (redisConnection as any).set === "function";
+  let redisCanSet = isRedisReady() && typeof (redisConnection as any).set === "function";
+  if (!redisCanSet && prodLike && typeof (redisConnection as any).set === "function") {
+    try {
+      const redisMod = await import("../redis");
+      const ensureFn =
+        redisMod && "ensureRedisConnected" in redisMod
+          ? (redisMod as any).ensureRedisConnected
+          : null;
+      if (typeof ensureFn === "function") {
+        redisCanSet = await ensureFn(1200);
+      }
+    } catch {
+      redisCanSet = false;
+    }
+  }
   if (!redisCanSet) {
     if (prodLike) {
       releaseLocalIfOwned();

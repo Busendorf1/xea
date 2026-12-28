@@ -3,7 +3,7 @@
 import React, { useEffect, useState, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import supabase from "@/lib/utils/db";
-import { MANUAL_LOCATION_PENDING_KEY } from "@/lib/utils/locationHelper";
+import { readManualLocationPendingForViewer } from "@/lib/utils/scopedClientStorage";
 import { isAdminEmail } from "@/lib/adminHelper";
 import {
   isMaskedPhoneNumber,
@@ -160,7 +160,7 @@ export function useUpdateProfile(email: string) {
       if (
         currentStep === 0 &&
         typeof window !== "undefined" &&
-        localStorage.getItem(MANUAL_LOCATION_PENDING_KEY) === "true"
+        readManualLocationPendingForViewer(email || dbProfile?.email)
       ) {
         setShowProofOfLocationModal(true);
         return;

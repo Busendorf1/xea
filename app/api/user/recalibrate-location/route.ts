@@ -1,7 +1,6 @@
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
-import { checkRateLimit } from "@/lib/edgeRateLimit";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
@@ -13,7 +12,6 @@ import { z } from "zod";
 
 export const dynamic = "force-dynamic";
 
-const l1RecalibrateCooldown = new Map<string, number>();
 const l1CurrencyTierCooldown = new Map<string, number>();
 const CURRENCY_TIER_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -134,15 +132,6 @@ export async function POST(req: NextRequest) {
     }
 
     const emailLower = email.toLowerCase().trim();
-    const rl = await checkRateLimit(req, {
-      limit: 8,
-      windowSeconds: 60,
-      identifier: emailLower,
-      identifierPrefix: "recalibrate_location",
-    });
-    if (!rl.allowed && rl.response) {
-      return rl.response;
-    }
 
     const body = await req.json().catch(() => ({}));
     const parseResult = recalibrateSchema.safeParse(body);
@@ -178,34 +167,7 @@ export async function POST(req: NextRequest) {
     const isInitialPlaceholder =
       !currentCountryRaw || currentCountryRaw.toUpperCase() === "PLACEHOLDER";
 
-    // 2. Enforce strict 24-hour rate limit (L1 + Redis cooldown)
-    if (!isInitialPlaceholder) {
-      const nowMs = Date.now();
-      const l1Exp = l1RecalibrateCooldown.get(emailLower);
-      if (l1Exp && l1Exp > nowMs) {
-        return NextResponse.json(
-          { updated: false, message: "Location has already been verified today. 24-hour rate limit in effect." },
-          { status: 429 }
-        );
-      }
-      if (isRedisReady()) {
-        try {
-          const rateLimitKey = `ratelimit:recalibrate:${emailLower}`;
-          const alreadyChecked = await redisConnection.get(rateLimitKey);
-          if (alreadyChecked) {
-            l1RecalibrateCooldown.set(emailLower, nowMs + 60 * 60 * 1000);
-            return NextResponse.json(
-              { updated: false, message: "Location has already been verified today. 24-hour rate limit in effect." },
-              { status: 429 }
-            );
-          }
-        } catch (err: any) {
-          console.warn("⚠️ Rate-limit check warning:", err?.message || err);
-        }
-      }
-    }
-
-    // 2b. Bidirectional cross-check against trusted edge geo header across all countries
+    // 2. Bidirectional cross-check against trusted edge geo header across all countries
     const edgeCountryCode = (
       req.headers.get("x-vercel-ip-country") ||
       req.headers.get("cf-ipcountry") ||
@@ -238,11 +200,6 @@ export async function POST(req: NextRequest) {
       verifiedAt,
     });
 
-    if (l1RecalibrateCooldown.size > 5000) {
-      const oldest = l1RecalibrateCooldown.keys().next().value;
-      if (oldest) l1RecalibrateCooldown.delete(oldest);
-    }
-
     // 3. Compare location - if identical, fast return (zero database writes)
     const isUnchanged =
       currentCountry === newCountry &&
@@ -250,12 +207,6 @@ export async function POST(req: NextRequest) {
       currentLocation === newLocation;
 
     if (isUnchanged) {
-      l1RecalibrateCooldown.set(emailLower, verifiedAt + 86400 * 1000);
-      if (isRedisReady()) {
-        try {
-          await redisConnection.set(`ratelimit:recalibrate:${emailLower}`, "1", "EX", 86400);
-        } catch {}
-      }
       return NextResponse.json({
         updated: false,
         message: "Location is already calibrated to current position.",
@@ -363,7 +314,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Failed to persist updated location" }, { status: 500 });
     }
 
-    l1RecalibrateCooldown.set(emailLower, verifiedAt + 86400 * 1000);
     if (isCurrencyTierSwitch) {
       if (l1CurrencyTierCooldown.size >= 5000) {
         const oldest = l1CurrencyTierCooldown.keys().next().value;
@@ -382,7 +332,6 @@ export async function POST(req: NextRequest) {
           redisConnection.del(`profile:${emailLower}`),
           redisConnection.del(`feed:ad_ids:${emailLower}`),
           redisConnection.del(`feed:profiles:${emailLower}`),
-          redisConnection.set(`ratelimit:recalibrate:${emailLower}`, "1", "EX", 86400),
           ...(isCurrencyTierSwitch
             ? [
                 redisConnection.set(`cooldown:country_tier:${emailLower}`, nextTierIso, "EX", tierTtlSec),

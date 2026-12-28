@@ -80,9 +80,9 @@ describe("Monetization graphs, Session History & Language selection (Web)", () =
     expect(PAAYH_LANGUAGES.filter((l) => l.status === "available")).toHaveLength(1);
     expect(PAAYH_LANGUAGES.some((l) => l.code === "yo" && l.status === "beta")).toBe(true);
     expect(PAAYH_LANGUAGES.some((l) => l.code === "pcm" && l.status === "beta")).toBe(true);
-    expect(PAAYH_LANGUAGES.some((l) => l.code === "de" && l.status === "coming_soon")).toBe(true);
-    expect(PAAYH_LANGUAGES.some((l) => l.code === "zh-CN" && l.status === "coming_soon")).toBe(true);
-    expect(PAAYH_LANGUAGES.some((l) => l.code === "hi" && l.status === "coming_soon")).toBe(true);
+    expect(PAAYH_LANGUAGES.some((l) => l.code === "de" && l.status === "beta")).toBe(true);
+    expect(PAAYH_LANGUAGES.some((l) => l.code === "zh-CN" && l.status === "beta")).toBe(true);
+    expect(PAAYH_LANGUAGES.some((l) => l.code === "hi" && l.status === "beta")).toBe(true);
     expect(PAAYH_LANGUAGES.some((l) => l.code === "ar" && l.dir === "rtl")).toBe(true);
   });
 

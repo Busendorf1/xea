@@ -1,4 +1,8 @@
 import { countryList, locationData } from "./locations";
+import {
+  MANUAL_LOCATION_PENDING_LEGACY_KEY,
+  setManualLocationPendingForViewer,
+} from "./scopedClientStorage";
 
 export interface GpsLocationResult {
   country: string;
@@ -14,7 +18,7 @@ export interface GpsLocationResult {
 }
 
 export const PROOF_OF_LOCATION_KEY_PREFIX = "paayh_proof_of_location_v1_";
-export const MANUAL_LOCATION_PENDING_KEY = "paayh_manual_location_pending";
+export const MANUAL_LOCATION_PENDING_KEY = MANUAL_LOCATION_PENDING_LEGACY_KEY;
 
 const GEO_FETCH_TIMEOUT_MS = 3800;
 const GPS_LOCK_TIMEOUT_MS = 4000;
@@ -152,10 +156,10 @@ async function reverseGeocodeCoords(
   return parsed;
 }
 
-export function markWebManualLocationSelected(): void {
+export function markWebManualLocationSelected(email?: string | null): void {
   if (typeof window === "undefined") return;
   try {
-    localStorage.setItem(MANUAL_LOCATION_PENDING_KEY, "true");
+    setManualLocationPendingForViewer(email, true);
     window.dispatchEvent(new CustomEvent("paayh:manual_location_selected"));
   } catch {}
 }
@@ -182,7 +186,7 @@ export function recordWebGpsProofVerified(
       localStorage.setItem(`${PROOF_OF_LOCATION_KEY_PREFIX}${cleanEmail}`, JSON.stringify(payload));
     }
     localStorage.setItem(`${PROOF_OF_LOCATION_KEY_PREFIX}active`, JSON.stringify(payload));
-    localStorage.removeItem(MANUAL_LOCATION_PENDING_KEY);
+    setManualLocationPendingForViewer(cleanEmail, false);
   } catch {}
 }
 

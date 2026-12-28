@@ -15,6 +15,15 @@ describe("Recommendation #3: hourly-purge-expired-approved-campaigns migration &
 
   it("passes every .github/workflows/db-migration.yml lint rule across all migrations", () => {
     const legacyKnownDuplicates = new Set(["003", "008", "20261220020000"]);
+    const EXACT_NOT_ILIKE_INDEX_ALLOWLIST = new Map([
+      [
+        "20261226140000_auto_restore_withdrawal_indexes_rec1.sql",
+        new Set([
+          "OR (metadata->>'gateway_status') NOT ILIKE 'success'",
+          "OR (metadata->>'security_status') NOT ILIKE 'expired_restored'",
+        ]),
+      ],
+    ]);
     const files = fs
       .readdirSync(migDir)
       .filter((f) => f.endsWith(".sql"))
@@ -46,7 +55,14 @@ describe("Recommendation #3: hourly-purge-expired-approved-campaigns migration &
           }
         }
         if (/\bILIKE\b/i.test(stripped)) {
-          errors.push(`Active ILIKE found in forward migration ${file}`);
+          const allowedLines = EXACT_NOT_ILIKE_INDEX_ALLOWLIST.get(file);
+          const disallowedIlikeLines = stripped
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter((l) => /\bILIKE\b/i.test(l) && (!allowedLines || !allowedLines.has(l) || l.includes("%")));
+          if (disallowedIlikeLines.length > 0) {
+            errors.push(`Active ILIKE found in forward migration ${file}`);
+          }
         }
         const bareIndexLines = rawSql
           .split(/\r?\n/)

@@ -221,11 +221,20 @@ describe("Campaign Outcomes, Two-Tier Highlights, Capacity Gating & Cleanup", ()
       vi.doMock("@/lib/authHelper", () => ({
         verifyAdminUser: vi.fn().mockResolvedValue({ email: "admin@paayh.com" }),
       }));
+      vi.doMock("@/lib/security/adminRbac", () => ({
+        requireAdminAccess: vi.fn().mockResolvedValue({
+          response: null,
+          context: { email: "admin@paayh.com", role: "super_admin", permissions: new Set(["*"]) },
+        }),
+      }));
 
       const deleteEq = vi.fn().mockResolvedValue({ error: null });
       const upsertSpy = vi.fn().mockResolvedValue({ error: null });
       const purgeSpy = vi.fn().mockResolvedValue(undefined);
       vi.doMock("@/lib/utils/storageCleaner", () => ({ purgeStorageMedia: purgeSpy }));
+      vi.doMock("@/lib/services/recoveryService", () => ({
+        archiveRowsToRecoveryTrash: vi.fn().mockResolvedValue("batch-recovery-1"),
+      }));
 
       const VALID_INSIGHT_UUID = "11111111-1111-4111-8111-111111111111";
       const row = {

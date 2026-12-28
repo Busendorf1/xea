@@ -86,27 +86,22 @@ img.profileImg {
   align-items: center;
   gap: 0.35rem;
   padding: 6px 14px;
-  border: 1px solid #000000 !important;
-  background-color: #000000;
-  color: #ffffff;
+  border: 1px solid var(--primary) !important;
+  background-color: var(--primary);
+  color: var(--background);
   border-radius: 9999px;
   font-size: 0.78rem;
   font-weight: 600;
   font-family: var(--font-geist-sans), "Geist", sans-serif;
   text-decoration: none;
   white-space: nowrap;
-  transition: background-color 0.16s ease, border-color 0.16s ease;
-}
-
-[data-theme='dark'] .editProfileBtn,
-:global([data-theme='dark']) .editProfileBtn {
-  border-color: rgba(255, 255, 255, 0.22) !important;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
 }
 
 .editProfileBtnLocked {
-  border-color: #000000 !important;
-  background-color: #000000;
-  color: #ffffff;
+  border-color: var(--primary) !important;
+  background-color: var(--primary);
+  color: var(--background);
 }
 
 .editProfileCountdownBadge {
@@ -114,25 +109,32 @@ img.profileImg {
   font-weight: 700;
   padding: 2px 7px;
   border-radius: 9999px;
-  background-color: rgba(255, 255, 255, 0.16);
-  color: #ffffff;
+  background-color: rgba(255, 255, 255, 0.2);
+  color: var(--background);
   letter-spacing: -0.01em;
 }
 
-[data-theme='white'] .editProfileCountdownBadge,
-[data-theme='light'] .editProfileCountdownBadge {
-  color: #ffffff;
-  background-color: rgba(255, 255, 255, 0.18);
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .editProfileCountdownBadge {
+    background-color: rgba(0, 0, 0, 0.16);
+    color: var(--background);
+  }
+}
+
+:global([data-theme='dark']) .editProfileCountdownBadge {
+  background-color: rgba(0, 0, 0, 0.16);
+  color: var(--background);
+}
+
+:global([data-theme='white']) .editProfileCountdownBadge,
+:global([data-theme='light']) .editProfileCountdownBadge {
+  background-color: rgba(255, 255, 255, 0.2);
+  color: var(--background);
 }
 
 .editProfileBtn:hover {
-  background-color: #18181b;
-  border-color: #18181b !important;
-}
-
-[data-theme='white'] .editProfileBtn:hover,
-[data-theme='light'] .editProfileBtn:hover {
-  background-color: #18181b;
+  background-color: var(--primary-hover);
+  border-color: var(--primary-hover) !important;
 }
 
 .editProfileBtn:active {

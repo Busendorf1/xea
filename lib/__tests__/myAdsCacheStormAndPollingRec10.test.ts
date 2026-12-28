@@ -298,6 +298,7 @@ describe("Recommendation #10 (P1 #2): Eliminate My Ads cache-HIT storm, forced p
           cachedStore.delete(email);
         }),
         evictAdFromL1FeedCaches: vi.fn(),
+        registerL1FeedEvictionHandler: vi.fn(),
       }));
       vi.doMock("@/lib/utils/dbAdmin", () => ({
         default: { rpc: rpcSpy, from: fromSpy },
@@ -311,7 +312,7 @@ describe("Recommendation #10 (P1 #2): Eliminate My Ads cache-HIT storm, forced p
       expect(missRes.status).toBe(200);
       expect(missRes.headers.get("x-cache")).toBe("MISS");
       const missJson = await missRes.json();
-      expect(missJson.adsActive[0].bookmark_send_token).toMatch(/^v1\./);
+      expect(missJson.adsActive[0].bookmark_send_token).toMatch(/^v2\./);
       expect(cachedStore.get("adv@paayh.com")?.__rawCampaignCacheV3).toBe(true);
       expect(chSpy).toHaveBeenCalledTimes(1);
       expect(restrictionSpy).toHaveBeenCalledTimes(1);
@@ -497,6 +498,7 @@ describe("Recommendation #10 (P1 #2): Eliminate My Ads cache-HIT storm, forced p
         setCachedUserCampaigns: vi.fn(async () => {}),
         invalidateCachedUserCampaigns: vi.fn(async () => {}),
         evictAdFromL1FeedCaches: vi.fn(),
+        registerL1FeedEvictionHandler: vi.fn(),
       }));
       vi.doMock("@/lib/utils/dbAdmin", () => ({
         default: { rpc: vi.fn(async () => ({ data: [], error: null })), from: fromSpy },
@@ -562,6 +564,7 @@ describe("Recommendation #10 (P1 #2): Eliminate My Ads cache-HIT storm, forced p
         }),
         invalidateCachedUserCampaigns: vi.fn(async () => {}),
         evictAdFromL1FeedCaches: vi.fn(),
+        registerL1FeedEvictionHandler: vi.fn(),
       }));
       vi.doMock("@/lib/utils/dbAdmin", () => ({
         default: { rpc: vi.fn(async () => ({ data: [], error: null })), from: vi.fn() },

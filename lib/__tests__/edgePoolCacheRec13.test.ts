@@ -51,6 +51,29 @@ function loadRealSharedBufferShards(): Record<string, unknown> {
   return mod.exports;
 }
 
+function loadRealSharedTelemetryReplay(): Record<string, unknown> {
+  const absPath = path.join(process.cwd(), "supabase/functions/_shared/telemetryReplay.ts");
+  const raw = fs.readFileSync(absPath, "utf8");
+  const transpiled = ts.transpileModule(raw, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      esModuleInterop: true,
+    },
+    fileName: absPath,
+  }).outputText;
+  const mod = { exports: {} as Record<string, unknown> };
+  const fn = new Function("require", "module", "exports", transpiled);
+  fn(
+    (s: string) => {
+      throw new Error(`Unexpected import in telemetryReplay.ts: ${s}`);
+    },
+    mod,
+    mod.exports,
+  );
+  return mod.exports;
+}
+
 function loadEdgeModule(
   relPath: string,
   mocks: {
@@ -93,6 +116,9 @@ function loadEdgeModule(
     }
     if (specifier === "../_shared/bufferShards.ts") {
       return loadRealSharedBufferShards();
+    }
+    if (specifier === "../_shared/telemetryReplay.ts") {
+      return loadRealSharedTelemetryReplay();
     }
     throw new Error(`Unexpected import in ${relPath}: ${specifier}`);
   };
@@ -1267,7 +1293,7 @@ describe("Recommendation #13: Edge Shared Pool Cache (L1 + L2 Upstash Redis)", (
         "utf8",
       );
       expect(submitHlSrc).toContain("invalidateEdgeHighlightsPoolL1()");
-      expect(submitHlSrc).toContain("invalidateHighlightsPoolCacheEdge()");
+      expect(submitHlSrc).toContain("invalidateHighlightsPoolCacheEdge(editingId)");
 
       const archiveSrc = fs.readFileSync(
         path.join(process.cwd(), "supabase/functions/earn-payout/tokenAndArchive.ts"),

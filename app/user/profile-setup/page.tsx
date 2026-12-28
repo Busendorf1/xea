@@ -419,6 +419,7 @@ export default function ProfileSetup() {
           <form onSubmit={handleSubmit} className={styles.form}>
             {step === 1 && (
               <ProfileSetupStep1
+                email={authUser?.email || null}
                 formData={formData}
                 setFormData={setFormData}
                 fieldErrors={fieldErrors}

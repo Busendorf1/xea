@@ -326,7 +326,7 @@ describe("P0 #2: ClickHouse & bufferAdImpressionTelemetry dedup on seen + earn",
       cost_per_impression: 25,
     });
     expect(fresh.telemetryCalls).toHaveLength(1);
-    expect(fresh.telemetryCalls[0]).toEqual([adId, email, 16, 0, 1, 0]);
+    expect(fresh.telemetryCalls[0]).toEqual([adId, email, 20, 0, 1, 0]);
 
     vi.resetModules();
     const dup = setupSeenRoute({ adId, email, tokenAlreadyBurned: true });
@@ -399,9 +399,9 @@ describe("P0 #2: ClickHouse & bufferAdImpressionTelemetry dedup on seen + earn",
     const totalEarned = allTelemetry.reduce((sum, args) => sum + Number(args[3] || 0), 0);
     const totalViews = allTelemetry.reduce((sum, args) => sum + Number(args[4] || 0), 0);
     expect(totalViews).toBe(1);
-    expect(totalFocus).toBe(25); // 16s from /api/seen + (25 - 16 = 9s) from /api/earn
+    expect(totalFocus).toBe(25); // 20s from /api/seen + (25 - 20 = 5s) from /api/earn
     expect(totalEarned).toBe(12.3);
-    expect(earn.telemetryCalls[0]).toEqual([adId, email, 9, 12.3, 0]);
+    expect(earn.telemetryCalls[0]).toEqual([adId, email, 5, 12.3, 0]);
   });
 
   it("progressAlreadyCounted=true without tokenHash still avoids emitting view or incrementing viewDelta", async () => {
@@ -428,7 +428,7 @@ describe("P0 #2: ClickHouse & bufferAdImpressionTelemetry dedup on seen + earn",
     expect(earn.chEvents[0].event_id).toBeUndefined();
     expect(earn.chEvents[0].cost_per_impression).toBe(0);
     expect(earn.telemetryCalls).toHaveLength(1);
-    expect(earn.telemetryCalls[0]).toEqual([adId, "viewer@test.com", 9, 12.3, 0]);
+    expect(earn.telemetryCalls[0]).toEqual([adId, "viewer@test.com", 5, 12.3, 0]);
   });
 
   it("click/poll followed by earn (progressAlreadyCounted=true, progressBurnedWithoutViewTelemetry=true) emits ClickHouse view once with full telemetry while still skipping budget reservation", async () => {

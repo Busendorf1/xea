@@ -123,6 +123,35 @@
   pointer-events: none;
 }
 
+.videoMuteToggleBtn {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 4;
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(0, 0, 0, 0.62);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  transition: background-color 0.15s ease, transform 0.12s ease;
+}
+
+.videoMuteToggleBtn:hover {
+  background: rgba(0, 0, 0, 0.82);
+}
+
+.videoMuteToggleBtn:active {
+  transform: scale(0.94);
+}
+
 /* Lightbox Modal */
 .lightboxOverlay {
   position: fixed;

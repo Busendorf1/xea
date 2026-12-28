@@ -548,8 +548,12 @@ describe("Web Ad & Highlight Logos, Monetized Badges, Feed Hydration & Draft Per
           select: vi.fn(() => chain),
           eq: vi.fn(() => chain),
           ilike: vi.fn(() => chain),
-          in: vi.fn(async () => ({ data: table === "users" ? userRows : hlRows, error: null })),
+          in: vi.fn(() => {
+            const p = Promise.resolve({ data: table === "users" ? userRows : hlRows, error: null });
+            return Object.assign(p, chain);
+          }),
           or: vi.fn(() => chain),
+          gt: vi.fn(() => chain),
           gte: vi.fn(() => chain),
           lte: vi.fn(() => chain),
           neq: vi.fn(() => chain),

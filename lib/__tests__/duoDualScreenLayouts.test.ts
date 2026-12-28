@@ -25,7 +25,7 @@ describe("iPhone Duo / Dual-Screen Web Layouts", () => {
     expect(headerSrc).toContain("isDualHorizontal");
     expect(headerSrc).toContain("isDualVertical");
     expect(headerSrc).toContain("duoHighlightsBtn");
-    expect(headerSrc).toContain("Toggle Daily Business Highlights");
+    expect(headerSrc).toContain('title={t("header.highlights", "Highlights")}');
   });
 
   it("includes dual-segment hinge-safe media queries across Dashboard, Header, Landing, Modals, and standalone pages", () => {

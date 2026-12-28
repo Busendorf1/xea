@@ -79,6 +79,13 @@ describe("Enterprise 500M Audit Remediation Verification Suite", () => {
     vi.doMock("@/lib/authHelper", () => ({
       getAuthenticatedEmail: vi.fn().mockResolvedValue("pinuser@paayh.com"),
     }));
+    vi.doMock("@/lib/auth0", () => ({
+      auth0: {
+        getSession: vi.fn().mockResolvedValue({
+          user: { email: "pinuser@paayh.com", authTime: Date.now() },
+        }),
+      },
+    }));
     vi.doMock("@/lib/edgeRateLimit", () => ({
       checkRateLimit: vi.fn().mockResolvedValue({ allowed: true }),
       getClientIp: vi.fn(() => "127.0.0.1"),
@@ -448,6 +455,16 @@ describe("Enterprise 500M Audit Remediation Verification Suite", () => {
     vi.doMock("@/lib/security/adminGuard", () => ({
       recordAdminAuditTrail: vi.fn().mockResolvedValue(undefined),
     }));
+    vi.doMock("@/lib/security/adminRbac", () => ({
+      hasAdminPermission: vi.fn(() => true),
+      invalidateAdminRbacCache: vi.fn().mockResolvedValue(undefined),
+      isProtectedAdminAccount: vi.fn().mockResolvedValue(false),
+      requireAdminAccess: vi.fn().mockResolvedValue({
+        response: null,
+        admin: { email: "admin@paayh.com" },
+        context: { email: "admin@paayh.com", role: "super_admin", permissions: new Set(["*"]) },
+      }),
+    }));
     vi.doMock("@/lib/redis", () => ({
       isRedisReady: () => false,
       default: { del: vi.fn().mockResolvedValue(1), smembers: vi.fn().mockResolvedValue([]) },
@@ -455,6 +472,7 @@ describe("Enterprise 500M Audit Remediation Verification Suite", () => {
     vi.doMock("@/lib/utils/cache", () => ({
       invalidateCachedProfile: vi.fn().mockResolvedValue(undefined),
       invalidateCachedUserCampaigns: vi.fn().mockResolvedValue(undefined),
+      invalidateAllHighlights: vi.fn().mockResolvedValue(undefined),
       evictAdFromL1FeedCaches: vi.fn(),
     }));
     vi.doMock("@/lib/utils/dbAdmin", () => ({
@@ -462,6 +480,7 @@ describe("Enterprise 500M Audit Remediation Verification Suite", () => {
         from: vi.fn((table: string) => ({
           select: vi.fn().mockReturnThis(),
           eq: vi.fn().mockReturnThis(),
+          limit: vi.fn().mockResolvedValue({ data: [], error: null }),
           maybeSingle: vi.fn().mockResolvedValue({
             data: table === "ad_reports" ? { id: "rep-1", ad_id: "ad-99", advertiser_email: "adv@paayh.com" } : null,
             error: null,

@@ -501,8 +501,8 @@ describe("Recommendation #9: Edge CORS, Unified IP, Atomic Rate Limits, Secret S
         path.join(process.cwd(), "supabase/functions/campaigns-action/engagementManage.ts"),
         "utf8"
       );
-      expect(engSrc).toContain("REPORT_INCR_EXPIRE_LUA");
-      expect(engSrc).toContain('["EVAL", REPORT_INCR_EXPIRE_LUA, 1, reportRateKey, 86400]');
+      expect(engSrc).toContain("REPORT_RATE_INCR_LUA_EDGE");
+      expect(engSrc).toContain('["EVAL", REPORT_RATE_INCR_LUA_EDGE, 1, reportRateKey, 86400, 4]');
       expect(engSrc).toContain("if (evalUnsupported)");
 
       const feedRouteSrc = fs.readFileSync(

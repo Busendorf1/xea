@@ -310,7 +310,7 @@ describe("Admin security watchout containment & remediation", () => {
       expect(secondBody.transfersPaused).toBe(false);
       expect(secondBody.approvedDualAuth).toBe(true);
       expect(executed).toBe(true);
-      expect(redisSetMock).toHaveBeenCalledWith("system:transfers_paused", "false");
+      expect(redisSetMock).toHaveBeenCalledWith("system:transfers_paused", "false", "EX", 30);
       expect(dbUpsertMock).toHaveBeenCalledWith(
         expect.objectContaining({
           transfers_paused: false,

@@ -35,7 +35,7 @@ describe("Shared Ad Single-Ad Rendering (Web)", () => {
 
   it("resolveSharedAdForFeed returns ONLY the single shared ad and drops unrelated feed ads", async () => {
     const sharedAd = {
-      id: "ad_only_1",
+      id: "11111111-1111-4111-8111-111111111111",
       user_email: "pub@paayh.com",
       ad_content: "Target shared ad",
       completed_at: null,
@@ -44,7 +44,7 @@ describe("Shared Ad Single-Ad Rendering (Web)", () => {
       impressions: 100,
     };
     const otherAd = {
-      id: "ad_other_2",
+      id: "22222222-2222-4222-8222-222222222222",
       user_email: "other@paayh.com",
       ad_content: "Unrelated feed ad",
       completed_at: null,
@@ -69,7 +69,7 @@ describe("Shared Ad Single-Ad Rendering (Web)", () => {
               select: vi.fn().mockReturnThis(),
               eq: vi.fn((_col: string, id: unknown) => ({
                 maybeSingle: vi.fn().mockResolvedValue({
-                  data: id === "ad_only_1" ? sharedAd : null,
+                  data: id === "11111111-1111-4111-8111-111111111111" ? sharedAd : null,
                   error: null,
                 }),
               })),
@@ -115,19 +115,19 @@ describe("Shared Ad Single-Ad Rendering (Web)", () => {
 
     // 1. Offset 0 returns strictly ONLY sharedAd and its publisher profile
     const res0 = await resolveSharedAdForFeed({
-      sharedAdId: "ad_only_1",
+      sharedAdId: "11111111-1111-4111-8111-111111111111",
       offset: 0,
       pageAds: [otherAd as any, sharedAd as any],
       profilesMap: { "other@paayh.com": { email: "other@paayh.com" } as any },
     });
     expect(res0.sharedAdUnavailable).toBe(false);
     expect(res0.pageAds).toHaveLength(1);
-    expect(res0.pageAds[0].id).toBe("ad_only_1");
+    expect(res0.pageAds[0].id).toBe("11111111-1111-4111-8111-111111111111");
     expect(Object.keys(res0.profilesMap)).toEqual(["pub@paayh.com"]);
 
     // 2. Offset > 0 returns empty pageAds so pagination never injects surrounding ads
     const resPaged = await resolveSharedAdForFeed({
-      sharedAdId: "ad_only_1",
+      sharedAdId: "11111111-1111-4111-8111-111111111111",
       offset: 10,
       pageAds: [otherAd as any],
       profilesMap: {},

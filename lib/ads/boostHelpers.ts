@@ -874,11 +874,14 @@ export async function applyCampaignBoostDatabaseUpdates(params: {
     if (!isHighlight) {
       const { invalidateAdBudgetCache } = await import("@/lib/impressions/budgetReservation");
       await invalidateAdBudgetCache(adId);
-      const boostCountries = [ad?.country, updatePayload?.country, authoritativeCountry]
-        .flatMap((c) => (Array.isArray(c) ? c : [c]))
-        .map((c) => (typeof c === "string" ? c.trim() : ""))
-        .filter(Boolean)
-        .join(",");
+      const boostCountries = Array.from(
+        new Set(
+          [ad?.country, updatePayload?.country, authoritativeCountry]
+            .flatMap((c) => (Array.isArray(c) ? c : [c]))
+            .map((c) => (typeof c === "string" ? c.trim() : ""))
+            .filter(Boolean)
+        )
+      ).join(",");
       const { evictAdFromRedisCategoryPools } = await import("@/lib/feed/categoryPoolKeys");
       await evictAdFromRedisCategoryPools(redisConnection, adId, {
         adType: ad?.ad_type,

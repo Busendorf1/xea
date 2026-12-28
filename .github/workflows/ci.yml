@@ -71,29 +71,51 @@ jobs:
             }
             // 2. Enforce unique prefixes and hygiene on new forward migrations (>= 20261221)
             const migDir = "supabase/migrations";
+            // Narrow allowlist for exact-value (zero % wildcard) NOT ILIKE predicates in
+            // the already-live partial-index migration, matching db-migration.yml & PostgREST.
+            const EXACT_NOT_ILIKE_INDEX_ALLOWLIST = new Map([
+              [
+                "20261226140000_auto_restore_withdrawal_indexes_rec1.sql",
+                new Set([
+                  "OR (metadata->>\x27gateway_status\x27) NOT ILIKE \x27success\x27",
+                  "OR (metadata->>\x27security_status\x27) NOT ILIKE \x27expired_restored\x27",
+                ]),
+              ],
+            ]);
             if (fs.existsSync(migDir)) {
-              const files = fs.readdirSync(migDir).filter(f => f.endsWith(".sql") && f >= "20261221");
+              const files = fs.readdirSync(migDir).filter(f => f.endsWith(".sql") && f >= "20261221").sort();
               const prefixes = new Set();
               const errors = [];
               for (const file of files) {
                 const prefix = file.split("_")[0];
                 if (prefixes.has(prefix)) errors.push(`Duplicate migration prefix: ${file}`);
                 prefixes.add(prefix);
-                const sql = fs.readFileSync(path.join(migDir, file), "utf8");
-                if (/SECURITY\s+DEFINER/i.test(sql) && !/SET\s+search_path\s*=/i.test(sql)) {
+                const rawSql = fs.readFileSync(path.join(migDir, file), "utf8");
+                const stripped = rawSql.replace(/--.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+                if (!stripped.trim()) errors.push(`Empty migration: ${file}`);
+                if (/SECURITY\s+DEFINER/i.test(stripped) && !/SET\s+search_path\s*=/i.test(stripped)) {
                   errors.push(`SECURITY DEFINER without SET search_path in ${file}`);
                 }
-                if (/SECURITY\s+DEFINER/i.test(sql) && !/REVOKE\s+ALL/i.test(sql)) {
+                if (/SECURITY\s+DEFINER/i.test(stripped) && !/REVOKE\s+ALL/i.test(stripped)) {
                   errors.push(`SECURITY DEFINER without REVOKE ALL in ${file}`);
                 }
-                if (/CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?!CONCURRENTLY|IF\s+NOT\s+EXISTS\s+CONCURRENTLY)/i.test(sql)) {
-                  const hasLargeExisting = /CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?!.*CONCURRENTLY)/i.test(sql);
-                  if (hasLargeExisting && !/--\s*ci:allow-blocking-index/i.test(sql)) {
-                    errors.push(`Non-CONCURRENTLY CREATE INDEX in ${file} (use CONCURRENTLY or annotate -- ci:allow-blocking-index for new empty tables)`);
-                  }
+                const bareIndexLines = rawSql.split(/\r?\n/).filter(l =>
+                  /^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\b/i.test(l) &&
+                  !/CONCURRENTLY/i.test(l) &&
+                  !/ci:allow-blocking-index/i.test(l)
+                );
+                if (bareIndexLines.length > 0) {
+                  errors.push(`Non-CONCURRENTLY CREATE INDEX in ${file} (use CONCURRENTLY or annotate -- ci:allow-blocking-index for new empty tables):\n  ${bareIndexLines.join("\n  ")}`);
                 }
-                if (/\bILIKE\b/i.test(sql.replace(/--.*$/gm, ""))) {
-                  errors.push(`Active ILIKE found in migration ${file}`);
+                if (/\bILIKE\b/i.test(stripped)) {
+                  const allowedLines = EXACT_NOT_ILIKE_INDEX_ALLOWLIST.get(file);
+                  const disallowedIlikeLines = stripped
+                    .split(/\r?\n/)
+                    .map(l => l.trim())
+                    .filter(l => /\bILIKE\b/i.test(l) && (!allowedLines || !allowedLines.has(l) || l.includes("%")));
+                  if (disallowedIlikeLines.length > 0) {
+                    errors.push(`Active ILIKE found in migration ${file}:\n  ${disallowedIlikeLines.join("\n  ")}`);
+                  }
                 }
               }
               if (errors.length > 0) {

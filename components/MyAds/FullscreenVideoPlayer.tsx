@@ -210,6 +210,34 @@ export default function FullscreenVideoPlayer({
 
   useEffect(() => {
     const vid = videoRef.current;
+    if (typeof document === "undefined" || typeof window === "undefined") return;
+    const pauseVideo = () => {
+      const target = videoRef.current;
+      if (target && !target.paused) {
+        try {
+          target.pause();
+        } catch {}
+      }
+      setIsPlaying(false);
+    };
+    const handleVisibility = () => {
+      if (document.hidden) pauseVideo();
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("pagehide", pauseVideo);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("pagehide", pauseVideo);
+      if (vid && !vid.paused) {
+        try {
+          vid.pause();
+        } catch {}
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const vid = videoRef.current;
     if (!vid || !isMuteLocked) return;
     vid.muted = false;
     if (vid.volume === 0) vid.volume = 1;

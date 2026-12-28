@@ -1,9 +1,11 @@
 "use client";
 
+import { getScopedStorageKey } from "@/lib/utils/scopedClientStorage";
 import { useEffect, useRef } from "react";
 import { detectGpsLocation, recordWebGpsProofVerified } from "@/lib/utils/locationHelper";
 
 interface UseLocationRecalibrationOptions {
+  email?: string | null;
   userCountry?: string;
   userState?: string;
   userLocation?: string;
@@ -11,6 +13,7 @@ interface UseLocationRecalibrationOptions {
 }
 
 export function useLocationRecalibration({
+  email,
   userCountry,
   userState,
   userLocation,
@@ -22,9 +25,12 @@ export function useLocationRecalibration({
     if (!enabled || typeof window === "undefined") return;
 
     const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
+    const recalKey = email
+      ? getScopedStorageKey("paayh_last_geo_recalibrate", email)
+      : "paayh_last_geo_recalibrate";
     let lastCheckStr: string | null = null;
     try {
-      lastCheckStr = localStorage.getItem("paayh_last_geo_recalibrate");
+      lastCheckStr = localStorage.getItem(recalKey);
     } catch {}
     const lastCheckTime = lastCheckStr ? Number(lastCheckStr) : 0;
     const now = Date.now();
@@ -50,13 +56,13 @@ export function useLocationRecalibration({
         const res = await detectGpsLocation();
         if (cancelled) return;
         try {
-          localStorage.setItem("paayh_last_geo_recalibrate", String(Date.now()));
+          localStorage.setItem(recalKey, String(Date.now()));
         } catch {}
 
         if (!res.country) return;
 
         if (res.source === "gps") {
-          recordWebGpsProofVerified(undefined, {
+          recordWebGpsProofVerified(email, {
             country: res.country,
             state: res.state,
             location: res.location,
@@ -118,5 +124,5 @@ export function useLocationRecalibration({
         isExecutingRef.current = false;
       }
     };
-  }, [userCountry, userState, userLocation, enabled]);
+  }, [email, userCountry, userState, userLocation, enabled]);
 }

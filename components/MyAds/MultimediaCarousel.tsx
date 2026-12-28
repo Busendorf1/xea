@@ -1,11 +1,106 @@
 "use client";
 
-import React, { useState, useMemo, useCallback, useEffect, useRef } from "react";
-import { Video, Image as ImageIcon, Megaphone } from "lucide-react";
+import React, { useState, useMemo, useCallback, useEffect, useRef, useId } from "react";
+import { Video, Image as ImageIcon, Megaphone, Volume2, VolumeX } from "lucide-react";
 import AsymmetricMediaGrid from "@/components/ui/AsymmetricMediaGrid";
 import MultimediaLightbox from "./MultimediaLightbox";
 import { parseMediaUrls } from "@/lib/utils/parsers";
 import styles from "./MultimediaCarousel.module.css";
+
+interface VideoCarouselEntry {
+  id: string;
+  getElement: () => HTMLDivElement | null;
+  getIntersectionRatio: () => number;
+  isEligible: () => boolean;
+  setCoordinatorActive: (active: boolean) => void;
+}
+
+const videoCarouselEntries = new Map<string, VideoCarouselEntry>();
+let activeVideoCarouselId: string | null = null;
+let openLightboxCount = 0;
+let scrollListenersAttached = false;
+let electRafId: number | null = null;
+
+function computeCandidateScore(entry: VideoCarouselEntry): number {
+  if (!entry.isEligible()) return -1;
+  const el = entry.getElement();
+  const ratio = entry.getIntersectionRatio();
+  if (!el || typeof window === "undefined") {
+    return ratio > 0 ? ratio : 0.01;
+  }
+  const rect = el.getBoundingClientRect();
+  if (rect.width === 0 && rect.height === 0) {
+    return ratio > 0 ? ratio : 0.01;
+  }
+  const vh = window.innerHeight || document.documentElement.clientHeight || 800;
+  const visibleTop = Math.max(0, rect.top);
+  const visibleBottom = Math.min(vh, rect.bottom);
+  const visibleHeight = Math.max(0, visibleBottom - visibleTop);
+  if (visibleHeight <= 0) return -1;
+  const visibleFraction = Math.min(1, visibleHeight / Math.max(1, rect.height));
+  const centerDist = Math.abs(rect.top + rect.height / 2 - vh / 2);
+  const centerProximity = Math.max(0, 1 - centerDist / Math.max(1, vh));
+  return visibleFraction * 2 + centerProximity;
+}
+
+function electActiveVideoCarousel(preferredId?: string | null) {
+  let nextActiveId: string | null = null;
+  if (openLightboxCount === 0) {
+    if (preferredId) {
+      const preferred = videoCarouselEntries.get(preferredId);
+      if (preferred && preferred.isEligible()) {
+        nextActiveId = preferredId;
+      }
+    }
+    if (!nextActiveId) {
+      let bestScore = -1;
+      videoCarouselEntries.forEach((entry) => {
+        const score = computeCandidateScore(entry);
+        if (score > bestScore) {
+          bestScore = score;
+          nextActiveId = entry.id;
+        }
+      });
+    }
+  }
+
+  activeVideoCarouselId = nextActiveId;
+  videoCarouselEntries.forEach((entry) => {
+    entry.setCoordinatorActive(entry.id === nextActiveId);
+  });
+}
+
+function scheduleElection() {
+  if (typeof window === "undefined" || electRafId !== null) return;
+  electRafId = window.requestAnimationFrame(() => {
+    electRafId = null;
+    electActiveVideoCarousel();
+  });
+}
+
+function handleGlobalViewportChange() {
+  scheduleElection();
+}
+
+function attachGlobalViewportListeners() {
+  if (scrollListenersAttached || typeof window === "undefined") return;
+  scrollListenersAttached = true;
+  window.addEventListener("scroll", handleGlobalViewportChange, { passive: true, capture: true });
+  window.addEventListener("resize", handleGlobalViewportChange, { passive: true });
+}
+
+function detachGlobalViewportListenersIfIdle() {
+  if (!scrollListenersAttached || videoCarouselEntries.size > 0 || typeof window === "undefined") {
+    return;
+  }
+  scrollListenersAttached = false;
+  window.removeEventListener("scroll", handleGlobalViewportChange, true);
+  window.removeEventListener("resize", handleGlobalViewportChange);
+  if (electRafId !== null) {
+    window.cancelAnimationFrame(electRafId);
+    electRafId = null;
+  }
+}
 
 interface MultimediaCarouselProps {
   rawMedia?: string | null;
@@ -13,6 +108,7 @@ interface MultimediaCarouselProps {
 }
 
 export default function MultimediaCarousel({ rawMedia, adMediaType }: MultimediaCarouselProps) {
+  const carouselId = useId();
   const [mounted, setMounted] = useState(false);
   const [imgError, setImgError] = useState(false);
 
@@ -25,14 +121,154 @@ export default function MultimediaCarousel({ rawMedia, adMediaType }: Multimedia
   const [currentIndex, setCurrentIndex] = useState(0);
   const [fullscreenIndex, setFullscreenIndex] = useState<number | null>(null);
   const [isClosingFullscreen, setIsClosingFullscreen] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
+  const [isCoordinatorActive, setIsCoordinatorActive] = useState(false);
+  const [isInView, setIsInView] = useState(
+    () => typeof IntersectionObserver === "undefined"
+  );
+  const [isPageVisible, setIsPageVisible] = useState(
+    () => (typeof document === "undefined" ? true : !document.hidden)
+  );
 
+  const carouselRootRef = useRef<HTMLDivElement | null>(null);
   const inlineContainerRef = useRef<HTMLDivElement | null>(null);
   const inlineSlideRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const inlineVideoRefs = useRef<(HTMLVideoElement | null)[]>([]);
   const inlineScrollRafRef = useRef<number | null>(null);
   const inlineStartXRef = useRef<number>(0);
   const inlineScrollLeftRef = useRef<number>(0);
   const inlinePointerDownRef = useRef(false);
   const inlineDraggedRef = useRef(false);
+  const intersectionRatioRef = useRef<number>(typeof IntersectionObserver === "undefined" ? 1 : 0);
+
+  const isVideoSlideAt = useCallback(
+    (idx: number) => {
+      const url = mediaList[idx];
+      if (!url) return false;
+      return (
+        (adMediaType === "video" && mediaList.length === 1) ||
+        /\.(mp4|webm|mov|avi|mkv|3gp|m3u8)$/i.test(url.split("?")[0])
+      );
+    },
+    [mediaList, adMediaType]
+  );
+
+  const currentSlideIsVideo = !imgError && isVideoSlideAt(currentIndex);
+  const eligibleForPlayback =
+    currentSlideIsVideo && fullscreenIndex === null && isInView && isPageVisible;
+  const eligibleRef = useRef(eligibleForPlayback);
+  eligibleRef.current = eligibleForPlayback;
+
+  const pauseAllInlineVideos = useCallback(() => {
+    inlineVideoRefs.current.forEach((vid) => {
+      if (vid && !vid.paused) {
+        try {
+          vid.pause();
+        } catch {}
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof window === "undefined") return;
+    const handleVisibility = () => {
+      const visible = !document.hidden;
+      setIsPageVisible(visible);
+      if (!visible) pauseAllInlineVideos();
+    };
+    const handlePageHide = () => {
+      setIsPageVisible(false);
+      pauseAllInlineVideos();
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("pagehide", handlePageHide);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("pagehide", handlePageHide);
+      pauseAllInlineVideos();
+    };
+  }, [pauseAllInlineVideos]);
+
+  useEffect(() => {
+    const el = carouselRootRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        let maxRatio = 0;
+        for (const entry of entries) {
+          if (entry.isIntersecting && entry.intersectionRatio > maxRatio) {
+            maxRatio = entry.intersectionRatio;
+          }
+        }
+        intersectionRatioRef.current = maxRatio;
+        const intersecting = entries.some((entry) => entry.isIntersecting);
+        setIsInView(intersecting);
+        if (!intersecting) pauseAllInlineVideos();
+        scheduleElection();
+      },
+      { threshold: [0, 0.05, 0.25, 0.5, 0.75, 1] }
+    );
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+    };
+  }, [pauseAllInlineVideos, mediaList.length]);
+
+  useEffect(() => {
+    const entry: VideoCarouselEntry = {
+      id: carouselId,
+      getElement: () => carouselRootRef.current,
+      getIntersectionRatio: () => intersectionRatioRef.current,
+      isEligible: () => eligibleRef.current,
+      setCoordinatorActive: (active) => {
+        setIsCoordinatorActive((prev) => (prev === active ? prev : active));
+      },
+    };
+    videoCarouselEntries.set(carouselId, entry);
+    attachGlobalViewportListeners();
+    electActiveVideoCarousel();
+    return () => {
+      videoCarouselEntries.delete(carouselId);
+      if (activeVideoCarouselId === carouselId) {
+        activeVideoCarouselId = null;
+      }
+      detachGlobalViewportListenersIfIdle();
+      electActiveVideoCarousel();
+    };
+  }, [carouselId]);
+
+  useEffect(() => {
+    electActiveVideoCarousel();
+  }, [eligibleForPlayback]);
+
+  useEffect(() => {
+    if (fullscreenIndex === null) return;
+    openLightboxCount += 1;
+    electActiveVideoCarousel();
+    return () => {
+      openLightboxCount = Math.max(0, openLightboxCount - 1);
+      electActiveVideoCarousel();
+    };
+  }, [fullscreenIndex]);
+
+  useEffect(() => {
+    inlineVideoRefs.current.forEach((vid, idx) => {
+      if (!vid) return;
+      vid.muted = isMuted;
+      vid.defaultMuted = isMuted;
+      const shouldPlay =
+        idx === currentIndex &&
+        fullscreenIndex === null &&
+        isInView &&
+        isPageVisible &&
+        isCoordinatorActive;
+      if (shouldPlay) {
+        vid.play().catch(() => {});
+      } else if (!vid.paused) {
+        vid.pause();
+      }
+    });
+  }, [currentIndex, fullscreenIndex, isInView, isPageVisible, isCoordinatorActive, isMuted, mediaList]);
 
   const closeFullscreen = useCallback(() => {
     if (isClosingFullscreen) return;
@@ -180,35 +416,56 @@ export default function MultimediaCarousel({ rawMedia, adMediaType }: Multimedia
   };
 
   const renderSlideMedia = (url: string, idx: number) => {
-    const isVid =
-      (adMediaType === "video" && mediaList.length === 1) ||
-      /\.(mp4|webm|mov|avi|mkv|3gp|m3u8)$/i.test(url.split("?")[0]);
-    const isActiveSlide = idx === currentIndex && fullscreenIndex === null;
+    const isVid = isVideoSlideAt(idx);
+    const isActiveSlide =
+      idx === currentIndex &&
+      fullscreenIndex === null &&
+      isInView &&
+      isPageVisible &&
+      isCoordinatorActive;
 
     if (isVid) {
       return (
         <div className={styles.videoSlideTrigger}>
           <video
             ref={(el) => {
-              if (!el) return;
-              el.muted = true;
-              el.defaultMuted = true;
-              if (isActiveSlide) {
-                el.play().catch(() => {});
-              } else if (!el.paused) {
-                el.pause();
-              }
+              inlineVideoRefs.current[idx] = el;
             }}
             src={url}
             autoPlay={isActiveSlide}
             loop
-            muted
+            muted={isMuted}
             playsInline
             controls={false}
             preload="metadata"
             className={styles.mediaVideo}
             onError={() => setImgError(true)}
           />
+          <button
+            type="button"
+            className={styles.videoMuteToggleBtn}
+            aria-label={isMuted ? "Unmute video" : "Mute video"}
+            title={isMuted ? "Unmute" : "Mute"}
+            onClick={(e) => {
+              e.stopPropagation();
+              e.preventDefault();
+              const next = !isMuted;
+              setIsMuted(next);
+              if (!next && eligibleRef.current) {
+                electActiveVideoCarousel(carouselId);
+              }
+              const vid = inlineVideoRefs.current[idx];
+              if (vid) {
+                vid.muted = next;
+                vid.defaultMuted = next;
+                if (!next && eligibleRef.current) {
+                  vid.play().catch(() => {});
+                }
+              }
+            }}
+          >
+            {isMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+          </button>
         </div>
       );
     }
@@ -226,7 +483,7 @@ export default function MultimediaCarousel({ rawMedia, adMediaType }: Multimedia
 
   return (
     <>
-      <div className={styles.carouselContainer}>
+      <div ref={carouselRootRef} className={styles.carouselContainer}>
         {mediaList.length > 1 ? (
           <AsymmetricMediaGrid
             variant="compact"

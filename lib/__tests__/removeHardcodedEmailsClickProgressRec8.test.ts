@@ -64,8 +64,11 @@ describe("Recommendation #8 (P0 #8) — Remove hardcoded emails from increment_u
     );
     expect(files).toContain(migrationName);
 
+    const ALLOWED_FOLLOWUP_MIGRATIONS = new Set([
+      "20261227120000_preserve_monetized_no_in_click_progress_step3.sql",
+    ]);
     const laterOverrides = files.filter((f) => {
-      if (f <= migrationName) return false;
+      if (f <= migrationName || ALLOWED_FOLLOWUP_MIGRATIONS.has(f)) return false;
       const content = stripSqlComments(
         fs.readFileSync(path.join(migrationsDir, f), "utf8")
       );
@@ -79,6 +82,10 @@ describe("Recommendation #8 (P0 #8) — Remove hardcoded emails from increment_u
       );
     });
     expect(laterOverrides).toEqual([]);
+    for (const allowed of ALLOWED_FOLLOWUP_MIGRATIONS) {
+      const followupSql = fs.readFileSync(path.join(migrationsDir, allowed), "utf8");
+      expect(followupSql).not.toMatch(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+    }
   });
 
   it("is transaction-safe and uses zero CONCURRENTLY statements", () => {

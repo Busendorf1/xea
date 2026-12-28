@@ -116,10 +116,10 @@ describe("Recommendation #17 — Audit & Prune Duplicate/Unused ad_impressions I
   it("reconciles exact cross-migration ad_impressions index inventory and proves the dropped index is superseded", () => {
     const { creates, drops } = collectAdImpressionsIndexHistory();
 
-    // Exact cross-migration inventory: 25 CREATE INDEX statements, 22 distinct names
-    expect(creates).toHaveLength(25);
+    // Exact cross-migration inventory: 26 CREATE INDEX statements (incl. 20261226090000 unique index), 23 distinct names
+    expect(creates).toHaveLength(26);
     const distinctCreated = new Set(creates.map((c) => c.name));
-    expect(distinctCreated.size).toBe(22);
+    expect(distinctCreated.size).toBe(23);
 
     // Total drops including Rec #17 = 9 (8 prior + 1 new)
     expect(drops).toHaveLength(9);
@@ -135,13 +135,13 @@ describe("Recommendation #17 — Audit & Prune Duplicate/Unused ad_impressions I
     expect(distinctCreated.has("idx_ad_impressions_lower_user_last_viewed_desc")).toBe(true);
     expect(dropsBeforeRec17.has("idx_ad_impressions_lower_user_last_viewed_desc")).toBe(false);
 
-    // Verify surviving count drops from 15 -> 14 and superseding indexes all survive
+    // Verify surviving count drops from 16 -> 15 and superseding indexes all survive
     const survivingBefore = [...distinctCreated].filter((n) => !dropsBeforeRec17.has(n));
     const allDropped = new Set(drops.map((d) => d.name));
     const survivingAfter = [...distinctCreated].filter((n) => !allDropped.has(n));
 
-    expect(survivingBefore).toHaveLength(15);
-    expect(survivingAfter).toHaveLength(14);
+    expect(survivingBefore).toHaveLength(16);
+    expect(survivingAfter).toHaveLength(15);
     expect(survivingAfter).toContain("idx_ad_impressions_lower_user_cover");
     expect(survivingAfter).toContain("idx_ad_impressions_lower_user_ad");
     expect(survivingAfter).toContain("idx_ad_impressions_user_last_viewed_desc");

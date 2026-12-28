@@ -187,6 +187,7 @@ export function UpdatePersonalStep({
 
         <div className={styles.colSpanFull}>
           <LocationSelector
+            email={dbProfile.email}
             country={formData.country !== undefined ? formData.country : (dbProfile.country || "")}
             state={formData.state !== undefined ? formData.state : (dbProfile.state || "")}
             location={formData.location !== undefined ? formData.location : (dbProfile.location || "")}

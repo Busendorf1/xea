@@ -26,6 +26,7 @@ interface LocationSelectorProps {
   showLabels?: boolean;
   disabled?: boolean;
   gpsEnforced?: boolean; // When true: hide fields until toggled ON, autofill via GPS, and make fields read-only
+  email?: string | null;
   multiLocation?: boolean;
   multiLocations?: string[];
 }
@@ -43,6 +44,7 @@ export default function LocationSelector({
   showLabels = true,
   disabled = false,
   gpsEnforced = false,
+  email,
   multiLocation = false,
   multiLocations = [],
 }: LocationSelectorProps) {
@@ -74,7 +76,7 @@ export default function LocationSelector({
         onChange({ country: res.country, state: res.state, location: res.location });
         setGpsStatus("success");
         if (res.source === "gps") {
-          recordWebGpsProofVerified(undefined, {
+          recordWebGpsProofVerified(email, {
             country: res.country,
             state: res.state,
             location: res.location,
@@ -82,12 +84,12 @@ export default function LocationSelector({
             longitude: res.longitude,
           });
         } else {
-          markWebManualLocationSelected();
+          markWebManualLocationSelected(email);
         }
       } else {
         setManualFallback(true);
         setGpsStatus("error");
-        markWebManualLocationSelected();
+        markWebManualLocationSelected(email);
       }
     }
   };
@@ -122,7 +124,7 @@ export default function LocationSelector({
   ];
 
   const handleCountryChange = (val: string) => {
-    if (gpsEnforced) markWebManualLocationSelected();
+    if (gpsEnforced) markWebManualLocationSelected(email);
     if (val === "Other") {
       onChange({ country: "", state: "", location: "", multiLocations });
     } else {
@@ -131,7 +133,7 @@ export default function LocationSelector({
   };
 
   const handleStateChange = (val: string) => {
-    if (gpsEnforced) markWebManualLocationSelected();
+    if (gpsEnforced) markWebManualLocationSelected(email);
     if (val === "Other") {
       onChange({ country, state: "", location: "", multiLocations });
     } else {
@@ -140,7 +142,7 @@ export default function LocationSelector({
   };
 
   const handleCityChange = (val: string) => {
-    if (gpsEnforced) markWebManualLocationSelected();
+    if (gpsEnforced) markWebManualLocationSelected(email);
     if (val === "Other") {
       onChange({ country, state, location: "", multiLocations });
     } else {
@@ -220,7 +222,7 @@ export default function LocationSelector({
                 const nextManual = !manualFallback;
                 setManualFallback(nextManual);
                 if (nextManual) {
-                  markWebManualLocationSelected();
+                  markWebManualLocationSelected(email);
                 }
               }}
               className={styles.appleFallbackToggle}

@@ -6,6 +6,7 @@ export const FEED_HL_EXPOSURE_LEGACY_KEY = "paayh_feed_hl_exposure_24h_v1";
 export const MONETIZE_CACHE_LEGACY_KEY = "paayh_monetize_cache";
 export const MONETIZE_CACHE_V2_LEGACY_KEY = "paayh_monetize_cache_v2";
 export const LOCATION_SKIPPED_LEGACY_KEY = "paayh_location_skipped";
+export const MANUAL_LOCATION_PENDING_LEGACY_KEY = "paayh_manual_location_pending";
 export const INACTIVITY_DISMISSED_LEGACY_KEY = "paayh_inactivity_dismissed";
 export const SHARED_AD_ID_KEY = "sharedAdId";
 export const SHARED_AD_TTL_MS = 15 * 60 * 1000;
@@ -55,6 +56,10 @@ export function getLocationSkippedKey(email?: string | null): string {
   return getScopedStorageKey(LOCATION_SKIPPED_LEGACY_KEY, email);
 }
 
+export function getManualLocationPendingKey(email?: string | null): string {
+  return getScopedStorageKey(MANUAL_LOCATION_PENDING_LEGACY_KEY, email);
+}
+
 export function getInactivityDismissedKey(email?: string | null): string {
   return getScopedStorageKey(INACTIVITY_DISMISSED_LEGACY_KEY, email);
 }
@@ -99,6 +104,37 @@ export function setLocationSkippedForViewer(email: string | null | undefined, sk
     store.removeItem(LOCATION_SKIPPED_LEGACY_KEY);
     const key = getLocationSkippedKey(email);
     if (skipped && email && String(email).trim()) {
+      store.setItem(key, "true");
+    } else {
+      store.removeItem(key);
+    }
+  } catch {}
+}
+
+export function readManualLocationPendingForViewer(email?: string | null): boolean {
+  const store = safeGetStorage("local");
+  if (!store) return false;
+  try {
+    // Discard legacy unscoped key so a prior account's manual selection never bleeds across users
+    store.removeItem(MANUAL_LOCATION_PENDING_LEGACY_KEY);
+    if (!email || !String(email).trim()) return false;
+    return store.getItem(getManualLocationPendingKey(email)) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function setManualLocationPendingForViewer(
+  email: string | null | undefined,
+  pending: boolean
+): void {
+  const store = safeGetStorage("local");
+  if (!store) return;
+  try {
+    store.removeItem(MANUAL_LOCATION_PENDING_LEGACY_KEY);
+    if (!email || !String(email).trim()) return;
+    const key = getManualLocationPendingKey(email);
+    if (pending) {
       store.setItem(key, "true");
     } else {
       store.removeItem(key);
@@ -238,6 +274,7 @@ export function clearScopedAndLegacyUserStorage(email?: string | null): void {
     MONETIZE_CACHE_LEGACY_KEY,
     MONETIZE_CACHE_V2_LEGACY_KEY,
     LOCATION_SKIPPED_LEGACY_KEY,
+    MANUAL_LOCATION_PENDING_LEGACY_KEY,
     INACTIVITY_DISMISSED_LEGACY_KEY,
     SHARED_AD_ID_KEY,
   ]);
@@ -247,6 +284,7 @@ export function clearScopedAndLegacyUserStorage(email?: string | null): void {
     `${MONETIZE_CACHE_V2_LEGACY_KEY}:`,
     `${MONETIZE_CACHE_LEGACY_KEY}:`,
     `${LOCATION_SKIPPED_LEGACY_KEY}:`,
+    `${MANUAL_LOCATION_PENDING_LEGACY_KEY}:`,
     `${INACTIVITY_DISMISSED_LEGACY_KEY}:`,
     `${SHARED_AD_ID_KEY}:`,
     HIGHLIGHT_IMPRESSION_PREFIX,

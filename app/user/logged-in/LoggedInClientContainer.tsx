@@ -204,6 +204,7 @@ export default function LoggedInClientContainer({
   });
 
   useLocationRecalibration({
+    email: email || session?.user?.email,
     userCountry: user?.country,
     userState: user?.state,
     userLocation: user?.location,

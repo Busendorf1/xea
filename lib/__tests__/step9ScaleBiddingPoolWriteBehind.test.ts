@@ -452,7 +452,7 @@ describe("Step 9 — 500M+ Scale, Bidding, Pool Targeting & Write-Behind Efficie
           }),
         );
         const json = await res.json();
-        expect(res.status).toBe(200);
+        expect(res.status).toBe(500);
         expect(setMock).toHaveBeenCalledWith("lock:flush:impressions", expect.any(String), "PX", 120_000, "NX");
         expect(json.flushedImpressions).toBe(5);
         expect(json.flushedTrafficDays).toBe(1);

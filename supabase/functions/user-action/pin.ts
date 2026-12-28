@@ -67,9 +67,15 @@ async function acquirePinVerifyLock(
     expiresAt: now + PIN_VERIFY_MUTEX_TTL_SECONDS * 1000,
   });
 
-  const pipeRes = await upstashPipeline([
+  let pipeRes = await upstashPipeline([
     ["SET", lockKey, token, "NX", "EX", PIN_VERIFY_MUTEX_TTL_SECONDS],
   ]).catch(() => null);
+  if (pipeRes === null) {
+    await new Promise((r) => setTimeout(r, 120));
+    pipeRes = await upstashPipeline([
+      ["SET", lockKey, token, "NX", "EX", PIN_VERIFY_MUTEX_TTL_SECONDS],
+    ]).catch(() => null);
+  }
 
   if (pipeRes === null || pipeRes[0]?.error) {
     if (activeLocalPinLocks.get(cleanEmail)?.token === token) {

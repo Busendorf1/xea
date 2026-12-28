@@ -17,6 +17,7 @@ import {
 } from "@/lib/utils/phoneFormat";
 
 interface ProfileSetupStep1Props {
+  email?: string | null;
   formData: ProfileFormData;
   setFormData: React.Dispatch<React.SetStateAction<ProfileFormData>>;
   fieldErrors: Record<string, string>;
@@ -37,6 +38,7 @@ interface ProfileSetupStep1Props {
 }
 
 export default function ProfileSetupStep1({
+  email,
   formData,
   setFormData,
   fieldErrors,
@@ -256,6 +258,7 @@ export default function ProfileSetupStep1({
 
         <div className={styles.inputGroupFull}>
           <LocationSelector
+            email={email}
             country={formData.country}
             state={formData.state}
             location={formData.location}

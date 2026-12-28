@@ -1437,7 +1437,7 @@ describe("Step 4 (P1 #4): Poison-pill bisection, DLQ quarantine, feedWorker fixe
     await vi.advanceTimersByTimeAsync(8_100);
     const res = await resPromise;
     const json = await res.json();
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(500);
     expect(json.flushedClickHouseQueues).toBe(false);
     expect(json.failedJobs).toContain("clickhouse_queues");
   });

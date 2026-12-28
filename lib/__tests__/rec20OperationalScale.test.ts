@@ -402,17 +402,19 @@ describe("Recommendation #20 (P2 #5): UUID backfill cron, Redis buffer sharding,
 
   it("writers route to exact shards and overlays sum across ALL shards + legacy unsharded key", async () => {
     process.env.REDIS_BUFFER_SHARDS = "4";
+    const alphaImpShard = resolveBufferShardKey("buffer:{ad_impressions}", "ad-alpha", 4);
+    const alphaClickShard = resolveBufferShardKey("buffer:{clicks_website}", "ad-alpha", 4);
+    const alphaMutualShard = resolveBufferShardKey("buffer:{ad_mutual_impressions}", "ad-alpha", 4);
+    const hlImpShard = resolveBufferShardKey("buffer:{highlight_impressions}", "hl-1", 4);
     const fakeRedis = createMockRedis({
       "buffer:{ad_impressions}": { "ad-alpha": "2" },
-      "buffer:{ad_impressions:s0}": { "ad-alpha": "3" },
-      "buffer:{ad_impressions:s2}": { "ad-alpha": "5" },
+      [alphaImpShard]: { "ad-alpha": "8" },
       "buffer:{clicks_website}": { "ad-alpha": "1" },
-      "buffer:{clicks_website:s1}": { "ad-alpha": "4" },
-      "buffer:{clicks_website:s3}": { "ad-alpha": "6" },
+      [alphaClickShard]: { "ad-alpha": "10" },
       "buffer:{ad_mutual_impressions}": { "ad-alpha": "1" },
-      "buffer:{ad_mutual_impressions:s2}": { "ad-alpha": "2" },
+      [alphaMutualShard]: { "ad-alpha": "2" },
       "buffer:{highlight_impressions}": { "hl-1": "4" },
-      "buffer:{highlight_impressions:s3}": { "hl-1": "9" },
+      [hlImpShard]: { "hl-1": "9" },
     });
 
     vi.doMock("../redis", () => ({

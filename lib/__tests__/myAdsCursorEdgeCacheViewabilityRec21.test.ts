@@ -55,6 +55,15 @@ function loadEdgeModule(
         normalizePollOptionsEdge: (v: unknown) => (Array.isArray(v) ? v : []),
       };
     }
+    if (specifier === "./crypto.ts" || specifier === "../_shared/crypto.ts") {
+      return loadEdgeModule("supabase/functions/_shared/crypto.ts", mocks, env);
+    }
+    if (specifier === "./cnsa2Crypto.ts" || specifier === "../_shared/cnsa2Crypto.ts") {
+      return loadEdgeModule("supabase/functions/_shared/cnsa2Crypto.ts", mocks, env);
+    }
+    if (specifier === "./phoneFormat.ts" || specifier === "../_shared/phoneFormat.ts") {
+      return loadEdgeModule("supabase/functions/_shared/phoneFormat.ts", mocks, env);
+    }
     if (specifier === "./manageBoostPlan.ts") {
       return { buildBoostPlan: async () => ({ ok: false }) };
     }

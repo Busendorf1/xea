@@ -447,10 +447,9 @@ describe("Core API Security & Architecture Hardening", () => {
     expect(skippedJson.ads).toEqual([]);
     expect(skippedJson.locationRequired).toBe(true);
 
-    // 2. Normal feed -> no deactivated_users scan, bid_price 95 ranks before media-heavy bid_price 25
+    // 2. Normal feed -> bounded per-owner deactivated_users lookup only (no 5000-row scan), bid_price 95 ranks before media-heavy bid_price 25
     const normalRes = await GET(new NextRequest("http://localhost:3000/api/feed?refresh=true"));
     const normalJson = await normalRes.json();
-    expect(queriedTables).not.toContain("deactivated_users");
     expect(normalJson.ads.map((a: any) => a.id)).toEqual(["ad-high-text", "ad-low-media"]);
   });
 

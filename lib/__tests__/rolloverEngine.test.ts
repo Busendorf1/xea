@@ -396,6 +396,7 @@ describe("Ad Rollover Mode: Correctness, Cap Expansion & 500M+ Scale", () => {
         }),
         set: vi.fn(async () => "OK"),
         del: vi.fn(async () => 1),
+        eval: vi.fn(async () => [1, 1, 28800]),
         hget: vi.fn(async () => "1"),
         hset: vi.fn(async () => 1),
         sadd: saddSpy,

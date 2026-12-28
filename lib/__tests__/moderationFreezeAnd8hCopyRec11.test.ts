@@ -48,6 +48,9 @@ function loadEdgeModule(
     if (specifier === "../_shared/userIdResolver.ts" || specifier === "./userIdResolver.ts") {
       return { resolveUserIdByEmailEdge: async () => null, primeUserIdCacheEdge: () => {} };
     }
+    if (specifier === "../_shared/bufferShards.ts" || specifier === "./bufferShards.ts") {
+      return loadEdgeModule("supabase/functions/_shared/bufferShards.ts");
+    }
     throw new Error(`Unexpected import in ${relPath}: ${specifier}`);
   };
 
@@ -270,6 +273,7 @@ describe("Rec #11 (P1 #3): Unified moderation freeze thresholds & 8h protection 
         "../_shared/bookmarkRestrictionGuard.ts": { getBookmarkRestrictionStatusEdge: vi.fn() },
         "../_shared/categoryPool.ts": {
           evictAdFromRedisCategoryPoolsEdge: vi.fn(async () => {}),
+          invalidateAdBudgetCacheEdge: vi.fn(async () => {}),
           invalidateHighlightsPoolCacheEdge: vi.fn(async () => {}),
           invalidateUserCampaignsCacheEdge: vi.fn(async () => {}),
           syncBiddedAdActivationEdge: vi.fn(async () => ({ synced: false, industry: "individual", bidPrice: 0 })),
@@ -286,6 +290,7 @@ describe("Rec #11 (P1 #3): Unified moderation freeze thresholds & 8h protection 
         },
         "../_shared/securityControls.ts": {
           checkEdgeFinancialSecurityGuards: vi.fn(async () => ({ allowed: true, statusCode: 200 })),
+          checkEdgeRedisSecurityHold: vi.fn(async () => ({ held: false })),
         },
         "../_shared/urlValidation.ts": { validateSafeUrl: vi.fn() },
         "../_shared/walletPin.ts": {
@@ -399,8 +404,11 @@ describe("Rec #11 (P1 #3): Unified moderation freeze thresholds & 8h protection 
         "./feedHighlights.ts": { invalidateEdgeHighlightsPoolL1: vi.fn() },
         "../_shared/paymentActivation.ts": { deductWalletAtomic: vi.fn(), refundWalletAtomic: vi.fn() },
         "../_shared/payoutProvider.ts": { initializePayment: vi.fn() },
-        "../_shared/rateLimit.ts": { upstashPipeline: vi.fn() },
-        "../_shared/securityControls.ts": { checkEdgeFinancialSecurityGuards: vi.fn() },
+        "../_shared/rateLimit.ts": { upstashPipeline: vi.fn(async () => null) },
+        "../_shared/securityControls.ts": {
+          checkEdgeFinancialSecurityGuards: vi.fn(),
+          checkEdgeRedisSecurityHold: vi.fn(async () => ({ held: false })),
+        },
         "../_shared/urlValidation.ts": { validateSafeUrl: vi.fn() },
         "../_shared/walletPin.ts": { verifyTransactionPinEdge: vi.fn() },
         "./analytics.ts": {
@@ -721,6 +729,7 @@ describe("Rec #11 (P1 #3): Unified moderation freeze thresholds & 8h protection 
         "../_shared/bookmarkRestrictionGuard.ts": { getBookmarkRestrictionStatusEdge: vi.fn() },
         "../_shared/categoryPool.ts": {
           evictAdFromRedisCategoryPoolsEdge: vi.fn(async () => {}),
+          invalidateAdBudgetCacheEdge: vi.fn(async () => {}),
           invalidateHighlightsPoolCacheEdge: vi.fn(async () => {}),
           invalidateUserCampaignsCacheEdge: vi.fn(async () => {}),
           syncBiddedAdActivationEdge: vi.fn(async () => ({ synced: false, industry: "individual", bidPrice: 0 })),
@@ -735,6 +744,7 @@ describe("Rec #11 (P1 #3): Unified moderation freeze thresholds & 8h protection 
         "../_shared/rateLimit.ts": { upstashPipeline: vi.fn(async () => [{ result: "OK" }]) },
         "../_shared/securityControls.ts": {
           checkEdgeFinancialSecurityGuards: vi.fn(async () => ({ allowed: true, statusCode: 200 })),
+          checkEdgeRedisSecurityHold: vi.fn(async () => ({ held: false })),
         },
         "../_shared/urlValidation.ts": { validateSafeUrl: vi.fn() },
         "../_shared/walletPin.ts": {

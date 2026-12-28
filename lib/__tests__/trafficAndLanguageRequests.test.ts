@@ -92,6 +92,12 @@ describe("Language Request Tracking & Scalable Geo/Daily Traffic Telemetry", () 
       default: { del: delMock },
       isRedisReady: () => true,
     }));
+    vi.doMock("@/lib/i18n/languages", () => ({
+      PAAYH_LANGUAGES: [
+        { code: "en", name: "English", status: "available" },
+        { code: "de", name: "German", status: "coming_soon" },
+      ],
+    }));
 
     const { POST } = await import("@/app/api/language-request/route");
 
@@ -150,6 +156,12 @@ describe("Language Request Tracking & Scalable Geo/Daily Traffic Telemetry", () 
     vi.doMock("@/lib/redis", () => ({
       default: { del: delMock },
       isRedisReady: () => true,
+    }));
+    vi.doMock("@/lib/i18n/languages", () => ({
+      PAAYH_LANGUAGES: [
+        { code: "en", name: "English", status: "available" },
+        { code: "de", name: "German", status: "coming_soon" },
+      ],
     }));
 
     const { DELETE } = await import("@/app/api/language-request/route");
