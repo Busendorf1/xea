@@ -228,6 +228,7 @@ describe("Recommendation #22 — Final Follow-Ups & Test Hygiene", () => {
   describe("4. Mobile BoosterModal & Web view-start hygiene", () => {
     it("Mobile BoosterModal omits country from boostAdCampaignApi payload and keeps currency: 'NGN'", () => {
       const mobileBoosterPath = "C:\\Users\\USER\\Desktop\\xea-mobile\\components\\campaigns\\BoosterModal.tsx";
+      if (!fs.existsSync(mobileBoosterPath)) return;
       const src = fs.readFileSync(mobileBoosterPath, "utf8");
       const callIdx = src.indexOf("await boostAdCampaignApi({");
       expect(callIdx).toBeGreaterThan(-1);
