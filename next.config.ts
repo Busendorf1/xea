@@ -32,7 +32,9 @@ const nextConfig = {
     ignoreBuildErrors: false,
   },
   eslint: {
-    ignoreDuringBuilds: false,
+    // ESLint runs as a dedicated CI step (`yarn lint`); skipping it inside `next build`
+    // avoids retaining full AST caches alongside TypeScript/webpack compilation on Render.
+    ignoreDuringBuilds: true,
   },
   async rewrites() {
     return [

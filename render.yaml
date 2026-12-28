@@ -7,7 +7,8 @@ services:
     plan: standard
     # --production=false ensures TypeScript, ESLint, and @types/* are installed
     # for `next build` even when NODE_ENV=production is set.
-    buildCommand: yarn install --frozen-lockfile --production=false && yarn build
+    # Raise heap only during build so runtime stays within Render Standard RAM.
+    buildCommand: yarn install --frozen-lockfile --production=false && NODE_OPTIONS="--max-old-space-size=4096" yarn build
     startCommand: yarn start
     healthCheckPath: /api/livez
     numInstances: 3
