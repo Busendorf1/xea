@@ -29,13 +29,13 @@ export function showAppleAlert(
     try {
       if (typeof navigator !== "undefined" && "vibrate" in navigator) {
         if (type === "success") {
-          navigator.vibrate([15, 30, 25]);
+          navigator.vibrate([8, 30, 12]);
         } else if (type === "error") {
-          navigator.vibrate([40, 40, 40]);
+          navigator.vibrate([20, 40, 20]);
         } else if (type === "warning") {
-          navigator.vibrate([25, 20]);
+          navigator.vibrate([12, 20]);
         } else {
-          navigator.vibrate(15);
+          navigator.vibrate(7);
         }
       }
     } catch (_) {

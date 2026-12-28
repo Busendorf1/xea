@@ -6,6 +6,7 @@ import LoggedInClientContainer from "@/app/user/logged-in/LoggedInClientContaine
 import AccountBlockedNotice from "@/components/ui/AccountBlockedNotice";
 import { getUserProfileForDashboard } from "@/lib/getUserProfileForDashboard";
 import { isAdminEmail, isSessionRevokedByLogout } from "@/lib/authHelper";
+import { getSessionLoginTimestampMs } from "@/lib/security/sessionLoginTime";
 import { extractSharedAdIdFromSearchParams } from "@/lib/utils/adShare";
 import { resolveSharedAdForFeed } from "@/lib/feed/sharedAdResolver";
 import { sanitizePublicFeedItems } from "@/lib/feed/publisherProfiles";
@@ -75,8 +76,7 @@ export default async function LoggedInPage({ searchParams }: PageProps) {
   }
 
   const email = session.user.email.toLowerCase().trim();
-  const loginAtRaw = (session.user as Record<string, unknown>)?.loginAt;
-  const loginAtMs = typeof loginAtRaw === "number" && Number.isFinite(loginAtRaw) ? loginAtRaw : undefined;
+  const loginAtMs = getSessionLoginTimestampMs(session);
   if (await isSessionRevokedByLogout(email, loginAtMs)) {
     // Route through CSRF-safe server-side revocation cleanup instead of redirecting to /,
     // which would ping-pong infinitely with middleware when the stale session cookie remains.

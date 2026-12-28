@@ -65,6 +65,8 @@ export function useSessionHeartbeat(enabled: boolean, sessionLoginAtMs?: number 
 
   useEffect(() => {
     if (!enabled || typeof window === "undefined") return;
+    let cancelled = false;
+    let sessionStartReady = true;
     const initNow = Date.now();
     lastTickRef.current = initNow;
     loggingOutRef.current = false;
@@ -92,13 +94,19 @@ export function useSessionHeartbeat(enabled: boolean, sessionLoginAtMs?: number 
       else writeStoredSessionMarker(String(initNow));
       lastActivityWriteRef.current = initNow;
 
-      // Register the fresh session row immediately in user_sessions (non-blocking).
+      // Register the fresh session row immediately in user_sessions before treating
+      // heartbeat 401 responses as a revoked/expired session.
+      sessionStartReady = false;
       fetch("/api/profile/sessions?limit=1", {
         method: "GET",
         headers: { "x-session-start": "1" },
         credentials: "same-origin",
         cache: "no-store",
-      }).catch(() => {});
+      })
+        .catch(() => {})
+        .finally(() => {
+          sessionStartReady = true;
+        });
     } else if (initNow - existingLast >= WEB_INACTIVITY_TIMEOUT_MS) {
       loggingOutRef.current = true;
       void performDeviceLogout("/?reason=inactive", "inactive_1h");
@@ -178,8 +186,10 @@ export function useSessionHeartbeat(enabled: boolean, sessionLoginAtMs?: number 
         body,
       })
         .then(async (res) => {
+          if (cancelled || loggingOutRef.current || !sessionStartReady) return;
           if (res.status === 401) {
             const json = await res.json().catch(() => ({}));
+            if (cancelled || loggingOutRef.current) return;
             const code = String(json?.code || "");
             if (code === "SESSION_INACTIVE") forceSignOutForIdle("inactive");
             else if (code === "SESSION_EXPIRED") forceSignOutForIdle("expired");
@@ -236,6 +246,7 @@ export function useSessionHeartbeat(enabled: boolean, sessionLoginAtMs?: number 
     window.addEventListener("pagehide", onBeforeUnload);
 
     return () => {
+      cancelled = true;
       window.clearInterval(flushInterval);
       window.clearInterval(idleInterval);
       for (const ev of activityEvents) {

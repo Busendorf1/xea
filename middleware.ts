@@ -7,6 +7,7 @@ import { recordEdgeTrafficNonBlocking } from "./lib/analytics/trafficTelemetry";
 import { getTrustedClientIpFromHeaders } from "./lib/security/clientIp";
 import { buildContentSecurityPolicy, generateCspNonce } from "./lib/security/csp";
 import { getEdgeBlocklistDecision } from "./lib/security/edgeBlocklistSnapshot";
+import { getSessionLoginTimestampMs } from "./lib/security/sessionLoginTime";
 
 function clearSessionCookies(response: NextResponse, request?: NextRequest) {
   const cookiesToClear = new Set([
@@ -298,9 +299,7 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
             return finalizeResponse(request, nextWithNonce(), cspHeader);
           }
           // Check global revocation BEFORE redirecting to /logged-in (eliminates / <-> /logged-in <-> /login ping-pong)
-          const loginAtRaw = userObj?.loginAt;
-          const loginAtMs =
-            typeof loginAtRaw === "number" && Number.isFinite(loginAtRaw) ? loginAtRaw : undefined;
+          const loginAtMs = getSessionLoginTimestampMs(session);
           const revoked = await isSessionRevokedEdge(emailLower, loginAtMs);
           if (revoked) {
             scheduleTrafficTelemetry();

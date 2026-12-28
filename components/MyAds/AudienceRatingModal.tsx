@@ -81,7 +81,7 @@ export default function AudienceRatingModal({
                       setRatingStars(star);
                       try {
                         if (typeof navigator !== "undefined" && "vibrate" in navigator) {
-                          navigator.vibrate(15);
+                          navigator.vibrate(7);
                         }
                       } catch {}
                     }}

@@ -3,6 +3,7 @@ import { NextRequest } from "next/server";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { auth0 } from "../auth0";
 import { isAdminEmail } from "../adminHelper";
+import { getSessionLoginTimestampMs } from "../security/sessionLoginTime";
 
 export interface AccountAccessStatus {
   state: "active" | "temp_blocked" | "perm_banned" | "deactivated";
@@ -465,10 +466,7 @@ export async function resolveAuthenticatedEmailCore(
         return { email: null };
       }
       resolvedCookieEmail = candidateEmail;
-      const loginAt = (session.user as Record<string, unknown>)?.loginAt;
-      if (typeof loginAt === "number" && Number.isFinite(loginAt)) {
-        resolvedCookieLoginAt = loginAt;
-      }
+      resolvedCookieLoginAt = getSessionLoginTimestampMs(session);
     }
   } catch {}
 
@@ -478,7 +476,10 @@ export async function resolveAuthenticatedEmailCore(
         auth0 as unknown as {
           getSession: (
             r?: NextRequest
-          ) => Promise<{ user?: { email?: string; sub?: string; loginAt?: unknown; email_verified?: boolean } } | null>;
+          ) => Promise<{
+            user?: { email?: string; sub?: string; loginAt?: unknown; email_verified?: boolean };
+            internal?: { createdAt?: unknown };
+          } | null>;
         }
       ).getSession(req);
       if (sessionWithReq?.user?.email) {
@@ -489,9 +490,7 @@ export async function resolveAuthenticatedEmailCore(
           return { email: null };
         }
         resolvedCookieEmail = candidateEmail;
-        if (typeof sessionWithReq.user.loginAt === "number" && Number.isFinite(sessionWithReq.user.loginAt)) {
-          resolvedCookieLoginAt = sessionWithReq.user.loginAt;
-        }
+        resolvedCookieLoginAt = getSessionLoginTimestampMs(sessionWithReq);
       }
     } catch {}
   }

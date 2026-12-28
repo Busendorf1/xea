@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth0 } from "@/lib/auth0";
 import { isSessionRevokedByLogout } from "@/lib/authHelper";
+import { getSessionLoginTimestampMs } from "@/lib/security/sessionLoginTime";
 
 export const dynamic = "force-dynamic";
 
@@ -64,9 +65,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.redirect(new URL("/", request.url), 307);
   }
 
-  const loginAtRaw = (session?.user as Record<string, unknown> | undefined)?.loginAt;
-  const loginAtMs =
-    typeof loginAtRaw === "number" && Number.isFinite(loginAtRaw) ? loginAtRaw : undefined;
+  const loginAtMs = getSessionLoginTimestampMs(session);
   const isRevoked = await isSessionRevokedByLogout(email, loginAtMs);
 
   if (!isRevoked) {

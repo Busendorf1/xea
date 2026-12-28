@@ -3,6 +3,7 @@ import { headers } from "next/headers";
 import { auth0 } from "@/lib/auth0";
 import { redirect } from "next/navigation";
 import { isSessionRevokedByLogout } from "@/lib/authHelper";
+import { getSessionLoginTimestampMs } from "@/lib/security/sessionLoginTime";
 import ModalLandingPage from "@/components/ModalLanding/page";
 import PublicSharedAdView from "@/app/ad/[id]/PublicSharedAdView";
 import { extractSharedAdIdFromSearchParams } from "@/lib/utils/adShare";
@@ -69,9 +70,7 @@ export default async function Home({
     const isVerifiedSession =
       (session.user as Record<string, unknown>)?.email_verified === true || isGenuineAppleRelay;
     if (isVerifiedSession) {
-      const loginAtRaw = (session.user as Record<string, unknown>)?.loginAt;
-      const loginAtMs =
-        typeof loginAtRaw === "number" && Number.isFinite(loginAtRaw) ? loginAtRaw : undefined;
+      const loginAtMs = getSessionLoginTimestampMs(session);
       const isRevoked = await isSessionRevokedByLogout(emailLower, loginAtMs);
       if (!isRevoked) {
         const forward = new URLSearchParams({ view: "feed" });

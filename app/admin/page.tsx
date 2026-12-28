@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import AdminDashboardClient from "@/components/AdminDashboardClient/page";
 import Link from "next/link";
 import { getAccountAccessStatus, isSessionRevokedByLogout } from "@/lib/authHelper";
+import { getSessionLoginTimestampMs } from "@/lib/security/sessionLoginTime";
 import { resolveAdminRole } from "@/lib/security/adminRbac";
 import { AlertTriangle } from "lucide-react";
 import { AdminDialogProvider } from "@/components/ui/AdminDialog";
@@ -74,8 +75,7 @@ export default async function AdminDashboardPage() {
   }
   const adminEmails = [email];
 
-  const loginAtRaw = (session.user as Record<string, unknown>)?.loginAt;
-  const loginAtMs = typeof loginAtRaw === "number" && Number.isFinite(loginAtRaw) ? loginAtRaw : undefined;
+  const loginAtMs = getSessionLoginTimestampMs(session);
   if (await isSessionRevokedByLogout(email, loginAtMs)) {
     redirect("/auth/clear-revoked");
   }
