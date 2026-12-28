@@ -670,8 +670,9 @@ function isProdLikeEnv(): boolean {
 
 function canUseMemoryLockoutFallback(supabaseAdmin: any): boolean {
   if (isProdLikeEnv()) return false;
+  const envUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   return (
-    !process.env.NEXT_PUBLIC_SUPABASE_URL &&
+    (!envUrl || envUrl === "https://placeholder.supabase.co") &&
     supabaseAdmin?.supabaseUrl === "https://placeholder.supabase.co"
   );
 }

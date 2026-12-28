@@ -318,6 +318,16 @@ describe("XEA Video/HLS Pipeline Wiring & Worker Role Isolation", () => {
       return Buffer.concat([ftyp, mdat, moov]);
     }
 
+    let origSupabaseUrl: string | undefined;
+    beforeEach(() => {
+      origSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+      process.env.NEXT_PUBLIC_SUPABASE_URL = "https://proj.supabase.co";
+    });
+    afterEach(() => {
+      if (origSupabaseUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+      else process.env.NEXT_PUBLIC_SUPABASE_URL = origSupabaseUrl;
+    });
+
     function stubRangeFetch(buf: Buffer, contentType = "video/mp4") {
       vi.stubGlobal(
         "fetch",

@@ -564,34 +564,49 @@ describe("Recommendation #31: Redis Cluster slot safety, active processing SETs,
     });
 
     it("preserves previous warm snapshot (fail-closed) on transient refresh errors", async () => {
-      const now = 1_700_000_000_000;
-      seedEdgeBlocklistSnapshot(
-        { blockedIps: ["198.51.100.99"], readonlyLockdown: true, version: "warm-v1" },
-        5_000,
-        now
-      );
+      const prevSupaUrl = process.env.SUPABASE_URL;
+      const prevPublicSupaUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+      const prevServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+      delete process.env.SUPABASE_URL;
+      delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+      delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+      try {
+        const now = 1_700_000_000_000;
+        seedEdgeBlocklistSnapshot(
+          { blockedIps: ["198.51.100.99"], readonlyLockdown: true, version: "warm-v1" },
+          5_000,
+          now
+        );
 
-      const fetchSpy = vi.fn(async () => new Response("upstream error", { status: 503 }));
-      const decision = await getEdgeBlocklistDecision("198.51.100.99", null, {
-        nowMs: now + 10_000,
-        upstashUrl: "https://upstash.example.com",
-        upstashToken: "tok",
-        fetchImpl: fetchSpy as unknown as typeof fetch,
-      });
+        const fetchSpy = vi.fn(async () => new Response("upstream error", { status: 503 }));
+        const decision = await getEdgeBlocklistDecision("198.51.100.99", null, {
+          nowMs: now + 10_000,
+          upstashUrl: "https://upstash.example.com",
+          upstashToken: "tok",
+          fetchImpl: fetchSpy as unknown as typeof fetch,
+        });
 
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
-      expect(decision.ipBlocked).toBe(true);
-      expect(decision.readonlyLockdown).toBe(true);
-      expect(decision.snapshotVersion).toBe("warm-v1");
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        expect(decision.ipBlocked).toBe(true);
+        expect(decision.readonlyLockdown).toBe(true);
+        expect(decision.snapshotVersion).toBe("warm-v1");
 
-      // Within backoff window, transient error must NOT hammer upstream again
-      await getEdgeBlocklistDecision("198.51.100.99", null, {
-        nowMs: now + 12_000,
-        upstashUrl: "https://upstash.example.com",
-        upstashToken: "tok",
-        fetchImpl: fetchSpy as unknown as typeof fetch,
-      });
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
+        // Within backoff window, transient error must NOT hammer upstream again
+        await getEdgeBlocklistDecision("198.51.100.99", null, {
+          nowMs: now + 12_000,
+          upstashUrl: "https://upstash.example.com",
+          upstashToken: "tok",
+          fetchImpl: fetchSpy as unknown as typeof fetch,
+        });
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        if (prevSupaUrl === undefined) delete process.env.SUPABASE_URL;
+        else process.env.SUPABASE_URL = prevSupaUrl;
+        if (prevPublicSupaUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+        else process.env.NEXT_PUBLIC_SUPABASE_URL = prevPublicSupaUrl;
+        if (prevServiceKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+        else process.env.SUPABASE_SERVICE_ROLE_KEY = prevServiceKey;
+      }
     });
 
     it("middleware enforces snapshot blocklist & lockdown with 0 Upstash calls and preserves Rec #9 CSP nonce", async () => {
@@ -765,28 +780,43 @@ describe("Recommendation #31: Redis Cluster slot safety, active processing SETs,
 
     it("edgeBlocklistSnapshot enforces cold-isolate backoff, kv_url failure backoff, CIDR prefixes, and excludes 0.0.0.0", async () => {
       const now = 1_700_000_000_000;
-      const failFetch = vi.fn(async () => new Response("down", { status: 503 }));
+      const prevSupaUrl = process.env.SUPABASE_URL;
+      const prevPublicSupaUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+      const prevServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+      delete process.env.SUPABASE_URL;
+      delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+      delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+      try {
+        const failFetch = vi.fn(async () => new Response("down", { status: 503 }));
 
-      // Cold isolate failure must back off on subsequent requests inside FAILURE_BACKOFF_MS
-      await getEdgeBlocklistDecision("198.51.100.1", null, {
-        nowMs: now,
-        snapshotUrl: "https://edge-kv.example.com/blocklist.json",
-        fetchImpl: failFetch as unknown as typeof fetch,
-      });
-      await getEdgeBlocklistDecision("198.51.100.1", null, {
-        nowMs: now + 1_000,
-        snapshotUrl: "https://edge-kv.example.com/blocklist.json",
-        fetchImpl: failFetch as unknown as typeof fetch,
-      });
-      expect(failFetch).toHaveBeenCalledTimes(1);
+        // Cold isolate failure must back off on subsequent requests inside FAILURE_BACKOFF_MS
+        await getEdgeBlocklistDecision("198.51.100.1", null, {
+          nowMs: now,
+          snapshotUrl: "https://edge-kv.example.com/blocklist.json",
+          fetchImpl: failFetch as unknown as typeof fetch,
+        });
+        await getEdgeBlocklistDecision("198.51.100.1", null, {
+          nowMs: now + 1_000,
+          snapshotUrl: "https://edge-kv.example.com/blocklist.json",
+          fetchImpl: failFetch as unknown as typeof fetch,
+        });
+        expect(failFetch).toHaveBeenCalledTimes(1);
 
-      // After backoff expires, it retries (not stuck empty for 45s)
-      await getEdgeBlocklistDecision("198.51.100.1", null, {
-        nowMs: now + 6_000,
-        snapshotUrl: "https://edge-kv.example.com/blocklist.json",
-        fetchImpl: failFetch as unknown as typeof fetch,
-      });
-      expect(failFetch).toHaveBeenCalledTimes(2);
+        // After backoff expires, it retries (not stuck empty for 45s)
+        await getEdgeBlocklistDecision("198.51.100.1", null, {
+          nowMs: now + 6_000,
+          snapshotUrl: "https://edge-kv.example.com/blocklist.json",
+          fetchImpl: failFetch as unknown as typeof fetch,
+        });
+        expect(failFetch).toHaveBeenCalledTimes(2);
+      } finally {
+        if (prevSupaUrl === undefined) delete process.env.SUPABASE_URL;
+        else process.env.SUPABASE_URL = prevSupaUrl;
+        if (prevPublicSupaUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+        else process.env.NEXT_PUBLIC_SUPABASE_URL = prevPublicSupaUrl;
+        if (prevServiceKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+        else process.env.SUPABASE_SERVICE_ROLE_KEY = prevServiceKey;
+      }
 
       // General IPv4 CIDR matching & 0.0.0.0 exclusion
       seedEdgeBlocklistSnapshot(

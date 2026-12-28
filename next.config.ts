@@ -30,11 +30,12 @@ const nextConfig = {
   },
   typescript: {
     ignoreBuildErrors: false,
+    // Exclude test suites (7+ MB of ASTs) from production build type-checking;
+    // `yarn typecheck` continues to check all files via tsconfig.json.
+    tsconfigPath: "./tsconfig.build.json",
   },
   eslint: {
-    // ESLint runs as a dedicated CI step (`yarn lint`); skipping it inside `next build`
-    // avoids retaining full AST caches alongside TypeScript/webpack compilation on Render.
-    ignoreDuringBuilds: true,
+    ignoreDuringBuilds: false,
   },
   async rewrites() {
     return [

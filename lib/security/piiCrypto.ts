@@ -1,5 +1,4 @@
 import crypto from "crypto";
-import { env } from "../env";
 import { maskPhoneNumberUnified } from "../utils/phoneFormat";
 import {
   CNSA2_HKDF_INFO_BLIND_INDEX_V2,
@@ -300,7 +299,6 @@ export function getCandidateMasterSecrets(): string[] {
     ...parseCsvSecrets(process.env.PII_ENCRYPTION_KEY_OLD),
     normalizeMasterSecret(process.env.EARN_TOKEN_SECRET),
     normalizeMasterSecret(process.env.AUTH0_SECRET),
-    normalizeMasterSecret(env.AUTH0_SECRET),
     ...parseCsvSecrets(process.env.AUTH0_SECRET_PREVIOUS),
   ].filter(Boolean);
 
