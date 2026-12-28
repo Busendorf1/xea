@@ -162,7 +162,7 @@ export const NewsStepPreview = React.memo(function NewsStepPreview({
           <div className={previewStyles.previewTargeting}>
             {highlightType === "feed"
               ? `${t("hl.feedTitle", "Feed Highlight")} (${dailyRetargetCap}x${t("form.perDay", "/day")})`
-              : t("hl.flashTitle", "Flash Highlights")}{" "}
+              : t("hl.flashTitle", "Flash Highlights (Tray)")}{" "}
             · {country} {state ? `· ${state}` : ""} · {safeDays}{" "}
             {safeDays === 1 ? t("form.day", "Day") : t("form.days", "Days")} ·{" "}
             {`${formatCurrency(dailyRate, pricingCountry, { convertFromNgn: true })}${t("form.perDay", "/day")}${
@@ -179,7 +179,7 @@ export const NewsStepPreview = React.memo(function NewsStepPreview({
           <strong className={previewStyles.reviewCostValue}>
             {highlightType === "feed"
               ? `${t("hl.feedTitle", "Feed Highlight")} (${dailyRetargetCap}x${t("form.perDay", "/day")})`
-              : t("hl.flashTitle", "Flash Highlights")}
+              : t("hl.flashTitle", "Flash Highlights (Tray)")}
           </strong>
         </div>
         <div className={previewStyles.reviewCostRow}>
