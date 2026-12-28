@@ -11,6 +11,7 @@ import {
 import CustomSelect from "@/components/ui/CustomSelect";
 import AppleSpinner from "@/components/ui/AppleSpinner";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import styles from "./LocationSelector.module.css";
 
 interface LocationSelectorProps {
@@ -48,6 +49,7 @@ export default function LocationSelector({
   multiLocation = false,
   multiLocations = [],
 }: LocationSelectorProps) {
+  const { t } = useI18n();
   const [gpsLoading, setGpsLoading] = useState(false);
   const [gpsStatus, setGpsStatus] = useState<string | null>(null);
   const [isToggled, setIsToggled] = useState<boolean>(Boolean(country || state || location));
@@ -110,17 +112,17 @@ export default function LocationSelector({
 
   const countryOptions = [
     ...countryList.map((c) => ({ value: c, label: c })),
-    { value: "Other", label: "Other (Type custom)" },
+    { value: "Other", label: t("loc.otherCustom", "Other (Type custom)") },
   ];
 
   const stateOptions = [
     ...statesList.map((s) => ({ value: s.name, label: s.name })),
-    { value: "Other", label: "Other (Type custom)" },
+    { value: "Other", label: t("loc.otherCustom", "Other (Type custom)") },
   ];
 
   const cityOptions = [
     ...citiesList.map((city) => ({ value: city, label: city })),
-    { value: "Other", label: "Other (Type custom)" },
+    { value: "Other", label: t("loc.otherCustom", "Other (Type custom)") },
   ];
 
   const handleCountryChange = (val: string) => {
@@ -161,17 +163,19 @@ export default function LocationSelector({
                 <Navigation size={17} className={isToggled ? styles.appleNavActive : styles.appleNavInactive} />
               </div>
               <div className={styles.appleTextStack}>
-                <span className={styles.appleTitle}>Auto-detect Location</span>
+                <span className={styles.appleTitle}>{t("loc.autoDetect", "Auto-detect Location")}</span>
                 {isToggled && (location || state || country) ? (
                   <span className={styles.appleSubtitle}>
                     <MapPin size={11} className={styles.applePinIcon} />
                     {[location, state, country].filter(Boolean).join(", ")}
                   </span>
                 ) : gpsLoading ? (
-                  <span className={styles.appleSubtitleMuted}>Locating network position...</span>
+                  <span className={styles.appleSubtitleMuted}>{t("loc.locating", "Locating network position...")}</span>
                 ) : (
                   <span className={styles.appleSubtitleMuted}>
-                    {manualFallback ? "Auto-detect unavailable. Manual entry enabled." : "Precise regional location"}
+                    {manualFallback
+                      ? t("loc.manualFallback", "Auto-detect unavailable. Manual entry enabled.")
+                      : t("loc.preciseRegion", "Precise regional location")}
                   </span>
                 )}
               </div>
@@ -183,17 +187,17 @@ export default function LocationSelector({
               {gpsLoading ? (
                 <div className={styles.appleStatusPillLoading}>
                   <AppleSpinner size={12} />
-                  <span>Locating...</span>
+                  <span>{t("loc.locating", "Locating...")}</span>
                 </div>
               ) : gpsStatus === "success" || ((location || state || country) && isToggled) ? (
                 <div className={styles.appleStatusPillSuccess}>
                   <Check size={12} strokeWidth={2.6} />
-                  <span>Detected</span>
+                  <span>{t("loc.detected", "Detected")}</span>
                 </div>
               ) : gpsStatus === "error" || manualFallback ? (
                 <div className={styles.appleStatusPillError}>
                   <AlertCircle size={12} strokeWidth={2.4} />
-                  <span>Unavailable</span>
+                  <span>{t("loc.unavailable", "Unavailable")}</span>
                 </div>
               ) : null}
 
@@ -228,8 +232,8 @@ export default function LocationSelector({
               className={styles.appleFallbackToggle}
             >
               {manualFallback
-                ? "Hide manual location selector"
-                : "Prefer not to auto-detect? Select location manually (Proof of Location required)"}
+                ? t("loc.hideManual", "Hide manual location selector")
+                : t("loc.showManual", "Prefer not to auto-detect? Select location manually (Proof of Location required)")}
             </button>
           )}
 
@@ -245,12 +249,12 @@ export default function LocationSelector({
           {/* Standard Manual Selectors for Advertisers on /adPage */}
           {/* Country Select */}
               <div className={groupClass}>
-                {showLabels && <label className={`${labelClass} ${styles.labelBlock}`}>Country</label>}
+                {showLabels && <label className={`${labelClass} ${styles.labelBlock}`}>{t("loc.country", "Country")}</label>}
                 <CustomSelect
                   value={selectedCountryOption}
                   onChange={handleCountryChange}
                   options={countryOptions}
-                  placeholder="Select Country"
+                  placeholder={t("loc.selectCountry", "Select Country")}
                   disabled={disabled}
                 />
                 {selectedCountryOption === "Other" && (
@@ -270,14 +274,14 @@ export default function LocationSelector({
 
               {/* State Select */}
               <div className={`${groupClass} ${styles.groupTopMargin}`}>
-                {showLabels && <label className={`${labelClass} ${styles.labelBlock}`}>State</label>}
+                {showLabels && <label className={`${labelClass} ${styles.labelBlock}`}>{t("loc.state", "State")}</label>}
                 {isPredefinedCountry && selectedCountryOption !== "Other" ? (
                   <>
                     <CustomSelect
                       value={selectedStateOption}
                       onChange={handleStateChange}
                       options={stateOptions}
-                      placeholder="Select State"
+                      placeholder={t("loc.selectState", "Select State")}
                       disabled={disabled}
                     />
                     {selectedStateOption === "Other" && (
@@ -375,12 +379,12 @@ export default function LocationSelector({
                     }}
                     className={`${styles.addLocationBtn} ${(multiLocations?.length || 0) >= 30 ? styles.addLocationBtnDisabled : ""}`}
                   >
-                    <Plus size={14} /> Add Target Location
+                    <Plus size={14} /> {t("loc.addLocation", "Add Target Location")}
                   </button>
 
                   {(multiLocations?.length || 0) >= 30 && (
                     <p className={styles.maxLocationWarning}>
-                      <AlertCircle size={14} /> Maximum 30 target locations reached. For broader audience reach across multiple regions, we recommend targeting by Country or State instead.
+                      <AlertCircle size={14} /> {t("loc.maxLocWarning", "Maximum 30 target locations reached. For broader audience reach across multiple regions, we recommend targeting by Country or State instead.")}
                     </p>
                   )}
 

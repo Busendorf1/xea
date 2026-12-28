@@ -130,10 +130,10 @@ export default function Step5Launch({
           <div className={styles.pollPreviewHeaderRow}>
             <span className={styles.pollPreviewHeaderTitle}>
               <BarChart2 size={14} />
-              <span>Interactive Poll Preview</span>
+              <span>{t("ad.pollPreview", "Interactive Poll Preview")}</span>
             </span>
             <span className={styles.pollPreviewHeaderMeta}>
-              Vote to earn
+              {t("engage.voteToEarn", "Vote to earn")}
             </span>
           </div>
           <p className={styles.pollPreviewQuestion}>
@@ -192,10 +192,10 @@ export default function Step5Launch({
       {isAdmin ? (
         <div className={styles.adminFreeBanner}>
           <p className={styles.adminFreeHeading}>
-            Admin: Free Publishing
+            {t("ad.adminFreeHeading", "Admin: Free Publishing")}
           </p>
           <p className={styles.adminFreeSubtext}>
-            No charge or wallet deduction required.
+            {t("ad.adminFreeSubtext", "No charge or wallet deduction required.")}
           </p>
         </div>
       ) : (

@@ -48,7 +48,7 @@ export default function HighlightKpiSummary({
         </div>
         <span className={styles.kpiValue}>{activeLiveCount}</span>
         <span className={styles.kpiSub}>
-          <span className={styles.liveDot} /> Live in daily carousel
+          <span className={styles.liveDot} /> {t("kpi.liveInCarousel", "Live in daily carousel")}
         </span>
       </motion.div>
 
@@ -66,7 +66,7 @@ export default function HighlightKpiSummary({
           {pendingCount}
         </span>
         <span className={`${styles.kpiSub} ${styles.kpiSubMuted}`}>
-          {pendingCount > 0 ? "Awaiting moderation" : "Queue clear"}
+          {pendingCount > 0 ? t("kpi.awaitingModeration", "Awaiting moderation") : t("kpi.queueClear", "Queue clear")}
         </span>
       </motion.div>
 
@@ -81,7 +81,7 @@ export default function HighlightKpiSummary({
           <span className={styles.kpiLabel}>{t("myads.approvedTotal", "Approved Total")}</span>
         </div>
         <span className={styles.kpiValue}>{approvedTotalCount}</span>
-        <span className={styles.kpiSub}>Approved &amp; published</span>
+        <span className={styles.kpiSub}>{t("kpi.approvedPublished", "Approved & published")}</span>
       </motion.div>
 
       <motion.div
@@ -98,7 +98,7 @@ export default function HighlightKpiSummary({
           <span className={styles.kpiValue}>{biddedCount}</span>
           {biddedCount > 0 && <span className={styles.kpiTrendBadge}>#1 Auction</span>}
         </div>
-        <span className={styles.kpiSub}>Priority top-carousel rank</span>
+        <span className={styles.kpiSub}>{t("kpi.priorityTopCarousel", "Priority top-carousel rank")}</span>
       </motion.div>
 
       <motion.div
@@ -109,10 +109,10 @@ export default function HighlightKpiSummary({
         className={styles.kpiCard}
       >
         <div className={styles.kpiHeaderRow}>
-          <span className={styles.kpiLabel}>Verified Views</span>
+          <span className={styles.kpiLabel}>{t("myads.verifiedViews", "Verified Views")}</span>
         </div>
         <span className={styles.kpiValue}>{totalImpressions.toLocaleString()}</span>
-        <span className={styles.kpiSub}>Total highlight impressions</span>
+        <span className={styles.kpiSub}>{t("kpi.totalHighlightImpressions", "Total highlight impressions")}</span>
       </motion.div>
 
       <motion.div
@@ -123,12 +123,12 @@ export default function HighlightKpiSummary({
         className={styles.kpiCard}
       >
         <div className={styles.kpiHeaderRow}>
-          <span className={styles.kpiLabel}>Coverage Window</span>
+          <span className={styles.kpiLabel}>{t("kpi.coverageWindow", "Coverage Window")}</span>
         </div>
         <span className={styles.kpiValue}>
-          {totalScheduleDays} {totalScheduleDays === 1 ? "Day" : "Days"}
+          {totalScheduleDays} {totalScheduleDays === 1 ? t("form.day", "Day") : t("form.days", "Days")}
         </span>
-        <span className={styles.kpiSub}>Combined spotlight duration</span>
+        <span className={styles.kpiSub}>{t("kpi.combinedDuration", "Combined spotlight duration")}</span>
       </motion.div>
     </motion.div>
   );

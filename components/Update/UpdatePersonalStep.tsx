@@ -72,7 +72,11 @@ export function UpdatePersonalStep({
           <div className={styles.privacyNoticeBox}>
             <Info size={15} color="#6366f1" className={styles.privacyNoticeIcon} />
             <span>
-              <strong>Public Handle vs. Private Email:</strong> Your <code>@username</code> is publicly visible across the platform and not encrypted, whereas your account email remains private (used only for login, notifications, and wallet activities) and is never displayed on the feed.
+              <strong>{t("prof.publicHandleTitle", "Public Handle vs. Private Email:")}</strong>{" "}
+              {t(
+                "prof.publicHandleDesc",
+                "Your @username is publicly visible across the platform and not encrypted, whereas your account email remains private (used only for login, notifications, and wallet activities) and is never displayed on the feed."
+              )}
             </span>
           </div>
         </div>
@@ -169,7 +173,7 @@ export function UpdatePersonalStep({
             value={dbProfile.email || formData.email || ""}
             readOnly
             disabled
-            title="Account email address cannot be modified"
+            title={t("prof.emailReadonlyHint", "Account email address cannot be modified")}
           />
         </div>
 

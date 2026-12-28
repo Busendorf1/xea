@@ -2,6 +2,8 @@
 
 import React from "react";
 import { motion } from "framer-motion";
+import { useI18n } from "@/lib/i18n/I18nProvider";
+import { formatUiTemplate } from "@/lib/i18n/dictionaries";
 import styles from "./page.module.css";
 import targetingStyles from "./NewsStepTargeting.module.css";
 
@@ -18,30 +20,40 @@ export const NewsBiddingGuidanceNote = React.memo(function NewsBiddingGuidanceNo
   isUSD = false,
   formatCurrency,
 }: NewsBiddingGuidanceNoteProps) {
+  const { t } = useI18n();
   // NGN base increments by ₦1; for USD displays use ₦15 (≈$0.01 at 1500 NGN/USD) so the suggested bid visibly rises.
   const bidIncrementNgn = isUSD ? 15 : 1;
   const nextBidAboveFloor = Math.round(floorDaily) + bidIncrementNgn;
   const nextBidAboveTop = Math.round(effectiveHighestBid) + bidIncrementNgn;
   const hasHigherBidder = effectiveHighestBid > floorDaily;
+  const perDay = t("form.perDay", "/day");
 
   return (
     <p className={targetingStyles.spotlightBidHint} role="note">
-      {hasHigherBidder ? (
-        <>
-          The floor price is <strong>{formatCurrency(floorDaily)}/day</strong>. If you bid{" "}
-          <strong>{formatCurrency(nextBidAboveFloor)}/day</strong> or more, your content will deliver faster than
-          content on the current floor price, and bid <strong>{formatCurrency(nextBidAboveTop)}/day</strong> or more
-          to deliver faster than the current highest bidder (
-          <strong>{formatCurrency(effectiveHighestBid)}/day</strong>).
-        </>
-      ) : (
-        <>
-          The floor price is <strong>{formatCurrency(floorDaily)}/day</strong>. If you bid{" "}
-          <strong>{formatCurrency(nextBidAboveFloor)}/day</strong> or more, your content will deliver faster than
-          content on the current floor price and the current highest bidder (
-          <strong>{formatCurrency(effectiveHighestBid)}/day</strong>).
-        </>
-      )}
+      {hasHigherBidder
+        ? formatUiTemplate(
+            t(
+              "bid.hintWithBidder",
+              "The floor price is {floor}. Bid {nextFloor} or more to deliver faster than floor-rate content, or {nextTop} or more to beat the current highest bidder ({top})."
+            ),
+            {
+              floor: `${formatCurrency(floorDaily)}${perDay}`,
+              nextFloor: `${formatCurrency(nextBidAboveFloor)}${perDay}`,
+              nextTop: `${formatCurrency(nextBidAboveTop)}${perDay}`,
+              top: `${formatCurrency(effectiveHighestBid)}${perDay}`,
+            }
+          )
+        : formatUiTemplate(
+            t(
+              "bid.hintNoBidder",
+              "The floor price is {floor}. Bid {nextFloor} or more to deliver faster than floor-rate content and the current highest bidder ({top})."
+            ),
+            {
+              floor: `${formatCurrency(floorDaily)}${perDay}`,
+              nextFloor: `${formatCurrency(nextBidAboveFloor)}${perDay}`,
+              top: `${formatCurrency(effectiveHighestBid)}${perDay}`,
+            }
+          )}
     </p>
   );
 });
@@ -67,34 +79,36 @@ export const NewsTargetingBiddingPanel = React.memo(function NewsTargetingBiddin
   setBidPrice,
   formatCurrency,
 }: NewsTargetingBiddingPanelProps) {
+  const { t } = useI18n();
   const isLead = effectiveBidRate > effectiveHighestBid;
   const isMatched = effectiveBidRate === effectiveHighestBid && effectiveBidRate > floorDaily;
   const leadStep = highlightType === "feed" ? 2500 : 200;
   const outbidStep = highlightType === "feed" ? 5000 : 500;
+  const perDay = t("form.perDay", "/day");
 
   return (
     <>
       <div className={targetingStyles.spotlightContextBanner}>
         <div className={targetingStyles.spotlightContextItem}>
-          <span className={targetingStyles.spotlightContextLabel}>Target Category</span>
+          <span className={targetingStyles.spotlightContextLabel}>{t("bid.targetCategory", "Target Category")}</span>
           <span className={targetingStyles.spotlightContextValue}>
             {interest || "General News"}
           </span>
         </div>
         <div className={targetingStyles.spotlightContextDivider} />
         <div className={targetingStyles.spotlightContextItem}>
-          <span className={targetingStyles.spotlightContextLabel}>Standard Daily Rate</span>
+          <span className={targetingStyles.spotlightContextLabel}>{t("bid.standardDailyRate", "Standard Daily Rate")}</span>
           <span className={targetingStyles.spotlightContextValue}>
-            {formatCurrency(floorDaily)}/day
+            {formatCurrency(floorDaily)}{perDay}
           </span>
         </div>
         <div className={targetingStyles.spotlightContextDivider} />
         <div className={targetingStyles.spotlightContextItem}>
-          <span className={targetingStyles.spotlightContextLabel}>Current Top Bid</span>
+          <span className={targetingStyles.spotlightContextLabel}>{t("bid.topBid", "Current Top Bid")}</span>
           <span
             className={`${targetingStyles.spotlightContextValue} ${targetingStyles.spotlightTopBidVal}`}
           >
-            {formatCurrency(effectiveHighestBid)}/day
+            {formatCurrency(effectiveHighestBid)}{perDay}
           </span>
         </div>
       </div>
@@ -111,21 +125,28 @@ export const NewsTargetingBiddingPanel = React.memo(function NewsTargetingBiddin
         <div className={targetingStyles.spotlightRankHeader}>
           <div className={targetingStyles.spotlightRankCol}>
             <span className={targetingStyles.spotlightRankTitle}>
-              {isLead ? "#1 Spotlight" : isMatched ? "Matched Top Bid" : "Challenger"}
+              {isLead
+                ? t("bid.rankSpotlight", "#1 Spotlight")
+                : isMatched
+                ? t("bid.rankMatched", "Matched Top Bid")
+                : t("bid.rankChallenger", "Challenger")}
             </span>
             <p className={targetingStyles.spotlightRankDesc}>
               {isLead
-                ? "Priority placement in tray & feed rotation."
+                ? t("bid.highlightLeadDesc", "Priority placement in tray & feed rotation.")
                 : isMatched
-                ? "Shared top rotation."
-                : `Increase bid above ${formatCurrency(effectiveHighestBid)}/day for priority placement.`}
+                ? t("bid.highlightMatchedDesc", "Shared top rotation.")
+                : formatUiTemplate(
+                    t("bid.highlightChallengerDesc", "Increase bid above {top}/day for priority placement."),
+                    { top: formatCurrency(effectiveHighestBid) }
+                  )}
             </p>
           </div>
         </div>
       </div>
 
       <div className={targetingStyles.spotlightPresets}>
-        <span className={targetingStyles.spotlightSectionLabel}>Quick Outbid Presets</span>
+        <span className={targetingStyles.spotlightSectionLabel}>{t("bid.quickOutbid", "Quick Outbid Presets")}</span>
         <div className={targetingStyles.spotlightPresetRow}>
           <motion.button
             type="button"
@@ -135,7 +156,7 @@ export const NewsTargetingBiddingPanel = React.memo(function NewsTargetingBiddin
             }`}
             onClick={() => setBidPrice(effectiveHighestBid)}
           >
-            <span>Match Top</span>
+            <span>{t("bid.matchTop", "Match Top")}</span>
             <strong>{formatCurrency(effectiveHighestBid)}</strong>
           </motion.button>
           <motion.button
@@ -148,7 +169,7 @@ export const NewsTargetingBiddingPanel = React.memo(function NewsTargetingBiddin
             }`}
             onClick={() => setBidPrice(effectiveHighestBid + leadStep)}
           >
-            <span>+{formatCurrency(leadStep)} Lead</span>
+            <span>+{formatCurrency(leadStep)}</span>
             <strong>{formatCurrency(effectiveHighestBid + leadStep)}</strong>
           </motion.button>
           <motion.button
@@ -161,7 +182,7 @@ export const NewsTargetingBiddingPanel = React.memo(function NewsTargetingBiddin
             }`}
             onClick={() => setBidPrice(effectiveHighestBid + outbidStep)}
           >
-            <span>+{formatCurrency(outbidStep)} Outbid</span>
+            <span>+{formatCurrency(outbidStep)}</span>
             <strong>{formatCurrency(effectiveHighestBid + outbidStep)}</strong>
           </motion.button>
         </div>
@@ -170,8 +191,8 @@ export const NewsTargetingBiddingPanel = React.memo(function NewsTargetingBiddin
       <div className={styles.formGroup}>
         <span className={targetingStyles.spotlightSectionLabel}>
           {isUSD
-            ? `Custom Daily Bid (NGN base ≈ ${formatCurrency(effectiveBidRate)}/day)`
-            : "Custom Daily Bid (NGN base)"}
+            ? `${t("bid.customDailyBid", "Custom Daily Bid")} (NGN ≈ ${formatCurrency(effectiveBidRate)}${perDay})`
+            : `${t("bid.customDailyBid", "Custom Daily Bid")} (NGN)`}
         </span>
         <input
           type="number"

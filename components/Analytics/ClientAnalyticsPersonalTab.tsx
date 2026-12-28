@@ -3,6 +3,7 @@
 import React from "react";
 import { motion } from "framer-motion";
 import { useI18n } from "@/lib/i18n/I18nProvider";
+import { formatUiTemplate } from "@/lib/i18n/dictionaries";
 import {
   Activity,
   Award,
@@ -84,12 +85,12 @@ export default function ClientAnalyticsPersonalTab({
             </strong>
             <span className={styles.kpiSub}>
               {listener
-                ? `${listener.isMonetized ? "Monetized" : "Pending Unlock"} · ${
-                    listener.isMaxTier ? "Max Tier" : `Level ${listener.atwLevel}`
+                ? `${listener.isMonetized ? t("profile.monetized", "Monetized") : t("analytics.pendingUnlock", "Pending Unlock")} · ${
+                    listener.isMaxTier ? t("analytics.maxTier", "Max Tier") : `${t("analytics.levelLabel", "Level")} ${listener.atwLevel}`
                   } (${listener.payoutShareRangePct.base16s}%–${
                     listener.payoutShareRangePct.max32s
-                  }% share)`
-                : "Loading tier..."}
+                  }% ${t("analytics.shareLabel", "share")})`
+                : t("analytics.loadingTier", "Loading tier...")}
             </span>
           </div>
 
@@ -103,8 +104,14 @@ export default function ClientAnalyticsPersonalTab({
             </strong>
             <span className={styles.kpiSub}>
               {listener
-                ? `${listener.verifiedViews.toLocaleString()} verified views · ${listener.verifiedEngagementClicks.toLocaleString()} engagement clicks`
-                : "Loading attention..."}
+                ? formatUiTemplate(
+                    t("analytics.viewsClicksMeta", "{views} verified views · {clicks} engagement clicks"),
+                    {
+                      views: listener.verifiedViews.toLocaleString(),
+                      clicks: listener.verifiedEngagementClicks.toLocaleString(),
+                    }
+                  )
+                : t("analytics.loadingAttention", "Loading attention...")}
             </span>
           </div>
 
@@ -114,12 +121,14 @@ export default function ClientAnalyticsPersonalTab({
               <span>{t("analytics.estRate", "Est. Rate (Your Tier)")}</span>
             </span>
             <strong className={styles.kpiValue}>
-              {listener ? `${formatMoney(listener.estimated1hNgn)} / hr` : "—"}
+              {listener ? `${formatMoney(listener.estimated1hNgn)} ${t("analytics.perHr", "/ hr")}` : "—"}
             </strong>
             <span className={styles.kpiSub}>
               {listener
-                ? `Estimated 24h pace: ${formatMoney(listener.estimated1dNgn)} / day`
-                : "Loading estimate..."}
+                ? formatUiTemplate(t("analytics.est24hPace", "Estimated daily pace: {rate}"), {
+                    rate: `${formatMoney(listener.estimated1dNgn)} ${t("analytics.perDay", "/ day")}`,
+                  })
+                : t("analytics.loadingEstimate", "Loading estimate...")}
             </span>
           </div>
 
@@ -133,8 +142,10 @@ export default function ClientAnalyticsPersonalTab({
             </strong>
             <span className={styles.kpiSub}>
               {listener
-                ? `All-time credited: ${formatMoney(listener.allTimeEarnedNgn)}`
-                : "Loading earnings..."}
+                ? formatUiTemplate(t("analytics.allTimeCredited", "All-time credited: {amount}"), {
+                    amount: formatMoney(listener.allTimeEarnedNgn),
+                  })
+                : t("analytics.loadingEarnings", "Loading earnings...")}
             </span>
           </div>
         </div>
@@ -145,7 +156,7 @@ export default function ClientAnalyticsPersonalTab({
           onSelectRange={onSelectRange}
           userCountry={userCountry}
           loading={loadingPersonal}
-          eyebrow="Personal Earnings Trend"
+          eyebrow={t("analytics.earningsTrend", "Personal Earnings Trend")}
         />
       </motion.section>
 
@@ -178,10 +189,14 @@ export default function ClientAnalyticsPersonalTab({
                 <span>{t("analytics.campaigns", "Campaigns")}</span>
               </span>
               <strong className={styles.kpiValue}>
-                {advertiser.activeCampaignsCount.toLocaleString()} active
+                {formatUiTemplate(t("analytics.activeCount", "{count} active"), {
+                  count: advertiser.activeCampaignsCount.toLocaleString(),
+                })}
               </strong>
               <span className={styles.kpiSub}>
-                {advertiser.totalCampaignsCount.toLocaleString()} total campaigns created
+                {formatUiTemplate(t("analytics.totalCreated", "{count} total campaigns created"), {
+                  count: advertiser.totalCampaignsCount.toLocaleString(),
+                })}
               </span>
             </div>
 
@@ -194,7 +209,9 @@ export default function ClientAnalyticsPersonalTab({
                 {formatMoney(advertiser.totalSpendInPeriodNgn)}
               </strong>
               <span className={styles.kpiSub}>
-                All-time spend: {formatMoney(advertiser.totalSpendAllTimeNgn)}
+                {formatUiTemplate(t("analytics.allTimeSpend", "All-time spend: {amount}"), {
+                  amount: formatMoney(advertiser.totalSpendAllTimeNgn),
+                })}
               </span>
             </div>
 
@@ -206,7 +223,7 @@ export default function ClientAnalyticsPersonalTab({
               <strong className={styles.kpiValue}>
                 {advertiser.totalViews.toLocaleString()}
               </strong>
-              <span className={styles.kpiSub}>Verified human impressions</span>
+              <span className={styles.kpiSub}>{t("analytics.verifiedImpressions", "Verified human impressions")}</span>
             </div>
 
             <div className={styles.kpiCard}>
@@ -216,7 +233,9 @@ export default function ClientAnalyticsPersonalTab({
               </span>
               <strong className={styles.kpiValue}>{advertiser.ctrPct.toFixed(2)}% CTR</strong>
               <span className={styles.kpiSub}>
-                {advertiser.totalCtaClicks.toLocaleString()} CTA clicks recorded
+                {formatUiTemplate(t("analytics.ctaRecorded", "{count} CTA clicks recorded"), {
+                  count: advertiser.totalCtaClicks.toLocaleString(),
+                })}
               </span>
             </div>
           </div>
@@ -239,7 +258,7 @@ export default function ClientAnalyticsPersonalTab({
               <span className={styles.benchmarkCaption}>{t("analytics.benchmarkVariance", "Benchmark Variance")}</span>
               <strong className={styles.benchmarkVal}>
                 {advertiser.cpiBenchmarkDeltaPct >= 0 ? "+" : ""}
-                {advertiser.cpiBenchmarkDeltaPct.toFixed(2)}% vs platform avg
+                {advertiser.cpiBenchmarkDeltaPct.toFixed(2)}% {t("analytics.vsPlatformAvg", "vs platform avg")}
               </strong>
             </div>
           </div>
@@ -251,7 +270,7 @@ export default function ClientAnalyticsPersonalTab({
               onSelectRange={onSelectRange}
               userCountry={userCountry}
               loading={loadingPersonal}
-              eyebrow="Personal Campaign Spend"
+              eyebrow={t("analytics.spendTrend", "Personal Campaign Spend")}
             />
 
             <ClientAnalyticsChart
@@ -260,7 +279,7 @@ export default function ClientAnalyticsPersonalTab({
               onSelectRange={onSelectRange}
               userCountry={userCountry}
               loading={loadingPersonal}
-              eyebrow="Personal Views Delivered"
+              eyebrow={t("analytics.viewsTrend", "Personal Views Delivered")}
             />
           </div>
         </motion.section>

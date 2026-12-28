@@ -2,6 +2,7 @@
 
 import React from "react";
 import { AlertCircle } from "lucide-react";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import styles from "./AdSteps0And1AndBanners.module.css";
 
 export interface AdPendingLimitBannerProps {
@@ -10,6 +11,7 @@ export interface AdPendingLimitBannerProps {
 }
 
 export function AdPendingLimitBanner({ pendingLimitReached, editingId }: AdPendingLimitBannerProps) {
+  const { t } = useI18n();
   if (!pendingLimitReached || editingId) return null;
 
   return (
@@ -18,15 +20,15 @@ export function AdPendingLimitBanner({ pendingLimitReached, editingId }: AdPendi
         <AlertCircle size={18} color="#ef4444" className={styles.pendingLimitIcon} />
         <div>
           <strong className={styles.pendingLimitTitle}>
-            Submission Queue Limit Reached
+            {t("ad.queueLimitTitle", "Submission Queue Limit Reached")}
           </strong>
           <p className={styles.pendingLimitText}>
-            Max 3 items in review and max 2 approved unpaid items. Pay or delete an item in My Ads to submit another.
+            {t("ad.pendingLimitBody", "Max 3 items in review and max 2 approved unpaid items. Pay or delete an item in My Ads to submit another.")}
           </p>
         </div>
       </div>
       <a href="/logged-in?view=myads" className={styles.pendingLimitActionBtn}>
-        View My Ads &rarr;
+        {t("ad.viewMyAds", "View My Ads")} &rarr;
       </a>
     </div>
   );

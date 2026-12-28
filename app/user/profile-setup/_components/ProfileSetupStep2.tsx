@@ -3,6 +3,8 @@
 import React from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import CustomSelect from "@/components/ui/CustomSelect";
+import { useI18n } from "@/lib/i18n/I18nProvider";
+import { formatUiTemplate } from "@/lib/i18n/dictionaries";
 import {
   ALL_INDUSTRIES as industries,
   ALL_INTERESTS as interests,
@@ -39,6 +41,7 @@ export default function ProfileSetupStep2({
   onLogout,
   onBack,
 }: ProfileSetupStep2Props) {
+  const { t } = useI18n();
   const renderMultiSelect = (label: string, name: DropdownKey, options: string[]) => {
     const selectedArr = (formData[name] as string[]) || [];
     const maxAllowed = Math.floor(options.length * 0.8);
@@ -62,8 +65,14 @@ export default function ProfileSetupStep2({
         >
           <span>
             {selectedArr.length > 0
-              ? `${selectedArr.length} / ${maxAllowed} selected (80% max)`
-              : `Select ${label} (max ${maxAllowed})`}
+              ? formatUiTemplate(
+                  t("prof.selectedCap", "{count} / {max} {label} selected (80% max)"),
+                  { count: selectedArr.length, max: maxAllowed, label }
+                )
+              : formatUiTemplate(t("prof.selectMax", "Select {label} (max {max})"), {
+                  label,
+                  max: maxAllowed,
+                })}
           </span>
           <span>{openDropdowns[name] ? "▲" : "▼"}</span>
         </div>
@@ -89,7 +98,9 @@ export default function ProfileSetupStep2({
                       handleClearAll(name);
                     }}
                   >
-                    Clear ({selectedArr.length})
+                    {formatUiTemplate(t("prof.clearBtn", "Clear ({count})"), {
+                      count: selectedArr.length,
+                    })}
                   </button>
                 )}
               </div>
@@ -97,7 +108,10 @@ export default function ProfileSetupStep2({
                 <div className={controlStyles.capLimitNotice} role="status">
                   {capNotice?.field === name
                     ? capNotice.message
-                    : `Maximum ${maxAllowed} selections (80% cap) reached for ${label}.`}
+                    : formatUiTemplate(
+                        t("prof.capReached", "Maximum {max} selections (80% cap) reached for {label}."),
+                        { max: maxAllowed, label }
+                      )}
                 </div>
               )}
               {options.map((opt, i) => {
@@ -130,17 +144,17 @@ export default function ProfileSetupStep2({
   return (
     <div className={styles.formStep}>
       <div className={controlStyles.dropdownsGrid}>
-        {renderMultiSelect("Industries", "industry", industries)}
-        {renderMultiSelect("Interests", "interest", interests)}
-        {renderMultiSelect("Behaviors", "behavior", behaviors)}
-        {renderMultiSelect("Lifestyles", "lifestyle", lifestyles)}
-        {renderMultiSelect("Personality Traits", "personality", personalityTraits)}
+        {renderMultiSelect(t("ad.reviewIndustries", "Industries"), "industry", industries)}
+        {renderMultiSelect(t("ad.reviewInterests", "Interests"), "interest", interests)}
+        {renderMultiSelect(t("prof.behaviors", "Behaviors"), "behavior", behaviors)}
+        {renderMultiSelect(t("prof.lifestyles", "Lifestyles"), "lifestyle", lifestyles)}
+        {renderMultiSelect(t("prof.traits", "Personality Traits"), "personality", personalityTraits)}
       </div>
 
       <div className={styles.grid2}>
         <div className={styles.inputGroup}>
           <label htmlFor="intlTravel" className={styles.inputLabel}>
-            International Traveller?
+            {t("profile.intlTraveller", "International Traveller?")}
           </label>
           <CustomSelect
             id="intlTravel"
@@ -148,15 +162,15 @@ export default function ProfileSetupStep2({
             value={formData.intlTravel || "no"}
             onChange={(val) => setFormData((prev) => ({ ...prev, intlTravel: val }))}
             options={[
-              { value: "no", label: "No" },
-              { value: "yes", label: "Yes" },
+              { value: "no", label: t("profile.no", "No") },
+              { value: "yes", label: t("profile.yes", "Yes") },
             ]}
           />
         </div>
 
         <div className={styles.inputGroup}>
           <label htmlFor="localTravel" className={styles.inputLabel}>
-            Local Air Traveller?
+            {t("profile.localTraveller", "Local Air Traveller?")}
           </label>
           <CustomSelect
             id="localTravel"
@@ -164,8 +178,8 @@ export default function ProfileSetupStep2({
             value={formData.localTravel || "no"}
             onChange={(val) => setFormData((prev) => ({ ...prev, localTravel: val }))}
             options={[
-              { value: "no", label: "No" },
-              { value: "yes", label: "Yes" },
+              { value: "no", label: t("profile.no", "No") },
+              { value: "yes", label: t("profile.yes", "Yes") },
             ]}
           />
         </div>
@@ -181,7 +195,7 @@ export default function ProfileSetupStep2({
           className={`${styles.backBtn} ${styles.logoutBtn}`}
           disabled={loading}
         >
-          Logout
+          {t("nav.logout", "Logout")}
         </motion.button>
         <motion.button
           whileTap={{ scale: 0.97 }}
@@ -192,7 +206,7 @@ export default function ProfileSetupStep2({
           className={styles.backBtn}
           disabled={loading}
         >
-          Back
+          {t("common.back", "Back")}
         </motion.button>
         <motion.button
           whileTap={{ scale: 0.97 }}
@@ -202,7 +216,7 @@ export default function ProfileSetupStep2({
           className={styles.submitBtn}
           disabled={loading}
         >
-          {loading ? "Saving..." : "Complete Setup"}
+          {loading ? t("common.saving", "Saving...") : t("setup.completeSetup", "Complete Setup")}
         </motion.button>
       </div>
     </div>

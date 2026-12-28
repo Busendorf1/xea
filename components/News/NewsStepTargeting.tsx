@@ -150,15 +150,16 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
           <span className={styles.modernSectionTitle}>{t("highlight.placementAndFee", "Highlight Placement & Fee")}</span>
           <span className={styles.modernSectionBadge}>
             {highlightType === "feed"
-              ? `${formatCurrency(floorDaily)}/day • Feed (${dailyRetargetCap}x/day)`
-              : `${formatCurrency(statusFloorNgn)}/day • Flash Highlights`}
+              ? `${formatCurrency(floorDaily)}${t("form.perDay", "/day")} • Feed (${dailyRetargetCap}x)`
+              : `${formatCurrency(statusFloorNgn)}${t("form.perDay", "/day")} • ${t("hl.flashTitle", "Flash Highlights")}`}
           </span>
         </div>
         <div className={styles.modernSectionBody}>
           <p className={styles.sectionDescription}>
-            Highlights boost urgent offers, drops, or announcements without earn bars. Pick{" "}
-            <strong>Flash Highlights</strong> for tray-only visibility or <strong>Feed</strong> to
-            enter user feeds.
+            {t(
+              "hl.placementIntro",
+              "Highlights boost urgent offers, drops, or announcements without earn bars. Pick Flash Highlights for tray-only visibility or Feed to enter user feeds."
+            )}
           </p>
           <div
             className={styles.highlightTypeGrid}
@@ -182,7 +183,7 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
             >
               <div className={styles.highlightTypeHeader}>
                 <strong className={styles.highlightTypeTitle}>
-                  Flash Highlights — {formatCurrency(statusFloorNgn)}/day
+                  {t("hl.flashTitle", "Flash Highlights")} — {formatCurrency(statusFloorNgn)}{t("form.perDay", "/day")}
                 </strong>
                 <span
                   className={`${styles.highlightTypeRadio} ${
@@ -195,8 +196,10 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
                 </span>
               </div>
               <span className={styles.highlightTypeDesc}>
-                Tray-only placement (never in feed). Best for steady visibility. Boost adds days
-                &amp; tray rank.
+                {t(
+                  "hl.flashDesc",
+                  "Tray-only placement (never in feed). Best for steady visibility. Boost adds days & tray rank."
+                )}
               </span>
             </button>
             <button
@@ -214,7 +217,7 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
             >
               <div className={styles.highlightTypeHeader}>
                 <strong className={styles.highlightTypeTitle}>
-                  Feed Highlight — {formatCurrency(feedBaseFloorNgn)}/day
+                  {t("hl.feedTitle", "Feed Highlight")} — {formatCurrency(feedBaseFloorNgn)}{t("form.perDay", "/day")}
                 </strong>
                 <span
                   className={`${styles.highlightTypeRadio} ${
@@ -227,7 +230,7 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
                 </span>
               </div>
               <span className={styles.highlightTypeDesc}>
-                Appears inline in target feeds + tray (Up to 3x/24h on 3x tier).
+                {t("hl.feedDesc", "Appears inline in target feeds + tray (Up to 3x/24h on 3x tier).")}
               </span>
             </button>
           </div>
@@ -235,7 +238,7 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
           {highlightType === "feed" && (
             <div className={targetingStyles.retargetSection}>
               <label className={`${styles.fieldLabel} ${targetingStyles.retargetLabel}`}>
-                Daily Audience Retargets (Max 3/day)
+                {t("hl.retargetLabel", "Daily Audience Retargets (Max 3/day)")}
               </label>
               <div className={targetingStyles.retargetGrid}>
                 {([1, 2, 3] as const).map((tier) => {
@@ -254,7 +257,7 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
                         isSel ? targetingStyles.durationBtnActive : ""
                       }`}
                     >
-                      <strong className={targetingStyles.retargetTierTitle}>{tier} x/day</strong>
+                      <strong className={targetingStyles.retargetTierTitle}>{tier}x{t("form.perDay", "/day")}</strong>
                       <span className={targetingStyles.retargetTierPrice}>
                         {currencyCfg.symbol}
                         {tierLocal.toLocaleString(undefined, {
@@ -267,7 +270,7 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
                 })}
               </div>
               <p className={`${styles.sectionDescription} ${targetingStyles.retargetNote}`}>
-                3x retarget tier shows up to 3x per 24h.
+                {t("hl.retargetNote", "3x retarget tier shows up to 3x per 24h.")}
               </p>
             </div>
           )}
@@ -278,10 +281,10 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
       <div className={styles.modernSectionCard}>
         <div className={styles.modernSectionHeader}>
           <span className={styles.modernSectionTitle}>{t("highlight.categoryInterest", "Category and Interest")}</span>
-          <span className={styles.modernSectionBadge}>{interest || "Select Category"}</span>
+          <span className={styles.modernSectionBadge}>{interest || t("hl.selectCategory", "Select Category")}</span>
         </div>
         <div className={styles.modernSectionBody}>
-          <p className={styles.sectionDescription}>Select category.</p>
+          <p className={styles.sectionDescription}>{t("hl.selectCategory", "Select category.")}</p>
           <div className={styles.selectWrapper}>
             <CustomSelect
               value={interest}
@@ -291,7 +294,7 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
                 label: cat,
                 icon: null,
               }))}
-              placeholder="-- Search or select target category --"
+              placeholder={t("hl.selectCategoryPlaceholder", "-- Search or select target category --")}
             />
           </div>
         </div>
@@ -302,7 +305,7 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
         <div className={styles.modernSectionHeader}>
           <span className={styles.modernSectionTitle}>{t("highlight.targetLocation", "Target Location & Coverage")}</span>
           <span className={styles.modernSectionBadge}>
-            {province || state || country || "All Locations"}
+            {province || state || country || t("form.allLocations", "All Locations")}
           </span>
         </div>
         <div className={styles.modernSectionBody}>
@@ -350,10 +353,10 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
                     isBiddingEnabled ? targetingStyles.biddingBadgeActive : ""
                   }`}
                 >
-                  {isBiddingEnabled ? "Spotlight Active" : "Standard Feed"}
+                  {isBiddingEnabled ? t("bid.active", "Spotlight Active") : t("bid.standard", "Standard Feed")}
                 </span>
               </div>
-              <p className={targetingStyles.spotlightSubtitle}>Bid for top carousel position.</p>
+              <p className={targetingStyles.spotlightSubtitle}>{t("bid.highlightSub", "Bid for top carousel position.")}</p>
             </div>
           </div>
 
@@ -405,19 +408,19 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
           <span>{t("highlight.placement", "Placement")}</span>
           <strong>
             {highlightType === "feed"
-              ? `Feed (${dailyRetargetCap}x/day)`
-              : "Flash Highlights (Tray)"}
+              ? `Feed (${dailyRetargetCap}x${t("form.perDay", "/day")})`
+              : t("hl.flashTitle", "Flash Highlights")}
           </strong>
         </div>
         <div className={targetingStyles.spotlightCalcRow}>
           <span>{t("highlight.duration", "Duration")}</span>
           <strong>
-            {daysCount} {daysCount === 1 ? "day" : "days"}
+            {daysCount} {daysCount === 1 ? t("form.day", "day") : t("form.days", "days")}
           </strong>
         </div>
         <div className={targetingStyles.spotlightCalcRow}>
-          <span>{isBiddingEnabled ? "Daily Bid Rate" : t("highlight.dailyRate", "Daily Rate")}</span>
-          <strong>{formatCurrency(effectiveBidRate)}/day</strong>
+          <span>{isBiddingEnabled ? t("bid.dailyBidRate", "Daily Bid Rate") : t("highlight.dailyRate", "Daily Rate")}</span>
+          <strong>{formatCurrency(effectiveBidRate)}{t("form.perDay", "/day")}</strong>
         </div>
         <div className={`${targetingStyles.spotlightCalcRow} ${targetingStyles.spotlightCalcTotal}`}>
           <span>{t("highlight.totalAmount", "Total Amount")}</span>

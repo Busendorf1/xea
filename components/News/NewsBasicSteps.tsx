@@ -4,6 +4,7 @@ import React from "react";
 import { motion } from "framer-motion";
 import { AlertCircle } from "lucide-react";
 import { useI18n } from "@/lib/i18n/I18nProvider";
+import { formatUiTemplate } from "@/lib/i18n/dictionaries";
 import Button from "@/components/ui/Button";
 import styles from "./page.module.css";
 import basicStyles from "./NewsBasicSteps.module.css";
@@ -66,13 +67,12 @@ export function PendingLimitBanner() {
         <div>
           <strong className={basicStyles.pendingLimitTitle}>{t("ad.queueLimitTitle", "Submission Queue Limit Reached")}</strong>
           <p className={basicStyles.pendingLimitText}>
-            Max 3 highlights in review and max 2 approved unpaid highlights. Pay or delete one in My
-            Ads to submit another.
+            {t("hl.pendingLimitBody", "Max 3 highlights in review and max 2 approved unpaid highlights. Pay or delete one in My Ads to submit another.")}
           </p>
         </div>
       </div>
       <a href="/logged-in?view=myads&tab=highlights" className={basicStyles.pendingLimitLink}>
-        Go to My Ads &rarr;
+        {t("hl.goToMyAds", "Go to My Ads")} &rarr;
       </a>
     </div>
   );
@@ -102,8 +102,8 @@ export function NewsStepMedia({
       className={styles.formGroup}
     >
       <div className={basicStyles.infoCallout}>
-        <strong className={basicStyles.infoCalloutStrong}>What are Highlights?</strong> High-impact
-        visual spotlights for product drops, offers, or urgent announcements.
+        <strong className={basicStyles.infoCalloutStrong}>{t("hl.infoTitle", "What are Highlights?")}</strong>{" "}
+        {t("hl.infoDesc", "High-impact visual spotlights for product drops, offers, or urgent announcements.")}
       </div>
       <label className={styles.fieldLabel}>{t("highlight.coverImage", "Cover Image (Required)")}</label>
       {mediaPreview ? (
@@ -125,7 +125,7 @@ export function NewsStepMedia({
           <input type="file" accept="image/*" onChange={onMediaChange} hidden />
           <p className={basicStyles.uploadTitle}>{t("highlight.uploadCover", "Upload cover image")}</p>
           <p className={basicStyles.uploadSubtext}>
-            PNG, JPG, or WEBP up to 8MB (1080p recommended)
+            {t("hl.uploadSubtext", "PNG, JPG, or WEBP up to 8MB (1080p recommended)")}
           </p>
           <span className={basicStyles.uploadBrowseBtn}>{t("highlight.chooseFile", "Choose File")}</span>
         </label>
@@ -246,7 +246,7 @@ export function NewsStepContent({
       <div className={basicStyles.fieldLabelRow}>
         <label className={styles.fieldLabel}>{t("highlight.detailsLabel", "Highlight Details & Story")}</label>
         <span className={wordCounterClass}>
-          {words} / {HIGHLIGHT_MAX_WORDS} words
+          {words} / {HIGHLIGHT_MAX_WORDS} {t("ad.wordsUnit", "words")}
         </span>
       </div>
       <textarea
@@ -255,13 +255,15 @@ export function NewsStepContent({
           setContent(clampToWords(e.target.value, HIGHLIGHT_MAX_WORDS));
           clearError();
         }}
-        placeholder="Share the key details of your highlight (max 50 words)..."
+        placeholder={t("hl.contentPlaceholder", "Share the key details of your highlight (max 50 words)...")}
         className={styles.textareaBox}
         rows={4}
       />
       {content.trim().length > 0 && content.trim().length < 10 && (
         <span className={basicStyles.minLengthHint}>
-          Minimum 10 characters ({10 - content.trim().length} needed)
+          {formatUiTemplate(t("hl.minLenHint", "Minimum characters needed: {count}"), {
+            count: 10 - content.trim().length,
+          })}
         </span>
       )}
       <div className={styles.stepActionsBetween}>

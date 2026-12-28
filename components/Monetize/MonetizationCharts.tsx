@@ -8,11 +8,11 @@ import {
 } from "@/lib/analytics/clientAnalyticsDefs";
 import { formatCurrency } from "@/lib/utils/currency";
 import {
-  buildMonetizationAmountCopy,
-  buildMonetizationClicksCopy,
   formatDurationCompact,
   type MonetizationAnalyticsResponse,
 } from "@/lib/monetization/monetizationAnalyticsDefs";
+import { useI18n } from "@/lib/i18n/I18nProvider";
+import { formatUiTemplate } from "@/lib/i18n/dictionaries";
 import styles from "./MonetizationCharts.module.css";
 
 type GraphMode = "line" | "bar" | "scatter";
@@ -80,6 +80,7 @@ function ResizableDualChartCard({
   loading,
   defaultHeight = 230,
 }: ResizableDualChartCardProps) {
+  const { t } = useI18n();
   const gradId = useId().replace(/:/g, "");
   const [mode, setMode] = useState<GraphMode>("line");
   const [sizePreset, setSizePreset] = useState<SizePreset | "CUSTOM">("M");
@@ -237,7 +238,7 @@ function ResizableDualChartCard({
             </span>
             <span className={styles.headlineMeta}>
               {activePoint
-                ? `${formatDurationCompact(activePoint.point.timeSpentSeconds)} spent · ${activePoint.point.rateLabel}`
+                ? `${formatDurationCompact(activePoint.point.timeSpentSeconds)} ${t("mchart.spentSuffix", "spent")} · ${activePoint.point.rateLabel}`
                 : headlineMeta}
             </span>
           </div>
@@ -267,7 +268,7 @@ function ResizableDualChartCard({
               onClick={() => setMode("line")}
             >
               <Activity size={12} />
-              <span>Line</span>
+              <span>{t("mchart.modeLine", "Line")}</span>
             </button>
             <button
               type="button"
@@ -275,7 +276,7 @@ function ResizableDualChartCard({
               onClick={() => setMode("bar")}
             >
               <BarChart2 size={12} />
-              <span>Bars</span>
+              <span>{t("mchart.modeBars", "Bars")}</span>
             </button>
             <button
               type="button"
@@ -283,7 +284,7 @@ function ResizableDualChartCard({
               onClick={() => setMode("scatter")}
             >
               <GitCommitHorizontal size={12} />
-              <span>vs Time</span>
+              <span>{t("mchart.modeVsTime", "vs Time")}</span>
             </button>
           </div>
         </div>
@@ -291,7 +292,7 @@ function ResizableDualChartCard({
 
       <div className={`${styles.canvasShell} ${loading ? styles.canvasRefreshing : ""}`}>
         {activeData.length === 0 ? (
-          <div className={styles.emptyState}>No verified activity recorded for this window yet.</div>
+          <div className={styles.emptyState}>{t("mchart.empty", "No verified activity recorded for this window yet.")}</div>
         ) : (
           <div
             ref={wrapRef}
@@ -452,14 +453,14 @@ function ResizableDualChartCard({
         >
           <GripHorizontal size={14} />
           <span className={styles.resizeGripBar} />
-          <span>Drag to resize</span>
+          <span>{t("mchart.dragResize", "Drag to resize")}</span>
         </button>
       </div>
 
       <div className={`${styles.statsRow} notranslate`} translate="no" lang="en" dir="ltr">
         {stats.map((st) => (
           <div key={st.label} className={styles.statBox}>
-            <span className={styles.statLabel}>{st.label}</span>
+            <span className={styles.statLabel} translate="yes">{st.label}</span>
             <strong className={styles.statVal}>{st.value}</strong>
           </div>
         ))}
@@ -481,6 +482,7 @@ export default function MonetizationCharts({
   hasCancelled,
   userCountry,
 }: MonetizationChartsProps) {
+  const { t } = useI18n();
   const [range, setRange] = useState<ClientTimeframe>("7D");
   const [data, setData] = useState<MonetizationAnalyticsResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -502,7 +504,7 @@ export default function MonetizationCharts({
         const json = await res.json().catch(() => ({}));
         if (seq !== fetchSeq.current) return;
         if (!res.ok || !json?.success) {
-          setError(json?.error || "Could not load monetization graphs.");
+          setError(json?.error || t("mchart.loadError", "Could not load monetization graphs."));
           return;
         }
         setData(json as MonetizationAnalyticsResponse);
@@ -510,7 +512,7 @@ export default function MonetizationCharts({
       .catch((err: unknown) => {
         if ((err as Error)?.name === "AbortError") return;
         if (seq !== fetchSeq.current) return;
-        setError("Network error while loading monetization graphs.");
+        setError(t("mchart.networkError", "Network error while loading monetization graphs."));
       })
       .finally(() => {
         if (seq === fetchSeq.current) setLoading(false);
@@ -526,7 +528,6 @@ export default function MonetizationCharts({
   const effectiveMonetized = data
     ? data.isMonetized && !data.hasCancelled && !hasCancelled
     : isMonetized && !hasCancelled;
-  const effectiveCancelled = hasCancelled || Boolean(data?.hasCancelled);
 
   const totals = data?.totals ?? {
     totalTimeSpentSeconds: 0,
@@ -539,21 +540,73 @@ export default function MonetizationCharts({
     totalBuckets: 0,
   };
 
-  const amountCopy = buildMonetizationAmountCopy({
-    isMonetized: effectiveMonetized,
-    hasCancelled: effectiveCancelled,
-    totalTimeSpentSeconds: totals.totalTimeSpentSeconds,
-    totalAmountNgn: totals.totalAmountNgn,
-    avgAmountPerMinNgn: totals.avgAmountPerMinNgn,
-    formattedTotal: formatMoney(totals.totalAmountNgn),
-    formattedPerMin: formatMoney(totals.avgAmountPerMinNgn),
-  });
+  const durText = formatDurationCompact(totals.totalTimeSpentSeconds);
+  const formattedTotalAmt = formatMoney(totals.totalAmountNgn);
+  const formattedPerMinAmt = formatMoney(totals.avgAmountPerMinNgn);
+  const sharePct = data?.basePayoutSharePct ?? 49.2;
 
-  const clicksCopy = buildMonetizationClicksCopy({
-    totalTimeSpentSeconds: totals.totalTimeSpentSeconds,
-    totalClicks: totals.totalClicks,
-    avgClicksPerMin: totals.avgClicksPerMin,
-  });
+  const amountCopy = effectiveMonetized
+    ? {
+        title: t("mchart.amtLiveTitle", "Time Spent vs. Amount Earned"),
+        eyebrow: t("mchart.amtLiveEyebrow", "Monetized Performance"),
+        metricLabel: t("mchart.amtLiveLabel", "Amount Earned"),
+        explanation:
+          totals.totalTimeSpentSeconds > 0
+            ? formatUiTemplate(
+                t(
+                  "mchart.amtLiveExplain",
+                  "Compares your {dur} of verified attention against {total} earned in this window, averaging {rate}/min."
+                ),
+                { dur: durText, total: formattedTotalAmt, rate: formattedPerMinAmt }
+              )
+            : t(
+                "mchart.amtLiveExplainEmpty",
+                "Tracks your verified time spent alongside the amount earned across this period."
+              ),
+      }
+    : {
+        title: t("mchart.amtProjTitle", "Time Spent vs. Amount if Monetized"),
+        eyebrow: t("mchart.amtProjEyebrow", "Projected Value (Not Yet Monetized)"),
+        metricLabel: t("mchart.amtProjLabel", "Amount if Monetized"),
+        explanation:
+          totals.totalTimeSpentSeconds > 0
+            ? formatUiTemplate(
+                t(
+                  "mchart.amtProjExplain",
+                  "Estimated value of {dur} of verified attention if monetized at the current base rate ({pct}% share) — about {rate}/min."
+                ),
+                { dur: durText, pct: sharePct, rate: formattedPerMinAmt }
+              )
+            : formatUiTemplate(
+                t(
+                  "mchart.amtProjExplainEmpty",
+                  "Shows what your verified time spent would be worth if monetized at the current base rate ({pct}% share)."
+                ),
+                { pct: sharePct }
+              ),
+      };
+
+  const clicksCopy = {
+    title: t("mchart.clicksTitle", "Time Spent vs. Clicks"),
+    eyebrow: t("mchart.clicksEyebrow", "Engagement Pace"),
+    explanation:
+      totals.totalClicks > 0
+        ? formatUiTemplate(
+            t(
+              "mchart.clicksExplain",
+              "Shows {count} verified clicks logged across {dur} of attention ({rate} clicks/min)."
+            ),
+            {
+              count: totals.totalClicks.toLocaleString(),
+              dur: durText,
+              rate: totals.avgClicksPerMin.toFixed(2),
+            }
+          )
+        : t(
+            "mchart.clicksExplainEmpty",
+            "Tracks verified ad clicks completed over your active time spent."
+          ),
+  };
 
   const points = data?.points ?? [];
   const scatterAmount = data?.scatterTimeVsAmount ?? [];
@@ -563,12 +616,17 @@ export default function MonetizationCharts({
     <section className={styles.section} aria-label="Monetization performance graphs">
       <div className={styles.sectionTop}>
         <div>
-          <div className={styles.sectionEyebrow}>Attention Analytics</div>
+          <div className={styles.sectionEyebrow}>{t("mchart.eyebrow", "Attention Analytics")}</div>
           <h3 className={styles.sectionTitle}>
-            {effectiveMonetized ? "Time, Earnings & Clicks" : "Time, Projected Value & Clicks"}
+            {effectiveMonetized
+              ? t("mchart.titleLive", "Time, Earnings & Clicks")
+              : t("mchart.titleProjected", "Time, Projected Value & Clicks")}
           </h3>
           <p className={styles.sectionSubtitle}>
-            Resize either graph with S/M/L or drag its bottom handle. Switch to &ldquo;vs Time&rdquo; to plot directly against time spent.
+            {t(
+              "mchart.subtitle",
+              "Resize either graph with S/M/L or drag its bottom handle. Switch to \"vs Time\" to plot directly against time spent."
+            )}
           </p>
         </div>
 
@@ -599,11 +657,11 @@ export default function MonetizationCharts({
           <ResizableDualChartCard
             title={amountCopy.title}
             eyebrow={amountCopy.eyebrow}
-            projectedBadge={!effectiveMonetized ? "If monetized" : null}
-            headlineValue={formatMoney(totals.totalAmountNgn)}
-            headlineMeta={`${formatDurationCompact(totals.totalTimeSpentSeconds)} spent · ${formatMoney(totals.avgAmountPerMinNgn)}/min`}
+            projectedBadge={!effectiveMonetized ? t("mchart.ifMonetizedBadge", "If monetized") : null}
+            headlineValue={formattedTotalAmt}
+            headlineMeta={`${durText} ${t("mchart.spentSuffix", "spent")} · ${formattedPerMinAmt}/min`}
             primaryLegend={amountCopy.metricLabel}
-            secondaryLegend="Time Spent (overlay)"
+            secondaryLegend={t("mchart.timeOverlay", "Time Spent (overlay)")}
             points={points.map((p) => ({
               label: p.label,
               timeSpentSeconds: p.timeSpentSeconds,
@@ -623,16 +681,18 @@ export default function MonetizationCharts({
             explanation={amountCopy.explanation}
             stats={[
               {
-                label: "Time Spent",
-                value: formatDurationCompact(totals.totalTimeSpentSeconds),
+                label: t("mchart.timeSpent", "Time Spent"),
+                value: durText,
               },
               {
                 label: amountCopy.metricLabel,
-                value: formatMoney(totals.totalAmountNgn),
+                value: formattedTotalAmt,
               },
               {
-                label: effectiveMonetized ? "Avg Rate" : "Est. Rate if Monetized",
-                value: `${formatMoney(totals.avgAmountPerMinNgn)}/min`,
+                label: effectiveMonetized
+                  ? t("mchart.avgRate", "Avg Rate")
+                  : t("mchart.estRate", "Est. Rate if Monetized"),
+                value: `${formattedPerMinAmt}/min`,
               },
             ]}
             loading={loading}
@@ -641,10 +701,10 @@ export default function MonetizationCharts({
           <ResizableDualChartCard
             title={clicksCopy.title}
             eyebrow={clicksCopy.eyebrow}
-            headlineValue={`${totals.totalClicks.toLocaleString()} clicks`}
-            headlineMeta={`${formatDurationCompact(totals.totalTimeSpentSeconds)} spent · ${totals.avgClicksPerMin.toFixed(2)} clicks/min`}
-            primaryLegend="Verified Clicks"
-            secondaryLegend="Time Spent (overlay)"
+            headlineValue={`${totals.totalClicks.toLocaleString()} ${t("monetize.clicksUnit", "clicks")}`}
+            headlineMeta={`${durText} ${t("mchart.spentSuffix", "spent")} · ${totals.avgClicksPerMin.toFixed(2)} ${t("monetize.clicksUnit", "clicks")}/min`}
+            primaryLegend={t("mchart.verifiedClicks", "Verified Clicks")}
+            secondaryLegend={t("mchart.timeOverlay", "Time Spent (overlay)")}
             points={points.map((p) => ({
               label: p.label,
               timeSpentSeconds: p.timeSpentSeconds,
@@ -664,15 +724,15 @@ export default function MonetizationCharts({
             explanation={clicksCopy.explanation}
             stats={[
               {
-                label: "Time Spent",
-                value: formatDurationCompact(totals.totalTimeSpentSeconds),
+                label: t("mchart.timeSpent", "Time Spent"),
+                value: durText,
               },
               {
-                label: "Verified Clicks",
+                label: t("mchart.verifiedClicks", "Verified Clicks"),
                 value: totals.totalClicks.toLocaleString(),
               },
               {
-                label: "Clicks / Min",
+                label: t("mchart.clicksPerMin", "Clicks / Min"),
                 value: totals.avgClicksPerMin.toFixed(2),
               },
             ]}

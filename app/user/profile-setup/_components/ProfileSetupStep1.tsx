@@ -6,6 +6,7 @@ import { motion } from "framer-motion";
 import LocationSelector from "@/components/LocationSelector";
 import CustomSelect from "@/components/ui/CustomSelect";
 import TermsAgreementCheckbox from "@/components/ui/TermsAgreementCheckbox/TermsAgreementCheckbox";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import styles from "../page.module.css";
 import controlStyles from "./stepControls.module.css";
 import { ProfileFormData } from "./types";
@@ -55,12 +56,13 @@ export default function ProfileSetupStep1({
   onLogout,
   onNext,
 }: ProfileSetupStep1Props) {
+  const { t } = useI18n();
   return (
     <div className={styles.formStep}>
       <div className={styles.grid}>
         <div className={styles.inputGroupFull}>
           <label htmlFor="username" className={styles.inputLabel}>
-            Username
+            {t("profile.usernameHandle", "Username")}
           </label>
           <div className={controlStyles.usernameWrap}>
             <input
@@ -86,7 +88,7 @@ export default function ProfileSetupStep1({
           {checkingUsername && (
             <p className={controlStyles.usernameChecking}>
               <Loader2 size={14} className="animate-spin" color="var(--primary)" />
-              <span>Checking availability...</span>
+              <span>{t("setup.checkingUser", "Checking availability...")}</span>
             </p>
           )}
 
@@ -109,7 +111,7 @@ export default function ProfileSetupStep1({
 
           <div className={controlStyles.privacyNotice}>
             <Info size={15} color="var(--primary)" className={controlStyles.noticeIcon} />
-            <span>
+            <span className="notranslate" translate="no" lang="en" dir="ltr">
               <strong>Public Handle Advisory:</strong> Your <code>@username</code> is what people
               see on the feed. Keep your email private and never use it as your username. Always
               set a username completely different from your email to keep your email hidden from
@@ -123,7 +125,7 @@ export default function ProfileSetupStep1({
 
         <div className={styles.inputGroupFull}>
           <label htmlFor="referralCode" className={styles.inputLabel}>
-            Agent Referral Code (Optional)
+            {t("setup.referralCode", "Agent Referral Code (Optional)")}
           </label>
           <input
             type="text"
@@ -146,7 +148,7 @@ export default function ProfileSetupStep1({
 
         <div className={styles.inputGroup}>
           <label htmlFor="dob" className={styles.inputLabel}>
-            Date of Birth
+            {t("profile.dateOfBirth", "Date of Birth")}
           </label>
           <input
             type="date"
@@ -162,7 +164,7 @@ export default function ProfileSetupStep1({
 
         <div className={styles.inputGroup}>
           <label htmlFor="phone" className={styles.inputLabel}>
-            Phone Number
+            {t("profile.phoneNumber", "Phone Number")}
           </label>
           <input
             type="tel"
@@ -201,7 +203,7 @@ export default function ProfileSetupStep1({
 
         <div className={styles.inputGroup}>
           <label htmlFor="gender" className={styles.inputLabel}>
-            Gender
+            {t("ad.gender", "Gender")}
           </label>
           <CustomSelect
             id="gender"
@@ -218,17 +220,17 @@ export default function ProfileSetupStep1({
               }
             }}
             options={[
-              { value: "male", label: "Male" },
-              { value: "female", label: "Female" },
+              { value: "male", label: t("ad.genderMale", "Male") },
+              { value: "female", label: t("ad.genderFemale", "Female") },
             ]}
-            placeholder="Select Gender"
+            placeholder={t("ad.gender", "Select Gender")}
           />
           {fieldErrors.gender && <span className={styles.fieldError}>{fieldErrors.gender}</span>}
         </div>
 
         <div className={styles.inputGroup}>
           <label htmlFor="employment" className={styles.inputLabel}>
-            Employment Status
+            {t("profile.employmentStatus", "Employment Status")}
           </label>
           <CustomSelect
             id="employment"
@@ -245,14 +247,14 @@ export default function ProfileSetupStep1({
               }
             }}
             options={[
-              { value: "employed", label: "Employed" },
-              { value: "student", label: "Student" },
-              { value: "unemployed", label: "Unemployed" },
-              { value: "freelancer", label: "Freelancer" },
-              { value: "entrepreneur", label: "Entrepreneur" },
-              { value: "retired", label: "Retired" },
+              { value: "employed", label: t("form.empEmployed", "Employed") },
+              { value: "student", label: t("form.empStudent", "Student") },
+              { value: "unemployed", label: t("form.empUnemployed", "Unemployed") },
+              { value: "freelancer", label: t("form.empFreelancer", "Freelancer") },
+              { value: "entrepreneur", label: t("form.empEntrepreneur", "Entrepreneur") },
+              { value: "retired", label: t("form.empRetired", "Retired") },
             ]}
-            placeholder="Select Employment"
+            placeholder={t("profile.employmentStatus", "Select Employment")}
           />
         </div>
 
@@ -276,10 +278,10 @@ export default function ProfileSetupStep1({
             <div className={controlStyles.locationNotice}>
               <AlertCircle size={15} className={controlStyles.noticeIcon} />
               <span>
-                <strong>Optional at Setup:</strong> You can continue without enabling GPS auto-detect
-                right now. However, location verification is important for localized campaigns, and
-                you may not be able to earn or use Paayh Pay until verified via the Proof of
-                Location prompt in the app.
+                {t(
+                  "setup.locationOptional",
+                  "Optional at setup. Location verification is required later for localized campaigns and rewards."
+                )}
               </span>
             </div>
           )}
@@ -287,7 +289,7 @@ export default function ProfileSetupStep1({
 
         <div className={styles.inputGroupFull}>
           <label htmlFor="businessName" className={styles.inputLabel}>
-            Business Name (Optional)
+            {t("profile.businessName", "Business Name (Optional)")}
           </label>
           <input
             type="text"
@@ -303,7 +305,7 @@ export default function ProfileSetupStep1({
 
         <div className={styles.inputGroupFull}>
           <label htmlFor="bio" className={styles.inputLabel}>
-            Bio
+            {t("prof.bioLabel", "Bio")}
           </label>
           <textarea
             id="bio"
@@ -347,7 +349,7 @@ export default function ProfileSetupStep1({
           onClick={onLogout}
           className={`${styles.backBtn} ${styles.logoutBtn}`}
         >
-          Logout
+          {t("nav.logout", "Logout")}
         </motion.button>
         <motion.button
           whileTap={{ scale: 0.97 }}
@@ -357,7 +359,7 @@ export default function ProfileSetupStep1({
           onClick={onNext}
           className={styles.nextBtn}
         >
-          Next Step
+          {t("setup.nextStep", "Next Step")}
         </motion.button>
       </div>
     </div>

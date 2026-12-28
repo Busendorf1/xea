@@ -78,7 +78,7 @@ export default function Step3Creative({
             ) : (
               <span className={styles.capacityOfflineLabel}>
                 <Info size={14} />
-                <span>Availability Check</span>
+                <span>{t("ad.availCheck", "Availability Check")}</span>
               </span>
             )}
             {safeCap.telemetryAvailable === false && onRetryCapacity && !checkingCapacity && (

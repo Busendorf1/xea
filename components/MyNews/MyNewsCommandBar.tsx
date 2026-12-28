@@ -96,7 +96,7 @@ export default function MyNewsCommandBar({
             type="text"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Search title, story, category, location..."
+            placeholder={t("mynews.searchPlaceholder", "Search title, story, category, location...")}
             className={styles.searchInput}
           />
         </div>
@@ -109,8 +109,8 @@ export default function MyNewsCommandBar({
             aria-label="Sort highlights"
           >
             <option value="newest">{t("myads.sortNewest", "Sort: Newest First")}</option>
-            <option value="bid">Sort: Highest Bid (/day)</option>
-            <option value="duration">Sort: Longest Duration</option>
+            <option value="bid">{t("mynews.sortBid", "Sort: Highest Bid (/day)")}</option>
+            <option value="duration">{t("mynews.sortDuration", "Sort: Longest Duration")}</option>
           </select>
         </div>
       </div>

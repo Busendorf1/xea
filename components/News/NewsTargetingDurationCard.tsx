@@ -1,6 +1,8 @@
 "use client";
 
 import React from "react";
+import { useI18n } from "@/lib/i18n/I18nProvider";
+import { formatUiTemplate } from "@/lib/i18n/dictionaries";
 import styles from "./page.module.css";
 import targetingStyles from "./NewsStepTargeting.module.css";
 
@@ -28,24 +30,26 @@ export const NewsTargetingDurationCard = React.memo(function NewsTargetingDurati
   scheduledStartAt,
   setScheduledStartAt,
 }: NewsTargetingDurationCardProps) {
+  const { t } = useI18n();
   const daysCount = Math.max(1, Number(campaignDays) || 1);
   const startBase = scheduledStartAt
     ? new Date(`${scheduledStartAt.slice(0, 10)}T00:00:00`)
     : new Date();
   const validStart = isNaN(startBase.getTime()) ? new Date() : startBase;
   const endDate = new Date(validStart.getTime() + daysCount * 86_400_000);
+  const dayUnit = daysCount === 1 ? t("form.day", "day") : t("form.days", "days");
 
   return (
     <div className={styles.modernSectionCard}>
       <div className={styles.modernSectionHeader}>
-        <span className={styles.modernSectionTitle}>Campaign Duration &amp; Start Schedule</span>
+        <span className={styles.modernSectionTitle}>{t("hl.durationTitle", "Campaign Duration & Start Schedule")}</span>
         <span className={styles.modernSectionBadge}>
-          {campaignDays} {campaignDays === 1 ? "Day" : "Days"}
+          {campaignDays} {campaignDays === 1 ? t("form.day", "Day") : t("form.days", "Days")}
         </span>
       </div>
       <div className={styles.modernSectionBody}>
         <p className={styles.sectionDescription}>
-          Select highlight duration (1–90 days). Your highlight automatically expires after its scheduled duration.
+          {t("hl.durationDesc", "Select highlight duration (1–90 days). Your highlight automatically expires after its scheduled duration.")}
         </p>
         <div className={targetingStyles.durationContainer}>
           {DURATION_PRESETS.map((num) => (
@@ -57,13 +61,13 @@ export const NewsTargetingDurationCard = React.memo(function NewsTargetingDurati
                 campaignDays === num ? targetingStyles.durationBtnActive : ""
               }`}
             >
-              {num} {num === 1 ? "Day" : "Days"}
+              {num} {num === 1 ? t("form.day", "Day") : t("form.days", "Days")}
             </button>
           ))}
         </div>
         <div className={`${styles.formGroup} ${targetingStyles.customDurationGroup}`}>
           <label className={`${styles.fieldLabel} ${targetingStyles.subFieldLabel}`}>
-            Or enter custom duration (1–90 days)
+            {t("hl.customDuration", "Or enter custom duration (1–90 days)")}
           </label>
           <input
             type="number"
@@ -79,7 +83,7 @@ export const NewsTargetingDurationCard = React.memo(function NewsTargetingDurati
         </div>
 
         <div className={`${styles.formGroup} ${targetingStyles.scheduleGroup}`}>
-          <label className={styles.fieldLabel}>When Highlight Should Start</label>
+          <label className={styles.fieldLabel}>{t("hl.whenStart", "When Highlight Should Start")}</label>
           <div
             className={`${targetingStyles.durationContainer} ${
               scheduledStartAt ? targetingStyles.scheduleToggleRowSpaced : ""
@@ -92,7 +96,7 @@ export const NewsTargetingDurationCard = React.memo(function NewsTargetingDurati
                 !scheduledStartAt ? targetingStyles.durationBtnActive : ""
               }`}
             >
-              Start Upon Approval
+              {t("ad.startUponApproval", "Start Upon Approval")}
             </button>
             <button
               type="button"
@@ -104,13 +108,13 @@ export const NewsTargetingDurationCard = React.memo(function NewsTargetingDurati
                 Boolean(scheduledStartAt) ? targetingStyles.durationBtnActive : ""
               }`}
             >
-              Pick Start Date (Calendar)
+              {t("ad.pickStartDate", "Pick Start Date (Calendar)")}
             </button>
           </div>
           {scheduledStartAt && (
             <div className={targetingStyles.scheduleDateField}>
               <label className={`${styles.fieldLabel} ${targetingStyles.subFieldLabel}`}>
-                Start Day
+                {t("ad.startDay", "Start Day")}
               </label>
               <input
                 type="date"
@@ -123,18 +127,21 @@ export const NewsTargetingDurationCard = React.memo(function NewsTargetingDurati
           )}
           <div className={targetingStyles.scheduleSummaryBox}>
             <div>
-              <strong>Start Day:</strong>{" "}
+              <strong>{t("ad.startDay", "Start Day")}:</strong>{" "}
               {scheduledStartAt
                 ? formatScheduleDate(validStart)
-                : `${formatScheduleDate(validStart)} (Upon Approval)`}
+                : `${formatScheduleDate(validStart)} ${t("ad.uponApprovalSuffix", "(Upon Approval)")}`}
             </div>
             <div>
-              <strong>Scheduled Expiry:</strong>{" "}
+              <strong>{t("hl.scheduledExpiry", "Scheduled Expiry:")}</strong>{" "}
               <span className={targetingStyles.scheduleExpiryDate}>
                 {formatScheduleDate(endDate)}
               </span>{" "}
               <span className={targetingStyles.scheduleWindowMeta}>
-                ({daysCount} {daysCount === 1 ? "day" : "days"} scheduled window)
+                {formatUiTemplate(t("hl.scheduledWindow", "({count} {unit} scheduled window)"), {
+                  count: daysCount,
+                  unit: dayUnit,
+                })}
               </span>
             </div>
           </div>

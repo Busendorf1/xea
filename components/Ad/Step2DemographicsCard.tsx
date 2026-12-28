@@ -44,6 +44,14 @@ export default function Step2DemographicsCard({
     male: t("ad.genderMale", "Male"),
     female: t("ad.genderFemale", "Female"),
   };
+  const empLabels: Record<string, string> = {
+    employed: t("form.empEmployed", "Employed"),
+    unemployed: t("form.empUnemployed", "Unemployed"),
+    student: t("form.empStudent", "Student"),
+    entrepreneur: t("form.empEntrepreneur", "Entrepreneur"),
+    freelancer: t("form.empFreelancer", "Freelancer"),
+    retired: t("form.empRetired", "Retired"),
+  };
   const currentEmploymentList = Array.isArray(formSelections.employmentStatus)
     ? formSelections.employmentStatus
     : formSelections.employmentStatus
@@ -55,11 +63,11 @@ export default function Step2DemographicsCard({
       <div className={styles.modernSectionHeader}>
         <span className={styles.modernSectionTitle}>{t("ad.demographics", "Demographics")}</span>
         <span className={styles.modernSectionBadge}>
-          {formSelections.ageRange[0]}–{formSelections.ageRange[1]} yrs ·{" "}
+          {formSelections.ageRange[0]}–{formSelections.ageRange[1]} {t("ad.yrsSuffix", "yrs")} ·{" "}
           {formSelections.gender
-            ? formSelections.gender.charAt(0).toUpperCase() +
-              formSelections.gender.slice(1)
-            : "All genders"}
+            ? genderLabels[formSelections.gender] ||
+              formSelections.gender.charAt(0).toUpperCase() + formSelections.gender.slice(1)
+            : t("form.allGenders", "All genders")}
         </span>
       </div>
       <div className={styles.modernSectionBody}>
@@ -152,7 +160,7 @@ export default function Step2DemographicsCard({
                     checked={isChecked}
                     onChange={() => toggleEmploymentStatus(option.value)}
                   />
-                  <span>{option.label}</span>
+                  <span>{empLabels[option.value] || option.label}</span>
                 </label>
               );
             })}

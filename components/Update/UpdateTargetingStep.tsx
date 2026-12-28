@@ -2,6 +2,8 @@
 
 import React from "react";
 import { motion, AnimatePresence } from "framer-motion";
+import { useI18n } from "@/lib/i18n/I18nProvider";
+import { formatUiTemplate } from "@/lib/i18n/dictionaries";
 import styles from "./updateStyles";
 import {
   ALL_INDUSTRIES as industries,
@@ -40,6 +42,7 @@ export function UpdateTargetingStep({
   isFormDisabled,
   timeRemaining,
 }: UpdateTargetingStepProps) {
+  const { t } = useI18n();
   const isLocked = isFormDisabled;
 
   const renderDropdown = (
@@ -59,8 +62,14 @@ export function UpdateTargetingStep({
         >
           <span>
             {selectedArr.length > 0
-              ? `${selectedArr.length} / ${maxAllowed} ${label} selected (80% max)`
-              : `Select ${label} (max ${maxAllowed})`}
+              ? formatUiTemplate(
+                  t("prof.selectedCap", "{count} / {max} {label} selected (80% max)"),
+                  { count: selectedArr.length, max: maxAllowed, label }
+                )
+              : formatUiTemplate(t("prof.selectMax", "Select {label} (max {max})"), {
+                  label,
+                  max: maxAllowed,
+                })}
           </span>
           <span>{openDropdowns[name] ? "▲" : "▼"}</span>
         </div>
@@ -87,7 +96,9 @@ export function UpdateTargetingStep({
                     }}
                     disabled={isLocked}
                   >
-                    Clear ({selectedArr.length})
+                    {formatUiTemplate(t("prof.clearBtn", "Clear ({count})"), {
+                      count: selectedArr.length,
+                    })}
                   </button>
                 )}
               </div>
@@ -95,7 +106,10 @@ export function UpdateTargetingStep({
                 <div className={styles.capLimitNotice} role="status">
                   {capNotice?.field === name
                     ? capNotice.message
-                    : `Maximum ${maxAllowed} selections (80% cap) reached for ${label}.`}
+                    : formatUiTemplate(
+                        t("prof.capReached", "Maximum {max} selections (80% cap) reached for {label}."),
+                        { max: maxAllowed, label }
+                      )}
                 </div>
               )}
               {options.map((opt) => {
@@ -130,22 +144,25 @@ export function UpdateTargetingStep({
   return (
     <div className={styles.formSection}>
       <p className={styles.stepSectionIntro}>
-        Select your relevant industries and interests to receive targeted ads and business highlights.
+        {t(
+          "prof.targetingIntro",
+          "Select your relevant industries and interests to receive targeted ads and business highlights."
+        )}
       </p>
 
-      {renderDropdown("Industries (Required)", "industry", industries)}
-      {renderDropdown("Interests (Required)", "interest", interests)}
-      {renderDropdown("Behaviors", "behavior", behaviors)}
-      {renderDropdown("Lifestyles", "lifestyle", lifestyles)}
-      {renderDropdown("Personality Traits", "personality", personalityTraits)}
+      {renderDropdown(t("prof.industriesReq", "Industries (Required)"), "industry", industries)}
+      {renderDropdown(t("prof.interestsReq", "Interests (Required)"), "interest", interests)}
+      {renderDropdown(t("prof.behaviors", "Behaviors"), "behavior", behaviors)}
+      {renderDropdown(t("prof.lifestyles", "Lifestyles"), "lifestyle", lifestyles)}
+      {renderDropdown(t("prof.traits", "Personality Traits"), "personality", personalityTraits)}
 
       <div className={styles.bioGroup}>
         <label className={styles.bioLabel}>
-          Bio / Tagline
+          {t("prof.bioLabel", "Bio / Tagline")}
         </label>
         <textarea
           name="bio"
-          placeholder={dbProfile.bio || "Short Bio (max 90 characters)"}
+          placeholder={dbProfile.bio || t("prof.bioPlaceholder", "Short Bio (max 90 characters)")}
           maxLength={90}
           value={formData.bio || ""}
           onChange={handleChange}

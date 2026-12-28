@@ -3,6 +3,7 @@
 import React from "react";
 import { motion } from "framer-motion";
 import { useI18n } from "@/lib/i18n/I18nProvider";
+import { formatUiTemplate } from "@/lib/i18n/dictionaries";
 import {
   MessageCircle,
   Phone,
@@ -210,31 +211,31 @@ export default function Step3ContactButtonsSection({
       <div className={styles.modernSectionHeader}>
         <span className={styles.modernSectionTitle}>{t("ad.contactPollCtas", "Contact & Poll CTAs")}</span>
         <span className={styles.modernSectionBadge}>
-          {selectedAllowedCount}/{maxButtons} contact{isPollEnabled ? " + Poll" : ""}
+          {selectedAllowedCount}/{maxButtons} {isPollEnabled ? "+ Poll" : ""}
         </span>
       </div>
       <div className={styles.modernSectionBody}>
         {adType === "individual" && (
           <p className={styles.actionSubHint}>
-            Individual ads allow Phone, WhatsApp, and Poll CTAs (website and email links are not allowed).
+            {t("ad.ctaSubIndividual", "Individual ads allow Phone, WhatsApp, and Poll CTAs (website and email links are not allowed).")}
           </p>
         )}
         {adType === "creators_and_artist" && (
           <p className={styles.actionSubHint}>
-            Creators and Artist ads allow Phone, WhatsApp, Email, and Poll CTAs (website links are not allowed).
+            {t("ad.ctaSubCreators", "Creators and Artist ads allow Phone, WhatsApp, Email, and Poll CTAs (website links are not allowed).")}
           </p>
         )}
         {hasPrimaryCta && adType !== "individual" && adType !== "creators_and_artist" && (
           <p className={styles.actionSubHint}>
-            Max {maxButtons} action buttons for mobile layout (plus optional Poll CTA).
+            {formatUiTemplate(t("ad.ctaSubMax", "Max {max} action buttons for mobile layout (plus optional Poll CTA)."), { max: maxButtons })}
           </p>
         )}
 
         <div className={styles.actionMeterRow}>
-          <span className={styles.actionMeterText}>Interactive Feed CTAs</span>
+          <span className={styles.actionMeterText}>{t("ad.interactiveFeedCtas", "Interactive Feed CTAs")}</span>
           <span className={styles.actionMeterBadge}>
-            {selectedAllowedCount} of {maxButtons} Selected
-            {selectedAllowedCount >= maxButtons && " (Max Limit)"}
+            {formatUiTemplate(t("ad.selectedOfMax", "{count} of {max} Selected"), { count: selectedAllowedCount, max: maxButtons })}
+            {selectedAllowedCount >= maxButtons && ` ${t("ad.maxLimit", "(Max Limit)")}`}
           </span>
         </div>
 
@@ -251,6 +252,19 @@ export default function Step3ContactButtonsSection({
               inputType: "text",
               placeholder: "",
             };
+            const localizedMeta = (() => {
+              switch (type) {
+                case "whatsapp": return { title: t("ad.ctaWhatsappTitle", meta.title), subtitle: t("ad.ctaWhatsappSub", meta.subtitle) };
+                case "phone": return { title: t("ad.ctaPhoneTitle", meta.title), subtitle: t("ad.ctaPhoneSub", meta.subtitle) };
+                case "website": return { title: t("ad.ctaWebsiteTitle", meta.title), subtitle: t("ad.ctaWebsiteSub", meta.subtitle) };
+                case "email": return { title: t("ad.ctaEmailTitle", meta.title), subtitle: t("ad.ctaEmailSub", meta.subtitle) };
+                case "ios": return { title: t("ad.ctaIosTitle", meta.title), subtitle: t("ad.ctaIosSub", meta.subtitle) };
+                case "android": return { title: t("ad.ctaAndroidTitle", meta.title), subtitle: t("ad.ctaAndroidSub", meta.subtitle) };
+                case "watch_now": return { title: t("ad.ctaWatchTitle", meta.title), subtitle: t("ad.ctaWatchSub", meta.subtitle) };
+                case "read_more": return { title: t("ad.ctaReadMoreTitle", meta.title), subtitle: t("ad.ctaReadMoreSub", meta.subtitle) };
+                default: return { title: meta.title, subtitle: meta.subtitle };
+              }
+            })();
 
             const isEmail = type === "email";
             const isPhoneField = type === "phone" || type === "whatsapp";
@@ -316,9 +330,9 @@ export default function Step3ContactButtonsSection({
 
                   <div className={styles.actionTextCol}>
                     <div className={styles.actionCardTitle}>
-                      <span>{meta.title}</span>
+                      <span>{localizedMeta.title}</span>
                     </div>
-                    <span className={styles.actionCardSubtitle}>{meta.subtitle}</span>
+                    <span className={styles.actionCardSubtitle}>{localizedMeta.subtitle}</span>
                   </div>
 
                   <div
@@ -387,7 +401,7 @@ export default function Step3ContactButtonsSection({
                     )}
 
                     <div className={styles.actionPreviewChip}>
-                      <span>Preview:</span>
+                      <span>{t("form.preview", "Preview:")}</span>
                       <span className={styles.actionPreviewButton}>
                         {meta.icon}
                         <span>{meta.previewLabel}</span>
@@ -395,7 +409,7 @@ export default function Step3ContactButtonsSection({
                     </div>
 
                     {isEmailInvalid && (
-                      <p className={styles.error}>Please enter a valid email address.</p>
+                      <p className={styles.error}>{t("ad.invalidEmail", "Please enter a valid email address.")}</p>
                     )}
                     {isPhoneInvalid && phoneValidation && !phoneValidation.ok && (
                       <p className={styles.error}>{phoneValidation.error}</p>
@@ -433,10 +447,13 @@ export default function Step3ContactButtonsSection({
 
             <div className={styles.actionTextCol}>
               <div className={styles.actionCardTitle}>
-                <span>Interactive Poll CTA</span>
+                <span>{t("ad.pollTitle", "Interactive Poll CTA")}</span>
               </div>
               <span className={styles.actionCardSubtitle}>
-                Ask viewers a question ({MIN_POLL_OPTIONS}–{MAX_POLL_OPTIONS} options max, live vote percentages)
+                {formatUiTemplate(
+                  t("ad.pollSub", "Ask viewers a question ({min}–{max} options max, live vote percentages)"),
+                  { min: MIN_POLL_OPTIONS, max: MAX_POLL_OPTIONS }
+                )}
               </span>
             </div>
 
@@ -459,7 +476,7 @@ export default function Step3ContactButtonsSection({
             <div className={styles.actionConfigDrawer}>
               <div className={`${styles.formGroup} ${styles.pollFormGroupSpaced}`}>
                 <label className={styles.fieldLabelBold}>
-                  Poll Question{" "}
+                  {t("ad.pollQuestion", "Poll Question")}{" "}
                   <span className={styles.charCount}>
                     {(formSelections.pollQuestion || "").length}/{MAX_POLL_QUESTION_LENGTH}
                   </span>
@@ -467,7 +484,7 @@ export default function Step3ContactButtonsSection({
                 <input
                   type="text"
                   maxLength={MAX_POLL_QUESTION_LENGTH}
-                  placeholder="e.g. Which feature would you love us to launch next?"
+                  placeholder={t("ad.pollQuestionPlaceholder", "e.g. Which feature would you love us to launch next?")}
                   value={formSelections.pollQuestion || ""}
                   onChange={(e) =>
                     setFormSelections((prev) => ({
@@ -480,13 +497,13 @@ export default function Step3ContactButtonsSection({
                   }`}
                 />
                 {containsLink(formSelections.pollQuestion || "") && (
-                  <p className={styles.error}>Links are not allowed in the poll question.</p>
+                  <p className={styles.error}>{t("ad.noLinksError", "Links are not allowed in the poll question.")}</p>
                 )}
               </div>
 
               <div className={`${styles.formGroup} ${styles.pollFormGroupCompact}`}>
                 <label className={styles.fieldLabelBold}>
-                  Poll Options ({pollOptions.length}/{MAX_POLL_OPTIONS} max)
+                  {t("ad.pollOptions", "Poll Options")} ({pollOptions.length}/{MAX_POLL_OPTIONS})
                 </label>
                 <div className={styles.pollOptionsStack}>
                   {pollOptions.map((optVal, idx) => {
@@ -496,7 +513,7 @@ export default function Step3ContactButtonsSection({
                         <input
                           type="text"
                           maxLength={MAX_POLL_OPTION_LENGTH}
-                          placeholder={`Option ${idx + 1} (max ${MAX_POLL_OPTION_LENGTH} chars)`}
+                          placeholder={`${formatUiTemplate(t("ad.pollOptionPlaceholder", "Option {num}"), { num: idx + 1 })} (max ${MAX_POLL_OPTION_LENGTH})`}
                           value={optVal}
                           onChange={(e) => handlePollOptionChange(idx, e.target.value)}
                           className={`${styles.inputBox} ${hasOptLink ? styles.inputError : ""}`}
@@ -507,7 +524,7 @@ export default function Step3ContactButtonsSection({
                             className={styles.pollOptionRemoveBtn}
                             onClick={() => handleRemovePollOption(idx)}
                             aria-label={`Remove option ${idx + 1}`}
-                            title="Remove option"
+                            title={t("form.removeFile", "Remove option")}
                           >
                             <Trash2 size={15} />
                           </button>
@@ -527,12 +544,12 @@ export default function Step3ContactButtonsSection({
                     <Plus size={14} />
                     <span>
                       {pollOptions.length >= MAX_POLL_OPTIONS
-                        ? `Maximum ${MAX_POLL_OPTIONS} options reached`
-                        : "Add Option"}
+                        ? formatUiTemplate(t("ad.pollMaxReached", "Maximum {max} options reached"), { max: MAX_POLL_OPTIONS })
+                        : t("ad.pollAddOption", "Add Option")}
                     </span>
                   </button>
                   <span className={styles.inputHelperText}>
-                    Viewers see &quot;Vote to earn&quot; until they vote.
+                    {t("ad.pollVoteHint", "Viewers see \"Vote to earn\" until they vote.")}
                   </span>
                 </div>
                 <div
@@ -540,7 +557,10 @@ export default function Step3ContactButtonsSection({
                   className={styles.pollFrequencyGuidance}
                 >
                   <span className={`${styles.inputHelperText} ${styles.pollFrequencyGuidanceText}`}>
-                    Each person votes once. Keep frequency at 1x to reach more unique voters, unless you want repeat reminders.
+                    {t(
+                      "ad.pollFreqGuide",
+                      "Each person votes once. Keep frequency at 1x to reach more unique voters, unless you want repeat reminders."
+                    )}
                   </span>
                   {Number(formSelections.userFrequencyCap || 1) > 1 && (
                     <button
@@ -553,7 +573,7 @@ export default function Step3ContactButtonsSection({
                       }
                       className={styles.pollUseOneXBtn}
                     >
-                      Use 1x
+                      {t("ad.pollUseOneX", "Use 1x")}
                     </button>
                   )}
                 </div>

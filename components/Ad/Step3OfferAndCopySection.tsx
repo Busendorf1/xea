@@ -157,7 +157,7 @@ export default function Step3OfferAndCopySection({
                 type="text"
                 maxLength={80}
                 value={formSelections.productName}
-                placeholder="Enter product name (max 80 characters)"
+                placeholder={t("ad.productNamePlaceholder", "Enter product name (max 80 characters)")}
                 onChange={(e) =>
                   setFormSelections((prev) => ({
                     ...prev,
@@ -169,13 +169,13 @@ export default function Step3OfferAndCopySection({
             </div>
 
             <div className={styles.formGroup}>
-              <label className={styles.fieldLabelBold}>Product Price (₦)</label>
+              <label className={styles.fieldLabelBold}>{t("ad.productPriceLabel", "Product Price")} (₦)</label>
               <input
                 type="number"
                 min="0"
                 step="0.01"
                 value={formSelections.productPrice}
-                placeholder="Enter product price in Naira"
+                placeholder={t("ad.productPricePlaceholder", "Enter product price in Naira")}
                 onChange={(e) =>
                   setFormSelections((prev) => ({
                     ...prev,
@@ -206,7 +206,7 @@ export default function Step3OfferAndCopySection({
                   label: cta,
                   icon: getCtaIcon(cta),
                 }))}
-                placeholder="Select Primary CTA"
+                placeholder={t("ad.selectPrimaryCta", "Select Primary CTA")}
               />
               {(formSelections.productCtaType === "" ||
                 (formSelections.productCtaType && !PRESET_CTA_SET.has(formSelections.productCtaType))) && (
@@ -215,7 +215,7 @@ export default function Step3OfferAndCopySection({
                     type="text"
                     maxLength={10}
                     value={formSelections.productCtaType}
-                    placeholder="Custom button label (max 10 chars)"
+                    placeholder={t("ad.customBtnPlaceholder", "Custom button label (max 10 chars)")}
                     onChange={(e) =>
                       setFormSelections((prev) => ({
                         ...prev,
@@ -225,13 +225,13 @@ export default function Step3OfferAndCopySection({
                     className={styles.inputBox}
                   />
                   <span className={styles.inputHelperText}>
-                    {(formSelections.productCtaType || "").length}/10 characters
+                    {(formSelections.productCtaType || "").length}/10 {t("ad.charsUnit", "chars")}
                   </span>
                 </div>
               )}
               {formSelections.productCtaType !== "None" && (
                 <div className={styles.ctaPreviewRow}>
-                  <span className={styles.ctaPreviewLabel}>Preview:</span>
+                  <span className={styles.ctaPreviewLabel}>{t("form.preview", "Preview:")}</span>
                   <span className={styles.ctaPreviewBtn}>
                     {getCtaIcon(formSelections.productCtaType || "Buy")}
                     <span>{formSelections.productCtaType || "Buy"}</span>
@@ -248,7 +248,7 @@ export default function Step3OfferAndCopySection({
               <input
                 type="text"
                 value={formSelections.productCtaLink}
-                placeholder="https://yourwebsite.com/product-page"
+                placeholder={t("ad.targetUrlPlaceholder", "https://yourwebsite.com/product-page")}
                 onChange={(e) =>
                   setFormSelections((prev) => ({
                     ...prev,
@@ -262,7 +262,7 @@ export default function Step3OfferAndCopySection({
                 }`}
               />
               {formSelections.productCtaLink && !formSelections.productCtaLink.startsWith("https://") && (
-                <p className={styles.error}>The link must be a secure link starting with https://</p>
+                <p className={styles.error}>{t("ad.httpsError", "The link must be a secure link starting with https://")}</p>
               )}
             </div>
             )}
@@ -271,12 +271,12 @@ export default function Step3OfferAndCopySection({
       ) : isWebsiteLinkAllowed ? (
         <div className={styles.modernSectionCard}>
           <div className={styles.modernSectionHeader}>
-            <span className={styles.modernSectionTitle}>Call to Action</span>
+            <span className={styles.modernSectionTitle}>{t("ad.callToAction", "Call to Action")}</span>
             <span className={styles.modernSectionBadge}>{formSelections.productCtaType || "Comment"}</span>
           </div>
           <div className={styles.modernSectionBody}>
             <div className={styles.formGroup}>
-              <label className={styles.fieldLabelBold}>Button Type</label>
+              <label className={styles.fieldLabelBold}>{t("ad.buttonType", "Button Type")}</label>
               <CustomSelect
                 value={
                   formSelections.productCtaType && !PRESET_CTA_SET.has(formSelections.productCtaType)
@@ -295,7 +295,7 @@ export default function Step3OfferAndCopySection({
                   label: cta,
                   icon: getCtaIcon(cta),
                 }))}
-                placeholder="Select Engagement Action"
+                placeholder={t("ad.selectEngagementCta", "Select Engagement Action")}
               />
               {(formSelections.productCtaType === "" ||
                 (formSelections.productCtaType && !PRESET_CTA_SET.has(formSelections.productCtaType))) && (
@@ -304,7 +304,7 @@ export default function Step3OfferAndCopySection({
                     type="text"
                     maxLength={10}
                     value={formSelections.productCtaType}
-                    placeholder="Custom button label (max 10 chars)"
+                    placeholder={t("ad.customBtnPlaceholder", "Custom button label (max 10 chars)")}
                     onChange={(e) =>
                       setFormSelections((prev) => ({
                         ...prev,
@@ -314,13 +314,13 @@ export default function Step3OfferAndCopySection({
                     className={styles.inputBox}
                   />
                   <span className={styles.inputHelperText}>
-                    {(formSelections.productCtaType || "").length}/10 characters
+                    {(formSelections.productCtaType || "").length}/10 {t("ad.charsUnit", "chars")}
                   </span>
                 </div>
               )}
               {formSelections.productCtaType !== "None" && (
                 <div className={styles.ctaPreviewRow}>
-                  <span className={styles.ctaPreviewLabel}>Preview:</span>
+                  <span className={styles.ctaPreviewLabel}>{t("form.preview", "Preview:")}</span>
                   <span className={styles.ctaPreviewBtn}>
                     {getCtaIcon(formSelections.productCtaType || "Comment")}
                     <span>{formSelections.productCtaType || "Comment"}</span>
@@ -332,7 +332,7 @@ export default function Step3OfferAndCopySection({
             {formSelections.productCtaType !== "None" && (
             <div className={styles.formGroup}>
               <label className={styles.fieldLabelBold}>
-                CTA Target Link (WhatsApp, Chat App, Email or Website)
+                {t("ad.ctaLinkLabel", "CTA Target Link (WhatsApp, Chat App, Email or Website)")}
               </label>
               <input
                 type="text"
@@ -353,13 +353,13 @@ export default function Step3OfferAndCopySection({
                     : ""
                 }`}
               />
-              <span className={styles.inputHelperText}>Destination link for viewers who tap this button.</span>
+              <span className={styles.inputHelperText}>{t("ad.ctaLinkHelper", "Destination link for viewers who tap this button.")}</span>
               {formSelections.productCtaLink &&
                 !formSelections.productCtaLink.startsWith("https://") &&
                 !formSelections.productCtaLink.startsWith("http://") &&
                 !formSelections.productCtaLink.startsWith("mailto:") && (
                   <p className={styles.error}>
-                    Please enter a valid link starting with https:// or mailto:
+                    {t("ad.httpsError", "Please enter a valid link starting with https:// or mailto:")}
                   </p>
                 )}
             </div>
@@ -371,12 +371,14 @@ export default function Step3OfferAndCopySection({
       <div className={styles.modernSectionCard}>
         <div className={styles.modernSectionHeader}>
           <span className={styles.modernSectionTitle}>
-            {adType === "product_sales" ? "Product Description" : "Ad Message Copy"}
+            {adType === "product_sales"
+              ? t("ad.productDescTitle", "Product Description")
+              : t("ad.adCopyTitle", "Ad Message Copy")}
           </span>
           <span className={styles.modernSectionBadge}>
             {isLongFormAllowed
-              ? `${wordCount.toLocaleString()} / 1,500 words`
-              : `${formSelections.adContent.length} / ${charLimit} chars`}
+              ? `${wordCount.toLocaleString()} / 1,500 ${t("ad.wordsUnit", "words")}`
+              : `${formSelections.adContent.length} / ${charLimit} ${t("ad.charsUnit", "chars")}`}
           </span>
         </div>
         <div className={styles.modernSectionBody}>
@@ -388,8 +390,8 @@ export default function Step3OfferAndCopySection({
                 value={formSelections.adContent}
                 placeholder={
                   adType === "product_sales"
-                    ? "Write product description here (no links allowed)"
-                    : "Ad message here"
+                    ? t("ad.productDescPlaceholder", "Write product description here (no links allowed)")
+                    : t("ad.adCopyPlaceholder", "Ad message here")
                 }
                 onChange={(e) => {
                   let nextVal = e.target.value;
@@ -410,7 +412,7 @@ export default function Step3OfferAndCopySection({
               />
             </div>
             {containsLink(formSelections.adContent) && (
-              <p className={styles.error}>Links are not allowed in the ad content.</p>
+              <p className={styles.error}>{t("ad.noLinksError", "Links are not allowed in the ad content.")}</p>
             )}
           </div>
         </div>

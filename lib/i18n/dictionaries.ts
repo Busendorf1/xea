@@ -20,11 +20,32 @@ import {
   type CommerceUiDictionary,
 } from "./commerceDictionaries";
 import { COMMERCE_EXTRA_DICTIONARIES } from "./commerceExtraDictionary";
+import {
+  DEEP_MA_BETA_DICTIONARIES,
+  DEEP_MA_ENGLISH,
+  type DeepMonetizeAnalyticsDictionary,
+} from "./deepMonetizeAnalyticsDict";
+import { DEEP_MA_EXTRA_DICTIONARIES } from "./deepMonetizeAnalyticsExtra";
+import {
+  DEEP_FR_BETA_DICTIONARIES,
+  DEEP_FR_ENGLISH,
+  type DeepFormsReviewDictionary,
+} from "./deepFormsReviewDict";
+import { DEEP_FR_EXTRA_DICTIONARIES } from "./deepFormsReviewExtra";
+import {
+  DEEP_PG_BETA_DICTIONARIES,
+  DEEP_PG_ENGLISH,
+  type DeepPagesDictionary,
+} from "./deepPagesDict";
+import { DEEP_PG_EXTRA_DICTIONARIES } from "./deepPagesExtra";
 
 export interface UiDictionary
   extends SecondaryUiDictionary,
     ShellUiDictionary,
-    CommerceUiDictionary {
+    CommerceUiDictionary,
+    DeepMonetizeAnalyticsDictionary,
+    DeepFormsReviewDictionary,
+    DeepPagesDictionary {
   "nav.home": string;
   "nav.feed": string;
   "nav.bookmark": string;
@@ -122,6 +143,9 @@ export const ENGLISH_DICTIONARY: UiDictionary = {
   ...SECONDARY_ENGLISH_DICTIONARY,
   ...SHELL_ENGLISH_DICTIONARY,
   ...COMMERCE_ENGLISH_DICTIONARY,
+  ...DEEP_MA_ENGLISH,
+  ...DEEP_FR_ENGLISH,
+  ...DEEP_PG_ENGLISH,
   "nav.home": "Home",
   "nav.feed": "Feed",
   "nav.bookmark": "Bookmark",
@@ -960,8 +984,23 @@ export function translateUiKey(
     (SECONDARY_BETA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key] ??
     (SHELL_BETA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key] ??
     (COMMERCE_BETA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key] ??
+    (DEEP_MA_BETA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key] ??
+    (DEEP_FR_BETA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key] ??
+    (DEEP_PG_BETA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key] ??
     EXTRA_BETA_DICTIONARIES[lang]?.[key] ??
-    COMMERCE_EXTRA_DICTIONARIES[lang]?.[key];
+    COMMERCE_EXTRA_DICTIONARIES[lang]?.[key] ??
+    (DEEP_MA_EXTRA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key] ??
+    (DEEP_FR_EXTRA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key] ??
+    (DEEP_PG_EXTRA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key];
   if (localized && localized.trim()) return localized;
   return ENGLISH_DICTIONARY[key] ?? fallback ?? key;
+}
+
+export function formatUiTemplate(
+  template: string,
+  vars: Record<string, string | number>
+): string {
+  return String(template || "").replace(/\{(\w+)\}/g, (match, name) =>
+    Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : match
+  );
 }

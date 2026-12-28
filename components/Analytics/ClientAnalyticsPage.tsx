@@ -35,6 +35,7 @@ function formatSyncClock(iso?: string | null): string {
 }
 
 export default function ClientAnalyticsPage({ user }: ClientAnalyticsPageProps) {
+  const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<AnalyticsTab>("market");
   const [range, setRange] = useState<ClientTimeframe>("7D");
   const [selectedUnit, setSelectedUnit] = useState<ClientAttentionUnitKey>("attention_16s");
@@ -81,8 +82,8 @@ export default function ClientAnalyticsPage({ user }: ClientAnalyticsPageProps) 
       if (!res.ok) {
         throw new Error(
           res.status === 401 || res.status === 403
-            ? "Please sign in with an active account to view analytics."
-            : "Unable to load attention market rates right now."
+            ? t("analytics.errSignInMarket", "Please sign in with an active account to view analytics.")
+            : t("analytics.errLoadMarket", "Unable to load attention market rates right now.")
         );
       }
       const json = (await res.json()) as ClientMarketAnalyticsResponse;
@@ -90,11 +91,11 @@ export default function ClientAnalyticsPage({ user }: ClientAnalyticsPageProps) 
       setMarketData(json);
     } catch (err: unknown) {
       if ((err as { name?: string })?.name === "AbortError") return;
-      setErrorMsg(err instanceof Error ? err.message : "Failed to load market analytics.");
+      setErrorMsg(err instanceof Error ? err.message : t("analytics.errLoadMarket", "Failed to load market analytics."));
     } finally {
       setLoadingMarket(false);
     }
-  }, []);
+  }, [t]);
 
   const fetchPersonal = useCallback(async (tf: ClientTimeframe, force = false) => {
     const cached = !force ? personalCacheRef.current[tf] : undefined;
@@ -114,8 +115,8 @@ export default function ClientAnalyticsPage({ user }: ClientAnalyticsPageProps) 
       if (!res.ok) {
         throw new Error(
           res.status === 401 || res.status === 403
-            ? "Please sign in with an active account to view personal analytics."
-            : "Unable to load your personal analytics right now."
+            ? t("analytics.errSignInMe", "Please sign in with an active account to view personal analytics.")
+            : t("analytics.errLoadMe", "Unable to load your personal analytics right now.")
         );
       }
       const json = (await res.json()) as ClientPersonalAnalyticsResponse;
@@ -123,11 +124,11 @@ export default function ClientAnalyticsPage({ user }: ClientAnalyticsPageProps) 
       setPersonalData(json);
     } catch (err: unknown) {
       if ((err as { name?: string })?.name === "AbortError") return;
-      setErrorMsg(err instanceof Error ? err.message : "Failed to load personal analytics.");
+      setErrorMsg(err instanceof Error ? err.message : t("analytics.errLoadMe", "Failed to load personal analytics."));
     } finally {
       setLoadingPersonal(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     void fetchMarket(range);
@@ -152,7 +153,6 @@ export default function ClientAnalyticsPage({ user }: ClientAnalyticsPageProps) 
   };
 
   const isRefreshing = activeTab === "market" ? loadingMarket : loadingPersonal;
-  const { t } = useI18n();
   const unitOrder = marketData?.unitOrder?.length
     ? marketData.unitOrder
     : CLIENT_ATTENTION_UNIT_ORDER;

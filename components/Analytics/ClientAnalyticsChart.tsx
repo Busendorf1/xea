@@ -3,6 +3,7 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { Activity, BarChart2, Minus, TrendingDown, TrendingUp } from "lucide-react";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import styles from "./ClientAnalyticsChart.module.css";
 import {
   CLIENT_METRIC_GUIDES,
@@ -49,6 +50,7 @@ export default function ClientAnalyticsChart({
   height = 228,
   eyebrow,
 }: ClientAnalyticsChartProps) {
+  const { t } = useI18n();
   const instanceId = useId().replace(/:/g, "");
   const [chartMode, setChartMode] = useState<ChartMode>("area");
   const [sizePreset, setSizePreset] = useState<ChartSizePreset>("M");
@@ -89,9 +91,22 @@ export default function ClientAnalyticsChart({
   const points: ClientSeriesPoint[] = useMemo(() => series?.points ?? [], [series]);
   const unit: ClientMetricSeries["unit"] = series?.unit ?? "currency";
   const levelMetric = isLevelSeries(series?.metric);
+  const windowKeyByRange: Record<ClientTimeframe, "analytics.win1h" | "analytics.win24h" | "analytics.win7d" | "analytics.win30d" | "analytics.win1y" | "analytics.winAll"> = {
+    "1H": "analytics.win1h",
+    "24H": "analytics.win24h",
+    "7D": "analytics.win7d",
+    "30D": "analytics.win30d",
+    "1Y": "analytics.win1y",
+    ALL: "analytics.winAll",
+  };
   const activeWindowLabel = useMemo(
-    () => CLIENT_TIMEFRAME_OPTIONS.find((opt) => opt.id === range)?.windowLabel || "",
-    [range]
+    () =>
+      t(
+        windowKeyByRange[range],
+        CLIENT_TIMEFRAME_OPTIONS.find((opt) => opt.id === range)?.windowLabel || ""
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [range, t]
   );
 
   const nonZeroBucketCount = useMemo(
@@ -181,7 +196,7 @@ export default function ClientAnalyticsChart({
       <div className={styles.chartHeaderRow}>
         <div className={styles.chartHeadlineCol}>
           <div className={styles.chartTitleEyebrow}>
-            {eyebrow || series?.title || "Metric Trend"}
+            {eyebrow || series?.title || t("analytics.metricTrend", "Metric Trend")}
           </div>
           <div className={styles.chartHeadlineVal}>
             {formatSeriesValue(headlineMeta.value, unit, userCountry)}
@@ -233,8 +248,8 @@ export default function ClientAnalyticsChart({
           <div className={styles.modeGroup} role="group" aria-label="Chart style">
             {(
               [
-                { id: "area" as const, label: "Line", icon: <Activity size={13} /> },
-                { id: "bar" as const, label: "Bars", icon: <BarChart2 size={13} /> },
+                { id: "area" as const, label: t("mchart.modeLine", "Line"), icon: <Activity size={13} /> },
+                { id: "bar" as const, label: t("mchart.modeBars", "Bars"), icon: <BarChart2 size={13} /> },
               ] as const
             ).map((mode) => {
               const active = chartMode === mode.id;

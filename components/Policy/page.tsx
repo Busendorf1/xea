@@ -113,7 +113,7 @@ export default function PolicyPage() {
         </section>
 
         <section id="section4">
-          <h2 className={styles.heading}>Section 04. How We Use and Share Information</h2>
+          <h2 className={styles.heading}>Section 4. How We Use and Share Information</h2>
           <p>
             <strong>4.1 Core Service Delivery:</strong> We use your information to authenticate your session, deliver
             interest matched campaigns and highlights, calculate attention rewards and direct referral commissions,

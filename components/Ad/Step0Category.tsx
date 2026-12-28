@@ -16,13 +16,13 @@ interface Step0CategoryProps {
   country?: string | null;
 }
 
-const CATEGORY_META: Record<string, { subtitle: string }> = {
-  individual: { subtitle: "Personal reach & promos" },
-  creators_and_artist: { subtitle: "Music, talent & creators" },
-  business: { subtitle: "SME" },
-  product_sales: { subtitle: "Direct product offers" },
-  government: { subtitle: "Public service updates" },
-  politics: { subtitle: "Civic & public campaigns" },
+const CATEGORY_SUB_KEYS: Record<string, { key: "ad.catSubIndividual" | "ad.catSubCreators" | "ad.catSubBusiness" | "ad.catSubProduct" | "ad.catSubGov" | "ad.catSubPolitics"; fallback: string }> = {
+  individual: { key: "ad.catSubIndividual", fallback: "Personal reach & promos" },
+  creators_and_artist: { key: "ad.catSubCreators", fallback: "Music, talent & creators" },
+  business: { key: "ad.catSubBusiness", fallback: "SME" },
+  product_sales: { key: "ad.catSubProduct", fallback: "Direct product offers" },
+  government: { key: "ad.catSubGov", fallback: "Public service updates" },
+  politics: { key: "ad.catSubPolitics", fallback: "Civic & public campaigns" },
 };
 
 export default function Step0Category({
@@ -49,7 +49,8 @@ export default function Step0Category({
             const isSelected = adType === key;
             const rate = getLocalizedAdFloorRate(key, country);
             const displayName = getAdCategoryLabel(key);
-            const meta = CATEGORY_META[key] || { subtitle: "Targeted campaign" };
+            const metaEntry = CATEGORY_SUB_KEYS[key];
+            const subtitle = metaEntry ? t(metaEntry.key, metaEntry.fallback) : "";
 
             return (
               <button
@@ -63,7 +64,7 @@ export default function Step0Category({
                 <div className={styles.adTypeCardTop}>
                   <div className={styles.adTypeCardMain}>
                     <div className={styles.adTypeCardTitle}>{displayName}</div>
-                    <div className={styles.adTypeCardSubtitle}>{meta.subtitle}</div>
+                    <div className={styles.adTypeCardSubtitle}>{subtitle}</div>
                   </div>
                   <span className={`${styles.adTypeRadio} ${isSelected ? styles.adTypeRadioActive : ""}`}>
                     {isSelected ? <span className={styles.adTypeRadioDot} /> : null}
@@ -71,7 +72,7 @@ export default function Step0Category({
                 </div>
                 <div className={styles.adTypeCardFooter}>
                   <span className={styles.adTypeCardPrice}>{formatCurrency(rate)}</span>
-                  <span className={styles.adTypeCardUnit}>/ attention</span>
+                  <span className={styles.adTypeCardUnit}>{t("form.perAttn", "/ attention")}</span>
                 </div>
               </button>
             );

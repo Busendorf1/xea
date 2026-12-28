@@ -2,6 +2,7 @@
 
 import React, { useId, useMemo, useState } from "react";
 import { formatCurrency } from "@/lib/utils/currency";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import { AnalyticsSeriesPoint, AnalyticsSummary } from "./types";
 import styles from "./MyAdsAnalytics.module.css";
 
@@ -28,6 +29,7 @@ export default function MyAdsAnalyticsPanel({
   currencyCountry,
   autoRefreshEnabled = false,
 }: MyAdsAnalyticsPanelProps) {
+  const { t } = useI18n();
   const [metric, setMetric] = useState<ChartMetric>("views");
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const chartUid = useId().replace(/:/g, "");
@@ -125,19 +127,19 @@ export default function MyAdsAnalyticsPanel({
 
   const financialItems = [
     {
-      label: "Total Spend",
+      label: t("myads.totalSpend", "Total Spend"),
       value: formatCurrency(summary.totalSpend, currencyCountry, { convertFromNgn: true }),
     },
     {
-      label: "Effective CPV",
+      label: t("myads.effectiveCpv", "Effective CPV"),
       value: summary.effectiveCpv > 0 ? formatCurrency(summary.effectiveCpv, currencyCountry, { convertFromNgn: true }) : "—",
     },
     {
-      label: "Effective CPC",
+      label: t("myads.effectiveCpc", "Effective CPC"),
       value: summary.effectiveCpc > 0 ? formatCurrency(summary.effectiveCpc, currencyCountry, { convertFromNgn: true }) : "—",
     },
     {
-      label: "Fraud Intercepted",
+      label: t("myads.fraudIntercepted", "Fraud Intercepted"),
       value: effectiveFraudIntercepted.toLocaleString(),
     },
   ];
@@ -159,18 +161,18 @@ export default function MyAdsAnalyticsPanel({
         <div className={styles.analyticsChartHeader}>
           <div className={styles.analyticsChartTitleGroup}>
             <div className={styles.analyticsChartTitleRow}>
-              <h3 className={styles.analyticsChartTitle}>14-Day Delivery &amp; Engagement Trend</h3>
+              <h3 className={styles.analyticsChartTitle}>14D {t("myads.chartTitle", "Delivery & Engagement Trend")}</h3>
               {autoRefreshEnabled && (
                 <span className={styles.analyticsLiveBadge} title="Auto-refresh polling active (every 30s)">
-                  <span className={styles.liveDot} /> Live
+                  <span className={styles.liveDot} /> {t("myads.live", "Live")}
                 </span>
               )}
             </div>
             {activePoint && (
               <p className={styles.analyticsTooltipSummary}>
                 <strong>{formatShortDate(activePoint.pt.date)}</strong>
-                <span> · {activePoint.pt.views.toLocaleString()} views</span>
-                <span> · {activePoint.pt.clicks.toLocaleString()} clicks</span>
+                <span> · {activePoint.pt.views.toLocaleString()} {t("myads.viewsTab", "views").toLowerCase()}</span>
+                <span> · {activePoint.pt.clicks.toLocaleString()} {t("myads.clicksTab", "clicks").toLowerCase()}</span>
                 <span> · {activePoint.pt.ctr.toFixed(2)}% CTR</span>
               </p>
             )}
@@ -179,9 +181,9 @@ export default function MyAdsAnalyticsPanel({
           <div className={styles.analyticsMetricTabs} role="tablist" aria-label="Chart metric selector">
             {(
               [
-                { id: "views", label: "Views" },
-                { id: "clicks", label: "Clicks" },
-                { id: "ctr", label: "CTR %" },
+                { id: "views", label: t("myads.viewsTab", "Views") },
+                { id: "clicks", label: t("myads.clicksTab", "Clicks") },
+                { id: "ctr", label: t("myads.ctrTab", "CTR %") },
               ] as const
             ).map((tab) => (
               <button

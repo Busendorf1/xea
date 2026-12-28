@@ -161,12 +161,12 @@ export const NewsStepPreview = React.memo(function NewsStepPreview({
           <p className={previewStyles.previewText}>{content}</p>
           <div className={previewStyles.previewTargeting}>
             {highlightType === "feed"
-              ? `Feed Highlight (${dailyRetargetCap}x/day)`
-              : "Flash Highlights (Tray)"}{" "}
+              ? `${t("hl.feedTitle", "Feed Highlight")} (${dailyRetargetCap}x${t("form.perDay", "/day")})`
+              : t("hl.flashTitle", "Flash Highlights")}{" "}
             · {country} {state ? `· ${state}` : ""} · {safeDays}{" "}
-            {safeDays === 1 ? "Day" : "Days"} ·{" "}
-            {`${formatCurrency(dailyRate, pricingCountry, { convertFromNgn: true })}/day${
-              isBiddingEnabled ? " (Priority)" : ""
+            {safeDays === 1 ? t("form.day", "Day") : t("form.days", "Days")} ·{" "}
+            {`${formatCurrency(dailyRate, pricingCountry, { convertFromNgn: true })}${t("form.perDay", "/day")}${
+              isBiddingEnabled ? ` (${t("bid.active", "Priority")})` : ""
             }`}
           </div>
         </div>
@@ -177,24 +177,28 @@ export const NewsStepPreview = React.memo(function NewsStepPreview({
         <div className={previewStyles.reviewCostRow}>
           <span className={previewStyles.reviewCostLabel}>{t("highlight.placement", "Placement")}</span>
           <strong className={previewStyles.reviewCostValue}>
-            {highlightType === "feed" ? `Feed (${dailyRetargetCap}x/day)` : "Flash Highlights (Tray)"}
+            {highlightType === "feed"
+              ? `${t("hl.feedTitle", "Feed Highlight")} (${dailyRetargetCap}x${t("form.perDay", "/day")})`
+              : t("hl.flashTitle", "Flash Highlights")}
           </strong>
         </div>
         <div className={previewStyles.reviewCostRow}>
           <span className={previewStyles.reviewCostLabel}>{t("highlight.dailyRate", "Daily Rate")}</span>
           <strong className={previewStyles.reviewCostValueNumeric}>
-            {formatCurrency(dailyRate, pricingCountry, { convertFromNgn: true })}/day
+            {formatCurrency(dailyRate, pricingCountry, { convertFromNgn: true })}{t("form.perDay", "/day")}
           </strong>
         </div>
         <div className={previewStyles.reviewCostRow}>
           <span className={previewStyles.reviewCostLabel}>{t("highlight.duration", "Duration")}</span>
           <strong className={previewStyles.reviewCostValueNumeric}>
-            {safeDays} {safeDays === 1 ? "day" : "days"}
+            {safeDays} {safeDays === 1 ? t("form.day", "day") : t("form.days", "days")}
           </strong>
         </div>
         <div className={previewStyles.reviewCostTotalRow}>
           <span className={previewStyles.reviewCostTotalLabel}>
-            {isAdmin ? "Total (Admin Free)" : "Total (Pay on Approval)"}
+            {isAdmin
+              ? t("hl.totalAdminFree", "Total (Admin Free)")
+              : t("hl.totalPayApproval", "Total (Pay on Approval)")}
           </span>
           <strong className={previewStyles.reviewCostTotalAmount}>
             {isAdmin
@@ -206,14 +210,14 @@ export const NewsStepPreview = React.memo(function NewsStepPreview({
 
       {isAdmin ? (
         <div className={previewStyles.adminPrivilegeBox}>
-          <h4 className={previewStyles.adminPrivilegeHeading}>Admin Publishing</h4>
-          <p className={previewStyles.adminPrivilegeSubtext}>No payment required.</p>
+          <h4 className={previewStyles.adminPrivilegeHeading}>{t("ad.adminFreeHeading", "Admin Publishing")}</h4>
+          <p className={previewStyles.adminPrivilegeSubtext}>{t("hl.adminNoPay", "No payment required.")}</p>
         </div>
       ) : (
         <div className={previewStyles.payOnApprovalBox}>
-          <h4 className={previewStyles.payOnApprovalHeading}>Pay on Approval</h4>
+          <h4 className={previewStyles.payOnApprovalHeading}>{t("ad.payOnApproval", "Pay on Approval")}</h4>
           <p className={previewStyles.payOnApprovalDesc}>
-            No charge now. Pay from My Ads after approval.
+            {t("hl.payApprovalDesc", "No charge now. Pay from My Ads after approval.")}
           </p>
         </div>
       )}
@@ -221,7 +225,7 @@ export const NewsStepPreview = React.memo(function NewsStepPreview({
       <div className={previewStyles.aiDisclosureBox}>
         <div className={previewStyles.aiDisclosureTextContainer}>
           <span className={previewStyles.aiDisclosureTitle}>{t("ad.aiContentTitle", "AI-generated content")}</span>
-          <span className={previewStyles.aiDisclosureDesc}>Toggle if AI-assisted.</span>
+          <span className={previewStyles.aiDisclosureDesc}>{t("hl.aiAssisted", "Toggle if AI-assisted.")}</span>
         </div>
         <label className={previewStyles.aiSwitch}>
           <input
@@ -268,7 +272,7 @@ export const NewsStepPreview = React.memo(function NewsStepPreview({
           onClick={() => setStep(3)}
           className={styles.secondaryNavBtn}
         >
-          Back
+          {t("common.back", "Back")}
         </Button>
         <Button
           type="button"
@@ -279,7 +283,9 @@ export const NewsStepPreview = React.memo(function NewsStepPreview({
           onClick={handleInitiateSubmit}
           className={styles.primaryNavBtn}
         >
-          {isAdmin ? "Publish (Admin)" : "Submit Highlight for Review"}
+          {isAdmin
+            ? t("ad.publishAdmin", "Publish (Admin)")
+            : t("hl.submitHighlight", "Submit Highlight for Review")}
         </Button>
       </div>
     </motion.div>

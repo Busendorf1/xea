@@ -12,6 +12,7 @@ import {
 import Button from "@/components/ui/Button";
 import VerifiedBadge from "@/components/ui/VerifiedBadge";
 import { useI18n } from "@/lib/i18n/I18nProvider";
+import { formatUiTemplate } from "@/lib/i18n/dictionaries";
 import styles from "./page.module.css";
 
 interface MonetizeStatusCardProps {
@@ -64,27 +65,27 @@ export function MonetizeStatusCard({
               {hasCancelled
                 ? t("monetize.optedOut", "Opted Out • Browsing Only")
                 : monetizationDisabled
-                ? "Monetization Disabled"
+                ? t("monetize.disabled", "Monetization Disabled")
                 : isMonetized
                 ? isUnlimited
-                  ? "Active • Unlimited Tier"
+                  ? t("monetize.unlimitedTitle", "Active • Unlimited Tier")
                   : isMaxTier
-                  ? "Active • ATW Level 14 (Peak Tier)"
-                  : `Active • ATW Level ${atwLevelNum}`
+                  ? formatUiTemplate(t("monetize.peakTitle", "Active • ATW Level {level} (Peak Tier)"), { level: atwLevelNum })
+                  : formatUiTemplate(t("monetize.tierTitle", "Active • ATW Level {level}"), { level: atwLevelNum })
                 : t("monetize.notMonetized", "Not Monetized")}
             </h2>
             <p className={styles.statusSub}>
               {hasCancelled
-                ? "Monetization is paused. Seen counts continue; reapply anytime to earn."
+                ? t("monetize.optedOutDesc", "Monetization is paused. Seen counts continue; reapply anytime to earn.")
                 : monetizationDisabled
-                ? "Monetization has been disabled for this account by an administrator."
+                ? t("monetize.disabledDesc", "Monetization has been disabled for this account by an administrator.")
                 : isMonetized
                 ? isUnlimited
-                  ? "Your account is monetized at Unlimited Tier (Unlimited holding balance cap)."
+                  ? t("monetize.unlimitedDesc", "Your account is monetized at Unlimited Tier (Unlimited holding balance cap).")
                   : isMaxTier
-                  ? "Monetized at ATW14 (₦420,000 peak cap)."
-                  : `Your account is monetized at ATW Tier ${displayAtwTier} (${holdingCapFormatted} holding cap).`
-                : "Complete 500 ad clicks in the feed to unlock monetization."}
+                  ? formatUiTemplate(t("monetize.peakDesc", "Monetized at {tier} ({cap} peak cap)."), { tier: "ATW14", cap: "₦420,000" })
+                  : formatUiTemplate(t("monetize.tierDesc", "Your account is monetized at ATW Tier {tier} ({cap} holding cap)."), { tier: displayAtwTier, cap: holdingCapFormatted })
+                : formatUiTemplate(t("monetize.notMonetizedDesc", "Complete {target} ad clicks in the feed to unlock monetization."), { target: 500 })}
             </p>
           </div>
         </div>
@@ -105,11 +106,13 @@ export function MonetizeStatusCard({
               </Button>
             </>
           ) : monetizationDisabled ? (
-            <span className={styles.badgeOptedOut}>Disabled</span>
+            <span className={styles.badgeOptedOut}>{t("monetize.disabledBadge", "Disabled")}</span>
           ) : (
             <>
               <span className={isMonetized ? styles.badgeActive : styles.badgeProgress}>
-                {isMonetized ? t("profile.monetized", "Monetized") : `${clicksPercent}% Complete`}
+                {isMonetized
+                  ? t("profile.monetized", "Monetized")
+                  : formatUiTemplate(t("monetize.pctComplete", "{pct}% Complete"), { pct: clicksPercent })}
               </span>
               {isMonetized && (
                 <Button
@@ -160,6 +163,7 @@ export function MonetizeProgressCard({
   attentionScore,
   effectiveRemaining,
 }: MonetizeProgressCardProps) {
+  const { t } = useI18n();
   const clampedPercent = Math.max(0, Math.min(100, Number(clicksPercent) || 0));
 
   return (
@@ -172,74 +176,82 @@ export function MonetizeProgressCard({
             </div>
             <span className={styles.cardSectionTitleText}>
               {isUnlimited
-                ? `Next Milestone: ${currentMilestoneTarget} Ad Clicks (Unlimited Tier • Unlimited Cap)`
+                ? formatUiTemplate(
+                    t("monetize.milestoneUnlimited", "Next Milestone: {target} Ad Clicks (Unlimited Tier • Unlimited Cap)"),
+                    { target: currentMilestoneTarget }
+                  )
                 : clicksCount < 500
-                ? "Requirement: 500 Ad Clicks"
+                ? formatUiTemplate(t("monetize.reqClicks", "Requirement: {target} Ad Clicks"), { target: 500 })
                 : isMaxTier
-                ? `Next Milestone: ${currentMilestoneTarget} Ad Clicks (ATW14 Peak Tier • ₦420,000 cap)`
-                : `Next Milestone: ${currentMilestoneTarget} Ad Clicks (ATW${nextAtwLevel} • ₦${nextHoldingCap.toLocaleString()} cap)`}
+                ? formatUiTemplate(
+                    t("monetize.milestonePeak", "Next Milestone: {target} Ad Clicks ({tier} Peak Tier • {cap} cap)"),
+                    { target: currentMilestoneTarget, tier: "ATW14", cap: "₦420,000" }
+                  )
+                : formatUiTemplate(
+                    t("monetize.milestoneNext", "Next Milestone: {target} Ad Clicks (ATW{nextLevel} • {cap} cap)"),
+                    { target: currentMilestoneTarget, nextLevel: nextAtwLevel, cap: `₦${nextHoldingCap.toLocaleString()}` }
+                  )}
             </span>
           </h3>
           <span className={styles.percentBadge}>{clicksPercent}%</span>
         </div>
 
         <p className={styles.cardInstructionText}>
-          {hasCancelled && !monetizationDisabled ? (
-            <>
-              Browsing-only mode. Click <strong>Reapply for Monetization</strong> above and complete
-              500 verified views to earn again.
-            </>
-          ) : monetizationDisabled ? (
-            <>
-              Monetization is currently disabled by an administrator. Contact support if you believe
-              this was a mistake.
-            </>
-          ) : isUnlimited ? (
-            <>
-              <strong>Unlimited Tier</strong> &amp; cap. Every <strong>Seen</strong>,{" "}
-              <strong>Earn+</strong>, or <strong>Mutual+</strong> advances your 500-click cycle.
-            </>
-          ) : clicksCount < 500 ? (
-            <>
-              Click <strong>Seen</strong> or <strong>Mutual+</strong> on ads to unlock monetization
-              and ATW1 (₦30,000 cap).
-            </>
-          ) : isMaxTier ? (
-            <>
-              <strong>Earn+</strong> unlocked at Peak Tier (
-              <strong>ATW14 • ₦420,000 cap</strong>). Reach{" "}
-              <strong>{currentMilestoneTarget} clicks</strong> in your 500-click cycle.
-            </>
-          ) : (
-            <>
-              <strong>Earn+</strong> unlocked! Reach <strong>{currentMilestoneTarget} clicks</strong>{" "}
-              for <strong>ATW{nextAtwLevel} (₦{nextHoldingCap.toLocaleString()} cap)</strong>.
-            </>
-          )}
+          {hasCancelled && !monetizationDisabled
+            ? formatUiTemplate(
+                t("monetize.instrOptedOut", "Browsing-only mode. Reapply above and complete {target} verified views to earn again."),
+                { target: 500 }
+              )
+            : monetizationDisabled
+            ? t("monetize.instrDisabled", "Monetization is currently disabled by an administrator. Contact support if you believe this was a mistake.")
+            : isUnlimited
+            ? t("monetize.instrUnlimited", "Unlimited Tier and cap. Every Seen, Earn+, or Mutual+ advances your cycle.")
+            : clicksCount < 500
+            ? formatUiTemplate(
+                t("monetize.instrPending", "Click Seen or Mutual+ on ads to unlock monetization and {tier} ({cap} cap)."),
+                { tier: "ATW1", cap: "₦30,000" }
+              )
+            : isMaxTier
+            ? formatUiTemplate(
+                t("monetize.instrPeak", "Earn+ unlocked at Peak Tier ({tier} • {cap} cap). Reach {target} clicks in your cycle."),
+                { tier: "ATW14", cap: "₦420,000", target: currentMilestoneTarget }
+              )
+            : formatUiTemplate(
+                t("monetize.instrActive", "Earn+ unlocked! Reach {target} clicks for ATW{nextLevel} ({cap} cap)."),
+                { target: currentMilestoneTarget, nextLevel: nextAtwLevel, cap: `₦${nextHoldingCap.toLocaleString()}` }
+              )}
         </p>
         <p className={styles.antiFarmingNote}>
-          Bookmark views do not record seen views or rewards — bookmark actions count up to 2x per 8h and 2x of the X number of frequency cap available for the content.
+          {t(
+            "monetize.antiFarmingNote",
+            "Bookmark views do not record seen views or rewards — bookmark actions count up to your saved frequency allowance per window."
+          )}
         </p>
 
         <div className={styles.metricsGrid}>
           <div className={styles.metricBox}>
             <span className={`${styles.metricLabel} ${styles.metricLabelFlex}`}>
-              <MousePointer size={13} color="var(--primary)" /> Completed
+              <MousePointer size={13} color="var(--primary)" /> {t("monetize.completed", "Completed")}
             </span>
             <strong className={styles.metricValue}>
               {clicksCount} / {currentMilestoneTarget}
             </strong>
             {ratingBonusClicks > 0 && (
               <span className={styles.ratingBoostNote}>
-                +{ratingBonusClicks} rating boost (ATW score {attentionScore.toFixed(2)})
+                {formatUiTemplate(t("monetize.ratingBoost", "+{bonus} rating boost (ATW score {score})"), {
+                  bonus: ratingBonusClicks,
+                  score: attentionScore.toFixed(2),
+                })}
               </span>
             )}
           </div>
           <div className={styles.metricBox}>
             <span className={`${styles.metricLabel} ${styles.metricLabelFlex}`}>
-              <Clock size={13} color="var(--primary)" /> Remaining
+              <Clock size={13} color="var(--primary)" /> {t("monetize.remaining", "Remaining")}
             </span>
-            <strong className={styles.metricValueRemaining}>{effectiveRemaining} clicks</strong>
+            <strong className={styles.metricValueRemaining}>
+              {effectiveRemaining} {t("monetize.clicksUnit", "clicks")}
+            </strong>
           </div>
         </div>
 
@@ -254,7 +266,7 @@ export function MonetizeProgressCard({
 
         <div className={styles.feedBtnMargin}>
           <Link href="/" className={styles.feedBtn}>
-            <span>Go to Feed</span>
+            <span>{t("header.goToFeed", "Go to Feed")}</span>
           </Link>
         </div>
       </div>
@@ -263,20 +275,27 @@ export function MonetizeProgressCard({
 }
 
 export function MonetizePolicyCard({ daysInactive }: { daysInactive: number }) {
+  const { t } = useI18n();
   return (
     <div className={styles.policyCard}>
       <div className={styles.policyHeader}>
         <div className={styles.policyIconBox}>
           <Calendar size={18} color="var(--primary)" />
         </div>
-        <h4 className={styles.policyTitle}>30-Day Activity Policy</h4>
+        <h4 className={styles.policyTitle}>{t("monetize.policyTitle", "Activity Policy")}</h4>
       </div>
       <p className={styles.policyDesc}>
-        Engage at least once every 30 days to keep monetization active and click progress intact.
+        {formatUiTemplate(
+          t("monetize.policyDesc", "Engage at least once every {days} days to keep monetization active and click progress intact."),
+          { days: 30 }
+        )}
       </p>
       {daysInactive > 0 && (
         <p className={styles.inactivityAlertText}>
-          Current Inactivity: {daysInactive} day{daysInactive > 1 ? "s" : ""} / 30 days
+          {formatUiTemplate(
+            t("monetize.inactivityPrefix", "Current Inactivity: {count} / {days} days"),
+            { count: daysInactive, days: 30 }
+          )}
         </p>
       )}
     </div>

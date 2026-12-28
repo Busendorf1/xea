@@ -2,12 +2,12 @@
 
 import React from "react";
 import { useI18n } from "@/lib/i18n/I18nProvider";
+import { formatUiTemplate } from "@/lib/i18n/dictionaries";
 import {
   FREQUENCY_CAP_PRESETS,
   FREQUENCY_CAP_SLIDER_MAX_POS,
   MAX_FREQUENCY_CAP,
   MIN_FREQUENCY_CAP,
-  SLIDER_MAX_FREQUENCY_CAP,
   clampFrequencyCap,
   computeAudienceDailyViewSummary,
   freqCapToSliderPos,
@@ -130,7 +130,7 @@ export default function Step2ScheduleAndFrequency({
             <strong>{t("ad.startDay", "Start Day")}:</strong>{" "}
             {formSelections.scheduledStartAt
               ? fmt(validStart)
-              : `${fmt(validStart)} (Upon Approval)`}
+              : `${fmt(validStart)} ${t("ad.uponApprovalSuffix", "(Upon Approval)")}`}
           </div>
           <div>
             <strong>{t("ad.endsOn", "Ends On")}:</strong>{" "}
@@ -138,7 +138,10 @@ export default function Step2ScheduleAndFrequency({
               {fmt(endDate)}
             </span>{" "}
             <span className={step2Styles.scheduleDurationMuted}>
-              ({daysCount} {daysCount === 1 ? "day" : "days"} duration)
+              {formatUiTemplate(t("ad.durationMeta", "({count} {unit} duration)"), {
+                count: daysCount,
+                unit: daysCount === 1 ? t("form.day", "day") : t("form.days", "days"),
+              })}
             </span>
           </div>
         </div>
@@ -152,7 +155,7 @@ export default function Step2ScheduleAndFrequency({
             {t("ad.frequencyCap", "Frequency Cap")}
           </label>
           <span className={step2Styles.freqValueBadge}>
-            {formSelections.userFrequencyCap.toLocaleString()}x / user
+            {formSelections.userFrequencyCap.toLocaleString()}x {t("ad.perUser", "/ user")}
           </span>
         </div>
 
@@ -190,7 +193,9 @@ export default function Step2ScheduleAndFrequency({
 
           <div className={step2Styles.impressionInputRow}>
             <span className={step2Styles.impressionInputLabel}>
-              Or enter manually (up to {MAX_FREQUENCY_CAP.toLocaleString()}x)
+              {formatUiTemplate(t("ad.manualFreqHint", "Or enter manually (up to {max}x)"), {
+                max: MAX_FREQUENCY_CAP.toLocaleString(),
+              })}
             </span>
             <input
               type="number"
@@ -229,9 +234,11 @@ export default function Step2ScheduleAndFrequency({
               {t("ad.approxDailyView", "Approximate Daily View")}
             </span>
             <span className={step2Styles.freqSummaryContext}>
-              {dailySummary.targetAttentions.toLocaleString()} attentions ·{" "}
-              {dailySummary.campaignDays}d ·{" "}
-              {dailySummary.frequencyCap.toLocaleString()}x cap
+              {formatUiTemplate(t("ad.freqSummaryCtx", "{attns} attentions · {days}d · {cap}x cap"), {
+                attns: dailySummary.targetAttentions.toLocaleString(),
+                days: dailySummary.campaignDays,
+                cap: dailySummary.frequencyCap.toLocaleString(),
+              })}
             </span>
           </div>
           <div className={step2Styles.freqSummaryGrid}>
@@ -240,7 +247,7 @@ export default function Step2ScheduleAndFrequency({
                 {t("ad.estDailyDelivery", "Est. daily delivery")}
               </span>
               <span className={step2Styles.freqSummaryValue}>
-                ~{dailySummary.approxDailyAttentions.toLocaleString()}/day
+                ~{dailySummary.approxDailyAttentions.toLocaleString()}{t("ad.perDayUnit", "/day")}
               </span>
             </div>
             <div className={step2Styles.freqSummaryItem}>
@@ -248,7 +255,7 @@ export default function Step2ScheduleAndFrequency({
                 {t("ad.maxPerViewer", "Max per viewer")}
               </span>
               <span className={step2Styles.freqSummaryValue}>
-                ~{dailySummary.maxViewsPerViewerPerDay.toLocaleString()}/day
+                ~{dailySummary.maxViewsPerViewerPerDay.toLocaleString()}{t("ad.perDayUnit", "/day")}
               </span>
             </div>
             <div className={step2Styles.freqSummaryItem}>
@@ -256,16 +263,20 @@ export default function Step2ScheduleAndFrequency({
                 {t("ad.minUniqueAudience", "Min. unique audience")}
               </span>
               <span className={step2Styles.freqSummaryValue}>
-                ~{dailySummary.minUniqueAudience.toLocaleString()} viewers
+                ~{dailySummary.minUniqueAudience.toLocaleString()} {t("ad.viewersUnit", "viewers")}
               </span>
             </div>
           </div>
         </div>
 
         <p className={step2Styles.hintText}>
-          Slide from 1x to {SLIDER_MAX_FREQUENCY_CAP.toLocaleString()}x or type
-          higher manually; spaced across {formSelections.campaignDays}d
-          (auto-broadens at 80% duration if needed).
+          {formatUiTemplate(
+            t(
+              "ad.freqSlideHint",
+              "Slide or type higher manually; spaced across {days}d (auto-broadens near end of duration if needed)."
+            ),
+            { days: formSelections.campaignDays }
+          )}
         </p>
       </div>
     </>

@@ -3,6 +3,7 @@
 import React from "react";
 import { FileText, Image as ImageIcon, Video, Layers } from "lucide-react";
 import { useI18n } from "@/lib/i18n/I18nProvider";
+import { formatUiTemplate } from "@/lib/i18n/dictionaries";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
 import { AdFormSelections, AdMediaType } from "./types";
 import styles from "./page.module.css";
@@ -178,29 +179,29 @@ export default function Step3MediaSection({
     {
       value: "text",
       title: t("ad.textOnly", "Text Only"),
-      badge: "Up to 1,500 Words",
-      desc: "Up to 1,500 words with full reader.",
+      badge: t("ad.mediaTextBadge", "Up to 1,500 Words"),
+      desc: t("ad.mediaTextDesc", "Up to 1,500 words with full reader."),
       icon: <FileText size={15} color="var(--foreground)" />,
     },
     {
       value: "image",
       title: t("ad.images", "Image(s)"),
-      badge: "Up to 4 Photos",
-      desc: "1–4 photos (JPG, PNG · max 5MB).",
+      badge: t("ad.mediaImgBadge", "Up to 4 Photos"),
+      desc: t("ad.mediaImgDesc", "1–4 photos (JPG, PNG · max 5MB)."),
       icon: <ImageIcon size={15} color="var(--foreground)" />,
     },
     {
       value: "video",
       title: t("ad.videos", "Video(s)"),
-      badge: "1–2 Videos (≤3m)",
-      desc: "1–2 videos (MP4, MOV · max 180s / 50MB).",
+      badge: t("ad.mediaVidBadge", "1–2 Videos (≤3m)"),
+      desc: t("ad.mediaVidDesc", "1–2 videos (MP4, MOV · max 180s / 50MB)."),
       icon: <Video size={15} color="var(--foreground)" />,
     },
     {
       value: "mixed",
       title: t("ad.mixedMedia", "Mixed Media"),
-      badge: "Max 4 (≤2 Videos)",
-      desc: "Up to 4 files (max 2 videos).",
+      badge: t("ad.mediaMixBadge", "Max 4 (≤2 Videos)"),
+      desc: t("ad.mediaMixDesc", "Up to 4 files (max 2 videos)."),
       icon: <Layers size={15} color="var(--foreground)" />,
     },
   ];
@@ -210,7 +211,7 @@ export default function Step3MediaSection({
       <div className={styles.modernSectionHeader}>
         <span className={styles.modernSectionTitle}>{t("ad.mediaAssets", "Media Assets")}</span>
         <span className={styles.modernSectionBadge}>
-          {formSelections.adMediaType ? formSelections.adMediaType.toUpperCase() : "Select Format"}
+          {formSelections.adMediaType ? formSelections.adMediaType.toUpperCase() : t("ad.selectFormat", "Select Format")}
         </span>
       </div>
       <div className={styles.modernSectionBody}>
@@ -247,7 +248,10 @@ export default function Step3MediaSection({
             <label className={styles.fieldLabelBold}>
               {t("ad.uploadFiles", "Upload Files")}{" "}
               <span className={styles.charCount}>
-                ({formSelections.adMediaFiles.length}/4 selected • max 2 videos, up to 3 mins / 180s each)
+                {formatUiTemplate(
+                  t("ad.uploadHint", "({count}/4 selected • max 2 videos, up to 3 mins / 180s each)"),
+                  { count: formSelections.adMediaFiles.length }
+                )}
               </span>
             </label>
             <input
@@ -286,7 +290,7 @@ export default function Step3MediaSection({
                           }))
                         }
                         className={step3Styles.selectedFileRemoveBtn}
-                        title="Remove file"
+                        title={t("form.removeFile", "Remove file")}
                       >
                         ×
                       </button>
@@ -304,14 +308,17 @@ export default function Step3MediaSection({
                     }
                     className={step3Styles.clearAllFilesBtn}
                   >
-                    Clear all
+                    {t("form.clearAll", "Clear all")}
                   </button>
                 )}
               </div>
             )}
             {formSelections.existingMedia && formSelections.adMediaFiles.length === 0 && (
               <div className={step3Styles.selectedFilesHint}>
-                Current campaign media preserved. Choose new file(s) above if you wish to replace it.
+                {t(
+                  "ad.existingMediaKept",
+                  "Current campaign media preserved. Choose new file(s) above if you wish to replace it."
+                )}
               </div>
             )}
           </div>

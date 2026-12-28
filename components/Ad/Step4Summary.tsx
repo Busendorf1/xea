@@ -72,29 +72,33 @@ export default function Step4Summary({
           <h3 className={styles.sectionTitle}>{t("ad.targetingDetails", "Targeting Details")}</h3>
           <div className={styles.detailsList}>
             <div className={styles.detailsRow}>
-              <span className={styles.detailsKey}>Audience</span>
-              <span className={styles.detailsVal}>Targeted</span>
+              <span className={styles.detailsKey}>{t("ad.reviewAudience", "Audience")}</span>
+              <span className={styles.detailsVal}>{t("ad.reviewTargeted", "Targeted")}</span>
             </div>
 
             {formSelections.gender && (
               <div className={styles.detailsRow}>
-                <span className={styles.detailsKey}>Gender</span>
+                <span className={styles.detailsKey}>{t("ad.gender", "Gender")}</span>
                 <span className={styles.detailsVal}>
-                  {formSelections.gender.charAt(0).toUpperCase() + formSelections.gender.slice(1)}
+                  {formSelections.gender === "male"
+                    ? t("ad.genderMale", "Male")
+                    : formSelections.gender === "female"
+                    ? t("ad.genderFemale", "Female")
+                    : formSelections.gender.charAt(0).toUpperCase() + formSelections.gender.slice(1)}
                 </span>
               </div>
             )}
             {formSelections.ageRange && (
               <div className={styles.detailsRow}>
-                <span className={styles.detailsKey}>Age range</span>
+                <span className={styles.detailsKey}>{t("ad.reviewAgeRange", "Age range")}</span>
                 <span className={styles.detailsVal}>
-                  {formSelections.ageRange[0]} – {formSelections.ageRange[1]} years
+                  {formSelections.ageRange[0]} – {formSelections.ageRange[1]} {t("ad.yrsSuffix", "yrs")}
                 </span>
               </div>
             )}
             {(formSelections.country || formSelections.state || formSelections.province) && (
               <div className={styles.detailsRow}>
-                <span className={styles.detailsKey}>Location</span>
+                <span className={styles.detailsKey}>{t("ad.reviewLocation", "Location")}</span>
                 <span className={styles.detailsVal}>
                   {[formSelections.province, formSelections.state, formSelections.country]
                     .filter(Boolean)
@@ -104,31 +108,31 @@ export default function Step4Summary({
             )}
             {formSelections.industry.length > 0 && (
               <div className={styles.detailsRow}>
-                <span className={styles.detailsKey}>Industries</span>
+                <span className={styles.detailsKey}>{t("ad.reviewIndustries", "Industries")}</span>
                 <span className={styles.detailsVal}>{formSelections.industry.join(", ")}</span>
               </div>
             )}
             {formSelections.interest.length > 0 && (
               <div className={styles.detailsRow}>
-                <span className={styles.detailsKey}>Interests</span>
+                <span className={styles.detailsKey}>{t("ad.reviewInterests", "Interests")}</span>
                 <span className={styles.detailsVal}>{formSelections.interest.join(", ")}</span>
               </div>
             )}
             {formSelections.behavior.length > 0 && (
               <div className={styles.detailsRow}>
-                <span className={styles.detailsKey}>Behaviors</span>
+                <span className={styles.detailsKey}>{t("ad.reviewBehaviors", "Behaviors")}</span>
                 <span className={styles.detailsVal}>{formSelections.behavior.join(", ")}</span>
               </div>
             )}
             {formSelections.lifestyle.length > 0 && (
               <div className={styles.detailsRow}>
-                <span className={styles.detailsKey}>Lifestyles</span>
+                <span className={styles.detailsKey}>{t("ad.reviewLifestyles", "Lifestyles")}</span>
                 <span className={styles.detailsVal}>{formSelections.lifestyle.join(", ")}</span>
               </div>
             )}
             {formSelections.personality.length > 0 && (
               <div className={styles.detailsRow}>
-                <span className={styles.detailsKey}>Traits</span>
+                <span className={styles.detailsKey}>{t("ad.reviewTraits", "Traits")}</span>
                 <span className={styles.detailsVal}>{formSelections.personality.join(", ")}</span>
               </div>
             )}
@@ -137,33 +141,34 @@ export default function Step4Summary({
           <h3 className={`${styles.sectionTitle} ${styles.sectionTitleMt}`}>{t("ad.deliveryControls", "Delivery Controls")}</h3>
           <div className={styles.detailsList}>
             <div className={styles.detailsRow}>
-              <span className={styles.detailsKey}>Duration</span>
+              <span className={styles.detailsKey}>{t("ad.reviewDuration", "Duration")}</span>
               <span className={styles.detailsVal}>
-                {formSelections.campaignDays} day{formSelections.campaignDays > 1 ? "s" : ""}
+                {formSelections.campaignDays}{" "}
+                {formSelections.campaignDays > 1 ? t("form.days", "days") : t("form.day", "day")}
               </span>
             </div>
             <div className={styles.detailsRow}>
-              <span className={styles.detailsKey}>Frequency cap</span>
+              <span className={styles.detailsKey}>{t("ad.frequencyCap", "Frequency cap")}</span>
               <span className={styles.detailsVal}>
-                {dailySummary.frequencyCap.toLocaleString()}x / user
+                {dailySummary.frequencyCap.toLocaleString()}x {t("ad.perUser", "/ user")}
               </span>
             </div>
             <div className={styles.detailsRow}>
-              <span className={styles.detailsKey}>Est. daily delivery</span>
+              <span className={styles.detailsKey}>{t("ad.estDailyDelivery", "Est. daily delivery")}</span>
               <span className={styles.detailsVal}>
-                ~{dailySummary.approxDailyAttentions.toLocaleString()} attentions/day
+                ~{dailySummary.approxDailyAttentions.toLocaleString()}{t("ad.perDayUnit", "/day")}
               </span>
             </div>
             <div className={styles.detailsRow}>
-              <span className={styles.detailsKey}>Max per viewer / day</span>
+              <span className={styles.detailsKey}>{t("ad.maxPerViewer", "Max per viewer / day")}</span>
               <span className={styles.detailsVal}>
-                ~{dailySummary.maxViewsPerViewerPerDay.toLocaleString()} views/day
+                ~{dailySummary.maxViewsPerViewerPerDay.toLocaleString()}{t("ad.perDayUnit", "/day")}
               </span>
             </div>
             <div className={styles.detailsRow}>
-              <span className={styles.detailsKey}>Min. unique audience</span>
+              <span className={styles.detailsKey}>{t("ad.minUniqueAudience", "Min. unique audience")}</span>
               <span className={styles.detailsVal}>
-                ~{dailySummary.minUniqueAudience.toLocaleString()} viewers
+                ~{dailySummary.minUniqueAudience.toLocaleString()} {t("ad.viewersUnit", "viewers")}
               </span>
             </div>
           </div>
@@ -173,16 +178,16 @@ export default function Step4Summary({
               <h3 className={`${styles.sectionTitle} ${styles.sectionTitleMt}`}>{t("ad.productDetails", "Product Details")}</h3>
               <div className={styles.detailsList}>
                 <div className={styles.detailsRow}>
-                  <span className={styles.detailsKey}>Product name</span>
+                  <span className={styles.detailsKey}>{t("ad.reviewProductName", "Product name")}</span>
                   <span className={styles.detailsVal}>{formSelections.productName}</span>
                 </div>
                 <div className={styles.detailsRow}>
-                  <span className={styles.detailsKey}>Product price</span>
+                  <span className={styles.detailsKey}>{t("ad.reviewProductPrice", "Product price")}</span>
                   <span className={styles.detailsVal}>{formatCurrency(formSelections.productPrice)}</span>
                 </div>
                 {formSelections.productCtaLink && (
                   <div className={styles.detailsRow}>
-                    <span className={styles.detailsKey}>CTA action</span>
+                    <span className={styles.detailsKey}>{t("ad.reviewCtaAction", "CTA action")}</span>
                     <span className={styles.detailsVal}>
                       {formSelections.productCtaType} ·{" "}
                       <span className={styles.ctaLinkMuted}>{formSelections.productCtaLink}</span>
@@ -198,11 +203,11 @@ export default function Step4Summary({
                 <h3 className={`${styles.sectionTitle} ${styles.sectionTitleMt}`}>{t("ad.callToAction", "Call to Action")}</h3>
                 <div className={styles.detailsList}>
                   <div className={styles.detailsRow}>
-                    <span className={styles.detailsKey}>Button</span>
+                    <span className={styles.detailsKey}>{t("ad.reviewButton", "Button")}</span>
                     <span className={styles.detailsVal}>{formSelections.productCtaType || "Comment"}</span>
                   </div>
                   <div className={styles.detailsRow}>
-                    <span className={styles.detailsKey}>Target URL</span>
+                    <span className={styles.detailsKey}>{t("ad.reviewTargetUrl", "Target URL")}</span>
                     <span className={styles.detailsVal}>
                       <span className={styles.ctaLinkMuted}>{formSelections.productCtaLink}</span>
                     </span>
@@ -214,10 +219,10 @@ export default function Step4Summary({
 
           {formSelections.adActionButtons.includes("poll") && (
             <>
-              <h3 className={`${styles.sectionTitle} ${styles.sectionTitleMt}`}>Interactive Poll CTA</h3>
+              <h3 className={`${styles.sectionTitle} ${styles.sectionTitleMt}`}>{t("ad.pollTitle", "Interactive Poll CTA")}</h3>
               <div className={styles.detailsList}>
                 <div className={styles.detailsRow}>
-                  <span className={styles.detailsKey}>Question</span>
+                  <span className={styles.detailsKey}>{t("ad.reviewQuestion", "Question")}</span>
                   <span className={styles.detailsVal}>{formSelections.pollQuestion || "—"}</span>
                 </div>
                 {(formSelections.pollOptions || [])
@@ -226,7 +231,7 @@ export default function Step4Summary({
                   .slice(0, 5)
                   .map((opt, idx) => (
                     <div key={`summary-poll-opt-${idx}`} className={styles.detailsRow}>
-                      <span className={styles.detailsKey}>Option {idx + 1}</span>
+                      <span className={styles.detailsKey}>{t("ad.reviewOption", "Option")} {idx + 1}</span>
                       <span className={styles.detailsVal}>{opt}</span>
                     </div>
                   ))}
@@ -241,7 +246,7 @@ export default function Step4Summary({
 
           <div className={styles.costRows}>
             <div className={styles.costRow}>
-              <span className={styles.costKey}>Paid attentions</span>
+              <span className={styles.costKey}>{t("ad.reviewPaidAttentions", "Paid attentions")}</span>
               <span className={styles.costVal}>
                 {formSelections.impressions.toLocaleString()}
               </span>
@@ -249,7 +254,7 @@ export default function Step4Summary({
 
             {formSelections.displayMutualButton && userProfile && userProfile.mutual_count > 0 && (
               <div className={`${styles.costRow} ${styles.costRowGreen}`}>
-                <span className={`${styles.costKey} ${styles.costKeyGreen}`}>Free mutuals</span>
+                <span className={`${styles.costKey} ${styles.costKeyGreen}`}>{t("ad.reviewFreeMutuals", "Free mutuals")}</span>
                 <span className={styles.costVal}>+{userProfile.mutual_count.toLocaleString()}</span>
               </div>
             )}
@@ -257,7 +262,7 @@ export default function Step4Summary({
             <div className={styles.divider}></div>
 
             <div className={styles.costRow}>
-              <span className={styles.costKey}>Total target attentions</span>
+              <span className={styles.costKey}>{t("ad.reviewTotalTarget", "Total target attentions")}</span>
               <span className={`${styles.costVal} ${styles.costValBold}`}>
                 {(formSelections.displayMutualButton && userProfile && userProfile.mutual_count > 0
                   ? formSelections.impressions + userProfile.mutual_count
@@ -267,19 +272,21 @@ export default function Step4Summary({
             </div>
 
             <div className={styles.costRow}>
-              <span className={styles.costKey}>Bookmarks</span>
+              <span className={styles.costKey}>{t("ad.reviewBookmarks", "Bookmarks")}</span>
               <span className={styles.costVal}>
-                {formSelections.allowBookmark !== false ? "Enabled (8h click cap, daily feed nudge)" : "Disabled"}
+                {formSelections.allowBookmark !== false
+                  ? t("ad.reviewBookmarksOn", "Enabled (8h click cap, daily feed nudge)")
+                  : t("ad.bookmarksOff", "Disabled")}
               </span>
             </div>
             <div className={styles.costRow}>
-              <span className={styles.costKey}>Rate / attention</span>
+              <span className={styles.costKey}>{t("ad.reviewRatePerAttn", "Rate / attention")}</span>
               <span className={styles.costVal}>{formatCurrency(calculateTotalCostPerImpression())}</span>
             </div>
           </div>
 
           <div className={styles.totalSection}>
-            <span className={styles.totalLabel}>Total cost</span>
+            <span className={styles.totalLabel}>{t("ad.reviewTotalCost", "Total cost")}</span>
             <span className={styles.totalAmount}>{formatCurrency(calculateTotalCost())}</span>
           </div>
 

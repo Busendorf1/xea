@@ -5,6 +5,7 @@ import styles from "./page.module.css";
 import { MessageCircle, Send, Inbox, AlertTriangle, CheckCircle2 } from "lucide-react";
 import { motion } from "framer-motion";
 import { helpSchema } from "@/lib/validationSchemas";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 
 interface HelpCenterProps {
   session: {
@@ -27,7 +28,18 @@ const CATEGORIES = [
 ];
 
 export default function HelpCenter({ session }: HelpCenterProps) {
+  const { t } = useI18n();
   const userEmail = session?.user?.email ?? null;
+  const categoryLabelMap: Record<string, string> = {
+    "Account Issue": t("help.catAccount", "Account Issue"),
+    "Ad or Highlight Problem": t("help.catAdProblem", "Ad or Highlight Problem"),
+    "Payment / Earnings": t("help.catPayment", "Payment / Earnings"),
+    "Suspended Account": t("help.catSuspended", "Suspended Account"),
+    "Bug Report": t("help.catBug", "Bug Report"),
+    Collaboration: t("help.catCollab", "Collaboration"),
+    "Information Request": t("help.catInfo", "Information Request"),
+    Other: t("help.catOther", "Other"),
+  };
   const [userHandle, setUserHandle] = useState<string>("");
 
   const [form, setForm] = useState({
@@ -270,10 +282,9 @@ export default function HelpCenter({ session }: HelpCenterProps) {
         <div className={styles.heroIcon}>
           <MessageCircle size={28} color="#fff" />
         </div>
-        <h1 className={styles.heroTitle}>Help Center</h1>
+        <h1 className={styles.heroTitle}>{t("help.title", "Help Center")}</h1>
         <p className={styles.heroSubtitle}>
-          Have a problem or question? Send us a message below. We'll respond
-          and you'll see our reply right here.
+          {t("help.subtitle", "Have a problem or question? Send us a message below. We'll respond and you'll see our reply right here.")}
         </p>
       </div>
 
@@ -281,7 +292,7 @@ export default function HelpCenter({ session }: HelpCenterProps) {
       <div className={styles.formCard}>
         <h2>
           <Send size={18} className={styles.headerPrimaryIcon} />
-          Submit a Request
+          {t("help.submitTicket", "Submit a Request")}
         </h2>
         {!userEmail && (
           <div className={styles.loginPrompt} style={{ marginBottom: "1.25rem" }}>
@@ -298,12 +309,12 @@ export default function HelpCenter({ session }: HelpCenterProps) {
         <form onSubmit={handleSubmit}>
           <div className={styles.formGrid}>
             <div className={styles.formGroup}>
-              <label htmlFor="help-name" className={styles.formLabel}>Your Name</label>
+              <label htmlFor="help-name" className={styles.formLabel}>{t("help.name", "Your Name")}</label>
               <input
                 id="help-name"
                 type="text"
                 className={styles.inputField}
-                placeholder="Full name"
+                placeholder={t("help.name", "Full name")}
                 maxLength={100}
                 value={form.name}
                 disabled={!userEmail || submitting}
@@ -312,7 +323,7 @@ export default function HelpCenter({ session }: HelpCenterProps) {
             </div>
 
             <div className={styles.formGroup}>
-              <label htmlFor="help-handle" className={styles.formLabel}>Username / Handle *</label>
+              <label htmlFor="help-handle" className={styles.formLabel}>{t("help.handle", "Username / Handle")} *</label>
               <input
                 id="help-handle"
                 type="text"
@@ -334,7 +345,7 @@ export default function HelpCenter({ session }: HelpCenterProps) {
             </div>
 
             <div className={styles.formGroup}>
-              <label htmlFor="help-category" className={styles.formLabel}>Category</label>
+              <label htmlFor="help-category" className={styles.formLabel}>{t("help.category", "Category")}</label>
               <select
                 id="help-category"
                 className={styles.selectField}
@@ -344,21 +355,21 @@ export default function HelpCenter({ session }: HelpCenterProps) {
               >
                 {CATEGORIES.map((cat) => (
                   <option key={cat} value={cat}>
-                    {cat}
+                    {categoryLabelMap[cat] || cat}
                   </option>
                 ))}
               </select>
             </div>
 
             <div className={styles.formGroup}>
-              <label htmlFor="help-subject" className={styles.formLabel}>Subject *</label>
+              <label htmlFor="help-subject" className={styles.formLabel}>{t("help.subject", "Subject")} *</label>
               <input
                 id="help-subject"
                 type="text"
                 required
                 maxLength={150}
                 className={styles.inputField}
-                placeholder="Brief description of your issue"
+                placeholder={t("help.subjectPlaceholder", "Brief description of your issue")}
                 value={form.subject}
                 aria-invalid={Boolean(fieldErrors.subject)}
                 aria-describedby={fieldErrors.subject ? "help-subject-error" : undefined}
@@ -373,13 +384,13 @@ export default function HelpCenter({ session }: HelpCenterProps) {
             </div>
 
             <div className={styles.formGroupFull}>
-              <label htmlFor="help-message" className={styles.formLabel}>Message *</label>
+              <label htmlFor="help-message" className={styles.formLabel}>{t("help.message", "Message")} *</label>
               <textarea
                 id="help-message"
                 required
                 maxLength={2000}
                 className={styles.textareaField}
-                placeholder="Describe your issue in detail..."
+                placeholder={t("help.messagePlaceholder", "Describe your issue in detail...")}
                 value={form.message}
                 aria-invalid={Boolean(fieldErrors.message)}
                 aria-describedby={fieldErrors.message ? "help-message-error" : undefined}
@@ -403,7 +414,7 @@ export default function HelpCenter({ session }: HelpCenterProps) {
           {success && (
             <div className={styles.successBanner}>
               <CheckCircle2 size={15} className={styles.bannerIcon} />
-              <span>Your request was submitted! We&apos;ll get back to you soon.</span>
+              <span>{t("help.successBody", "Your request was submitted! We'll get back to you soon.")}</span>
             </div>
           )}
 
@@ -413,7 +424,11 @@ export default function HelpCenter({ session }: HelpCenterProps) {
             className={styles.submitBtn}
             disabled={!userEmail || submitting}
           >
-            {submitting ? "Sending..." : userEmail ? "Send Message" : "Sign in to Submit"}
+            {submitting
+              ? t("help.sending", "Sending...")
+              : userEmail
+              ? t("help.sendBtn", "Send Message")
+              : t("common.signIn", "Sign in to Submit")}
           </motion.button>
         </form>
       </div>
@@ -422,7 +437,7 @@ export default function HelpCenter({ session }: HelpCenterProps) {
       <div className={styles.ticketsCard}>
         <h2>
           <Inbox size={18} className={styles.headerPrimaryIcon} />
-          My Submitted Requests
+          {t("help.myTickets", "My Submitted Requests")}
         </h2>
 
         {!userEmail ? (
@@ -436,10 +451,10 @@ export default function HelpCenter({ session }: HelpCenterProps) {
             </p>
           </div>
         ) : loadingTickets ? (
-          <div className={styles.emptyState}>Loading your tickets...</div>
+          <div className={styles.emptyState}>{t("help.loadingTickets", "Loading your tickets...")}</div>
         ) : tickets.length === 0 ? (
           <div className={styles.emptyState}>
-            No requests submitted yet. Use the form above to get help.
+            {t("help.noTickets", "No requests submitted yet. Use the form above to get help.")}
           </div>
         ) : (
           tickets.map((ticket) => (
@@ -466,7 +481,7 @@ export default function HelpCenter({ session }: HelpCenterProps) {
                 </div>
               </div>
               <span className={styles.ticketCategory}>
-                {ticket.category}
+                {categoryLabelMap[ticket.category] || ticket.category}
               </span>
               <p className={styles.ticketMessage}>{ticket.message}</p>
 
@@ -474,7 +489,7 @@ export default function HelpCenter({ session }: HelpCenterProps) {
                 <div className={styles.responseBox}>
                   <div className={styles.responseLabel}>
                     
-                    <span>Admin Response</span>
+                    <span>{t("help.supportReply", "Admin Response")}</span>
                   </div>
                   <p className={styles.responseText}>{ticket.admin_reply}</p>
                   {ticket.replied_at && (

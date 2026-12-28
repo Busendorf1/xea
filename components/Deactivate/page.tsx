@@ -7,6 +7,7 @@ import { CheckCircle2, AlertCircle, X, AlertTriangle } from "lucide-react";
 import Button from "@/components/ui/Button";
 import { motion, AnimatePresence } from "framer-motion";
 import { clearClientAuthCaches } from "@/lib/utils/clientLogout";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 
 const MIN_WALLET_RESERVE_NGN = 100;
 const MIN_BALANCE_TO_WITHDRAW_NGN = MIN_WITHDRAWAL_NGN + MIN_WALLET_RESERVE_NGN;
@@ -39,6 +40,7 @@ type DeactivateAccountProps = {
 };
 
 export default function DeactivateAccount({ session }: DeactivateAccountProps) {
+  const { t } = useI18n();
   const [step, setStep] = useState<"confirm" | "done">("confirm");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -271,17 +273,18 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
   return (
     <div className={styles.wrapper}>
       <div className={styles.container}>
-        <h1 className={styles.title}>Deactivate Account</h1>
+        <h1 className={styles.title}>{t("deact.title", "Deactivate Account")}</h1>
 
         {step === "confirm" && (
           <div className={styles.card}>
             <div className={styles.warningHeader}>
               
               <p className={styles.warningText}>
-                Are you sure you want to <strong>permanently delete</strong> your account?
+                {t("deact.subtitle", "Review what happens before permanently deactivating your account.")}
               </p>
             </div>
 
+            <div className="notranslate" translate="no" lang="en" dir="ltr">
             <p className={styles.subtitle}>
               ALL account deactivation (self-deletion, 60-day dormancy, or admin removal) is immediate and permanent with
               no recovery trash or 30-day restore window. Accounts holding ₦10,000 or more must withdraw funds first
@@ -297,6 +300,7 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
               <li> Wallet Balance and Payment Records</li>
               <li> User Profile and Demographics</li>
             </ul>
+            </div>
 
             <div className={styles.inputGroup}>
               <label className={styles.inputLabel}>
@@ -369,7 +373,7 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
                 disabled={loading}
                 className={styles.danger}
               >
-                Permanently Delete
+                {t("deact.continueBtn", "Permanently Delete")}
               </Button>
               <Button
                 type="button"
@@ -385,7 +389,7 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
                 disabled={loading}
                 className={styles.cancel}
               >
-                Not now
+                {t("deact.cancelBtn", "Not now")}
               </Button>
             </div>
           </div>
@@ -395,12 +399,10 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
           <div className={styles.card}>
             <div className={styles.doneHeader}>
               <CheckCircle2 size={32} className={styles.doneIcon} />
-              <h2>Account Deleted</h2>
+              <h2>{t("deact.doneTitle", "Account Deleted")}</h2>
             </div>
             <p className={styles.doneText}>
-              Your account, campaigns, and data have been permanently deleted.
-              <br />
-              Redirecting you to the home page...
+              {t("deact.doneSub", "Your account, campaigns, and data have been permanently deleted.")}
             </p>
           </div>
         )}
@@ -440,7 +442,8 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
                 </div>
 
                 <div className={styles.modalBody}>
-                  <h3 id="deactivate-modal-title" className={styles.modalTitle}>Irreversible Account Deletion</h3>
+                  <h3 id="deactivate-modal-title" className={styles.modalTitle}>{t("deact.modalTitle", "Irreversible Account Deletion")}</h3>
+                  <div className="notranslate" translate="no" lang="en" dir="ltr">
                   <p className={styles.modalDescription}>
                     You are about to permanently delete <strong>{email}</strong> with no recovery trash or 30-day restore window. All remaining wallet balances under ₦10,000 (forfeited to the Paayh Platform Payment Rail &amp; Maintenance Fee), campaign credits, and user data will be permanently purged.
                   </p>
@@ -529,6 +532,7 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
                       </span>
                     </label>
                   )}
+                  </div>
                 </div>
 
                 <div className={styles.modalActions}>
@@ -567,7 +571,7 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
                                 strokeLinecap="round"
                               />
                             </svg>
-                            <span>{holdProgress > 0 ? "Hold to confirm..." : "Hold 2s to Delete"}</span>
+                            <span>{holdProgress > 0 ? t("deact.holding", "Hold to confirm...") : t("deact.holdBtn", "Hold 2s to Delete")}</span>
                           </>
                         )}
                       </motion.button>
@@ -581,7 +585,7 @@ export default function DeactivateAccount({ session }: DeactivateAccountProps) {
                     disabled={loading}
                     className={styles.cancelModalBtn}
                   >
-                    Cancel
+                    {t("common.cancel", "Cancel")}
                   </Button>
                 </div>
               </motion.div>

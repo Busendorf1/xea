@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import { useI18n } from "@/lib/i18n/I18nProvider";
+import { formatUiTemplate } from "@/lib/i18n/dictionaries";
 import styles from "./updateStyles";
 import { ProfileSkeleton } from "@/components/ui/PageSkeletons";
 import Button from "@/components/ui/Button";
@@ -159,7 +160,7 @@ export default function Update({ email }: Props) {
       {isAdmin && (
         <div className={styles.adminPrivilegeBanner}>
           
-          <span>Admin Privilege: Unlimited profile updates (15-day cooldown bypassed)</span>
+          <span>{t("prof.adminBypass", "Admin Privilege: Unlimited profile updates (15-day cooldown bypassed)")}</span>
         </div>
       )}
 
@@ -269,7 +270,7 @@ export default function Update({ email }: Props) {
             onClick={handlePrevStep}
             disabled={loading || isSaving}
           >
-            Previous Step
+            {t("prof.prevStep", "Previous Step")}
           </Button>
         )}
 
@@ -282,7 +283,9 @@ export default function Update({ email }: Props) {
             onClick={handleNextStep}
             disabled={isFormDisabled || isSaving}
           >
-            {`Continue to ${UPDATE_STEPS[currentStep + 1]}`}
+            {formatUiTemplate(t("prof.continueTo", "Continue to {step}"), {
+              step: translatedSteps[currentStep + 1] || UPDATE_STEPS[currentStep + 1],
+            })}
           </Button>
         ) : (
           <Button
@@ -296,7 +299,9 @@ export default function Update({ email }: Props) {
             onClick={handleUpdate}
             disabled={loading || isSaving || isFormDisabled}
           >
-            {isFormDisabled ? "Locked (Cooldown)" : "Save Profile"}
+            {isFormDisabled
+              ? t("prof.lockedCooldown", "Locked (Cooldown)")
+              : t("prof.saveProfile", "Save Profile")}
           </Button>
         )}
       </div>

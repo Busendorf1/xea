@@ -5,6 +5,8 @@ import { TrendingUp, ChevronRight, CheckCircle2 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import styles from "./AttentionMarketTicker.module.css";
 import RollingCounter from "@/components/ui/RollingCounter";
+import { useI18n } from "@/lib/i18n/I18nProvider";
+import { formatUiTemplate } from "@/lib/i18n/dictionaries";
 import {
   formatCurrency as globalFormatCurrency,
   getAdCategoryLabel,
@@ -47,6 +49,7 @@ function AttentionMarketTicker({
   onBidPriceChange,
   impressions,
 }: AttentionMarketTickerProps) {
+  const { t } = useI18n();
   const [rates, setRates] = useState<Record<string, MarketRate>>(buildInitialMarketRates);
   const [inputError, setInputError] = useState("");
   const fetchSeqRef = useRef<number>(0);
@@ -167,7 +170,11 @@ function AttentionMarketTicker({
     }
     onBidPriceChange(val);
     if (val < currentCategoryRate.floorPrice) {
-      setInputError(`Bid cannot be lower than floor rate (${formatCurrency(currentCategoryRate.floorPrice)})`);
+      setInputError(
+        formatUiTemplate(t("bid.minError", "Bid cannot be lower than floor rate ({floor})"), {
+          floor: formatCurrency(currentCategoryRate.floorPrice),
+        })
+      );
     } else {
       setInputError("");
     }
@@ -218,13 +225,13 @@ function AttentionMarketTicker({
           </div>
           <div className={styles.titleColumn}>
             <div className={styles.titleRow}>
-              <h4 className={styles.headerTitle}>Priority Spotlight Auction</h4>
+              <h4 className={styles.headerTitle}>{t("bid.title", "Priority Spotlight Auction")}</h4>
               <span className={`${styles.statusBadge} ${isBiddingEnabled ? styles.statusBadgeActive : ""}`}>
-                {isBiddingEnabled ? "Priority Active" : "Standard Feed"}
+                {isBiddingEnabled ? t("bid.active", "Priority Active") : t("bid.standard", "Standard Feed")}
               </span>
             </div>
             <p className={styles.headerSubtitle}>
-              Bid for priority feed placement.
+              {t("bid.subtitle", "Bid for priority feed placement.")}
             </p>
           </div>
         </div>
@@ -242,22 +249,30 @@ function AttentionMarketTicker({
 
       {/* Bidding Delivery Speed Guidance (always visible in bidding section) */}
       <p className={styles.biddingHintBox} role="note">
-        {hasHigherBidder ? (
-          <>
-            The floor price is <strong>{formatCurrency(currentCategoryRate.floorPrice)}</strong>. If you bid{" "}
-            <strong>{formatCurrency(nextBidAboveFloor)}</strong> or more, your content will deliver faster than
-            content on the current floor price, and bid <strong>{formatCurrency(nextBidAboveTop)}</strong> or more
-            to deliver faster than the current highest bidder (
-            <strong>{formatCurrency(currentCategoryRate.highestBid)}</strong>).
-          </>
-        ) : (
-          <>
-            The floor price is <strong>{formatCurrency(currentCategoryRate.floorPrice)}</strong>. If you bid{" "}
-            <strong>{formatCurrency(nextBidAboveFloor)}</strong> or more, your content will deliver faster than
-            content on the current floor price and the current highest bidder (
-            <strong>{formatCurrency(currentCategoryRate.highestBid)}</strong>).
-          </>
-        )}
+        {hasHigherBidder
+          ? formatUiTemplate(
+              t(
+                "bid.hintWithBidder",
+                "The floor price is {floor}. Bid {nextFloor} or more to deliver faster than floor-rate content, or {nextTop} or more to beat the current highest bidder ({top})."
+              ),
+              {
+                floor: formatCurrency(currentCategoryRate.floorPrice),
+                nextFloor: formatCurrency(nextBidAboveFloor),
+                nextTop: formatCurrency(nextBidAboveTop),
+                top: formatCurrency(currentCategoryRate.highestBid),
+              }
+            )
+          : formatUiTemplate(
+              t(
+                "bid.hintNoBidder",
+                "The floor price is {floor}. Bid {nextFloor} or more to deliver faster than floor-rate content and the current highest bidder ({top})."
+              ),
+              {
+                floor: formatCurrency(currentCategoryRate.floorPrice),
+                nextFloor: formatCurrency(nextBidAboveFloor),
+                top: formatCurrency(currentCategoryRate.highestBid),
+              }
+            )}
       </p>
 
       {/* Expanded Spotlight Bidding Panel */}
@@ -274,17 +289,17 @@ function AttentionMarketTicker({
             {/* Market Context Banner */}
             <div className={styles.marketContextBanner}>
               <div className={styles.contextItem}>
-                <span className={styles.contextLabel}>Target Category</span>
+                <span className={styles.contextLabel}>{t("bid.targetCategory", "Target Category")}</span>
                 <span className={styles.contextValue}>{categoryDisplayName}</span>
               </div>
               <div className={styles.contextDivider} />
               <div className={styles.contextItem}>
-                <span className={styles.contextLabel}>Floor Rate</span>
+                <span className={styles.contextLabel}>{t("bid.floorRate", "Floor Rate")}</span>
                 <span className={styles.contextValue}>{formatCurrency(currentCategoryRate.floorPrice)}</span>
               </div>
               <div className={styles.contextDivider} />
               <div className={styles.contextItem}>
-                <span className={styles.contextLabel}>Current Top Bid</span>
+                <span className={styles.contextLabel}>{t("bid.topBid", "Current Top Bid")}</span>
                 <span className={`${styles.contextValue} ${styles.topBidValue}`}>
                   {formatCurrency(currentCategoryRate.highestBid)}
                 </span>
@@ -298,15 +313,19 @@ function AttentionMarketTicker({
                 <div className={styles.rankTextColumn}>
                   <div className={styles.rankPillRow}>
                     <span className={styles.rankTitle}>
-                      {rankStatus === "spotlight" ? "#1 Spotlight" : rankStatus === "matched" ? "Matched Top Bid" : "Challenger"}
+                      {rankStatus === "spotlight"
+                        ? t("bid.rankSpotlight", "#1 Spotlight")
+                        : rankStatus === "matched"
+                        ? t("bid.rankMatched", "Matched Top Bid")
+                        : t("bid.rankChallenger", "Challenger")}
                     </span>
                   </div>
                   <p className={styles.rankDescription}>
                     {rankStatus === "spotlight"
-                      ? "Exclusive #1 placement (~4.5× faster delivery)."
+                      ? t("bid.rankSpotlightDesc", "Exclusive #1 placement (faster delivery).")
                       : rankStatus === "matched"
-                      ? "Top-of-feed rotation with highest bidder."
-                      : "Prioritized rotation. Increase bid to claim #1 Spotlight."}
+                      ? t("bid.rankMatchedDesc", "Top-of-feed rotation with highest bidder.")
+                      : t("bid.rankChallengerDesc", "Prioritized rotation. Increase bid to claim #1 Spotlight.")}
                   </p>
                 </div>
               </div>
@@ -314,7 +333,7 @@ function AttentionMarketTicker({
 
             {/* Outbid Presets Chips */}
             <div className={styles.presetsSection}>
-              <span className={styles.sectionLabel}>Quick Outbid</span>
+              <span className={styles.sectionLabel}>{t("bid.quickOutbid", "Quick Outbid")}</span>
               <div className={styles.presetChipsRow}>
                 <motion.button
                   type="button"
@@ -322,7 +341,7 @@ function AttentionMarketTicker({
                   className={`${styles.presetChip} ${bidPrice === currentCategoryRate.highestBid ? styles.presetChipActive : ""}`}
                   onClick={() => handlePresetClick(1.0)}
                 >
-                  <span>Match Top</span>
+                  <span>{t("bid.matchTop", "Match Top")}</span>
                   <strong>{formatCurrency(currentCategoryRate.highestBid)}</strong>
                 </motion.button>
 
@@ -332,7 +351,7 @@ function AttentionMarketTicker({
                   className={`${styles.presetChip} ${bidPrice === (isUSD ? Math.round(currentCategoryRate.highestBid * 1.1 * 100) / 100 : Math.ceil(currentCategoryRate.highestBid * 1.1)) ? styles.presetChipActive : ""}`}
                   onClick={() => handlePresetClick(1.1)}
                 >
-                  <span>+10% Lead</span>
+                  <span>{t("bid.lead10", "+10% Lead")}</span>
                   <strong>{formatCurrency(isUSD ? Math.round(currentCategoryRate.highestBid * 1.1 * 100) / 100 : Math.ceil(currentCategoryRate.highestBid * 1.1))}</strong>
                 </motion.button>
 
@@ -342,7 +361,7 @@ function AttentionMarketTicker({
                   className={`${styles.presetChip} ${bidPrice === (isUSD ? Math.round(currentCategoryRate.highestBid * 1.25 * 100) / 100 : Math.ceil(currentCategoryRate.highestBid * 1.25)) ? styles.presetChipActive : ""}`}
                   onClick={() => handlePresetClick(1.25)}
                 >
-                  <span>+25% Outbid</span>
+                  <span>{t("bid.outbid25", "+25% Outbid")}</span>
                   <strong>{formatCurrency(isUSD ? Math.round(currentCategoryRate.highestBid * 1.25 * 100) / 100 : Math.ceil(currentCategoryRate.highestBid * 1.25))}</strong>
                 </motion.button>
               </div>
@@ -351,7 +370,7 @@ function AttentionMarketTicker({
             {/* Custom Bid Input */}
             <div className={styles.customBidSection}>
               <div className={styles.inputHeader}>
-                <span className={styles.sectionLabel}>Custom Bid Rate (per attention)</span>
+                <span className={styles.sectionLabel}>{t("bid.customRate", "Custom Bid Rate (per attention)")}</span>
                 <span className={styles.currencyBadge}>{isUSD ? "USD" : "NGN"}</span>
               </div>
               <div className={styles.inputContainer}>
@@ -375,15 +394,15 @@ function AttentionMarketTicker({
             {/* Real-time Impact Calculation Summary */}
             <div className={styles.calcSummaryBox}>
               <div className={styles.calcRow}>
-                <span className={styles.calcLabel}>Target Attentions:</span>
-                <strong className={styles.calcValue}>{impressions.toLocaleString()} attentions</strong>
+                <span className={styles.calcLabel}>{t("ad.targetAttentions", "Target Attentions")}:</span>
+                <strong className={styles.calcValue}>{impressions.toLocaleString()}</strong>
               </div>
               <div className={styles.calcRow}>
-                <span className={styles.calcLabel}>Rate per Attention:</span>
+                <span className={styles.calcLabel}>{t("ad.reviewRatePerAttn", "Rate / attention")}:</span>
                 <strong className={styles.calcValue}>{formatCurrency(activeBidRate)}</strong>
               </div>
               <div className={`${styles.calcRow} ${styles.calcTotalRow}`}>
-                <span className={styles.totalLabel}>Total Campaign Cost:</span>
+                <span className={styles.totalLabel}>{t("bid.totalCampaignCost", "Total Campaign Cost:")}</span>
                 <div className={styles.totalNumberWrap}>
                   <RollingCounter value={totalBiddedCost} currencyPrefix={isUSD ? "$" : "₦"} decimals={isUSD ? 2 : 0} durationMs={600} />
                 </div>

@@ -111,7 +111,7 @@ export default function ClientAnalyticsMarketTab({
                   </span>
                   {u && (
                     <span>
-                      Range: {formatMoney(u.lowNgn)} – {formatMoney(u.highNgn)}
+                      {t("analytics.rangePrefix", "Range:")} {formatMoney(u.lowNgn)} – {formatMoney(u.highNgn)}
                     </span>
                   )}
                 </div>
@@ -126,7 +126,11 @@ export default function ClientAnalyticsMarketTab({
           onSelectRange={onSelectRange}
           userCountry={userCountry}
           loading={loadingMarket}
-          eyebrow={activeUnitSummary ? `${activeUnitSummary.label} Rate` : "Attention Unit Rate"}
+          eyebrow={
+            activeUnitSummary
+              ? `${activeUnitSummary.label} ${t("analytics.unitRateSuffix", "Rate")}`
+              : t("analytics.unitRateEyebrow", "Attention Unit Rate")
+          }
         />
       </motion.section>
 
@@ -195,9 +199,9 @@ export default function ClientAnalyticsMarketTab({
                 </svg>
               </div>
               <div className={styles.demandScaleLabels}>
-                <span>0 Quiet</span>
-                <span>50 Active</span>
-                <span>100 Peak</span>
+                <span>0 {t("analytics.demandQuiet", "Quiet")}</span>
+                <span>50 {t("analytics.demandActive", "Active")}</span>
+                <span>100 {t("analytics.demandPeak", "Peak")}</span>
               </div>
             </div>
           </div>
@@ -209,7 +213,7 @@ export default function ClientAnalyticsMarketTab({
           onSelectRange={onSelectRange}
           userCountry={userCountry}
           loading={loadingMarket}
-          eyebrow="Demand Index (0–100)"
+          eyebrow={`${t("analytics.demandAxis", "Demand Index")} (0–100)`}
         />
       </motion.section>
     </div>

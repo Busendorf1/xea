@@ -51,7 +51,7 @@ export default function CampaignKpiSummary({
         </div>
         <span className={styles.kpiValue}>{activeCount}</span>
         <span className={styles.kpiSub}>
-          <span className={styles.liveDot} /> Delivering in feed
+          <span className={styles.liveDot} /> {t("kpi.deliveringInFeed", "Delivering in feed")}
         </span>
       </motion.div>
 
@@ -69,7 +69,7 @@ export default function CampaignKpiSummary({
           {reviewCount}
         </span>
         <span className={`${styles.kpiSub} ${styles.kpiSubMuted}`}>
-          {reviewCount > 0 ? "Awaiting moderation" : "Queue clear"}
+          {reviewCount > 0 ? t("kpi.awaitingModeration", "Awaiting moderation") : t("kpi.queueClear", "Queue clear")}
         </span>
       </motion.div>
 
@@ -84,7 +84,7 @@ export default function CampaignKpiSummary({
           <span className={styles.kpiLabel}>{t("myads.verifiedViews", "Verified Views")}</span>
         </div>
         <span className={styles.kpiValue}>{totalImpressions.toLocaleString()}</span>
-        <span className={styles.kpiSub}>Total impressions served</span>
+        <span className={styles.kpiSub}>{t("kpi.totalImpressionsServed", "Total impressions served")}</span>
       </motion.div>
 
       <motion.div
@@ -101,7 +101,7 @@ export default function CampaignKpiSummary({
           <span className={styles.kpiValue}>{totalClicks.toLocaleString()}</span>
           <span className={styles.kpiTrendBadge}>{avgCtr}% CTR</span>
         </div>
-        <span className={styles.kpiSub}>Direct action clicks</span>
+        <span className={styles.kpiSub}>{t("kpi.directActionClicks", "Direct action clicks")}</span>
       </motion.div>
 
       <motion.div
@@ -115,7 +115,7 @@ export default function CampaignKpiSummary({
           <span className={styles.kpiLabel}>{t("myads.mutualsGained", "Mutual+ Gained")}</span>
         </div>
         <span className={styles.kpiValue}>{totalMutuals.toLocaleString()}</span>
-        <span className={styles.kpiSub}>Audience connections</span>
+        <span className={styles.kpiSub}>{t("kpi.audienceConnections", "Audience connections")}</span>
       </motion.div>
 
       <motion.div
@@ -126,7 +126,7 @@ export default function CampaignKpiSummary({
         className={styles.kpiCard}
       >
         <div className={styles.kpiHeaderRow}>
-          <span className={styles.kpiLabel}>Fraud Intercepted</span>
+          <span className={styles.kpiLabel}>{t("myads.fraudIntercepted", "Fraud Intercepted")}</span>
         </div>
         <span
           className={`${styles.kpiValue} ${
@@ -135,7 +135,7 @@ export default function CampaignKpiSummary({
         >
           {totalFraudIntercepted.toLocaleString()}
         </span>
-        <span className={styles.kpiSub}>Bot clicks &amp; earn-farming blocked</span>
+        <span className={styles.kpiSub}>{t("kpi.botClicksBlocked", "Bot clicks & earn-farming blocked")}</span>
       </motion.div>
     </motion.div>
   );

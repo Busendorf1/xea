@@ -5,6 +5,7 @@ import { AlertTriangle, AlertCircle, X } from "lucide-react";
 import Skeleton from "@/components/ui/Skeleton";
 import Button from "@/components/ui/Button";
 import WalletPinField from "@/components/ui/WalletPinField";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import pageStyles from "./page.module.css";
 import subStyles from "./MonetizeSubcomponents.module.css";
 
@@ -134,6 +135,7 @@ export function MonetizeCancelModal({
   onClose,
   onExecuteCancel,
 }: MonetizeCancelModalProps) {
+  const { t } = useI18n();
   const radius = 9;
   const circumference = 2 * Math.PI * radius;
   const strokeDashoffset = circumference - (holdProgress / 100) * circumference;
@@ -145,20 +147,22 @@ export function MonetizeCancelModal({
         <div className={subStyles.modalHeader}>
           <h3 className={subStyles.modalTitle}>
             <AlertTriangle size={20} color="var(--danger)" />
-            Confirm Cancellation
+            {t("monetize.cancelTitle", "Confirm Cancellation")}
           </h3>
           <button
             onClick={onClose}
             disabled={isSubmittingCancel}
             className={subStyles.modalCloseBtn}
-            aria-label="Close modal"
+            aria-label={t("common.close", "Close modal")}
           >
             <X size={18} />
           </button>
         </div>
         <p className={subStyles.modalText}>
-          Are you sure you want to cancel your monetization? Your wallet balance is{" "}
-          <strong>fully preserved and remains available for withdrawal</strong>.
+          {t(
+            "monetize.cancelBody",
+            "Are you sure you want to cancel your monetization? Your wallet balance is fully preserved and remains available for withdrawal."
+          )}
         </p>
 
         <div className={subStyles.modalPinWrap}>
@@ -179,11 +183,11 @@ export function MonetizeCancelModal({
 
         <div className={subStyles.modalFieldGroup}>
           <label className={subStyles.modalLabel}>
-            Type your email or username to confirm:
+            {t("monetize.cancelConfirmLabel", "Type your email or username to confirm:")}
           </label>
           <input
             type="text"
-            placeholder="Enter Email or Username"
+            placeholder={t("monetize.cancelConfirmPlaceholder", "Enter Email or Username")}
             value={confirmEmailInput}
             disabled={isSubmittingCancel}
             onChange={(e) => {
@@ -198,7 +202,7 @@ export function MonetizeCancelModal({
         </div>
 
         <div className={subStyles.modalOrDivider}>
-          <span>OR</span>
+          <span>{t("monetize.or", "OR")}</span>
         </div>
 
         <div className={subStyles.holdBtnWrap}>
@@ -236,7 +240,9 @@ export function MonetizeCancelModal({
               />
             </svg>
             <span>
-              {holdProgress > 0 ? "Hold to confirm..." : "Hold 2s to Cancel"}
+              {holdProgress > 0
+                ? t("monetize.holdToConfirm", "Hold to confirm...")
+                : t("monetize.holdToCancel", "Hold 2s to Cancel")}
             </span>
           </button>
         </div>
@@ -257,7 +263,7 @@ export function MonetizeCancelModal({
             onClick={onClose}
             className={subStyles.modalCancelBtn}
           >
-            Not now
+            {t("monetize.notNow", "Not now")}
           </Button>
 
           <Button
@@ -276,7 +282,7 @@ export function MonetizeCancelModal({
             }}
             className={subStyles.modalConfirmBtn}
           >
-            Confirm with Input
+            {t("monetize.confirmWithInput", "Confirm with Input")}
           </Button>
         </div>
       </div>

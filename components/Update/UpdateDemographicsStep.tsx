@@ -47,14 +47,14 @@ export function UpdateDemographicsStep({
             value={formData.employment || ""}
             onChange={(val) => setFormData((prev: any) => ({ ...prev, employment: val }))}
             options={[
-              { value: "employed", label: "Employed" },
-              { value: "student", label: "Student" },
-              { value: "unemployed", label: "Unemployed" },
-              { value: "freelancer", label: "Freelancer" },
-              { value: "entrepreneur", label: "Entrepreneur" },
-              { value: "retired", label: "Retired" },
+              { value: "employed", label: t("form.empEmployed", "Employed") },
+              { value: "student", label: t("form.empStudent", "Student") },
+              { value: "unemployed", label: t("form.empUnemployed", "Unemployed") },
+              { value: "freelancer", label: t("form.empFreelancer", "Freelancer") },
+              { value: "entrepreneur", label: t("form.empEntrepreneur", "Entrepreneur") },
+              { value: "retired", label: t("form.empRetired", "Retired") },
             ]}
-            placeholder="Select Employment"
+            placeholder={t("profile.employmentStatus", "Select Employment")}
             disabled={isFormDisabled}
           />
         </div>
@@ -87,7 +87,8 @@ export function UpdateDemographicsStep({
 
         <div className={`${styles.formGroup} ${styles.colSpanFull}`}>
           <label>
-            {t("profile.pictureLabel", "Profile Picture / Brand Logo")} <span className={styles.optionalLabelText}>(Optional)</span>
+            {t("profile.pictureLabel", "Profile Picture / Brand Logo")}{" "}
+            <span className={styles.optionalLabelText}>({t("form.optional", "Optional")})</span>
           </label>
           <label className={`${styles.fileUpload} ${isFormDisabled ? styles.fileUploadDisabled : ""}`}>
             {imageFile ? `Selected: ${imageFile.name}` : t("profile.choosePicture", "Choose Profile Picture or Brand Logo (Optional)")}
@@ -103,11 +104,14 @@ export function UpdateDemographicsStep({
           </label>
           {hasManualAvatar(dbProfile.profileImage) ? (
             <p className={styles.uploadHelperText}>
-              Choose profile photo/logo.
+              {t("profile.choosePicture", "Choose profile photo/logo.")}
             </p>
           ) : (
             <p className={styles.uploadHelperText}>
-              Optional. If no photo or logo is uploaded, a default silhouette avatar will be displayed.
+              {t(
+                "prof.photoHint",
+                "Optional. If no photo or logo is uploaded, a default silhouette avatar will be displayed."
+              )}
             </p>
           )}
         </div>

@@ -3,6 +3,7 @@
 import React from "react";
 import { AlertCircle, CheckCircle2, Info } from "lucide-react";
 import { useI18n } from "@/lib/i18n/I18nProvider";
+import { formatUiTemplate } from "@/lib/i18n/dictionaries";
 import type { AdCapacityAssessment } from "@/lib/hooks/useAdCapacityCheck";
 import { Category, AdFormSelections, normalizePrivacySafeCapacity } from "./types";
 import baseStyles from "./page.module.css";
@@ -105,7 +106,9 @@ export default function Step1Targeting({
                 <span className={styles.modernSectionTitle}>
                   {cat.charAt(0).toUpperCase() + cat.slice(1)}
                   {selectedCount > 0 && (
-                    <span className={styles.modernSectionBadge}>{selectedCount} selected</span>
+                    <span className={styles.modernSectionBadge}>
+                      {formatUiTemplate(t("form.selectedCount", "{count} selected"), { count: selectedCount })}
+                    </span>
                   )}
                 </span>
                 <button

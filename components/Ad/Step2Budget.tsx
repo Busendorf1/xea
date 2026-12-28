@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { Info, AlertCircle, CheckCircle2 } from "lucide-react";
 import { useI18n } from "@/lib/i18n/I18nProvider";
+import { formatUiTemplate } from "@/lib/i18n/dictionaries";
 import LocationSelector from "../LocationSelector";
 import type { AdCapacityAssessment } from "@/lib/hooks/useAdCapacityCheck";
 import { clampFrequencyCap } from "@/lib/ads/frequencyCap";
@@ -172,7 +173,7 @@ export default function Step2Budget({
                   className={step2Styles.impressionInput}
                 />
               </div>
-              <p className={step2Styles.hintText}>Minimum 100 attentions.</p>
+              <p className={step2Styles.hintText}>{t("ad.minAttentionsHint", "Minimum 100 attentions.")}</p>
 
               {hasSetAttentions && checkingCapacity && !capacity && (
                 <div className={step2Styles.capacityCheckingPill}>
@@ -204,7 +205,7 @@ export default function Step2Budget({
                     ) : (
                       <span className={styles.capacityOfflineLabel}>
                         <Info size={14} />
-                        <span>Availability Check</span>
+                        <span>{t("ad.availCheck", "Availability Check")}</span>
                       </span>
                     )}
 
@@ -280,11 +281,11 @@ export default function Step2Budget({
               placeholder="e.g. 5"
             />
             <p className={step2Styles.hintText}>
-              Daily pace: ~
-              {Math.ceil(
-                (formSelections.impressions || 0) / formSelections.campaignDays
-              ).toLocaleString()}{" "}
-              attentions/day
+              {formatUiTemplate(t("ad.dailyPaceHint", "Daily pace: ~{count} attentions/day"), {
+                count: Math.ceil(
+                  (formSelections.impressions || 0) / formSelections.campaignDays
+                ).toLocaleString(),
+              })}
             </p>
           </div>
 
@@ -301,11 +302,11 @@ export default function Step2Budget({
       {/* Mutual Network */}
       <div className={styles.modernSectionCard}>
         <div className={styles.modernSectionHeader}>
-          <span className={styles.modernSectionTitle}>Mutual Network</span>
+          <span className={styles.modernSectionTitle}>{t("ad.mutualNetwork", "Mutual Network")}</span>
           <span className={styles.modernSectionBadge}>
             {formSelections.displayMutualButton
-              ? "Mutual+ Enabled"
-              : "Optional"}
+              ? t("ad.mutualEnabled", "Mutual+ Enabled")
+              : t("form.optional", "Optional")}
           </span>
         </div>
         <div className={styles.modernSectionBody}>
@@ -321,8 +322,10 @@ export default function Step2Budget({
               }
             />
             <span>
-              Enable &quot;Mutual+&quot; button on this ad (allow viewers to add
-              you as mutual)
+              {t(
+                "ad.enableMutual",
+                "Enable \"Mutual+\" button on this ad (allow viewers to add you as mutual)"
+              )}
             </span>
           </label>
 
@@ -331,21 +334,16 @@ export default function Step2Budget({
             userProfile.mutual_count > 0 && (
               <div className={step2Styles.mutualActivatedBox}>
                 <strong className={step2Styles.mutualActivatedTitle}>
-                  Free Mutuals Applied
+                  {t("ad.freeMutualsTitle", "Free Mutuals Applied")}
                 </strong>
                 <span className={step2Styles.mutualActivatedHint}>
-                  Includes{" "}
-                  <strong>
-                    {userProfile.mutual_count.toLocaleString()} mutuals
-                  </strong>{" "}
-                  free. Total target:{" "}
-                  <strong>
-                    {(
-                      formSelections.impressions + userProfile.mutual_count
-                    ).toLocaleString()}{" "}
-                    attentions
-                  </strong>
-                  .
+                  {formatUiTemplate(
+                    t("ad.freeMutualsDesc", "Includes {mutuals} mutuals free. Total target: {total} attentions."),
+                    {
+                      mutuals: userProfile.mutual_count.toLocaleString(),
+                      total: (formSelections.impressions + userProfile.mutual_count).toLocaleString(),
+                    }
+                  )}
                 </span>
               </div>
             )}
@@ -356,12 +354,12 @@ export default function Step2Budget({
       <div className={styles.modernSectionCard}>
         <div className={styles.modernSectionHeader}>
           <span className={styles.modernSectionTitle}>
-            Bookmarks &amp; 24h Reminders
+            {t("ad.bookmarksTitle", "Bookmarks & 24h Reminders")}
           </span>
           <span className={styles.modernSectionBadge}>
             {formSelections.allowBookmark !== false
-              ? "Bookmark On"
-              : "Disabled"}
+              ? t("ad.bookmarksOn", "Bookmark On")
+              : t("ad.bookmarksOff", "Disabled")}
           </span>
         </div>
         <div className={styles.modernSectionBody}>
@@ -380,20 +378,15 @@ export default function Step2Budget({
               }
             />
             <span className={step2Styles.checkboxTextColumn}>
-              <span>
-                Allow viewers to bookmark this ad
-              </span>
+              <span>{t("ad.allowBookmark", "Allow viewers to bookmark this ad")}</span>
               <span
                 id="bookmark-allow-subtext"
                 className={step2Styles.inputFieldSubtext}
               >
-                Turn ad saves into sales-closing opportunities. You can send
-                messages from your ad manager to anyone who bookmarks your ad,
-                connecting you directly with a high-intent audience to guide
-                them toward any action you desire. Saved ads also resurface
-                gently in viewers&apos; feeds once every 24 hours (spaced evenly
-                across their saved list) so bookmarks never turn into a
-                graveyard, giving you extra exposure at no extra cost.
+                {t(
+                  "ad.allowBookmarkSub",
+                  "Turn ad saves into sales-closing opportunities. You can send messages from your ad manager to anyone who bookmarks your ad, connecting you directly with a high-intent audience to guide them toward any action you desire. Saved ads also resurface gently in viewers' feeds once every 24 hours (spaced evenly across their saved list) so bookmarks never turn into a graveyard, giving you extra exposure at no extra cost."
+                )}
               </span>
             </span>
           </label>
@@ -403,14 +396,16 @@ export default function Step2Budget({
       {/* Target Location */}
       <div className={styles.modernSectionCard}>
         <div className={styles.modernSectionHeader}>
-          <span className={styles.modernSectionTitle}>Target Location</span>
+          <span className={styles.modernSectionTitle}>{t("ad.targetLocation", "Target Location")}</span>
           <span className={styles.modernSectionBadge}>
             {formSelections.targetLocations &&
             formSelections.targetLocations.length > 0
-              ? `${formSelections.targetLocations.length} locations`
+              ? formatUiTemplate(t("ad.locationsCount", "{count} locations"), {
+                  count: formSelections.targetLocations.length,
+                })
               : formSelections.state ||
                 formSelections.country ||
-                "All locations"}
+                t("form.allLocations", "All locations")}
           </span>
         </div>
         <div className={styles.modernSectionBody}>

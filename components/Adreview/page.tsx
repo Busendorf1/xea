@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Eye, Coins, UserPlus, Phone, Globe, Mail, Video, MessageCircle, Smartphone } from "lucide-react";
 import Avatar from "@/components/ui/Avatar";
 import VerifiedBadge from "@/components/ui/VerifiedBadge";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import {
   resolveUserLogoUrl,
   isProfileMonetizedBadgeEligible,
@@ -57,6 +58,7 @@ const AdPreviewCard: React.FC<AdPreviewCardProps> = ({
   isVerified = false,
   userProfile = null,
 }) => {
+  const { t } = useI18n();
   const [mediaURLs, setMediaURLs] = useState<string[]>([]);
   const [isTextExpanded, setIsTextExpanded] = useState(false);
 
@@ -185,14 +187,14 @@ const AdPreviewCard: React.FC<AdPreviewCardProps> = ({
               )}
             </div>
           </div>
-          <span className={styles.previewSponsorBadge}>Sponsored</span>
+          <span className={styles.previewSponsorBadge}>{t("ad.sponsored", "Sponsored")}</span>
         </div>
       )}
 
       {/* Product Name & Description (if product sales) */}
       {adType === "product_sales" && (
         <>
-          <h4 className={styles.productNameTitle}>{productName || "Product Name"}</h4>
+          <h4 className={styles.productNameTitle}>{productName || t("ad.productName", "Product Name")}</h4>
           {adContent && (
             <p className={styles.productDescriptionText}>
               {adContent}
@@ -261,14 +263,14 @@ const AdPreviewCard: React.FC<AdPreviewCardProps> = ({
         <p className={styles.adText}>
           {adContent.length > 240 && !isTextExpanded
             ? `${adContent.slice(0, 240)}... `
-            : adContent || "Ad Message"}
+            : adContent || t("ad.adCopyTitle", "Ad Message")}
           {adContent.length > 240 && (
             <button
               type="button"
               onClick={() => setIsTextExpanded((prev) => !prev)}
               className={styles.readMoreBtn}
             >
-              {isTextExpanded ? "Show less" : "Read more"}
+              {isTextExpanded ? t("common.readLess", "Show less") : t("common.readMore", "Read more")}
             </button>
           )}
         </p>
@@ -313,16 +315,16 @@ const AdPreviewCard: React.FC<AdPreviewCardProps> = ({
           <div className={styles.productRightGroup}>
             <button className={styles.seenBtn} type="button">
               <Eye size={11} strokeWidth={2} />
-              <span>Seen</span>
+              <span>{t("engage.seen", "Seen")}</span>
             </button>
             <button className={styles.earnBtn} type="button" disabled>
               <Coins size={11} strokeWidth={2} />
-              <span>Earn+</span>
+              <span>{t("engage.earn", "Earn+")}</span>
             </button>
             {displayMutualButton && (
               <button className={styles.mutualBtn} type="button" disabled>
                 <UserPlus size={11} strokeWidth={2} />
-                <span>Mutual+</span>
+                <span>{t("engage.mutual", "Mutual+")}</span>
               </button>
             )}
           </div>
@@ -359,10 +361,10 @@ const AdPreviewCard: React.FC<AdPreviewCardProps> = ({
           {adType !== "product_sales" && displayMutualButton && (
             <div className={styles.mutualPreview}>
               <button className={styles.mutualPreviewBtn} type="button">
-                Mutual+
+                {t("engage.mutual", "Mutual+")}
               </button>
               <span className={styles.mutualPreviewNote}>
-                Viewers will see this button and can add you as a mutual
+                {t("ad.mutualPreviewNote", "Viewers will see this button and can add you as a mutual")}
               </span>
             </div>
           )}

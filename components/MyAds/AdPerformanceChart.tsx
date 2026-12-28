@@ -2,6 +2,7 @@
 
 import React, { useId, useMemo, useState } from "react";
 import { BarChart3, ChevronDown, ChevronUp } from "lucide-react";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import { Ad, AnalyticsSeriesPoint } from "./types";
 import { buildFallbackAnalyticsSeries } from "./adUtils";
 import styles from "./MyAdsAnalytics.module.css";
@@ -26,6 +27,7 @@ function formatShortDate(isoDate: string): string {
  * Compact per-ad 14-day sparkline & expandable interactive chart rendered inside `MyAdCard`.
  */
 export default function AdPerformanceChart({ ad, series, timeNow }: AdPerformanceChartProps) {
+  const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [metric, setMetric] = useState<MetricKey>("views");
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
@@ -134,10 +136,10 @@ export default function AdPerformanceChart({ ad, series, timeNow }: AdPerformanc
       >
         <div className={styles.perAdChartToggleLeft}>
           <BarChart3 size={14} className={styles.perAdChartIcon} />
-          <span className={styles.perAdChartTitle}>14-Day Ad Chart</span>
+          <span className={styles.perAdChartTitle}>14D {t("myads.perAdChart", "Ad Chart")}</span>
           {todayPoint && (
             <span className={styles.perAdChartTodayMeta}>
-              Today: {todayPoint.views.toLocaleString()}v · {todayPoint.clicks.toLocaleString()}c
+              {t("myads.todayLabel", "Today:")} {todayPoint.views.toLocaleString()}v · {todayPoint.clicks.toLocaleString()}c
             </span>
           )}
         </div>
@@ -164,17 +166,17 @@ export default function AdPerformanceChart({ ad, series, timeNow }: AdPerformanc
             {activePoint && (
               <p className={styles.perAdChartDaySummary}>
                 <strong>{formatShortDate(activePoint.pt.date)}</strong>
-                <span> · {activePoint.pt.views.toLocaleString()} views</span>
-                <span> · {activePoint.pt.clicks.toLocaleString()} clicks</span>
+                <span> · {activePoint.pt.views.toLocaleString()} {t("myads.viewsTab", "views").toLowerCase()}</span>
+                <span> · {activePoint.pt.clicks.toLocaleString()} {t("myads.clicksTab", "clicks").toLowerCase()}</span>
                 <span> · {activePoint.pt.ctr.toFixed(2)}% CTR</span>
               </p>
             )}
             <div className={styles.analyticsMetricTabs} role="tablist" aria-label="Per-ad chart metric">
               {(
                 [
-                  { id: "views", label: "Views" },
-                  { id: "clicks", label: "Clicks" },
-                  { id: "ctr", label: "CTR %" },
+                  { id: "views", label: t("myads.viewsTab", "Views") },
+                  { id: "clicks", label: t("myads.clicksTab", "Clicks") },
+                  { id: "ctr", label: t("myads.ctrTab", "CTR %") },
                 ] as const
               ).map((tab) => (
                 <button
