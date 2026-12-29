@@ -7,6 +7,7 @@ import {
 } from "./crypto.ts";
 import { hmacSha384HexEdge } from "./cnsa2Crypto.ts";
 import { isUpstashQuotaCircuitOpen, isUpstashQuotaErrorMessage, tripUpstashQuotaCircuit } from "./rateLimit.ts";
+import { recordSecuritySignalEdge } from "./securitySignals.ts";
 
 export const WALLET_UNLOCK_TOKEN_PREFIX = "wut:v1:";
 export const WALLET_UNLOCK_TOKEN_TTL_MS = 5 * 60 * 1000;
@@ -461,11 +462,37 @@ async function clearEdgeRedisPinFailBuckets(cleanEmail: string): Promise<void> {
   }).catch(() => {});
 }
 
+async function emitEdgePinFailureSignals(
+  cleanEmail: string,
+  signalBucket: string,
+  status: PinLockStatus,
+  ctx?: { ip?: string | null; path?: string | null },
+): Promise<void> {
+  if (status.serviceUnavailable) return;
+  const safeEmail = cleanEmail.includes("@") ? cleanEmail : undefined;
+  await recordSecuritySignalEdge("wallet_pin_failed", {
+    email: safeEmail,
+    ip: ctx?.ip || undefined,
+    path: ctx?.path || undefined,
+    detail: `runtime=edge bucket=${signalBucket}`,
+  });
+  if (status.locked) {
+    await recordSecuritySignalEdge("wallet_pin_lockout", {
+      email: safeEmail,
+      ip: ctx?.ip || undefined,
+      path: ctx?.path || undefined,
+      detail: `runtime=edge bucket=${signalBucket} locked ${status.minsLeft}m`,
+    });
+  }
+}
+
 export async function recordPinAttemptDb(
   // deno-lint-ignore no-explicit-any
   supabaseAdmin: any,
   email: string,
   success: boolean,
+  signalBucket = "wallet_pin_fail",
+  ctx?: { ip?: string | null; path?: string | null },
 ): Promise<PinLockStatus> {
   const cleanEmail = email.toLowerCase().trim();
 
@@ -502,13 +529,17 @@ export async function recordPinAttemptDb(
         const secondsLeft = locked
           ? (maxPositiveSecs > 0 ? Math.max(1, maxPositiveSecs) : PIN_LOCKOUT_SECONDS)
           : Math.max(0, dbSecondsLeft);
-        return {
+        const result: PinLockStatus = {
           locked,
           attempts,
           remainingAttempts: locked ? 0 : Math.max(0, PIN_MAX_FAILED_ATTEMPTS - attempts),
           secondsLeft,
           minsLeft: locked ? Math.max(1, Math.ceil(secondsLeft / 60)) : 0,
         };
+        if (!success) {
+          await emitEdgePinFailureSignals(cleanEmail, signalBucket, result, ctx);
+        }
+        return result;
       }
       if (!error && !data) {
         shouldFallbackDirect = true;
@@ -593,13 +624,15 @@ export async function recordPinAttemptDb(
     const secondsLeft = isNowLocked
       ? Math.max(PIN_LOCKOUT_SECONDS, redisInfo.attempts >= PIN_MAX_FAILED_ATTEMPTS ? redisInfo.ttlSeconds : 0)
       : 0;
-    return {
+    const result: PinLockStatus = {
       locked: isNowLocked,
       attempts: nextCount,
       remainingAttempts: isNowLocked ? 0 : Math.max(0, PIN_MAX_FAILED_ATTEMPTS - nextCount),
       secondsLeft,
       minsLeft: isNowLocked ? Math.max(1, Math.ceil(secondsLeft / 60)) : 0,
     };
+    await emitEdgePinFailureSignals(cleanEmail, signalBucket, result, ctx);
+    return result;
   } catch {
     return !success && redisInfo.attempts >= PIN_MAX_FAILED_ATTEMPTS
       ? buildLockedFromRedisStatus(redisInfo)
@@ -1103,7 +1136,7 @@ export async function verifyTransactionPinEdge(
       valid: false,
       statusCode: 403,
       code: "PIN_RESET_REQUIRED",
-      error: "For your security, your legacy Wallet PIN format is no longer supported. Please reset your Wallet PIN to continue.",
+      error: "Please reset your old PIN to continue.",
     };
   }
 
@@ -1135,7 +1168,7 @@ export async function verifyTransactionPinEdge(
       valid: false,
       statusCode: 503,
       code: "PIN_CONFIG_ERROR",
-      error: "Something went wrong, please try again.",
+      error: "Can't check your PIN right now. Please try again.",
     };
   }
 
@@ -1206,7 +1239,10 @@ export async function verifyTransactionPinEdge(
         valid: false,
         statusCode: 503,
         code: "PIN_CONFIG_ERROR",
-        error: "Something went wrong, please try again.",
+        error:
+          verifyRes.matchedKid === false
+            ? "Can't verify your PIN. Try again or use Forgot PIN?"
+            : "Can't check your PIN right now. Please try again.",
       };
     }
     if (!verifyRes.valid && verifyRes.legacyFormat === "hash:v1") {
@@ -1214,7 +1250,7 @@ export async function verifyTransactionPinEdge(
         valid: false,
         statusCode: 403,
         code: "PIN_RESET_REQUIRED",
-        error: "For your security, your legacy Wallet PIN format is no longer supported. Please reset your Wallet PIN to continue.",
+        error: "Please reset your old PIN to continue.",
       };
     }
     if (!verifyRes.valid) {

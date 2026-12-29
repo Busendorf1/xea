@@ -20,7 +20,12 @@ export interface InlineTranslationState {
  */
 export function useInlineTranslation(params: {
   sourceText: string;
-  scope: "highlight_content" | "pitch_message" | "notification_content" | "advertiser_bio";
+  scope:
+    | "highlight_content"
+    | "pitch_message"
+    | "bookmark_message"
+    | "notification_content"
+    | "advertiser_bio";
 }) {
   const { sourceText, scope } = params;
   const { language, languageMeta } = useI18n();

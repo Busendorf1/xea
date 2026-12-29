@@ -30,12 +30,14 @@ import { getPitchStateMapForBuyer, type BuyerPitchSummary } from "./pitchService
 export {
   type BookmarkSummary,
   type BookmarkMessageSummary,
+  MAX_PINNED_BOOKMARKS,
   bookmarkIdsCacheKey,
   checkBookmarkedAdIdsForUser,
   invalidateBookmarkSummaryCache,
   summaryCacheKey,
   getBookmarkSummaryForUser,
   toggleBookmarkForUser,
+  pinBookmarkForUser,
 } from "./bookmarkSummaryAndToggle";
 
 export {
@@ -57,6 +59,7 @@ function isMissingColumnError(err: { code?: unknown; message?: unknown } | null 
 interface BookmarkPageCursor {
   sortTs: string;
   adId: string;
+  pinnedAt?: string | null;
 }
 
 interface BookmarkPageRow {
@@ -65,6 +68,64 @@ interface BookmarkPageRow {
   sort_ts: string;
   last_bookmark_message: string | null;
   last_bookmark_message_at: string | null;
+  pinned_at: string | null;
+}
+
+const SAFE_ISO_TS_RE =
+  /^([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,9}))?(Z|[+-][0-9]{2}:?[0-9]{2})$/;
+
+function normalizeIsoPreservingMicros(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const m = SAFE_ISO_TS_RE.exec(trimmed);
+  if (m) {
+    const [, datePart, timePart, rawFrac = "", rawOffset] = m;
+    const normalizedOffset =
+      rawOffset === "Z" || rawOffset.includes(":")
+        ? rawOffset
+        : `${rawOffset.slice(0, 3)}:${rawOffset.slice(3)}`;
+    const wholeSecMs = Date.parse(`${datePart}T${timePart}${normalizedOffset}`);
+    if (Number.isNaN(wholeSecMs)) return null;
+    const utcBase = new Date(wholeSecMs).toISOString().slice(0, 19);
+    const trimmedFrac = rawFrac ? rawFrac.slice(0, 6).replace(/0+$/, "") : "";
+    const frac = trimmedFrac.length > 3 ? trimmedFrac : trimmedFrac.padEnd(3, "0");
+    return `${utcBase}.${frac}Z`;
+  }
+  const parsedMs = Date.parse(trimmed);
+  if (Number.isNaN(parsedMs)) return null;
+  return new Date(parsedMs).toISOString();
+}
+
+function splitIsoToEpochAndMicros(raw: string | null | undefined): { sec: number; micros: number } | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const m = SAFE_ISO_TS_RE.exec(trimmed);
+  if (m) {
+    const [, datePart, timePart, rawFrac = "", rawOffset] = m;
+    const normalizedOffset =
+      rawOffset === "Z" || rawOffset.includes(":")
+        ? rawOffset
+        : `${rawOffset.slice(0, 3)}:${rawOffset.slice(3)}`;
+    const wholeSecMs = Date.parse(`${datePart}T${timePart}${normalizedOffset}`);
+    if (Number.isNaN(wholeSecMs)) return null;
+    const micros = Number((rawFrac || "").slice(0, 6).padEnd(6, "0"));
+    return { sec: Math.floor(wholeSecMs / 1000), micros: Number.isFinite(micros) ? micros : 0 };
+  }
+  const ms = Date.parse(trimmed);
+  if (Number.isNaN(ms)) return null;
+  return { sec: Math.floor(ms / 1000), micros: (ms % 1000) * 1000 };
+}
+
+function compareIsoDesc(a: string | null | undefined, b: string | null | undefined): number {
+  const pa = splitIsoToEpochAndMicros(a);
+  const pb = splitIsoToEpochAndMicros(b);
+  if (!pa && !pb) return 0;
+  if (!pa) return 1;
+  if (!pb) return -1;
+  if (pb.sec !== pa.sec) return pb.sec - pa.sec;
+  return pb.micros - pa.micros;
 }
 
 function decodeBookmarkCursor(rawCursor?: string | null): BookmarkPageCursor | null {
@@ -74,24 +135,35 @@ function decodeBookmarkCursor(rawCursor?: string | null): BookmarkPageCursor | n
   try {
     const json = Buffer.from(trimmed, "base64url").toString("utf8");
     const parsed = JSON.parse(json);
+    const sortTs = normalizeIsoPreservingMicros(parsed?.sortTs);
     if (
       parsed &&
-      typeof parsed.sortTs === "string" &&
+      sortTs &&
       typeof parsed.adId === "string" &&
-      UUID_REGEX.test(parsed.adId.trim()) &&
-      !Number.isNaN(Date.parse(parsed.sortTs))
+      UUID_REGEX.test(parsed.adId.trim())
     ) {
       return {
-        sortTs: new Date(parsed.sortTs).toISOString(),
-        adId: parsed.adId.trim(),
+        sortTs,
+        adId: parsed.adId.trim().toLowerCase(),
+        pinnedAt: normalizeIsoPreservingMicros(parsed?.pinnedAt),
       };
     }
   } catch {}
   return null;
 }
 
-function encodeBookmarkCursor(sortTs: string, adId: string): string {
-  return Buffer.from(JSON.stringify({ sortTs, adId }), "utf8").toString("base64url");
+function encodeBookmarkCursor(
+  sortTs: string,
+  adId: string,
+  pinnedAt?: string | null
+): string {
+  const normalizedSort = normalizeIsoPreservingMicros(sortTs) || sortTs;
+  const payload: Record<string, string> = { sortTs: normalizedSort, adId };
+  const normalizedPin = normalizeIsoPreservingMicros(pinnedAt);
+  if (normalizedPin) {
+    payload.pinnedAt = normalizedPin;
+  }
+  return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
 }
 
 async function markBookmarksViewed(
@@ -147,6 +219,9 @@ export async function getBookmarkedFeedForUser(
   ads: any[];
   profiles: Record<string, any>;
   bookmarkedAdIds: string[];
+  pinnedAdIds: string[];
+  pinnedCount: number;
+  maxPins: number;
   unreadCount: number;
   nextCursor: string | null;
   hasMore: boolean;
@@ -161,6 +236,9 @@ export async function getBookmarkedFeedForUser(
     ads: [],
     profiles: {},
     bookmarkedAdIds: [],
+    pinnedAdIds: [],
+    pinnedCount: 0,
+    maxPins: 3,
     unreadCount: 0,
     nextCursor: null,
     hasMore: false,
@@ -184,13 +262,14 @@ export async function getBookmarkedFeedForUser(
   }
 
   try {
-    const [rpcRes, primaryViewerRes] = await Promise.all([
+    const [initialRpcRes, primaryViewerRes] = await Promise.all([
       Promise.resolve(
         supabaseReadOnly.rpc("get_user_bookmarks_page_atomic", {
           p_user_email: emailLower,
           p_limit: limit,
           p_cursor_sort_ts: cursor?.sortTs ?? null,
           p_cursor_ad_id: cursor?.adId ?? null,
+          p_cursor_pinned_at: cursor?.pinnedAt ?? null,
         })
       ).catch((err) => ({ data: null, error: err })),
       Promise.resolve(
@@ -201,6 +280,19 @@ export async function getBookmarkedFeedForUser(
           .maybeSingle()
       ).catch((err) => ({ data: null, error: err })),
     ]);
+
+    let rpcRes = initialRpcRes as { data: any; error: any };
+    if (rpcRes?.error && isMissingRpcError(rpcRes.error)) {
+      // Retry legacy 4-arg signature when 5-arg migration is not applied yet
+      rpcRes = (await Promise.resolve(
+        supabaseReadOnly.rpc("get_user_bookmarks_page_atomic", {
+          p_user_email: emailLower,
+          p_limit: limit,
+          p_cursor_sort_ts: cursor?.sortTs ?? null,
+          p_cursor_ad_id: cursor?.adId ?? null,
+        })
+      ).catch((err) => ({ data: null, error: err }))) as { data: any; error: any };
+    }
 
     let viewerRes = primaryViewerRes as { data: any; error: any };
     if (viewerRes?.error) {
@@ -236,49 +328,116 @@ export async function getBookmarkedFeedForUser(
       rawPageRows = rpcRes.data.map((r: any) => ({
         ad_id: String(r.ad_id || ""),
         bookmarked_at: String(r.bookmarked_at || r.created_at || ""),
-        sort_ts: String(r.sort_ts || r.bookmarked_at || r.created_at || ""),
+        sort_ts: normalizeIsoPreservingMicros(r.sort_ts || r.bookmarked_at || r.created_at) ||
+          String(r.sort_ts || r.bookmarked_at || r.created_at || ""),
         last_bookmark_message: r.last_bookmark_message ? String(r.last_bookmark_message) : null,
         last_bookmark_message_at: r.last_bookmark_message_at
           ? String(r.last_bookmark_message_at)
           : null,
+        pinned_at: normalizeIsoPreservingMicros(r.pinned_at),
       }));
     } else if (!rpcRes?.error || isMissingRpcError(rpcRes.error)) {
       // Safe fallback to ad_bookmarks select if migration RPC is not applied or mocked as null
       const effectiveUserId = await getEffectiveUserId();
-      let bmQuery: any = supabaseReadOnly
-        .from("ad_bookmarks")
-        .select("ad_id, created_at");
-      bmQuery = effectiveUserId
-        ? bmQuery.eq("user_id", effectiveUserId)
-        : bmQuery.eq("user_email", emailLower);
-      if (cursor?.sortTs && typeof bmQuery.lt === "function") {
-        bmQuery = bmQuery.lt("created_at", cursor.sortTs);
+      const buildFallbackBmQuery = (selectCols: string, includeUnpinnedFilter: boolean) => {
+        let q: any = supabaseReadOnly.from("ad_bookmarks").select(selectCols);
+        q = effectiveUserId
+          ? q.eq("user_id", effectiveUserId)
+          : q.eq("user_email", emailLower);
+        if (includeUnpinnedFilter && cursor?.sortTs && !cursor?.pinnedAt && typeof q.is === "function") {
+          q = q.is("pinned_at", null);
+        }
+        if (cursor?.sortTs && !cursor?.pinnedAt) {
+          if (typeof q.or === "function") {
+            q = q.or(
+              `created_at.lt.${cursor.sortTs},and(created_at.eq.${cursor.sortTs},ad_id.lt.${cursor.adId})`
+            );
+          } else if (typeof q.lt === "function") {
+            q = q.lt("created_at", cursor.sortTs);
+          }
+        }
+        return q
+          .order("created_at", { ascending: false })
+          .order("ad_id", { ascending: false })
+          .limit(limit + 1);
+      };
+
+      const fetchFallbackPinnedRows = async (): Promise<any[]> => {
+        if (cursor && !cursor.pinnedAt) return [];
+        try {
+          let pq: any = supabaseReadOnly.from("ad_bookmarks").select("ad_id, created_at, pinned_at");
+          if (typeof pq?.not !== "function") return [];
+          pq = effectiveUserId
+            ? pq.eq("user_id", effectiveUserId)
+            : pq.eq("user_email", emailLower);
+          pq = pq.not("pinned_at", "is", null);
+          if (typeof pq.order === "function") {
+            pq = pq.order("pinned_at", { ascending: false }).order("ad_id", { ascending: false });
+          }
+          const pinnedRes = await pq.limit(10);
+          if (pinnedRes?.error || !Array.isArray(pinnedRes?.data)) return [];
+          return pinnedRes.data;
+        } catch {
+          return [];
+        }
+      };
+
+      let bookmarksRes = await buildFallbackBmQuery("ad_id, created_at, pinned_at", true);
+      const supportsPinnedCol = !(bookmarksRes?.error && isMissingColumnError(bookmarksRes.error));
+      if (!supportsPinnedCol) {
+        bookmarksRes = await buildFallbackBmQuery("ad_id, created_at", false);
       }
-      const bookmarksRes = await bmQuery
-        .order("created_at", { ascending: false })
-        .limit(limit + 1);
 
       if (bookmarksRes?.error) {
         recordBookmarkDbFailure(bookmarksRes.error);
         return emptyResult;
       }
+      const extraPinnedRows = supportsPinnedCol ? await fetchFallbackPinnedRows() : [];
       recordBookmarkDbSuccess();
-      const rows = Array.isArray(bookmarksRes?.data) ? bookmarksRes.data : [];
+      const baseRows = Array.isArray(bookmarksRes?.data) ? bookmarksRes.data : [];
+      const seenFallbackIds = new Set<string>();
+      const rows: any[] = [];
+      for (const r of [...extraPinnedRows, ...baseRows]) {
+        const id = String(r?.ad_id || "");
+        if (!id || seenFallbackIds.has(id)) continue;
+        seenFallbackIds.add(id);
+        rows.push(r);
+      }
       rawPageRows = rows
-        .filter((r: any) => {
-          if (!cursor?.sortTs) return true;
-          const rowTs = Date.parse(String(r.created_at || ""));
-          const curTs = Date.parse(cursor.sortTs);
-          if (Number.isNaN(rowTs) || Number.isNaN(curTs)) return true;
-          return rowTs < curTs || (rowTs === curTs && String(r.ad_id || "") < cursor.adId);
-        })
         .map((r: any) => ({
           ad_id: String(r.ad_id || ""),
           bookmarked_at: String(r.created_at || ""),
-          sort_ts: String(r.created_at || ""),
+          sort_ts: normalizeIsoPreservingMicros(r.created_at) || String(r.created_at || ""),
           last_bookmark_message: null,
           last_bookmark_message_at: null,
-        }));
+          pinned_at: normalizeIsoPreservingMicros(r.pinned_at),
+        }))
+        .sort((a: BookmarkPageRow, b: BookmarkPageRow) => {
+          const aPinned = Boolean(a.pinned_at);
+          const bPinned = Boolean(b.pinned_at);
+          if (aPinned !== bPinned) return aPinned ? -1 : 1;
+          if (aPinned && bPinned) {
+            const pDiff = compareIsoDesc(a.pinned_at, b.pinned_at);
+            if (pDiff !== 0) return pDiff;
+            return b.ad_id.localeCompare(a.ad_id);
+          }
+          const sDiff = compareIsoDesc(a.sort_ts, b.sort_ts);
+          if (sDiff !== 0) return sDiff;
+          return b.ad_id.localeCompare(a.ad_id);
+        })
+        .filter((r: BookmarkPageRow) => {
+          if (!cursor?.sortTs && !cursor?.pinnedAt) return true;
+          if (cursor?.pinnedAt) {
+            if (!r.pinned_at) return true;
+            const cmp = compareIsoDesc(cursor.pinnedAt, r.pinned_at);
+            if (cmp === 0) return r.ad_id < cursor.adId;
+            return cmp < 0;
+          }
+          if (r.pinned_at) return false;
+          const cmp = compareIsoDesc(cursor.sortTs, r.sort_ts);
+          if (cmp === 0) return r.ad_id < cursor.adId;
+          return cmp < 0;
+        });
     } else {
       recordBookmarkDbFailure(rpcRes.error);
       return emptyResult;
@@ -544,6 +703,8 @@ export async function getBookmarkedFeedForUser(
         verification_token: token,
         served_at: servedAt,
         is_bookmarked: true,
+        is_pinned: Boolean(row.pinned_at),
+        pinned_at: row.pinned_at || null,
         is_seen: seenIdsSet.has(adId),
         is_earned: earnedIdsSet.has(adId),
         bookmarked_at: row.bookmarked_at,
@@ -589,12 +750,58 @@ export async function getBookmarkedFeedForUser(
       );
     }
 
+    const pinnedAdIds = orderedActiveAds
+      .filter((a) => Boolean(a.is_pinned && a.pinned_at))
+      .map((a) => String(a.id));
+
+    let totalPinnedCount = pinnedAdIds.length;
+    if (hasMore && !cursor && pinnedAdIds.length === limit && limit < 3) {
+      try {
+        let pq: any = supabaseReadOnly.from("ad_bookmarks").select("ad_id, pinned_at");
+        if (typeof pq?.not === "function") {
+          pq = pq.eq("user_email", emailLower).not("pinned_at", "is", null);
+          if (typeof pq.order === "function") {
+            pq = pq.order("pinned_at", { ascending: false }).order("ad_id", { ascending: false });
+          }
+          const pRes = await pq.limit(10);
+          if (!pRes?.error && Array.isArray(pRes?.data)) {
+            const pIds = pRes.data
+              .map((r: any) => String(r?.ad_id || "").trim())
+              .filter(Boolean);
+            if (pIds.length > 0) {
+              const { data: activePinRows } = await supabaseReadOnly
+                .from("addsactive")
+                .select("id, completed_at, is_paused, impressions, impression_count, is_admin_post, cost_per_impression, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at")
+                .in("id", pIds);
+              if (Array.isArray(activePinRows)) {
+                const nowCheck = Date.now();
+                totalPinnedCount = Math.max(
+                  pinnedAdIds.length,
+                  activePinRows.filter((ad: any) => {
+                    const tgt = Number(ad.impressions || 0);
+                    const cnt = Number(ad.impression_count || 0);
+                    const pl = computeCampaignBroadeningPlan(ad as any, nowCheck);
+                    return (
+                      !ad.completed_at &&
+                      !pl.isExpiredPlatformPost &&
+                      (tgt <= 0 || cnt < tgt)
+                    );
+                  }).length
+                );
+              }
+            }
+          }
+        }
+      } catch {}
+    }
+
     const lastPageRow = pageRows[pageRows.length - 1];
     const nextCursor =
       hasMore && lastPageRow
         ? encodeBookmarkCursor(
             lastPageRow.sort_ts || lastPageRow.bookmarked_at || new Date().toISOString(),
-            lastPageRow.ad_id
+            lastPageRow.ad_id,
+            lastPageRow.pinned_at
           )
         : null;
 
@@ -602,6 +809,9 @@ export async function getBookmarkedFeedForUser(
       ads: sanitized.items,
       profiles: sanitized.profiles,
       bookmarkedAdIds,
+      pinnedAdIds,
+      pinnedCount: totalPinnedCount,
+      maxPins: 3,
       unreadCount: 0,
       nextCursor,
       hasMore,

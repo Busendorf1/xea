@@ -114,7 +114,7 @@ export function AdminUserSuiteSecurityTab({
                 );
                 if (target !== null) {
                   const n = parseInt(target, 10);
-                  if (!isNaN(n)) handleResetClicks && handleResetClicks(activeUser, n);
+                  if (!isNaN(n)) handleResetClicks?.(activeUser, n);
                 }
               }}
             >

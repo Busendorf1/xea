@@ -173,14 +173,17 @@ describe("XEA Security, Kora Float Hardening, Approval Panel & 500M Scale Regres
 
   it("C4 & Edge Withdrawals: ambiguous Kora errors stay processing, cron skips needs_reconciliation & caps limit(100), Edge uses idempotency", () => {
     const dispatch = readRepoFile("lib/withdrawals/initiatePayoutDispatch.ts");
-    const cron = readRepoFile("app/api/cron/process-payouts/route.ts");
+    const cronRoute = readRepoFile("app/api/cron/process-payouts/route.ts");
+    const cron = `${cronRoute}\n${readRepoFile("lib/services/payoutDispatcherService.ts")}`;
     const edgeWd = readRepoFile("supabase/functions/withdrawals-action/index.ts");
     const edgePayAct = readRepoFile("supabase/functions/_shared/paymentActivation.ts");
 
     expect(dispatch).toContain('status: "processing"');
     expect(dispatch).not.toContain('status: "pending",\n        metadata: {\n          ...paymentMetadata,\n          needs_reconciliation: true');
 
-    expect(cron).toContain(".limit(100)");
+    expect(cronRoute).toContain("runPayoutDispatchCycle");
+    expect(cron).toContain(".limit(fetchLimit)");
+    expect(cron).toContain("DEFAULT_PAYOUT_FETCH_LIMIT = 100");
     expect(cron).toContain("row?.metadata?.needs_reconciliation === true");
     expect(cron).toContain("KoraService.verifyPayout(payment.reference)");
 
@@ -279,6 +282,9 @@ describe("XEA Security, Kora Float Hardening, Approval Panel & 500M Scale Regres
     expect(adSub).toContain("/api/campaigns/upload-video-url");
     expect(flushWorker).toContain('DISTRIBUTED_LOCK_KEY = "lock:flush:impressions"');
     expect(flushWorker).toContain('redis.call("get", KEYS[1]) == ARGV[1]');
-    expect(flushCron).toContain('redis.call("get", KEYS[1]) == ARGV[1]');
+    const fencedLock = readRepoFile("lib/redis/fencedLock.ts");
+    expect(flushCron).toContain("runWithFencedDistributedLock");
+    expect(flushCron).toContain("lock:flush:impressions:ad_impressions");
+    expect(fencedLock).toContain('redis.call("GET", KEYS[1]) == ARGV[1]');
   });
 });

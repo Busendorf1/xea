@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import redisConnection, { isRedisReady } from "../redis";
+import { deleteRedisKeysClusterSafe } from "../redis/clusterKeys";
 import supabaseAdmin from "../utils/dbAdmin";
 import { computeCampaignBroadeningPlan } from "../targetingEngine";
 import { evictAdFromL1FeedCaches, invalidateCachedUserCampaigns } from "../utils/cache";
@@ -22,6 +23,9 @@ const LUA_RELEASE_LEASE = `
 export interface TransitionedRolloverAd {
   id: string;
   user_email?: string | null;
+  ad_type?: string | null;
+  is_admin_post?: boolean;
+  country?: string | string[] | null;
   product_name?: string | null;
   ad_content?: string | null;
   impressions?: number;
@@ -97,20 +101,42 @@ async function evictCachesForTransitionedAds(ads: TransitionedRolloverAd[]): Pro
   }
 
   if (safeIsRedisReady() && detailKeys.length > 0) {
-    await redisConnection
-      .del(...detailKeys, "campaigns:shared_pool:v1")
-      .catch(() => {});
+    const delPromises: Promise<unknown>[] = [
+      deleteRedisKeysClusterSafe(
+        redisConnection,
+        [...detailKeys, "campaigns:shared_pool:v1"],
+        200
+      ),
+    ];
+    if (typeof (redisConnection as any).incr === "function") {
+      delPromises.push(redisConnection.incr("feed:pool:version").catch(() => {}));
+      delPromises.push(redisConnection.incr("admin:campaigns:version").catch(() => {}));
+    }
+    await Promise.allSettled(delPromises);
     try {
-      const { evictAdFromRedisCategoryPools } = await import("../feed/categoryPoolKeys");
-      await Promise.allSettled(
-        ads.map((ad) =>
-          evictAdFromRedisCategoryPools(redisConnection, String(ad.id), {
-            adType: (ad as any).ad_type,
-            isAdminPost: Boolean((ad as any).is_admin_post),
-            country: (ad as any).country,
-          })
-        )
+      const { evictAdFromRedisCategoryPools, FEED_POOL_VERSION_KEY } = await import(
+        "../feed/categoryPoolKeys"
       );
+      let poolVersion: string | null = null;
+      if (typeof (redisConnection as any).get === "function") {
+        try {
+          const rawVer = await redisConnection.get(FEED_POOL_VERSION_KEY);
+          if (rawVer && /^\d+$/.test(String(rawVer))) poolVersion = String(rawVer);
+        } catch {}
+      }
+      const POOL_CHUNK = 25;
+      for (let i = 0; i < ads.length; i += POOL_CHUNK) {
+        await Promise.allSettled(
+          ads.slice(i, i + POOL_CHUNK).map((ad) =>
+            evictAdFromRedisCategoryPools(redisConnection, String(ad.id), {
+              adType: ad.ad_type,
+              isAdminPost: Boolean(ad.is_admin_post),
+              country: ad.country ?? null,
+              poolVersion,
+            })
+          )
+        );
+      }
     } catch {}
   }
 
@@ -180,7 +206,7 @@ async function notifyAdvertisersOfRollover(ads: TransitionedRolloverAd[]): Promi
 
   if (safeIsRedisReady()) {
     const notifCacheKeys = Array.from(new Set(notifRows.map((r) => `notifications:user:${r.user_email}`)));
-    redisConnection.del(...notifCacheKeys).catch(() => {});
+    await deleteRedisKeysClusterSafe(redisConnection, notifCacheKeys, 200);
   }
 
   await Promise.allSettled(notifRows.map((row) => dispatchNotificationWebhook(row)));
@@ -194,6 +220,7 @@ async function runFallbackKeysetBatch(cursorId: string | null, batchSize: number
     stage1Updated: 0,
     dailyRolledCount: 0,
     newlyEntered: [] as TransitionedRolloverAd[],
+    stage1Transitioned: [] as TransitionedRolloverAd[],
     nextCursorId: null as string | null,
     hasMore: false,
   };
@@ -212,7 +239,7 @@ async function runFallbackKeysetBatch(cursorId: string | null, batchSize: number
     };
 
     const primaryBatchQ = buildBatchQuery(
-      "id, user_email, product_name, ad_content, impressions, impression_count, cost_per_impression, is_admin_post, is_paused, completed_at, is_rollover, rollover_notified_at, broadening_stage, created_at, approved_at, scheduled_start_at, scheduled_end_at, campaign_days, user_frequency_cap"
+      "id, user_email, ad_type, country, product_name, ad_content, impressions, impression_count, cost_per_impression, is_admin_post, is_paused, completed_at, is_rollover, rollover_notified_at, broadening_stage, created_at, approved_at, scheduled_start_at, scheduled_end_at, campaign_days, user_frequency_cap, extension_days_used, allow_new_signups, allow_smart_broadening, broadening_control_updated_at"
     );
     if (!primaryBatchQ) return emptyResult;
 
@@ -234,7 +261,8 @@ async function runFallbackKeysetBatch(cursorId: string | null, batchSize: number
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     const rolloverRows: any[] = [];
-    const stage1Ids: string[] = [];
+    const stage1Rows: any[] = [];
+    const stage0ResetRows: any[] = [];
 
     for (const row of rows) {
       if (row.is_admin_post) continue;
@@ -242,51 +270,75 @@ async function runFallbackKeysetBatch(cursorId: string | null, batchSize: number
       if (plan.isRollover && !row.is_rollover) {
         rolloverRows.push(row);
       } else if (plan.broadeningStage === 1 && Number(row.broadening_stage || 0) < 1) {
-        stage1Ids.push(row.id);
+        stage1Rows.push(row);
+      } else if (
+        plan.broadeningStage === 0 &&
+        !plan.isRollover &&
+        !row.is_rollover &&
+        Number(row.broadening_stage || 0) === 1
+      ) {
+        stage0ResetRows.push(row);
       }
     }
 
     if (rolloverRows.length > 0) {
       const ids = rolloverRows.map((r) => r.id);
-      await supabaseAdmin
-        .from("addsactive")
-        .update({
-          is_rollover: true,
-          broadening_stage: 2,
-          rollover_started_at: nowIso,
-        })
-        .in("id", ids)
-        .then(() => {}, () => {});
+      const patch = {
+        is_rollover: true,
+        broadening_stage: 2,
+        rollover_started_at: nowIso,
+      };
+      await Promise.allSettled([
+        supabaseAdmin.from("addsactive").update(patch).in("id", ids),
+        supabaseAdmin.from("adds").update(patch).in("id", ids),
+      ]);
     }
 
-    if (stage1Ids.length > 0) {
-      await supabaseAdmin
-        .from("addsactive")
-        .update({ broadening_stage: 1 })
-        .in("id", stage1Ids)
-        .then(() => {}, () => {});
+    if (stage1Rows.length > 0) {
+      const stage1Ids = stage1Rows.map((r) => r.id);
+      await Promise.allSettled([
+        supabaseAdmin.from("addsactive").update({ broadening_stage: 1 }).in("id", stage1Ids),
+        supabaseAdmin.from("adds").update({ broadening_stage: 1 }).in("id", stage1Ids),
+      ]);
+    }
+
+    if (stage0ResetRows.length > 0) {
+      const stage0ResetIds = stage0ResetRows.map((r) => r.id);
+      await Promise.allSettled([
+        supabaseAdmin.from("addsactive").update({ broadening_stage: 0 }).in("id", stage0ResetIds),
+        supabaseAdmin.from("adds").update({ broadening_stage: 0 }).in("id", stage0ResetIds),
+      ]);
     }
 
     const nextCursorId = rows.length > 0 ? String(rows[rows.length - 1].id) : null;
-    const newlyEntered: TransitionedRolloverAd[] = rolloverRows
-      .filter((r) => !r.rollover_notified_at)
-      .map((r) => ({
-        id: r.id,
-        user_email: r.user_email,
-        product_name: r.product_name,
-        ad_content: typeof r.ad_content === "string" ? r.ad_content.slice(0, 80) : "",
-        impressions: Number(r.impressions || 0),
-        impression_count: Number(r.impression_count || 0),
-        remaining_impressions: Math.max(0, Number(r.impressions || 0) - Number(r.impression_count || 0)),
-        rollover_notified_at: r.rollover_notified_at || null,
-      }));
+    const newlyEntered: TransitionedRolloverAd[] = rolloverRows.map((r) => ({
+      id: r.id,
+      user_email: r.user_email,
+      ad_type: r.ad_type ?? null,
+      is_admin_post: Boolean(r.is_admin_post),
+      country: r.country ?? null,
+      product_name: r.product_name,
+      ad_content: typeof r.ad_content === "string" ? r.ad_content.slice(0, 80) : "",
+      impressions: Number(r.impressions || 0),
+      impression_count: Number(r.impression_count || 0),
+      remaining_impressions: Math.max(0, Number(r.impressions || 0) - Number(r.impression_count || 0)),
+      rollover_notified_at: r.rollover_notified_at || null,
+    }));
+    const stage1Transitioned: TransitionedRolloverAd[] = [...stage1Rows, ...stage0ResetRows].map((r) => ({
+      id: r.id,
+      user_email: r.user_email,
+      ad_type: r.ad_type ?? null,
+      is_admin_post: Boolean(r.is_admin_post),
+      country: r.country ?? null,
+    }));
 
     return {
       processedCount: rows.length,
       transitionedCount: rolloverRows.length,
-      stage1Updated: stage1Ids.length,
+      stage1Updated: stage1Rows.length,
       dailyRolledCount: 0,
       newlyEntered,
+      stage1Transitioned,
       nextCursorId,
       hasMore: rows.length === batchSize,
     };
@@ -342,6 +394,7 @@ export async function runRolloverSweep(options?: {
   let archivedPlatformCount = 0;
   let hasMore = false;
   const allTransitioned: TransitionedRolloverAd[] = [];
+  const allEvictCandidates = new Map<string, TransitionedRolloverAd>();
 
   try {
     for (let i = 0; i < maxBatches; i++) {
@@ -358,8 +411,9 @@ export async function runRolloverSweep(options?: {
       let batchHasMore = false;
       let batchNextCursor: string | null = null;
       let newlyEntered: TransitionedRolloverAd[] = [];
+      let stage1Transitioned: TransitionedRolloverAd[] = [];
 
-      if (rpcErr || !rpcRes) {
+      if (rpcErr || !rpcRes || rpcRes.success === false) {
         const fb = await runFallbackKeysetBatch(cursorId, batchSize);
         batchProcessed = fb.processedCount;
         batchTransitioned = fb.transitionedCount;
@@ -368,6 +422,7 @@ export async function runRolloverSweep(options?: {
         batchHasMore = fb.hasMore;
         batchNextCursor = fb.nextCursorId;
         newlyEntered = fb.newlyEntered;
+        stage1Transitioned = fb.stage1Transitioned;
       } else {
         batchProcessed = Number(rpcRes.processed_count || 0);
         batchTransitioned = Number(rpcRes.transitioned_count || 0);
@@ -376,6 +431,9 @@ export async function runRolloverSweep(options?: {
         batchHasMore = Boolean(rpcRes.has_more);
         batchNextCursor = rpcRes.next_cursor_id ? String(rpcRes.next_cursor_id) : null;
         newlyEntered = Array.isArray(rpcRes.newly_entered) ? rpcRes.newly_entered : [];
+        stage1Transitioned = Array.isArray(rpcRes.stage1_transitioned)
+          ? rpcRes.stage1_transitioned
+          : [];
       }
 
       processedCount += batchProcessed;
@@ -387,7 +445,13 @@ export async function runRolloverSweep(options?: {
 
       if (newlyEntered.length > 0) {
         allTransitioned.push(...newlyEntered);
+        for (const ad of newlyEntered) {
+          if (ad?.id) allEvictCandidates.set(String(ad.id), ad);
+        }
         notifiedCount += await notifyAdvertisersOfRollover(newlyEntered);
+      }
+      for (const ad of stage1Transitioned) {
+        if (ad?.id) allEvictCandidates.set(String(ad.id), ad);
       }
 
       if (!batchHasMore || batchProcessed === 0) {
@@ -397,8 +461,8 @@ export async function runRolloverSweep(options?: {
       }
     }
 
-    if (allTransitioned.length > 0) {
-      await evictCachesForTransitionedAds(allTransitioned);
+    if (allEvictCandidates.size > 0) {
+      await evictCachesForTransitionedAds(Array.from(allEvictCandidates.values()));
     }
 
     const { data: archivedRes, error: archErr } = await supabaseAdmin.rpc(

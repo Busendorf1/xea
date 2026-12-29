@@ -5,7 +5,6 @@ import { AdminAdMediaBox } from "./AdminAdMediaBox";
 import { AdminUserOperationsSuiteModal } from "./AdminUserOperationsSuiteModal";
 import { EditAdCampaignModal } from "./modals/EditAdCampaignModal";
 import { EditHighlightModal } from "./modals/EditHighlightModal";
-import { ReplyTicketModal } from "./modals/ReplyTicketModal";
 import { InspectReportedAdModal } from "./modals/InspectReportedAdModal";
 import { AdvertiserBanModal } from "./modals/AdvertiserBanModal";
 
@@ -47,12 +46,6 @@ export interface AdminDashboardModalsProps {
   setEditHighlightData: (d: any) => void;
   handleSaveHighlightEdit: (e: React.FormEvent) => void;
   interestsList: string[];
-  replyingTicket: any;
-  setReplyingTicket: (t: any) => void;
-  replyText: string;
-  setReplyText: (s: string) => void;
-  replyLoading: boolean;
-  handleReplyTicket: (id: string) => void;
   inspectingAd: any;
   setInspectingAd: (a: any) => void;
   handleDeactivateReportedAd: (adId: string, reportId: string) => void;
@@ -94,12 +87,6 @@ export const AdminDashboardModals: React.FC<AdminDashboardModalsProps> = React.m
     setEditHighlightData,
     handleSaveHighlightEdit,
     interestsList,
-    replyingTicket,
-    setReplyingTicket,
-    replyText,
-    setReplyText,
-    replyLoading,
-    handleReplyTicket,
     inspectingAd,
     setInspectingAd,
     handleDeactivateReportedAd,
@@ -151,15 +138,6 @@ export const AdminDashboardModals: React.FC<AdminDashboardModalsProps> = React.m
           setEditHighlightData={setEditHighlightData}
           handleSaveHighlightEdit={handleSaveHighlightEdit}
           interestsList={interestsList}
-        />
-
-        <ReplyTicketModal
-          replyingTicket={replyingTicket}
-          setReplyingTicket={setReplyingTicket}
-          replyText={replyText}
-          setReplyText={setReplyText}
-          replyLoading={replyLoading}
-          handleReplyTicket={handleReplyTicket}
         />
 
         <InspectReportedAdModal

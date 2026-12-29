@@ -92,7 +92,7 @@ export function computeAudienceDailyViewSummary(
   frequencyCapInput: number
 ): AudienceDailyViewSummary {
   const targetAttentions = Math.max(0, Math.floor(Number(targetAttentionsInput) || 0));
-  const campaignDays = Math.max(1, Math.min(90, Math.floor(Number(campaignDaysInput) || 1)));
+  const campaignDays = Math.max(1, Math.min(365, Math.floor(Number(campaignDaysInput) || 1)));
   const frequencyCap = clampFrequencyCap(frequencyCapInput, 1);
   const effectiveCapPerUser =
     targetAttentions > 0 ? Math.min(frequencyCap, targetAttentions) : frequencyCap;

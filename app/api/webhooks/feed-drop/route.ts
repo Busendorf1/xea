@@ -23,6 +23,8 @@ export const dynamic = "force-dynamic";
  * and broadcasts sanitized payloads to scrolling users via `live:feed:new_ad` Redis PubSub.
  */
 export async function POST(req: NextRequest) {
+  let acquiredRedisNonceKey: string | null = null;
+  let acquiredDbEventKey: string | null = null;
   try {
     const rawBody = await req.text();
     if (!rawBody) {
@@ -97,30 +99,17 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Invalid webhook signature or unauthorized" }, { status: 401 });
     }
 
-    // Replay protection on nonce or payload hash fallback (Redis primary with 660s TTL > 600s skew window, durable DB fallback)
-    const payloadHash = crypto.createHash("sha384").update(rawBody).digest("hex");
-    const replayKey = nonceHeader || `hash:${payloadHash}`;
-    if (isRedisReady()) {
-      const nonceKey = `webhook:feed_drop:nonce:${replayKey}`;
-      const acquired = await redisConnection.set(nonceKey, "1", "EX", 660, "NX").catch(() => null);
-      if (!acquired) {
-        return NextResponse.json({ received: true, duplicate: true });
-      }
-    } else {
-      const { error: dbErr } = await supabaseAdmin.from("webhook_events").insert({
-        provider: "feed_drop",
-        event_key: replayKey,
-        payload_hash: payloadHash,
-      });
-      if (dbErr) {
-        if (dbErr.code === "23505" || String(dbErr.message || "").toLowerCase().includes("duplicate")) {
-          return NextResponse.json({ received: true, duplicate: true });
-        }
-        return NextResponse.json({ error: "Replay guard unavailable" }, { status: 503 });
-      }
+    // Validate JSON & payload shape BEFORE burning replay nonces so malformed payloads return 400
+    // and never poison valid retry nonces.
+    let parsed: any;
+    try {
+      parsed = JSON.parse(rawBody);
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON webhook payload" }, { status: 400 });
     }
-
-    const parsed = JSON.parse(rawBody);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return NextResponse.json({ error: "Invalid JSON webhook payload" }, { status: 400 });
+    }
 
     // Support both standard `{ event: "ad.dropped", data: { ad, publisherProfile } }`
     // and Supabase DB Webhook `{ type: "INSERT" | "UPDATE", table: "addsactive", record: {...} }`
@@ -135,6 +124,38 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ received: true, skipped: "Ad is paused or completed" });
     }
 
+    // Replay protection on nonce or payload hash fallback (Redis primary with 660s TTL > 600s skew window, durable DB fallback)
+    const payloadHash = crypto.createHash("sha384").update(rawBody).digest("hex");
+    const replayKey = nonceHeader || `hash:${payloadHash}`;
+    let replayCheckedInRedis = false;
+    if (isRedisReady()) {
+      try {
+        const nonceKey = `webhook:feed_drop:nonce:${replayKey}`;
+        const acquired = await redisConnection.set(nonceKey, "1", "EX", 660, "NX");
+        if (!acquired) {
+          return NextResponse.json({ received: true, duplicate: true });
+        }
+        acquiredRedisNonceKey = nonceKey;
+        replayCheckedInRedis = true;
+      } catch (redisErr) {
+        console.warn("⚠️ feed-drop nonce check Redis warning; falling back to durable webhook_events:", redisErr);
+      }
+    }
+    if (!replayCheckedInRedis) {
+      const { error: dbErr } = await supabaseAdmin.from("webhook_events").insert({
+        provider: "feed_drop",
+        event_key: replayKey,
+        payload_hash: payloadHash,
+      });
+      if (dbErr) {
+        if (dbErr.code === "23505" || String(dbErr.message || "").toLowerCase().includes("duplicate")) {
+          return NextResponse.json({ received: true, duplicate: true });
+        }
+        return NextResponse.json({ error: "Replay guard unavailable" }, { status: 503 });
+      }
+      acquiredDbEventKey = replayKey;
+    }
+
     // Prevent infinite self-recursion when FEED_DROP_WEBHOOK_URL points back to /api/webhooks/feed-drop (M-06)
     await dispatchFeedDropWebhook(adRecord, publisherProfile, { skipExternalWebhook: true });
 
@@ -144,6 +165,43 @@ export async function POST(req: NextRequest) {
       adId: adRecord.id,
     });
   } catch (err: any) {
+    if (acquiredRedisNonceKey && isRedisReady() && typeof (redisConnection as any).del === "function") {
+      await redisConnection.del(acquiredRedisNonceKey).catch((relErr: unknown) => {
+        console.warn("⚠️ Failed to release feed-drop Redis nonce on error:", relErr);
+      });
+    }
+    if (acquiredDbEventKey) {
+      try {
+        const delRes = await supabaseAdmin
+          .from("webhook_events")
+          .delete()
+          .eq("provider", "feed_drop")
+          .eq("event_key", acquiredDbEventKey);
+        if (delRes?.error) {
+          console.error(
+            JSON.stringify({
+              level: "critical",
+              event: "feed_drop_webhook_idempotency_lock_leak",
+              provider: "feed_drop",
+              eventKey: acquiredDbEventKey,
+              error: delRes.error.message || String(delRes.error),
+              timestamp: new Date().toISOString(),
+            })
+          );
+        }
+      } catch (delErr) {
+        console.error(
+          JSON.stringify({
+            level: "critical",
+            event: "feed_drop_webhook_idempotency_lock_leak",
+            provider: "feed_drop",
+            eventKey: acquiredDbEventKey,
+            error: delErr instanceof Error ? delErr.message : String(delErr),
+            timestamp: new Date().toISOString(),
+          })
+        );
+      }
+    }
     console.error("❌ Error in POST /api/webhooks/feed-drop:", err?.message || err);
     return NextResponse.json({ error: "Webhook processing failed" }, { status: 500 });
   }

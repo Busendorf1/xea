@@ -312,17 +312,17 @@ export default function MultimediaCarousel({ rawMedia, adMediaType }: Multimedia
       <div className={styles.textOnlyBadge}>
         {adMediaType === "video" ? (
           <>
-            <Video size={28} color="#1d9bf0" />
+            <Video size={26} className={styles.textCampaignIcon} />
             <span className={styles.textCampaignLabel}>Video Ad</span>
           </>
         ) : adMediaType === "image" ? (
           <>
-            <ImageIcon size={28} color="#1d9bf0" />
+            <ImageIcon size={26} className={styles.textCampaignIcon} />
             <span className={styles.textCampaignLabel}>Image Ad</span>
           </>
         ) : (
           <>
-            <Megaphone size={28} color="#1d9bf0" />
+            <Megaphone size={26} className={styles.textCampaignIcon} />
             <span className={styles.textCampaignLabel}>Text Campaign</span>
           </>
         )}

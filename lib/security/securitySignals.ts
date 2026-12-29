@@ -2,6 +2,25 @@ import crypto from "crypto";
 import type { NextRequest } from "next/server";
 import * as redisMod from "../redis";
 import { getTrustedClientIp } from "../edgeRateLimit";
+import {
+  SECURITY_SIGNAL_DEFINITIONS,
+  SECURITY_SIGNAL_TYPES,
+  type SecuritySeverity,
+  type SecuritySignalDefinition,
+  type SecuritySignalType,
+} from "./securitySignalDefinitions";
+import { canonicalizeIp, ipv4Subnet24, isLoopbackOrInvalidIp } from "./ipUtils";
+
+export {
+  SECURITY_SIGNAL_DEFINITIONS,
+  SECURITY_SIGNAL_TYPES,
+  type SecuritySeverity,
+  type SecuritySignalDefinition,
+  type SecuritySignalType,
+  canonicalizeIp,
+  ipv4Subnet24,
+  isLoopbackOrInvalidIp,
+};
 
 const redisConnection = redisMod.default ?? redisMod.redisConnection;
 
@@ -17,329 +36,6 @@ const redisConnection = redisMod.default ?? redisMod.redisConnection;
  * All writers are fire-and-forget and NEVER throw: telemetry must not break request handling.
  */
 
-export type SecuritySignalType =
-  | "admin_access_denied"
-  | "admin_unauthenticated"
-  | "admin_origin_rejected"
-  | "admin_new_device"
-  | "admin_new_network"
-  | "admin_velocity_limit"
-  | "invalid_bearer_token"
-  | "blocked_account_access"
-  | "rate_limit_exceeded"
-  | "webhook_signature_invalid"
-  | "cron_unauthorized_probe"
-  | "poh_fraud_spoofing"
-  | "transfer_velocity_abuse"
-  | "ledger_variance_alert"
-  | "wallet_pin_failed"
-  | "wallet_pin_lockout"
-  | "withdrawal_gate_blocked"
-  | "withdrawal_anomaly_review"
-  | "withdrawal_global_cap_tripped"
-  | "withdrawal_bot_challenge_failed"
-  | "withdrawal_cap_updated"
-  | "withdrawal_auto_restored"
-  | "blocked_ip_hit"
-  | "credential_stuffing_burst"
-  | "session_geo_jump";
-
-export type SecuritySeverity = "low" | "medium" | "high" | "critical";
-
-export interface SecuritySignalDefinition {
-  type: SecuritySignalType;
-  label: string;
-  severity: SecuritySeverity;
-  /** What the signal means in plain language. */
-  description: string;
-  /** Count in the last hour at/above which the signal turns amber. */
-  warnPerHour: number;
-  /** Count in the last hour at/above which the signal turns red. */
-  criticalPerHour: number;
-  /** Recommended response when the signal fires. */
-  action: string;
-}
-
-export const SECURITY_SIGNAL_DEFINITIONS: Record<SecuritySignalType, SecuritySignalDefinition> = {
-  admin_new_device: {
-    type: "admin_new_device",
-    label: "Admin login from new device",
-    severity: "critical",
-    description:
-      "An admin account made an authenticated /api/admin call from a User-Agent fingerprint not previously seen for that admin.",
-    warnPerHour: 1,
-    criticalPerHour: 2,
-    action:
-      "Confirm with that admin immediately. If unauthorized: revoke all Auth0 sessions (Auth0 Dashboard → Users → Sessions), reset their password and enforce MFA, temporarily remove their address from the server ADMIN_EMAIL env var, and inspect Supabase `admin_audit_logs` + Reconciliation for actions around the event timestamp/IP.",
-  },
-  admin_new_network: {
-    type: "admin_new_network",
-    label: "Admin session from new network",
-    severity: "high",
-    description:
-      "An admin account called /api/admin from an unseen IP subnet (/24 IPv4 or /64 IPv6). Mobile networks rotate IPs, so confirm before revoking.",
-    warnPerHour: 1,
-    criticalPerHour: 4,
-    action:
-      "Check the IP and timestamp in Recent security events. If the admin was not switching Wi-Fi/mobile networks or travelling, treat as account takeover: revoke Auth0 sessions, rotate password + MFA, and audit recent entries in Supabase `admin_audit_logs`.",
-  },
-  admin_access_denied: {
-    type: "admin_access_denied",
-    label: "Non-admin or unverified admin probe",
-    severity: "high",
-    description:
-      "A logged-in non-admin user (or an admin session with email_verified=false) called an /api/admin endpoint and was rejected with 403.",
-    warnPerHour: 1,
-    criticalPerHour: 5,
-    action:
-      "Check the email and path in Recent security events. Open User Accounts → Security & Bans to suspend or permanently ban repeat offenders, and block persistent offending IPs at your edge/WAF.",
-  },
-  admin_origin_rejected: {
-    type: "admin_origin_rejected",
-    label: "Cross-site admin request (CSRF)",
-    severity: "high",
-    description:
-      "An admin mutation (POST/PUT/PATCH/DELETE) arrived without a Bearer token and had a missing or foreign Origin/Referer header, so verifyAdminUser rejected it.",
-    warnPerHour: 1,
-    criticalPerHour: 3,
-    action:
-      "Have admins sign out via /auth/logout and sign back in, disable untrusted browser extensions, and avoid opening external links while logged into /admin. Block any external attacking origin/IP at your edge/WAF.",
-  },
-  admin_velocity_limit: {
-    type: "admin_velocity_limit",
-    label: "Admin financial velocity cap hit",
-    severity: "critical",
-    description:
-      "An admin hit the per-hour action cap or ₦200,000/24h cumulative balance-adjustment limit enforced by adminGuard.",
-    warnPerHour: 1,
-    criticalPerHour: 2,
-    action:
-      "Contact that admin immediately. If unexpected, click Pause P2P Transfers in Reconciliation → Emergency Control Bar (pauses P2P transfers and withdrawals), revoke their Auth0 sessions, remove them from ADMIN_EMAIL, and inspect Master Statement + Supabase `admin_audit_logs`.",
-  },
-  ledger_variance_alert: {
-    type: "ledger_variance_alert",
-    label: "Ledger variance / auto circuit breaker",
-    severity: "critical",
-    description:
-      "Automated discrepancy auditing detected non-zero ledger variance and automatically tripped the P2P transfer & withdrawal pause in system_controls.",
-    warnPerHour: 1,
-    criticalPerHour: 1,
-    action:
-      "Transfers and withdrawals are already auto-paused. Open Reconciliation to review System Audit and Reconciliation Log History (`FLAGGED` entries), cross-check Master Statement for unexpected credits/reversals, and resolve the variance before submitting a Dual-Auth unpause.",
-  },
-  admin_unauthenticated: {
-    type: "admin_unauthenticated",
-    label: "Anonymous admin API hits",
-    severity: "medium",
-    description:
-      "Requests to /api/admin/* arrived with no valid Auth0 session cookie or Bearer token. Low counts can be expired admin tabs; bursts indicate scanning.",
-    warnPerHour: 30,
-    criticalPerHour: 150,
-    action:
-      "Inspect the top source IPs and paths below. Block automated scanners at your edge/WAF, or restrict /admin and /api/admin/* behind an IP allow-list or Zero-Trust access policy.",
-  },
-  cron_unauthorized_probe: {
-    type: "cron_unauthorized_probe",
-    label: "Unauthorized cron / job trigger",
-    severity: "critical",
-    description:
-      "A request hit an /api/cron/* endpoint (payouts, ledger reconciliation, cleanup, impression flush, or rollover) with a missing or invalid CRON_SECRET.",
-    warnPerHour: 1,
-    criticalPerHour: 3,
-    action:
-      "Verify your cron scheduler's Authorization: Bearer CRON_SECRET header wasn't misconfigured. If the request came from an unknown IP, block that IP at your edge/WAF and rotate CRON_SECRET immediately.",
-  },
-  webhook_signature_invalid: {
-    type: "webhook_signature_invalid",
-    label: "Forged or invalid webhook call",
-    severity: "critical",
-    description:
-      "A call to Kora payment webhook (/api/payments/kora-webhook) or internal webhooks (/api/webhooks/earn, /api/webhooks/feed-drop) failed HMAC/secret or replay-timestamp verification.",
-    warnPerHour: 1,
-    criticalPerHour: 3,
-    action:
-      "Check Master Statement and Payouts Queue to verify no wallet was credited/settled for any `ref=` shown in detail. If failures come from your real provider after a deploy, verify KORA_SECRET_KEY / WEBHOOK_SECRET_KEY; if from unknown IPs, block them and rotate the leaked secret.",
-  },
-  poh_fraud_spoofing: {
-    type: "poh_fraud_spoofing",
-    label: "PoH / ad fraud & token spoofing",
-    severity: "high",
-    description:
-      "Ad earn/seen endpoints intercepted a forged HMAC verification token, tampered viewToken, or repeated PoH bot-check failure (incrementing Fraud Shield Intercepts).",
-    warnPerHour: 10,
-    criticalPerHour: 50,
-    action:
-      "Inspect the offending email and IP in Recent security events and compare with Overview → Fraud Shield Intercepts. Suspend or permanently ban repeat bot accounts in User Accounts → Security & Bans.",
-  },
-  transfer_velocity_abuse: {
-    type: "transfer_velocity_abuse",
-    label: "P2P transfer velocity / recipient cap",
-    severity: "high",
-    description:
-      "A sender hit the P2P transfer velocity limit (>10/min) or daily unique-recipient cap (6 recipients/24h) in rateLimiter.",
-    warnPerHour: 3,
-    criticalPerHour: 15,
-    action:
-      "Account may be draining funds via rapid P2P transfers. Inspect the email's transactions in Master Statement, temporarily block the account in User Accounts → Security & Bans, and use Reconciliation → Reverse Transfer if unauthorized.",
-  },
-  invalid_bearer_token: {
-    type: "invalid_bearer_token",
-    label: "Invalid / forged bearer tokens",
-    severity: "medium",
-    description:
-      "API calls sent an Authorization: Bearer token that failed Auth0 JWKS (RS256) or /userinfo verification (forged, tampered, unverified email, or expired mobile token).",
-    warnPerHour: 50,
-    criticalPerHour: 300,
-    action:
-      "If one IP dominates, block it at your edge/WAF. If spikes follow a mobile app build, check AUTH0_AUDIENCE / AUTH0_MOBILE_CLIENT_ID and token refresh. If credential/key compromise is suspected, revoke Auth0 refresh tokens and rotate Auth0 client secret + AUTH0_SECRET.",
-  },
-  blocked_account_access: {
-    type: "blocked_account_access",
-    label: "Banned/suspended accounts retrying",
-    severity: "low",
-    description:
-      "Authenticated requests from accounts marked perm_banned, temp_blocked, or deactivated in Supabase.",
-    warnPerHour: 20,
-    criticalPerHour: 100,
-    action:
-      "Review the emails/IPs in Recent security events. Check User Accounts for new sign-ups from the same IP (ban evasion) and block persistent abusive IPs at the edge.",
-  },
-  rate_limit_exceeded: {
-    type: "rate_limit_exceeded",
-    label: "API rate limits tripped (429)",
-    severity: "medium",
-    description:
-      "Requests rejected with HTTP 429 by edgeRateLimit (login, feed, highlights, campaigns, etc.). Bursts indicate brute-force, scraping, or flooding.",
-    warnPerHour: 50,
-    criticalPerHour: 500,
-    action:
-      "Check which `limiter=` is firing in detail and review top IPs. Block abusive IPs at your edge/WAF; if it is the login limiter (`login`), verify legitimate users aren't locked out.",
-  },
-  wallet_pin_failed: {
-    type: "wallet_pin_failed",
-    label: "Failed wallet PIN attempts",
-    severity: "medium",
-    description:
-      "Wrong 4-digit wallet PIN entries across transfers, withdrawals, or PIN updates.",
-    warnPerHour: 30,
-    criticalPerHour: 120,
-    action:
-      "Check whether failures cluster on one email (contact user, monitor Payouts Queue) or one IP (block at edge/WAF). If withdrawals spike concurrently, pause transfers via Reconciliation → Emergency Control Bar.",
-  },
-  wallet_pin_lockout: {
-    type: "wallet_pin_lockout",
-    label: "Wallet PIN lockouts (5+ failures)",
-    severity: "high",
-    description:
-      "Accounts locked after 5 consecutive wrong wallet PIN entries — a strong indicator of someone attempting to drain a hijacked session.",
-    warnPerHour: 3,
-    criticalPerHour: 10,
-    action:
-      "Contact the locked user, temporarily block their account in User Accounts → Security & Bans (blocks API access on next cache-invalidated request), revoke their Auth0 sessions, and hold pending payouts in Payouts Queue until identity is confirmed.",
-  },
-  withdrawal_gate_blocked: {
-    type: "withdrawal_gate_blocked",
-    label: "Withdrawal security gate blocks",
-    severity: "high",
-    description:
-      "The withdrawal security gate blocked a payout request due to account restriction, missing ledger debit, velocity limit, security hold, or circuit breaker.",
-    warnPerHour: 3,
-    criticalPerHour: 15,
-    action:
-      "Review recent withdrawal_security_audits rows for the offending email/reference. Confirm whether the debit exists in wallet_atomic_ops and inspect the account for unauthorized access.",
-  },
-  withdrawal_anomaly_review: {
-    type: "withdrawal_anomaly_review",
-    label: "Withdrawals queued for security review",
-    severity: "medium",
-    description:
-      "A withdrawal exceeded the instant payout threshold or triggered elevated risk scoring (e.g. new bank account, high frequency, or deferred verification) and was held for review.",
-    warnPerHour: 5,
-    criticalPerHour: 25,
-    action:
-      "Inspect the queued payout in Admin → Payouts Queue, verify user identity and bank account history, and approve or cancel accordingly.",
-  },
-  withdrawal_global_cap_tripped: {
-    type: "withdrawal_global_cap_tripped",
-    label: "Global withdrawal outflow cap tripped",
-    severity: "critical",
-    description:
-      "Cumulative global withdrawal outflow breached the configured 1-hour or 24-hour cap, automatically pausing withdrawals in system_controls.",
-    warnPerHour: 1,
-    criticalPerHour: 1,
-    action:
-      "Withdrawals are already auto-paused. Audit recent payouts and ledger reconciliation immediately. Only unpause or raise the cap via /api/admin/payouts/cap after verifying all outflow is legitimate.",
-  },
-  withdrawal_bot_challenge_failed: {
-    type: "withdrawal_bot_challenge_failed",
-    label: "Withdrawal bot / automation signals",
-    severity: "high",
-    description:
-      "A web withdrawal request carried suspicious automation headers or failed bot-protection checks.",
-    warnPerHour: 3,
-    criticalPerHour: 10,
-    action:
-      "Inspect top offending IPs and accounts. Block persistent bot IPs at your edge/WAF and place compromised accounts on a temporary security hold.",
-  },
-  withdrawal_cap_updated: {
-    type: "withdrawal_cap_updated",
-    label: "Withdrawal outflow caps modified",
-    severity: "medium",
-    description:
-      "An admin updated the withdrawal circuit breaker hourly, daily, or instant-max caps in system_controls.",
-    warnPerHour: 2,
-    criticalPerHour: 5,
-    action:
-      "Confirm the change matches an authorized operational decision in admin_audit_logs. Investigate immediately if the change was unexpected.",
-  },
-  withdrawal_auto_restored: {
-    type: "withdrawal_auto_restored",
-    label: "Expired withdrawals auto-restored",
-    severity: "low",
-    description:
-      "A queued or failed withdrawal exceeded the configured auto-restore window (default 24h from initial failure/queue) and was automatically refunded back to the user wallet.",
-    warnPerHour: 10,
-    criticalPerHour: 50,
-    action:
-      "Monitor Payouts Queue for upstream Kora outages or insufficient float if auto-restores spike.",
-  },
-  blocked_ip_hit: {
-    type: "blocked_ip_hit",
-    label: "Blocked attacker IP intercepted",
-    severity: "medium",
-    description:
-      "Requests from an IP address on your Admin IP Blocklist were intercepted and dropped with HTTP 403 at the edge or API rate limiter.",
-    warnPerHour: 5,
-    criticalPerHour: 100,
-    action:
-      "Containment is actively working. If hits spike past 100/h from a single source or /24 range, consider blocking the subnet or tightening WAF rules in Vercel/Cloudflare.",
-  },
-  credential_stuffing_burst: {
-    type: "credential_stuffing_burst",
-    label: "Credential stuffing / brute-force burst",
-    severity: "critical",
-    description:
-      "Elevated repeated failed authentication, Wallet PIN, or invalid token attempts across accounts from a concentrated IP or short window.",
-    warnPerHour: 5,
-    criticalPerHour: 20,
-    action:
-      "Block the top source IPs immediately for 7d–30d, inspect affected accounts below, and revoke active sessions / trigger temporary 24h freezes on any account showing unauthorized attempts.",
-  },
-  session_geo_jump: {
-    type: "session_geo_jump",
-    label: "Impossible travel / geo jump",
-    severity: "high",
-    description:
-      "An authenticated account abruptly switched countries within 30 minutes of its previous request, suggesting possible session token theft or VPN hijack.",
-    warnPerHour: 1,
-    criticalPerHour: 5,
-    action:
-      "Verify whether the user is using a VPN. If unexpected, immediately revoke all sessions + Wallet PIN unlock tokens or place a 24h security freeze on the account.",
-  },
-};
-
-export const SECURITY_SIGNAL_TYPES = Object.keys(SECURITY_SIGNAL_DEFINITIONS) as SecuritySignalType[];
-
 const KEY_PREFIX = "secsig:v1";
 const FIVE_MIN_MS = 5 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
@@ -350,6 +46,55 @@ const IP_ZSET_MAX_MEMBERS = 500;
 const RECENT_EVENTS_KEY = `${KEY_PREFIX}:recent`;
 const RECENT_EVENTS_MAX = 100;
 const RECENT_EVENT_DEDUP_MS = 15_000;
+const BUCKET_EXPIRE_THROTTLE_MS = 10 * 60 * 1000;
+const IP_ZTRIM_EVERY_N = 20;
+const SHARD_EXPIRE_THROTTLE_MS = 5 * 60 * 1000;
+const GEO_CHECK_L1_THROTTLE_MS = 5 * 60 * 1000;
+const STUFFING_WINDOW_MS = 5 * 60 * 1000;
+const STUFFING_THRESHOLD = 5;
+
+const lastBucketExpireMs = new Map<string, number>();
+const ipZtrimCounters = new Map<string, number>();
+const lastShardExpireMs = new Map<string, number>();
+const geoCheckL1 = new Map<string, number>();
+const authBurstByIp = new Map<string, { count: number; windowStart: number; alertedAt: number }>();
+
+function shouldSetBucketExpire(key: string, now: number): boolean {
+  const prev = lastBucketExpireMs.get(key);
+  if (prev !== undefined && now >= prev && now - prev < BUCKET_EXPIRE_THROTTLE_MS) {
+    return false;
+  }
+  if (lastBucketExpireMs.size >= 4_000) {
+    for (const [k, ts] of lastBucketExpireMs) {
+      if (now < ts || now - ts >= BUCKET_EXPIRE_THROTTLE_MS) lastBucketExpireMs.delete(k);
+    }
+    if (lastBucketExpireMs.size >= 4_000) lastBucketExpireMs.clear();
+  }
+  lastBucketExpireMs.set(key, now);
+  return true;
+}
+
+function shouldTrimIpZset(key: string): boolean {
+  const next = (ipZtrimCounters.get(key) || 0) + 1;
+  if (ipZtrimCounters.size >= 2_000 && !ipZtrimCounters.has(key)) {
+    ipZtrimCounters.clear();
+  }
+  if (next >= IP_ZTRIM_EVERY_N) {
+    ipZtrimCounters.set(key, 0);
+    return true;
+  }
+  ipZtrimCounters.set(key, next);
+  return false;
+}
+
+function shouldSetShardExpire(shardKey: string, now: number): boolean {
+  const prev = lastShardExpireMs.get(shardKey);
+  if (prev !== undefined && now >= prev && now - prev < SHARD_EXPIRE_THROTTLE_MS) {
+    return false;
+  }
+  lastShardExpireMs.set(shardKey, now);
+  return true;
+}
 
 export const PRESENCE_KEY_PREFIX = "presence:online:v2";
 export const PRESENCE_SHARD_COUNT = 16;
@@ -500,6 +245,11 @@ export function resetInMemorySecurityTelemetryForTests(): void {
   presenceL1.clear();
   adminFingerprintL1.clear();
   blockedIpL1.clear();
+  lastBucketExpireMs.clear();
+  ipZtrimCounters.clear();
+  lastShardExpireMs.clear();
+  geoCheckL1.clear();
+  authBurstByIp.clear();
   snapshotCache = null;
   onlineCountsCache = null;
   lastPresencePruneMs = 0;
@@ -601,16 +351,26 @@ export function recordSecuritySignal(
     const fiveIdx = Math.floor(now / FIVE_MIN_MS);
     const hourIdx = Math.floor(now / HOUR_MS);
 
+    const fiveKey = fiveMinKey(type, fiveIdx);
+    const hKey = hourKey(type, hourIdx);
     const pipeline = (redisConnection as any).pipeline();
-    pipeline.incr(fiveMinKey(type, fiveIdx));
-    pipeline.expire(fiveMinKey(type, fiveIdx), FIVE_MIN_BUCKET_TTL_SECONDS);
-    pipeline.incr(hourKey(type, hourIdx));
-    pipeline.expire(hourKey(type, hourIdx), HOUR_BUCKET_TTL_SECONDS);
+    pipeline.incr(fiveKey);
+    if (shouldSetBucketExpire(fiveKey, now)) {
+      pipeline.expire(fiveKey, FIVE_MIN_BUCKET_TTL_SECONDS);
+    }
+    pipeline.incr(hKey);
+    if (shouldSetBucketExpire(hKey, now)) {
+      pipeline.expire(hKey, HOUR_BUCKET_TTL_SECONDS);
+    }
     if (resolved.ip) {
       const zkey = ipZsetKey(type, hourIdx);
       pipeline.zincrby(zkey, 1, resolved.ip);
-      pipeline.zremrangebyrank(zkey, 0, -(IP_ZSET_MAX_MEMBERS + 1));
-      pipeline.expire(zkey, IP_ZSET_TTL_SECONDS);
+      if (shouldTrimIpZset(zkey)) {
+        pipeline.zremrangebyrank(zkey, 0, -(IP_ZSET_MAX_MEMBERS + 1));
+      }
+      if (shouldSetBucketExpire(zkey, now)) {
+        pipeline.expire(zkey, IP_ZSET_TTL_SECONDS);
+      }
     }
     if (pushRecent) {
       pipeline.lpush(
@@ -707,6 +467,22 @@ export async function trackAdminFingerprint(email: string, req: NextRequest): Pr
       const networkKey = `${KEY_PREFIX}:admin_networks:${cleanEmail}`;
 
       const check = async (setKey: string, member: string): Promise<"new" | "seed" | "known"> => {
+        if (hasPipeline()) {
+          try {
+            const p = (redisConnection as any).pipeline();
+            p.scard(setKey);
+            p.sadd(setKey, member);
+            p.expire(setKey, ADMIN_FINGERPRINT_TTL_SECONDS);
+            const res = await p.exec();
+            if (Array.isArray(res) && res.length >= 2 && !res[0]?.[0] && !res[1]?.[0]) {
+              const before = Number(res[0][1]) || 0;
+              if (before >= ADMIN_FINGERPRINT_MAX_MEMBERS) return "known";
+              const added = Number(res[1][1]) || 0;
+              if (added !== 1) return "known";
+              return before === 0 ? "seed" : "new";
+            }
+          } catch {}
+        }
         const before = Number(await redisConnection.scard(setKey).catch(() => 0)) || 0;
         if (before >= ADMIN_FINGERPRINT_MAX_MEMBERS) return "known";
         const added = Number(await redisConnection.sadd(setKey, member).catch(() => 0)) || 0;
@@ -844,7 +620,7 @@ export function markUserOnline(email: string | null | undefined): void {
     mem.set(member, { lastSeen: now, syncedToRedis: true });
     Promise.resolve(redisConnection.zadd(shardKey, now, member))
       .then(() => {
-        if (typeof (redisConnection as any)?.expire === "function") {
+        if (typeof (redisConnection as any)?.expire === "function" && shouldSetShardExpire(shardKey, now)) {
           return redisConnection.expire(shardKey, PRESENCE_KEY_TTL_SECONDS);
         }
       })
@@ -896,123 +672,6 @@ export interface BlockedIpEntry {
   blockedBy: string;
   blockedAt: string;
   expiresAt: string;
-}
-
-export function canonicalizeIp(rawIp: string | null | undefined): string {
-  let clean = String(rawIp || "").trim().toLowerCase();
-  if (!clean) return "";
-  if (clean.startsWith("::ffff:")) {
-    const mapped = clean.slice(7);
-    if (/^(\d{1,3}\.){3}\d{1,3}$/.test(mapped)) clean = mapped;
-  }
-  return clean;
-}
-
-export function ipv4Subnet24(ip: string): string | null {
-  if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(ip)) return null;
-  const parts = ip.split(".");
-  if (!parts.every((o) => Number(o) <= 255)) return null;
-  return `${parts[0]}.${parts[1]}.${parts[2]}.0/24`;
-}
-
-function parseIpv6Groups(ip: string): number[] | null {
-  if (!ip.includes(":") || ip.includes("%")) return null;
-  const dblIdx = ip.indexOf("::");
-  if (dblIdx !== -1 && ip.indexOf("::", dblIdx + 1) !== -1) return null;
-
-  const parseSide = (side: string): number[] | null => {
-    if (!side) return [];
-    const tokens = side.split(":");
-    const out: number[] = [];
-    for (let i = 0; i < tokens.length; i++) {
-      const t = tokens[i];
-      if (!t) return null;
-      if (t.includes(".")) {
-        if (i !== tokens.length - 1) return null;
-        const octets = t.split(".");
-        if (octets.length !== 4 || octets.some((o) => !/^\d{1,3}$/.test(o) || Number(o) > 255)) {
-          return null;
-        }
-        const [a, b, c, d] = octets.map(Number);
-        out.push((a << 8) | b, (c << 8) | d);
-      } else {
-        if (!/^[0-9a-f]{1,4}$/i.test(t)) return null;
-        out.push(parseInt(t, 16));
-      }
-    }
-    return out;
-  };
-
-  if (dblIdx === -1) {
-    const parsed = parseSide(ip);
-    return parsed && parsed.length === 8 ? parsed : null;
-  }
-  const left = parseSide(ip.slice(0, dblIdx));
-  const right = parseSide(ip.slice(dblIdx + 2));
-  if (!left || !right) return null;
-  const missing = 8 - left.length - right.length;
-  if (missing < 1) return null;
-  return [...left, ...new Array<number>(missing).fill(0), ...right];
-}
-
-function isPrivateOrReservedIpv4Octets(octets: number[]): boolean {
-  const [a, b] = octets;
-  if (a === 0 || a === 10 || a === 127) return true;
-  if (a === 169 && b === 254) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  return false;
-}
-
-export function isLoopbackOrInvalidIp(rawIp: string | null | undefined): boolean {
-  const clean = canonicalizeIp(rawIp);
-  if (!clean || clean === "-" || clean === "unknown" || clean === "localhost") return true;
-
-  // Allow explicit public IPv4 /24 subnet blocks while rejecting private/loopback/link-local ranges
-  if (clean.endsWith("/24")) {
-    const base = clean.slice(0, -3);
-    if (!/^(\d{1,3}\.){3}0$/.test(base)) return true;
-    const octets = base.split(".").map(Number);
-    if (octets.some((o) => o > 255)) return true;
-    return isPrivateOrReservedIpv4Octets(octets);
-  }
-
-  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(clean)) {
-    const octets = clean.split(".").map(Number);
-    if (octets.some((o) => o > 255)) return true;
-    return isPrivateOrReservedIpv4Octets(octets);
-  }
-
-  const v6 = parseIpv6Groups(clean);
-  if (!v6) return true;
-
-  // Unspecified :: (all zeros)
-  const isAllZero = v6.every((g) => g === 0);
-  if (isAllZero) return true;
-
-  // Loopback ::1 (expanded 0:0:0:0:0:0:0:1)
-  const isLoopback = v6.slice(0, 7).every((g) => g === 0) && v6[7] === 1;
-  if (isLoopback) return true;
-
-  // IPv4-mapped IPv6 (e.g. ::ffff:7f00:1 or 0:0:0:0:0:ffff:10.0.0.1)
-  const isV4Mapped = v6.slice(0, 5).every((g) => g === 0) && v6[5] === 0xffff;
-  if (isV4Mapped) {
-    const octets = [
-      (v6[6] >>> 8) & 0xff,
-      v6[6] & 0xff,
-      (v6[7] >>> 8) & 0xff,
-      v6[7] & 0xff,
-    ];
-    return isPrivateOrReservedIpv4Octets(octets);
-  }
-
-  // Link-local fe80::/10
-  if (v6[0] >= 0xfe80 && v6[0] <= 0xfebf) return true;
-
-  // Unique Local Address (ULA) fc00::/7 (covers fc00::/8 and fd00::/8)
-  if (v6[0] >= 0xfc00 && v6[0] <= 0xfdff) return true;
-
-  return false;
 }
 
 export async function blockIpAddress(params: {
@@ -1137,8 +796,49 @@ export async function isIpBlocked(ip: string | null | undefined): Promise<boolea
 const GEO_JUMP_KEY_PREFIX = `${KEY_PREFIX}:last_geo:`;
 const GEO_JUMP_WINDOW_MS = 30 * 60 * 1000;
 
+export function recordAuthBurstAndMaybeStuffing(params: {
+  ip?: string | null;
+  req?: NextRequest;
+  path?: string | null;
+  detail?: string | null;
+}): void {
+  try {
+    let rawIp = params.ip || "";
+    if (!rawIp && params.req) {
+      try {
+        rawIp = getTrustedClientIp(params.req) || "";
+      } catch {}
+    }
+    const cleanIp = canonicalizeIp(rawIp);
+    if (!cleanIp || isLoopbackOrInvalidIp(cleanIp)) return;
+    const now = Date.now();
+    if (authBurstByIp.size >= 5_000 && !authBurstByIp.has(cleanIp)) {
+      for (const [k, v] of authBurstByIp) {
+        if (now - v.windowStart > STUFFING_WINDOW_MS) authBurstByIp.delete(k);
+      }
+      if (authBurstByIp.size >= 5_000) authBurstByIp.clear();
+    }
+    const cur = authBurstByIp.get(cleanIp);
+    if (!cur || now - cur.windowStart > STUFFING_WINDOW_MS) {
+      authBurstByIp.set(cleanIp, { count: 1, windowStart: now, alertedAt: 0 });
+      return;
+    }
+    cur.count += 1;
+    if (cur.count >= STUFFING_THRESHOLD && now - cur.alertedAt >= STUFFING_WINDOW_MS) {
+      cur.alertedAt = now;
+      void recordSecuritySignal("credential_stuffing_burst", {
+        req: params.req,
+        ip: cleanIp,
+        path: params.path,
+        detail: `${params.detail || "auth_burst"} count=${cur.count}/5m`,
+      });
+    }
+  } catch {}
+}
+
 /**
- * Lightweight impossible-travel detector (single Redis hash per active user, 2h TTL).
+ * Lightweight impossible-travel detector (single Redis key per active user, 2h TTL,
+ * L1-throttled to 1 check per user per 5m to protect Redis at 500M+ scale).
  * Emits `session_geo_jump` if country changes within 30 minutes of last seen request.
  */
 export async function checkAndRecordSessionGeoJump(params: {
@@ -1152,8 +852,20 @@ export async function checkAndRecordSessionGeoJump(params: {
   if (!cleanEmail || !country || country === "XX" || country === "UNKNOWN") return false;
   if (!redisReadySafe() || typeof (redisConnection as any)?.get !== "function") return false;
 
-  const key = `${GEO_JUMP_KEY_PREFIX}${cleanEmail}`;
   const now = Date.now();
+  const lastCheck = geoCheckL1.get(cleanEmail);
+  if (lastCheck !== undefined && now >= lastCheck && now - lastCheck < GEO_CHECK_L1_THROTTLE_MS) {
+    return false;
+  }
+  if (geoCheckL1.size >= 20_000) {
+    for (const [k, ts] of geoCheckL1) {
+      if (now < ts || now - ts >= GEO_CHECK_L1_THROTTLE_MS) geoCheckL1.delete(k);
+    }
+    if (geoCheckL1.size >= 20_000) geoCheckL1.clear();
+  }
+  geoCheckL1.set(cleanEmail, now);
+
+  const key = `${GEO_JUMP_KEY_PREFIX}${cleanEmail}`;
   try {
     const raw = await redisConnection.get(key);
     let jumped = false;
@@ -1304,7 +1016,7 @@ async function getDbActive24hCount(now: number): Promise<number | null> {
     const sinceIso = new Date(now - 24 * HOUR_MS).toISOString();
     const { count, error } = await db
       .from("users")
-      .select("id", { count: "exact", head: true })
+      .select("id", { count: "estimated", head: true })
       .gte("last_active_at", sinceIso);
     const val = !error && typeof count === "number" ? Math.max(0, count) : null;
     dbActive24hCache = { count: val, expiresAt: now + DB_ACTIVE_24H_CACHE_TTL_MS };
@@ -1612,7 +1324,7 @@ export async function getSecuritySignalsSnapshot(opts?: {
 
   const formatMemRecent = (): SecurityRecentEvent[] =>
     mem.recent
-      .slice(0, 50)
+      .slice(0, RECENT_EVENTS_MAX)
       .map((ev) => {
         const def = SECURITY_SIGNAL_DEFINITIONS[ev.type];
         if (!def) return null;
@@ -1679,7 +1391,7 @@ export async function getSecuritySignalsSnapshot(opts?: {
     if (hasPipeline()) {
       const pipe = (redisConnection as any).pipeline();
       pipe.mget(...keys);
-      pipe.lrange(RECENT_EVENTS_KEY, 0, 49);
+      pipe.lrange(RECENT_EVENTS_KEY, 0, RECENT_EVENTS_MAX - 1);
       const res = await pipe.exec().catch(() => null);
       if (Array.isArray(res)) {
         const mgetTuple = res[0];
@@ -1753,14 +1465,11 @@ export async function getSecuritySignalsSnapshot(opts?: {
       counts.set(type, { h, d: Math.max(d, h), ips: mc?.ips ? [...mc.ips] : [] });
     }
 
-    // Top IPs (current + previous hour) only for signals that actually fired.
-    await Promise.all(
-      SECURITY_SIGNAL_TYPES.filter((t) => (counts.get(t)?.h || 0) > 0).map(async (type) => {
-        try {
-          const [cur, prev] = await Promise.all([
-            redisConnection.zrevrange(ipZsetKey(type, hourIdx), 0, 9, "WITHSCORES"),
-            redisConnection.zrevrange(ipZsetKey(type, hourIdx - 1), 0, 9, "WITHSCORES"),
-          ]);
+    // Top IPs (current + previous hour) only for signals that actually fired — single pipeline.
+    const firingTypes = SECURITY_SIGNAL_TYPES.filter((t) => (counts.get(t)?.h || 0) > 0);
+    if (firingTypes.length > 0) {
+      try {
+        const mergeTopIps = (type: SecuritySignalType, cur: unknown, prev: unknown) => {
           const merged = new Map<string, number>();
           const entry = counts.get(type)!;
           for (const { ip, count } of entry.ips) {
@@ -1773,16 +1482,43 @@ export async function getSecuritySignalsSnapshot(opts?: {
             .map(([ip, count]) => ({ ip, count }))
             .sort((a, b) => b.count - a.count)
             .slice(0, 5);
-        } catch {}
-      })
-    );
+        };
+        if (hasPipeline()) {
+          const zPipe = (redisConnection as any).pipeline();
+          for (const type of firingTypes) {
+            zPipe.zrevrange(ipZsetKey(type, hourIdx), 0, 9, "WITHSCORES");
+            zPipe.zrevrange(ipZsetKey(type, hourIdx - 1), 0, 9, "WITHSCORES");
+          }
+          const zRes = await zPipe.exec().catch(() => null);
+          if (Array.isArray(zRes) && zRes.length >= firingTypes.length * 2) {
+            for (let i = 0; i < firingTypes.length; i++) {
+              const curTuple = zRes[i * 2];
+              const prevTuple = zRes[i * 2 + 1];
+              const cur = Array.isArray(curTuple) && !curTuple[0] ? curTuple[1] : [];
+              const prev = Array.isArray(prevTuple) && !prevTuple[0] ? prevTuple[1] : [];
+              mergeTopIps(firingTypes[i], cur, prev);
+            }
+          }
+        } else {
+          await Promise.all(
+            firingTypes.map(async (type) => {
+              const [cur, prev] = await Promise.all([
+                redisConnection.zrevrange(ipZsetKey(type, hourIdx), 0, 9, "WITHSCORES"),
+                redisConnection.zrevrange(ipZsetKey(type, hourIdx - 1), 0, 9, "WITHSCORES"),
+              ]);
+              mergeTopIps(type, cur, prev);
+            })
+          );
+        }
+      } catch {}
+    }
 
     let recentEvents: SecurityRecentEvent[] = [];
     try {
       const rawList: string[] =
         recentRawList !== null
           ? recentRawList
-          : (await redisConnection.lrange(RECENT_EVENTS_KEY, 0, 49)) || [];
+          : (await redisConnection.lrange(RECENT_EVENTS_KEY, 0, RECENT_EVENTS_MAX - 1)) || [];
       recentEvents = rawList
         .map((raw) => {
           try {
@@ -1808,9 +1544,16 @@ export async function getSecuritySignalsSnapshot(opts?: {
 
     const memRecent = formatMemRecent();
     if (memRecent.length > 0) {
-      recentEvents = [...memRecent, ...recentEvents]
-        .sort((a, b) => b.at.localeCompare(a.at))
-        .slice(0, 50);
+      const seenKeys = new Set<string>();
+      const deduped: SecurityRecentEvent[] = [];
+      for (const ev of [...memRecent, ...recentEvents].sort((a, b) => b.at.localeCompare(a.at))) {
+        const key = `${ev.type}|${ev.at}|${ev.ip || ""}|${ev.email || ""}|${ev.detail || ""}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        deduped.push(ev);
+        if (deduped.length >= RECENT_EVENTS_MAX) break;
+      }
+      recentEvents = deduped;
     }
 
     const signals = baseSignals(counts);

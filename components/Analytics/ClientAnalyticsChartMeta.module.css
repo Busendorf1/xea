@@ -65,7 +65,7 @@
 }
 
 .rangeFillUp {
-  fill: var(--ca-stroke-up, #059669);
+  fill: var(--ca-stroke-up, var(--foreground));
   fill-opacity: 0.88;
 }
 
@@ -76,7 +76,7 @@
 
 .rangeThumbUp {
   fill: var(--card-bg);
-  stroke: var(--ca-stroke-up, #059669);
+  stroke: var(--ca-stroke-up, var(--foreground));
 }
 
 .rangeThumbDown {

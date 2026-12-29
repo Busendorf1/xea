@@ -1,3 +1,4 @@
+import { resolveNewEdgeSharedFallback } from "./helpers/edgeNewSharedMocks";
 import fs from "node:fs";
 import path from "node:path";
 import ts from "typescript";
@@ -50,6 +51,8 @@ function loadEdgeModule(
         verifyHighlightImpressionTokenEdge: async () => ({ valid: true }),
       };
     }
+    const sharedFallback = resolveNewEdgeSharedFallback(relPath, specifier);
+    if (sharedFallback) return sharedFallback;
     throw new Error(`Unexpected import in ${relPath}: ${specifier}`);
   };
 
@@ -453,7 +456,9 @@ describe("Step 9 — 500M+ Scale, Bidding, Pool Targeting & Write-Behind Efficie
         );
         const json = await res.json();
         expect(res.status).toBe(500);
-        expect(setMock).toHaveBeenCalledWith("lock:flush:impressions", expect.any(String), "PX", 120_000, "NX");
+        expect(setMock).toHaveBeenCalledWith("lock:flush:impressions:ad_impressions", expect.any(String), "PX", 30_000, "NX");
+        expect(setMock).toHaveBeenCalledWith("lock:flush:impressions:atw_scores", expect.any(String), "PX", 30_000, "NX");
+        expect(setMock).toHaveBeenCalledWith("lock:flush:impressions:yield_shards", expect.any(String), "PX", 30_000, "NX");
         expect(json.flushedImpressions).toBe(5);
         expect(json.flushedTrafficDays).toBe(1);
         expect(json.failedJobs).toEqual(expect.arrayContaining(["atw_score_buffer", "affiliate_yield_shards"]));

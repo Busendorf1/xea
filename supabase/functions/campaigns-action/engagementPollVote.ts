@@ -1,5 +1,9 @@
 import { computeAtwTierDetails } from "../_shared/atwEngine.ts";
 import { resolveBufferShardKeyEdge } from "../_shared/bufferShards.ts";
+import {
+  extractViewerGeoFromHeadersEdge,
+  scheduleGeoDeltaEdge,
+} from "../_shared/geoDistribution.ts";
 import { AFFILIATE_EMAILS, errorResponse, jsonResponse } from "../_shared/cors.ts";
 import { evaluateKinematics } from "../_shared/kinematics.ts";
 import { checkAndInsertEdgeMilestoneNotifications } from "../_shared/milestoneNotifications.ts";
@@ -221,6 +225,7 @@ export async function handleVotePoll(
   supabase: any,
   cleanEmail: string,
   body: Record<string, unknown>,
+  req?: Request,
 ): Promise<Response> {
   const adId = String(body?.adId || body?.ad_id || "").trim();
   const rawOpt = body?.optionIndex ?? body?.option_index;
@@ -478,6 +483,7 @@ export async function handleVotePoll(
   }
 
   let alreadyVoted = false;
+  let voteRecordedOk = false;
   let resolvedOptionIndex = optionIndex;
   let counts = normalizePollCountsEdge(activeAd.poll_vote_counts, pollOptions.length);
   let totalVotes = Math.max(
@@ -512,6 +518,7 @@ export async function handleVotePoll(
 
   if (!rpcErr && rpcRes && rpcRes.success) {
     alreadyVoted = Boolean(rpcRes.already_voted);
+    voteRecordedOk = !alreadyVoted;
     resolvedOptionIndex =
       typeof rpcRes.option_index === "number" ? Number(rpcRes.option_index) : optionIndex;
     const hasRpcCounts = Array.isArray(rpcRes.counts) && rpcRes.counts.length > 0;
@@ -582,6 +589,7 @@ export async function handleVotePoll(
           resolvedOptionIndex = Number(reread.option_index);
         }
       } else if (!insErr) {
+        voteRecordedOk = true;
         counts = [...counts];
         counts[optionIndex] = (counts[optionIndex] || 0) + 1;
         totalVotes = counts.reduce((s, n) => s + n, 0);
@@ -629,8 +637,12 @@ export async function handleVotePoll(
     String(body?.source || "").toLowerCase().trim() === "bookmark" ||
     Boolean(body?.isBookmarkView);
 
+  const viewerGeo = extractViewerGeoFromHeadersEdge(req);
+
   if (alreadyVoted) {
     await releaseAccessiblePollLock();
+  } else if (voteRecordedOk) {
+    scheduleGeoDeltaEdge(supabase, adId, viewerGeo, "click", true);
   }
 
   if (!alreadyVoted && !isBookmarkSource && validSignedToken && token && !isRecentlyCompleted) {
@@ -773,6 +785,8 @@ export async function handleVotePoll(
           email: cleanEmail,
           error: seenRpcErr,
         });
+      } else {
+        scheduleGeoDeltaEdge(supabase, adId, viewerGeo, "view", true);
       }
 
       const [{ data: user }, { data: clickProgressRaw, error: clickProgressErr }] = seenPersistedOk
@@ -899,7 +913,7 @@ export async function handleVotePoll(
           ["HSET", `user:last_viewed:${cleanEmail}`, adId, pollNowIso],
           ["EXPIRE", `user:last_viewed:${cleanEmail}`, 86400 * 60],
         ];
-        if (isPollPlatformPost || isPollMutualView) {
+        if (isPollMutualView) {
           pollSyncCmds.push(
             ["SADD", `seen:ads:${cleanEmail}`, adId],
             ["EXPIRE", `seen:ads:${cleanEmail}`, 86400 * 60],

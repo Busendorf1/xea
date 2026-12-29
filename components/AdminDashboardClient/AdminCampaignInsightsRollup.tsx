@@ -53,6 +53,10 @@ export default function AdminCampaignInsightsRollup({
           <span className={insightStyles.kpiValue}>{totals.totalBookmarks.toLocaleString()}</span>
         </div>
         <div className={insightStyles.kpiCard}>
+          <span className={insightStyles.kpiLabel}>Pinned</span>
+          <span className={insightStyles.kpiValue}>{totals.totalPins.toLocaleString()}</span>
+        </div>
+        <div className={insightStyles.kpiCard}>
           <span className={insightStyles.kpiLabel}>Pitch Requests</span>
           <span className={insightStyles.kpiValue}>
             {totals.totalPitchRequests.toLocaleString()}
@@ -85,7 +89,7 @@ export default function AdminCampaignInsightsRollup({
                 <div key={item.key} className={insightStyles.rollupRow}>
                   <span className={insightStyles.rollupRowLabel}>{item.label}</span>
                   <span className={insightStyles.rollupRowMeta}>
-                    {item.campaigns} {item.campaigns === 1 ? "ad" : "ads"} · {item.avgSuccessPct}% · {item.bookmarks} {item.bookmarks === 1 ? "save" : "saves"}
+                    {item.campaigns} {item.campaigns === 1 ? "ad" : "ads"} · {item.avgSuccessPct}% · {item.bookmarks} {item.bookmarks === 1 ? "save" : "saves"} · {item.pins} pinned
                   </span>
                 </div>
               ))}

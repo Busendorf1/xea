@@ -14,6 +14,7 @@ import {
 import type { ProfileDisplayLike } from "@/lib/utils/profileDisplay";
 import { NGN_AD_RATES } from "@/lib/utils/currency";
 import type { AdActionButtonType } from "@/lib/ads/ctaRestrictions";
+import type { SavedAudienceSpec } from "@/lib/ads/savedAudience";
 
 export interface Session {
   user?: {
@@ -127,6 +128,7 @@ export interface AdFormSelections {
   customSponsorLogo: string;
   pollQuestion?: string;
   pollOptions?: string[];
+  retargetSpec?: SavedAudienceSpec | null;
 }
 
 export type PrivacySafeAvailability = "available" | "tight" | "unavailable";

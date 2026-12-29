@@ -505,6 +505,7 @@ export function validateBoosterInitiation(params: {
 interface BoosterDurationAndBidFieldsProps {
   addDays: number;
   maxAdditionalBoostDays: number;
+  maxTotalCampaignDays?: number;
   onChangeAddDays: (days: number) => void;
   currencySymbol: string;
   currentCostLocal: number;
@@ -518,6 +519,7 @@ interface BoosterDurationAndBidFieldsProps {
 export function BoosterDurationAndBidFields({
   addDays,
   maxAdditionalBoostDays,
+  maxTotalCampaignDays = 90,
   onChangeAddDays,
   currencySymbol,
   currentCostLocal,
@@ -546,8 +548,8 @@ export function BoosterDurationAndBidFields({
         />
         <span className={styles.boosterSliderHint}>
           {maxAdditionalBoostDays > 0
-            ? `Extend up to +${Math.min(30, maxAdditionalBoostDays)} days (90 days total max). No extra fee for day extensions.`
-            : "Maximum 90-day campaign duration reached."}
+            ? `Extend up to +${Math.min(30, maxAdditionalBoostDays)} days (${maxTotalCampaignDays} days total max). No extra fee for day extensions.`
+            : `Maximum ${maxTotalCampaignDays}-day campaign duration reached.`}
         </span>
       </div>
 

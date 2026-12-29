@@ -399,13 +399,12 @@ export function AdminUserOperationsSuiteModal({
         }}
         onConfirmBan={() => {
           setShowAgencyBanDialog(false);
-          handleBanAgent &&
-            handleBanAgent(activeUser, {
-              banType: agencyBanType,
-              days: agencyBanDays,
-              reason: agencyBanReason.trim(),
-              detachFollowers: agencyBanDetachFollowers,
-            });
+          handleBanAgent?.(activeUser, {
+            banType: agencyBanType,
+            days: agencyBanDays,
+            reason: agencyBanReason.trim(),
+            detachFollowers: agencyBanDetachFollowers,
+          });
         }}
       />
     </>

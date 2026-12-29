@@ -1,5 +1,5 @@
 import redisConnection from "../redis";
-import { getProcessingIndexKey } from "../redis/clusterKeys";
+import { deleteRedisKeysClusterSafe, getProcessingIndexKey } from "../redis/clusterKeys";
 import supabaseAdmin from "../utils/dbAdmin";
 import {
   getBufferRoutedAndLegacyKeys,
@@ -210,8 +210,9 @@ export async function invalidateAdBudgetCache(adId: string): Promise<void> {
   const idStr = String(adId).trim();
   if (!idStr) return;
   try {
-    await redisConnection
-      .del(`${REDIS_BUDGET_PREFIX}${idStr}`, `ad:unavailable:${idStr}`)
-      .catch(() => {});
+    await deleteRedisKeysClusterSafe(redisConnection, [
+      `${REDIS_BUDGET_PREFIX}${idStr}`,
+      `ad:unavailable:${idStr}`,
+    ]);
   } catch {}
 }

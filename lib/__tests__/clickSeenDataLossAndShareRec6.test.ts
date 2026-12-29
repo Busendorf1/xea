@@ -242,7 +242,10 @@ describe("Recommendation #6 (P0 #6): Stop silent data loss & 'share' -> 'website
       const body2 = await res2.json();
       expect(body2.success).toBe(true);
       expect(body2.duplicate).toBeUndefined();
-      expect(spies.recordClickSpy).toHaveBeenCalledWith(adId, "website", "owner@paayh.com");
+      expect(spies.recordClickSpy).toHaveBeenCalledWith(adId, "website", "owner@paayh.com", {
+        country: "XX",
+        region: null,
+      });
     });
 
     it("returns 200 { duplicate: true } when Redis SET NX returns null (genuine duplicate)", async () => {
@@ -348,7 +351,10 @@ describe("Recommendation #6 (P0 #6): Stop silent data loss & 'share' -> 'website
       expect(res.status).toBe(200);
       const body = await res.json();
       expect(body.clickType).toBe("share");
-      expect(spies.recordClickSpy).toHaveBeenCalledWith(adId, "share", "owner@paayh.com");
+      expect(spies.recordClickSpy).toHaveBeenCalledWith(adId, "share", "owner@paayh.com", {
+        country: "XX",
+        region: null,
+      });
       expect(spies.recordClickSpy).not.toHaveBeenCalledWith(adId, "website", expect.anything());
     });
 
@@ -674,8 +680,16 @@ describe("Recommendation #6 (P0 #6): Stop silent data loss & 'share' -> 'website
 
       const prevNodeEnv = process.env.NODE_ENV;
       const prevVitest = process.env.VITEST;
+      const prevAuth0Secret = process.env.AUTH0_SECRET;
+      const prevSupaUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+      const prevSupaAnon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+      const prevSupaSvc = process.env.SUPABASE_SERVICE_ROLE_KEY;
       (process.env as Record<string, string | undefined>).NODE_ENV = "production";
       delete (process.env as Record<string, string | undefined>).VITEST;
+      process.env.AUTH0_SECRET = "prod_test_auth0_secret_at_least_32_characters_long";
+      process.env.NEXT_PUBLIC_SUPABASE_URL = "https://placeholder.supabase.co";
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "prod-test-anon-key";
+      process.env.SUPABASE_SERVICE_ROLE_KEY = "prod-test-service-role-key";
       try {
         const { POST } = await import("@/app/api/seen/route");
         const res = await POST(
@@ -692,6 +706,14 @@ describe("Recommendation #6 (P0 #6): Stop silent data loss & 'share' -> 'website
         if (prevVitest !== undefined) {
           (process.env as Record<string, string | undefined>).VITEST = prevVitest;
         }
+        if (prevAuth0Secret !== undefined) process.env.AUTH0_SECRET = prevAuth0Secret;
+        else delete process.env.AUTH0_SECRET;
+        if (prevSupaUrl !== undefined) process.env.NEXT_PUBLIC_SUPABASE_URL = prevSupaUrl;
+        else delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+        if (prevSupaAnon !== undefined) process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = prevSupaAnon;
+        else delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+        if (prevSupaSvc !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = prevSupaSvc;
+        else delete process.env.SUPABASE_SERVICE_ROLE_KEY;
       }
     });
   });

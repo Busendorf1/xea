@@ -11,6 +11,7 @@ export interface InsightsGroupRollup {
   totalClicks: number;
   avgSuccessPct: number;
   bookmarks: number;
+  pins: number;
   pitchRequests: number;
   fraudIntercepted: number;
 }
@@ -32,6 +33,7 @@ export interface CampaignInsightsRollup {
     avgSuccessPct: number;
     avgCtrPct: number;
     totalBookmarks: number;
+    totalPins: number;
     totalPitchRequests: number;
     totalFraudIntercepted: number;
     inquiryBought: number;
@@ -73,6 +75,7 @@ interface MutableGroupAcc {
   attentionsReached: number;
   totalClicks: number;
   bookmarks: number;
+  pins: number;
   pitchRequests: number;
   fraudIntercepted: number;
 }
@@ -87,6 +90,7 @@ function finalizeGroups(map: Map<string, MutableGroupAcc>, limit = 6): InsightsG
       totalClicks: g.totalClicks,
       avgSuccessPct: g.campaigns > 0 ? Math.round(g.successPctSum / g.campaigns) : 0,
       bookmarks: g.bookmarks,
+      pins: g.pins,
       pitchRequests: g.pitchRequests,
       fraudIntercepted: g.fraudIntercepted,
     }))
@@ -111,6 +115,7 @@ export function buildCampaignInsightsRollup(
   let totalClicks = 0;
   let successPctSum = 0;
   let totalBookmarks = 0;
+  let totalPins = 0;
   let totalPitchRequests = 0;
   let totalFraudIntercepted = 0;
   let inquiryBought = 0;
@@ -131,6 +136,7 @@ export function buildCampaignInsightsRollup(
     totalClicks += report.totalChosenClicks;
     successPctSum += rowSuccessPct;
     totalBookmarks += report.bookmarkCount;
+    totalPins += report.pinCount;
     totalPitchRequests += report.pitchRequestCount;
     totalFraudIntercepted += report.fraudInterceptedCount;
     inquiryBought += report.inquiryBoughtCount;
@@ -147,6 +153,7 @@ export function buildCampaignInsightsRollup(
       attentionsReached: 0,
       totalClicks: 0,
       bookmarks: 0,
+      pins: 0,
       pitchRequests: 0,
       fraudIntercepted: 0,
     };
@@ -155,6 +162,7 @@ export function buildCampaignInsightsRollup(
     catAcc.attentionsReached += report.attentionsReached;
     catAcc.totalClicks += report.totalChosenClicks;
     catAcc.bookmarks += report.bookmarkCount;
+    catAcc.pins += report.pinCount;
     catAcc.pitchRequests += report.pitchRequestCount;
     catAcc.fraudIntercepted += report.fraudInterceptedCount;
     categoryMap.set(catKey, catAcc);
@@ -169,6 +177,7 @@ export function buildCampaignInsightsRollup(
       attentionsReached: 0,
       totalClicks: 0,
       bookmarks: 0,
+      pins: 0,
       pitchRequests: 0,
       fraudIntercepted: 0,
     };
@@ -177,6 +186,7 @@ export function buildCampaignInsightsRollup(
     countryAcc.attentionsReached += report.attentionsReached;
     countryAcc.totalClicks += report.totalChosenClicks;
     countryAcc.bookmarks += report.bookmarkCount;
+    countryAcc.pins += report.pinCount;
     countryAcc.pitchRequests += report.pitchRequestCount;
     countryAcc.fraudIntercepted += report.fraudInterceptedCount;
     countryMap.set(countryKey, countryAcc);
@@ -211,6 +221,7 @@ export function buildCampaignInsightsRollup(
       avgSuccessPct,
       avgCtrPct,
       totalBookmarks,
+      totalPins,
       totalPitchRequests,
       totalFraudIntercepted,
       inquiryBought,

@@ -35,15 +35,15 @@ export function DirectAdBrandIdentityBox({
     <div className={styles.directBrandSectionBox}>
       <div className={styles.directSubSectionHeader}>
         <strong>Custom Brand Identity</strong>
-        <span>Displayed on Feed card (no @ prefix)</span>
+        <span>Type any name — leave blank to fall back to Paayh (no @ prefix)</span>
       </div>
 
       <div className={styles.formGroup}>
-        <label className={styles.formLabel}>Custom Brand Name</label>
+        <label className={styles.formLabel}>Custom Brand Name (Optional)</label>
         <input
           type="text"
           maxLength={60}
-          placeholder="e.g. Paayh Official or Partner Brand"
+          placeholder="e.g. Paayh, Admin, Team, or partner brand (blank = Paayh)"
           value={adForm.customBrandName}
           onChange={(e) =>
             setAdForm({ ...adForm, customBrandName: e.target.value })
@@ -101,7 +101,7 @@ export function DirectAdBrandIdentityBox({
             className={styles.adminBrandLogoThumb}
           />
           <span className={styles.adminBrandNameText}>
-            {adForm.customBrandName.trim().replace(/^@+/, "") || "Custom Brand Preview"}
+            {adForm.customBrandName.trim().replace(/^@+/, "") || "Paayh"}
           </span>
         </div>
       )}

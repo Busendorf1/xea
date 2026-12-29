@@ -132,6 +132,15 @@ async function invalidateSharedProfileCachesEdge(
     cmds.push(["DEL", `feed:ad_ids:${cleanEmail}`]);
     cmds.push(["DEL", `feed:ads:${cleanEmail}`]);
     cmds.push(["DEL", `feed:profiles:${cleanEmail}`]);
+    try {
+      const verRes = await upstashPipeline([["GET", "feed:pool:version"]], 400).catch(() => null);
+      const rawVer = verRes?.[0]?.result;
+      if (rawVer && /^\d+$/.test(String(rawVer)) && String(rawVer) !== "0") {
+        const v = String(rawVer);
+        cmds.push(["DEL", `feed:ad_ids:${cleanEmail}:v${v}`]);
+        cmds.push(["DEL", `feed:profiles:${cleanEmail}:v${v}`]);
+      }
+    } catch {}
   }
   await upstashPipeline(cmds, 2000).catch(() => null);
 }

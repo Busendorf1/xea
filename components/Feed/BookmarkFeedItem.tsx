@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { BookmarkMinus, Pin } from "lucide-react";
+import { BookmarkMinus, Pin, PinOff } from "lucide-react";
 import Avatar from "@/components/ui/Avatar";
 import VerifiedBadge from "@/components/ui/VerifiedBadge";
 import type { Ad } from "@/components/ui/AdCard";
@@ -21,12 +21,82 @@ import styles from "./BookmarksFeed.module.css";
 
 export interface BookmarkedAdRecord extends Ad {
   bookmarked_at?: string;
+  is_pinned?: boolean;
+  pinned_at?: string | null;
   bookmark_message?: {
     id: string;
     message: string;
     created_at: string;
   } | null;
   pitch_request?: BuyerPitchSummary | null;
+}
+
+const PIN_ISO_TS_RE =
+  /^([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,9}))?(Z|[+-][0-9]{2}:?[0-9]{2})$/;
+
+export function parsePinTimestamp(raw: unknown): { sec: number; micros: number } | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const m = PIN_ISO_TS_RE.exec(trimmed);
+  if (m) {
+    const [, datePart, timePart, rawFrac = "", rawOffset] = m;
+    const normalizedOffset =
+      rawOffset === "Z" || rawOffset.includes(":")
+        ? rawOffset
+        : `${rawOffset.slice(0, 3)}:${rawOffset.slice(3)}`;
+    const wholeSecMs = Date.parse(`${datePart}T${timePart}${normalizedOffset}`);
+    if (Number.isNaN(wholeSecMs)) return null;
+    const micros = Number((rawFrac || "").slice(0, 6).padEnd(6, "0"));
+    return { sec: Math.floor(wholeSecMs / 1000), micros: Number.isFinite(micros) ? micros : 0 };
+  }
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) return null;
+  return { sec: Math.floor(ms / 1000), micros: (ms % 1000) * 1000 };
+}
+
+export function isBookmarkEffectivelyPinned(ad: BookmarkedAdRecord | null | undefined): boolean {
+  return Boolean(ad?.is_pinned && parsePinTimestamp(ad?.pinned_at) !== null);
+}
+
+interface BookmarkPinnedBannerProps {
+  rank: number;
+  adId: string;
+  isPinning: boolean;
+  isRemoving?: boolean;
+  onTogglePin: (adId: string) => void;
+}
+
+export function BookmarkPinnedBanner({
+  rank,
+  adId,
+  isPinning,
+  isRemoving = false,
+  onTogglePin,
+}: BookmarkPinnedBannerProps) {
+  const { t } = useI18n();
+  const pinnedLabel = t("bookmarks.pinned", "Pinned");
+  const unpinLabel = t("bookmarks.unpin", "Unpin");
+  return (
+    <div className={styles.pinnedCardBanner} data-testid={`bookmark-pinned-rank-${rank}`}>
+      <span className={styles.pinnedCardLabel}>
+        <Pin size={12} aria-hidden="true" />
+        <span>
+          {pinnedLabel} #{rank}
+        </span>
+      </span>
+      <button
+        type="button"
+        disabled={isPinning || isRemoving}
+        onClick={() => onTogglePin(adId)}
+        className={styles.pinnedCardUnpinBtn}
+        aria-label={`${unpinLabel} #${rank}`}
+      >
+        <PinOff size={12} aria-hidden="true" />
+        <span>{isPinning ? t("bookmarks.pinUpdating", "Updating...") : unpinLabel}</span>
+      </button>
+    </div>
+  );
 }
 
 export function formatBookmarkMessageTime(iso?: string): string {
@@ -50,7 +120,10 @@ interface BookmarkItemFooterProps {
   ad: BookmarkedAdRecord;
   advertiserProfile?: AdvertiserProfileData | null;
   isRemoving: boolean;
+  isPinning?: boolean;
+  pinRank?: number | null;
   isRequestingPitch?: boolean;
+  onTogglePin?: (adId: string) => void;
   onRequestPitch?: (adId: string) => void;
   onRemoveBookmark: (adId: string) => void;
 }
@@ -59,7 +132,10 @@ export function BookmarkItemFooter({
   ad,
   advertiserProfile = null,
   isRemoving,
+  isPinning = false,
+  pinRank = null,
   isRequestingPitch = false,
+  onTogglePin,
   onRequestPitch,
   onRemoveBookmark,
 }: BookmarkItemFooterProps) {
@@ -119,6 +195,21 @@ export function BookmarkItemFooter({
       )
   );
   const formattedTime = formatBookmarkMessageTime(ad.bookmark_message?.created_at);
+  const bookmarkMsg = ad.bookmark_message?.message || "";
+  const bookmarkTranslation = useInlineTranslation({
+    sourceText: bookmarkMsg,
+    scope: "bookmark_message",
+  });
+  const effectiveBookmarkMsg = bookmarkTranslation.activeTranslation?.text || bookmarkMsg;
+  const bookmarkTextDir = bookmarkTranslation.activeTranslation?.dir || "auto";
+  const bookmarkTranslateLabel = bookmarkTranslation.isTranslating
+    ? t("translate.translating", "Translating...")
+    : bookmarkTranslation.activeTranslation
+    ? t("translate.showOriginal", "Show original text")
+    : language !== "en"
+    ? `${t("translate.highlight", "Translate")} (${languageMeta.name})`
+    : t("translate.highlight", "Translate");
+
   const pitchReq = ad.pitch_request || null;
   const pitchMsg = pitchReq?.status === "pitched" && pitchReq.pitchMessage ? pitchReq.pitchMessage : "";
   const pitchTranslation = useInlineTranslation({
@@ -179,7 +270,28 @@ export function BookmarkItemFooter({
                 <span>{t("bookmarks.pinned", "Pinned")}</span>
               </span>
             </div>
-            <p className={styles.commentText}>{ad.bookmark_message.message}</p>
+            <p className={styles.commentText} dir={bookmarkTextDir}>
+              {effectiveBookmarkMsg}
+            </p>
+            <div className={styles.pitchActionsRow}>
+              <button
+                type="button"
+                className={styles.pitchTranslateBtn}
+                disabled={bookmarkTranslation.isTranslating}
+                onClick={() => void bookmarkTranslation.toggleTranslate()}
+              >
+                {bookmarkTranslateLabel}
+              </button>
+              {bookmarkTranslation.activeTranslation && (
+                <span className={styles.pitchTranslateMeta}>
+                  {bookmarkTranslation.activeTranslation.languageName}
+                  {bookmarkTranslation.activeTranslation.isBeta ? " (Beta)" : ""}
+                </span>
+              )}
+              {bookmarkTranslation.notice && (
+                <span className={styles.pitchTranslateMeta}>{bookmarkTranslation.notice}</span>
+              )}
+            </div>
             <p className={styles.commentHint}>
               {t(
                 "bookmarks.bookmarkHint",
@@ -269,6 +381,36 @@ export function BookmarkItemFooter({
       )}
 
       <div className={styles.itemFooter}>
+        {onTogglePin && (() => {
+          const effectivelyPinned = isBookmarkEffectivelyPinned(ad);
+          return (
+            <button
+              type="button"
+              disabled={isRemoving || isPinning}
+              aria-pressed={effectivelyPinned}
+              onClick={() => onTogglePin(ad.id)}
+              className={`${styles.pinBtn} ${effectivelyPinned ? styles.pinBtnActive : ""}`}
+              title={
+                effectivelyPinned
+                  ? t("bookmarks.unpinTitle", "Unpin this bookmark from the top")
+                  : t("bookmarks.pinTitle", "Pin this bookmark to the top (up to 3)")
+              }
+            >
+              {effectivelyPinned ? <PinOff size={13} /> : <Pin size={13} />}
+              <span>
+                {isPinning
+                  ? effectivelyPinned
+                    ? t("bookmarks.unpinning", "Unpinning...")
+                    : t("bookmarks.pinning", "Pinning...")
+                  : effectivelyPinned
+                    ? pinRank
+                      ? `${t("bookmarks.unpin", "Unpin")} (#${pinRank})`
+                      : t("bookmarks.unpin", "Unpin")
+                    : t("bookmarks.pin", "Pin")}
+              </span>
+            </button>
+          );
+        })()}
         {onRequestPitch && ad.allow_bookmark !== false && !ad.is_own_ad && (
           <button
             type="button"

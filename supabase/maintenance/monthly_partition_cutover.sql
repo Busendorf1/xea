@@ -237,6 +237,8 @@
 --   ON public.ad_cta_clicks_p (last_clicked_at ASC);
 -- CREATE INDEX idx_ad_cta_clicks_p_user_id_last
 --   ON public.ad_cta_clicks_p (user_id, last_clicked_at DESC);
+-- CREATE INDEX idx_ad_cta_clicks_p_lower_trim_user_email
+--   ON public.ad_cta_clicks_p (LOWER(TRIM(user_email)));
 -- DROP TRIGGER IF EXISTS trg_sync_user_id_from_email ON public.ad_cta_clicks_p;
 -- CREATE TRIGGER trg_sync_user_id_from_email
 --   BEFORE INSERT OR UPDATE OF user_email ON public.ad_cta_clicks_p
@@ -312,7 +314,9 @@
 -- -- Recreate any triggers/RLS policies discovered via `\d+ public.payments`.
 -- CREATE TABLE public.payments_p_default PARTITION OF public.payments_p DEFAULT;
 -- SELECT public.ensure_monthly_partitions('payments_p', 12, 6);
--- -- Active non-redundant indexes (aligned with Rec #4 & Rec #27):
+-- -- Active non-redundant indexes (aligned with Rec #4, Rec #27, Rec #30 Phase 3 & MAM #4):
+-- CREATE INDEX idx_payments_p_user_id_created_id_desc
+--   ON public.payments_p (user_id, created_at DESC, id DESC);
 -- CREATE INDEX idx_payments_p_user_created_id_desc
 --   ON public.payments_p (LOWER(user_email), created_at DESC, id DESC);
 -- CREATE INDEX idx_payments_p_status_type_amount
@@ -332,9 +336,63 @@
 --   ON public.payments_p (created_at ASC, id ASC)
 --   INCLUDE (type, amount)
 --   WHERE status = 'success' AND type IN ('transfer_sent', 'transfer_received');
+-- CREATE INDEX idx_payments_p_earnings_reconcile_window
+--   ON public.payments_p (created_at DESC, id DESC)
+--   INCLUDE (type, amount, reference)
+--   WHERE status = 'success'
+--     AND type IN ('earning', 'earn', 'ad_earning', 'poll_earning');
+-- CREATE INDEX idx_payments_p_agent_comm_reconcile_window
+--   ON public.payments_p (created_at DESC, id DESC)
+--   INCLUDE (type, amount, reference)
+--   WHERE status = 'success'
+--     AND type IN ('agent_commission', 'referral_commission', 'follower_commission');
+-- CREATE INDEX idx_payments_p_affiliate_reconcile_window
+--   ON public.payments_p (created_at DESC, id DESC)
+--   INCLUDE (type, amount, reference)
+--   WHERE status = 'success'
+--     AND type IN ('affiliate', 'affiliate_yield', 'affiliate_commission');
+-- CREATE INDEX idx_payments_p_withdrawals_reconcile_window
+--   ON public.payments_p (created_at DESC, id DESC)
+--   INCLUDE (status, amount, reference)
+--   WHERE type = 'withdrawal';
 -- CREATE INDEX idx_payments_p_meta_ad_id
 --   ON public.payments_p ((metadata->>'ad_id'))
 --   WHERE type IN ('earning', 'earn', 'ad_earning', 'poll_earning');
+-- -- Indexes added in 20261226140000 / 20261226220100 / 20261227050100 / 20261227180100 / 20261227190100:
+-- CREATE INDEX idx_payments_p_auto_restore_active
+--   ON public.payments_p (created_at ASC, id ASC)
+--   WHERE type = 'withdrawal'
+--     AND status IN ('queued', 'pending', 'processing');
+-- CREATE INDEX idx_payments_p_auto_restore_unrefunded_failed
+--   ON public.payments_p (created_at ASC, id ASC)
+--   WHERE type = 'withdrawal'
+--     AND status = 'failed'
+--     AND (metadata->>'refunded_at') IS NULL
+--     AND (metadata->>'retry_refunded_at') IS NULL
+--     AND (metadata->>'auto_restored_at') IS NULL
+--     AND ((metadata->>'auto_restored_24h') IS NULL OR (metadata->>'auto_restored_24h') <> 'true')
+--     AND ((metadata->>'gateway_status') IS NULL OR (metadata->>'gateway_status') NOT ILIKE 'success')
+--     AND ((metadata->>'security_status') IS NULL OR (metadata->>'security_status') NOT ILIKE 'expired_restored')
+--     AND ((metadata->>'settled_at') IS NULL OR (metadata->>'retry_deduct_reference') IS NOT NULL);
+-- CREATE INDEX idx_payments_p_success_created_id_asc
+--   ON public.payments_p (created_at ASC, id ASC)
+--   WHERE status = 'success';
+-- CREATE INDEX idx_payments_p_meta_gateway_reference
+--   ON public.payments_p ((metadata->>'gateway_reference'))
+--   WHERE metadata->>'gateway_reference' IS NOT NULL;
+-- CREATE INDEX idx_payments_p_meta_original_reference
+--   ON public.payments_p ((metadata->>'original_reference'))
+--   WHERE metadata->>'original_reference' IS NOT NULL;
+-- CREATE INDEX idx_payments_p_meta_retry_deduct_reference
+--   ON public.payments_p ((metadata->>'retry_deduct_reference'))
+--   WHERE metadata->>'retry_deduct_reference' IS NOT NULL;
+-- CREATE INDEX idx_payments_p_metadata_gin_path_ops
+--   ON public.payments_p USING GIN (metadata jsonb_path_ops);
+-- CREATE INDEX idx_payments_p_meta_idempotency_key
+--   ON public.payments_p ((metadata->>'idempotency_key'))
+--   WHERE metadata->>'idempotency_key' IS NOT NULL;
+-- CREATE INDEX idx_payments_p_lower_trim_user_email
+--   ON public.payments_p (LOWER(TRIM(user_email)));
 -- ALTER TABLE public.payments_p ENABLE ROW LEVEL SECURITY;
 -- REVOKE ALL ON TABLE public.payments_p FROM PUBLIC, anon, authenticated;
 -- GRANT ALL ON TABLE public.payments_p TO service_role;
@@ -401,6 +459,11 @@
 --   ON public.ledger_entries_p (LOWER(recipient_email), created_at DESC);
 -- CREATE INDEX idx_ledger_entries_p_account_created
 --   ON public.ledger_entries_p (account_id, created_at DESC);
+-- CREATE INDEX idx_ledger_entries_p_canonical_window
+--   ON public.ledger_entries_p (created_at DESC)
+--   INCLUDE (amount_kobo, entry_type)
+--   WHERE status = 'POSTED'
+--     AND entry_type IN ('DEBIT', 'CREDIT');
 -- -- PostgreSQL 13+ automatically propagates this row-level trigger to all partitions:
 -- DROP TRIGGER IF EXISTS trg_ledger_entries_immutable ON public.ledger_entries_p;
 -- CREATE TRIGGER trg_ledger_entries_immutable
@@ -462,11 +525,13 @@
 --      - PostgreSQL forbids UNIQUE (ad_id, user_email) without including the
 --        partition key, breaking ON CONFLICT upsert deduplication across months
 --        and causing cross-partition DELETE+INSERT row movement on updates.
---    Current schema note (Rec #30 dependency):
---      - `public.ad_impressions` currently uses `TEXT user_email` (NO `user_id`
---        column exists in repository migrations as of 2026-12-23).
---      - Partition by `HASH (user_email)` today. Once Rec #30 migrates
---        `TEXT user_email` -> `UUID user_id`, switch to `HASH (user_id)`.
+--    Current schema note (Rec #30 & Rec #17 updated):
+--      - `public.ad_impressions` now includes `user_id UUID` (20261223210000;
+--        reapply `fk_ad_impressions_user_id` if Phase 4 ran) and `last_earned_at`
+--        (20261223130000) in addition to `TEXT user_email`.
+--      - Partition by `HASH (user_email)` today if existing PK/UNIQUE is on
+--        `(user_email, ad_id)`. Once all ON CONFLICT upserts cut over to
+--        `user_id`, switch to `HASH (user_id)`.
 --      - Do NOT call ensure_monthly_partitions('ad_impressions_p', ...) —
 --        HASH partitions are fixed (64 shards below) and do not rotate monthly.
 --    Verify exact columns/PK/triggers/policies via `\d+ public.ad_impressions`
@@ -490,7 +555,10 @@
 --     );
 --   END LOOP;
 -- END $$;
--- -- Active non-redundant indexes (aligned with Rec #27):
+-- -- Active non-redundant indexes (aligned with Rec #17 20261225110000 & Rec #30 Phase 3;
+-- -- dropped idx_ad_impressions_lower_user_last_viewed_desc is intentionally omitted):
+-- CREATE INDEX idx_ad_impressions_p_user_email
+--   ON public.ad_impressions_p (LOWER(TRIM(user_email)));
 -- CREATE INDEX idx_ad_impressions_p_user_ad_btree
 --   ON public.ad_impressions_p (user_email, ad_id);
 -- CREATE INDEX idx_ad_impressions_p_ad_id_user_email_exact
@@ -498,17 +566,30 @@
 -- CREATE INDEX idx_ad_impressions_p_ad_user_lower
 --   ON public.ad_impressions_p (ad_id, LOWER(user_email))
 --   INCLUDE (view_count, today_view_count, last_viewed_at);
+-- CREATE INDEX idx_ad_impressions_p_user_last_viewed_desc
+--   ON public.ad_impressions_p (user_email, last_viewed_at DESC);
 -- CREATE INDEX idx_ad_impressions_p_lower_user_ad
 --   ON public.ad_impressions_p (LOWER(user_email), ad_id, last_viewed_at DESC);
--- CREATE INDEX idx_ad_impressions_p_lower_user_last_viewed_desc
---   ON public.ad_impressions_p (LOWER(user_email), last_viewed_at DESC);
+-- CREATE INDEX idx_ad_impressions_p_lower_user_cover
+--   ON public.ad_impressions_p (LOWER(user_email))
+--   INCLUDE (view_count, total_focus_seconds, last_viewed_at);
 -- CREATE INDEX idx_ad_impressions_p_ad_last_viewed_cover
 --   ON public.ad_impressions_p (ad_id, last_viewed_at DESC)
 --   INCLUDE (view_count);
+-- CREATE INDEX idx_ad_impressions_p_ad_active_retarget
+--   ON public.ad_impressions_p (ad_id, last_viewed_at DESC, view_count)
+--   WHERE view_count > 0;
+-- CREATE INDEX idx_ad_impressions_p_last_viewed_at
+--   ON public.ad_impressions_p (last_viewed_at);
 -- CREATE INDEX idx_ad_impressions_p_ad_earned_desc
---   ON public.ad_impressions_p (ad_id, total_earned DESC);
+--   ON public.ad_impressions_p (ad_id, total_earned DESC, total_focus_seconds DESC)
+--   WHERE total_earned > 0;
 -- CREATE INDEX idx_ad_impressions_p_ad_focus_desc
---   ON public.ad_impressions_p (ad_id, total_focus_seconds DESC);
+--   ON public.ad_impressions_p (ad_id, total_focus_seconds DESC, view_count DESC);
+-- CREATE INDEX idx_ad_impressions_p_user_id_ad_id
+--   ON public.ad_impressions_p (user_id, ad_id);
+-- CREATE INDEX idx_ad_impressions_p_user_id_last_viewed_desc
+--   ON public.ad_impressions_p (user_id, last_viewed_at DESC);
 -- ALTER TABLE public.ad_impressions_p ENABLE ROW LEVEL SECURITY;
 -- REVOKE ALL ON TABLE public.ad_impressions_p FROM PUBLIC, anon, authenticated;
 -- GRANT ALL ON TABLE public.ad_impressions_p TO service_role;

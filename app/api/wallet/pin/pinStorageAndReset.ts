@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { checkRateLimit } from "@/lib/edgeRateLimit";
+import { checkRateLimit, getClientIp } from "@/lib/edgeRateLimit";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
@@ -471,7 +471,11 @@ export async function handleWalletPinReset(params: {
   const confirmPin = String(body?.confirmPin ?? newPin).trim();
 
   if (!confirmEmail || confirmEmail !== emailLower) {
-    const failInfo = await recordFailedPinAttempt(resetAttemptBucket, { userId: user.id });
+    const failInfo = await recordFailedPinAttempt(resetAttemptBucket, {
+      userId: user.id,
+      ip: getClientIp(req),
+      path: req.nextUrl?.pathname || "/api/wallet/pin",
+    });
     if (failInfo.serviceUnavailable) {
       return NextResponse.json(
         {
@@ -532,6 +536,6 @@ export async function handleWalletPinReset(params: {
     verified: true,
     securityHoldUntil,
     message:
-      "Wallet PIN reset successfully. A 24-hour security hold applies to outgoing transfers, incoming transfers, wallet-pay payments, and withdrawals.",
+      "Wallet PIN reset. 24-hour hold on transfers, payments, and withdrawals.",
   });
 }

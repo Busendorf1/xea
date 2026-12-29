@@ -199,6 +199,8 @@
   border-radius: var(--radius-inner, 12px);
   max-height: 220px;
   overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
@@ -233,12 +235,9 @@
 }
 
 .checkboxGroup::-webkit-scrollbar {
-  width: 6px;
-}
-
-.checkboxGroup::-webkit-scrollbar-thumb {
-  background: var(--card-border);
-  border-radius: 3px;
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .checkboxGroup label {
@@ -293,14 +292,14 @@
   background: linear-gradient(135deg, var(--primary) 0%, var(--primary-hover) 100%) !important;
   color: var(--background) !important;
   transition: transform 0.2s ease, box-shadow 0.2s ease !important;
-  box-shadow: 0 4px 15px var(--primary-glow) !important;
+  box-shadow: none !important;
   text-align: center;
   margin-top: 1.5rem;
 }
 
 .buttonGroup:hover:not(:disabled) {
   transform: translateY(-1px);
-  box-shadow: 0 6px 20px var(--primary-glow) !important;
+  box-shadow: none !important;
 }
 
 .buttonGroup:active {

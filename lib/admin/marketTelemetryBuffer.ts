@@ -9,6 +9,13 @@ import {
 } from "@/lib/redis/clusterKeys";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { recoverOrphanedProcessingKeys } from "@/lib/ads/impressionFlushWorker";
+import {
+  type ViewerGeo,
+  analyzeGeoPipelineTail,
+  getGeoPipelinePlan,
+  queueGeoCommandsOnPipe,
+} from "@/lib/ads/geoDistribution";
+import { scheduleAdGeoPatch } from "@/lib/ads/adGeoBuffer";
 
 // Hash-tagged keys keep each telemetry buffer, its `:processing:*` batch hash, and `:processing_index` SET co-located.
 const REDIS_KEY_CTA_CLICKS = "buffer:{admin_ad_cta_clicks}";
@@ -20,6 +27,100 @@ const REDIS_KEY_IMP_RETAINED = "buffer:{admin_imp_retained}";
 
 const BATCH_CHUNK_SIZE = 500;
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+const TELEMETRY_ORPHAN_SWEEP_INTERVAL_MS = 60_000;
+const lastTelemetryOrphanSweepByKey = new Map<string, number>();
+
+export function resetMarketTelemetryOrphanSweepStateForTest(): void {
+  lastTelemetryOrphanSweepByKey.clear();
+}
+
+const LUA_RESTORE_EXCEPT_FIELDS_INT = `
+  local skip = {}
+  for i = 1, #ARGV do
+    skip[ARGV[i]] = true
+  end
+  local inFlight = redis.call('HGETALL', KEYS[1])
+  local restored = 0
+  if #inFlight > 0 then
+    for i = 1, #inFlight, 2 do
+      local field = inFlight[i]
+      if not skip[field] then
+        redis.call('HINCRBY', KEYS[2], field, tonumber(inFlight[i+1]))
+        restored = restored + 1
+      end
+    end
+    redis.call('DEL', KEYS[1])
+  end
+  if KEYS[3] and KEYS[3] ~= '' then
+    redis.call('SREM', KEYS[3], KEYS[1])
+  end
+  return restored
+`;
+
+const LUA_RESTORE_EXCEPT_FIELDS_FLOAT = `
+  local skip = {}
+  for i = 1, #ARGV do
+    skip[ARGV[i]] = true
+  end
+  local inFlight = redis.call('HGETALL', KEYS[1])
+  local restored = 0
+  if #inFlight > 0 then
+    for i = 1, #inFlight, 2 do
+      local field = inFlight[i]
+      if not skip[field] then
+        redis.call('HINCRBYFLOAT', KEYS[2], field, tonumber(inFlight[i+1]))
+        restored = restored + 1
+      end
+    end
+    redis.call('DEL', KEYS[1])
+  end
+  if KEYS[3] and KEYS[3] ~= '' then
+    redis.call('SREM', KEYS[3], KEYS[1])
+  end
+  return restored
+`;
+
+async function maybeRecoverTelemetryOrphans(
+  baseKey: string,
+  restoreScript: string
+): Promise<number> {
+  const now = Date.now();
+  const lastAt = lastTelemetryOrphanSweepByKey.get(baseKey);
+  if (lastAt !== undefined && now >= lastAt && now - lastAt < TELEMETRY_ORPHAN_SWEEP_INTERVAL_MS) {
+    return 0;
+  }
+  lastTelemetryOrphanSweepByKey.set(baseKey, now);
+  return recoverOrphanedProcessingKeys(baseKey, restoreScript).catch(() => 0);
+}
+
+async function probeExistingTelemetryKeys(keys: string[]): Promise<Set<string> | null> {
+  if (keys.length === 0) return new Set();
+  const client = redisConnection as any;
+  if (!client || typeof client.pipeline !== "function" || typeof client.exists !== "function") {
+    return null;
+  }
+  try {
+    const pipe = client.pipeline();
+    if (!pipe || typeof pipe.exists !== "function" || typeof pipe.exec !== "function") {
+      return null;
+    }
+    for (const k of keys) pipe.exists(k);
+    const res = await pipe.exec();
+    if (!Array.isArray(res) || res.length !== keys.length) return null;
+    const existing = new Set<string>();
+    for (let i = 0; i < keys.length; i++) {
+      const entry = res[i];
+      if (!Array.isArray(entry) || entry[0]) {
+        existing.add(keys[i]);
+      } else if (Number(entry[1]) > 0) {
+        existing.add(keys[i]);
+      }
+    }
+    return existing;
+  } catch {
+    return null;
+  }
+}
 
 const LUA_RENAME_HASH_TO_PROCESSING = `
   local exists = redis.call('EXISTS', KEYS[1])
@@ -164,7 +265,11 @@ function emitCtaClicksToClickHouse(
 export async function bufferAdCtaClick(
   adId: string,
   userEmail: string,
-  clickType: string
+  clickType: string,
+  options?: {
+    viewerGeo?: ViewerGeo | null;
+    onGeoCommitted?: () => void;
+  }
 ): Promise<void> {
   const cleanAdId = String(adId || "").trim();
   const cleanEmail = String(userEmail || "").trim().toLowerCase();
@@ -174,6 +279,7 @@ export async function bufferAdCtaClick(
   const ctaField = `${cleanAdId}|${cleanEmail}|${cleanType}`;
   const ctaKey = resolveBufferShardKey(REDIS_KEY_CTA_CLICKS, ctaField);
   const pendingUserKey = resolveBufferShardKey(REDIS_KEY_USER_CTA_CLICKS_PENDING, cleanEmail);
+  const viewerGeo = options?.viewerGeo ?? null;
 
   if (isRedisAvailable() && typeof (redisConnection as any)?.hincrby === "function") {
     try {
@@ -181,7 +287,32 @@ export async function bufferAdCtaClick(
         const pipe = redisConnection.pipeline();
         pipe.hincrby(ctaKey, ctaField, 1);
         pipe.hincrby(pendingUserKey, cleanEmail, 1);
-        await pipe.exec();
+        const geoPlan = viewerGeo
+          ? getGeoPipelinePlan(cleanAdId, viewerGeo, "click", 1)
+          : null;
+        let queuedGeo = false;
+        if (viewerGeo && geoPlan) {
+          try {
+            queuedGeo = queueGeoCommandsOnPipe(pipe, cleanAdId, viewerGeo, "click", 1);
+          } catch {}
+        }
+        const pipeRes = await pipe.exec();
+        if (queuedGeo && geoPlan && viewerGeo && Array.isArray(pipeRes) && pipeRes.length >= 2) {
+          const geoTail =
+            pipeRes.length > 2 ? pipeRes.slice(2, 2 + geoPlan.cmdCount) : [];
+          const geoCheck = analyzeGeoPipelineTail(geoPlan, geoTail);
+          if (geoCheck.allCommitted) {
+            options?.onGeoCommitted?.();
+          } else if (geoCheck.succeeded.country || geoCheck.succeeded.region) {
+            scheduleAdGeoPatch(cleanAdId, viewerGeo, "click", {
+              country: geoCheck.missing.country,
+              region: geoCheck.missing.region,
+              dirty: geoCheck.missing.dirty,
+              delta: 1,
+            });
+            options?.onGeoCommitted?.();
+          }
+        }
         return;
       }
       await redisConnection.hincrby(ctaKey, ctaField, 1);
@@ -372,9 +503,12 @@ async function hdelFields(key: string, fields: string[]): Promise<boolean> {
  * Drains buffered CTA clicks and impression dwell/earning telemetry from Redis to PostgreSQL
  * in bulk UNNEST batches of 500 rows with orphan recovery and rollback on DB failures.
  */
-export async function flushMarketTelemetryBuffersToDB(): Promise<{
+export async function flushMarketTelemetryBuffersToDB(options?: {
+  shouldAbort?: () => boolean;
+}): Promise<{
   flushedCtaClicks: number;
   flushedImpressions: number;
+  aborted?: boolean;
 }> {
   if (
     !isRedisAvailable() ||
@@ -383,6 +517,10 @@ export async function flushMarketTelemetryBuffersToDB(): Promise<{
   ) {
     return { flushedCtaClicks: 0, flushedImpressions: 0 };
   }
+  const checkAbort = () => Boolean(options?.shouldAbort && options.shouldAbort());
+  if (checkAbort()) {
+    return { flushedCtaClicks: 0, flushedImpressions: 0, aborted: true };
+  }
 
   const ctaKeys = getBufferReadKeys(REDIS_KEY_CTA_CLICKS);
   const focusKeys = getBufferReadKeys(REDIS_KEY_IMP_FOCUS);
@@ -390,23 +528,39 @@ export async function flushMarketTelemetryBuffersToDB(): Promise<{
   const viewsKeys = getBufferReadKeys(REDIS_KEY_IMP_VIEWS);
   const retainedKeys = getBufferReadKeys(REDIS_KEY_IMP_RETAINED);
 
-  // Recover any orphaned processing hashes from crashed workers across legacy + all shards
+  // Recover any orphaned processing hashes from crashed workers across legacy + all shards (gated 1/min/key)
   await Promise.all([
-    ...ctaKeys.map((k) => recoverOrphanedProcessingKeys(k, LUA_RESTORE_INT_HASH).catch(() => 0)),
-    ...focusKeys.map((k) => recoverOrphanedProcessingKeys(k, LUA_RESTORE_INT_HASH).catch(() => 0)),
-    ...earnedKeys.map((k) => recoverOrphanedProcessingKeys(k, LUA_RESTORE_FLOAT_HASH).catch(() => 0)),
-    ...viewsKeys.map((k) => recoverOrphanedProcessingKeys(k, LUA_RESTORE_INT_HASH).catch(() => 0)),
-    ...retainedKeys.map((k) => recoverOrphanedProcessingKeys(k, LUA_RESTORE_FLOAT_HASH).catch(() => 0)),
+    ...ctaKeys.map((k) => maybeRecoverTelemetryOrphans(k, LUA_RESTORE_INT_HASH)),
+    ...focusKeys.map((k) => maybeRecoverTelemetryOrphans(k, LUA_RESTORE_INT_HASH)),
+    ...earnedKeys.map((k) => maybeRecoverTelemetryOrphans(k, LUA_RESTORE_FLOAT_HASH)),
+    ...viewsKeys.map((k) => maybeRecoverTelemetryOrphans(k, LUA_RESTORE_INT_HASH)),
+    ...retainedKeys.map((k) => maybeRecoverTelemetryOrphans(k, LUA_RESTORE_FLOAT_HASH)),
   ]);
+
+  // Single-pipeline EXISTS pre-filter skips Lua EVALs on empty hashes when idle.
+  const existingKeys = await probeExistingTelemetryKeys([
+    ...ctaKeys,
+    ...focusKeys,
+    ...earnedKeys,
+    ...viewsKeys,
+    ...retainedKeys,
+  ]);
+  const keyMayExist = (k: string) => existingKeys === null || existingKeys.has(k);
 
   const batchId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   let flushedCtaClicks = 0;
   let flushedImpressions = 0;
+  let aborted = false;
 
   // --------------------------------------------------------------------------
   // 1. Flush CTA Clicks (legacy + all shards)
   // --------------------------------------------------------------------------
   for (const ctaKey of ctaKeys) {
+    if (checkAbort()) {
+      aborted = true;
+      break;
+    }
+    if (!keyMayExist(ctaKey)) continue;
     const procClickKey = getProcessingBatchKey(ctaKey, batchId);
     const clickIndexKey = getProcessingIndexKey(ctaKey);
     const committedClickFields = new Set<string>();
@@ -424,7 +578,18 @@ export async function flushMarketTelemetryBuffersToDB(): Promise<{
 
       if (clickEntries.length > 0) {
         for (let i = 0; i < clickEntries.length; i += BATCH_CHUNK_SIZE) {
+          if (checkAbort()) {
+            aborted = true;
+            // All prior committed chunks were already HDEL'd before iteration i, so
+            // LUA_RESTORE_INT_HASH atomically restores remaining uncommitted fields, DELs, and SREMs.
+            await (redisConnection as any)
+              .eval(LUA_RESTORE_INT_HASH, 3, procClickKey, ctaKey, clickIndexKey)
+              .catch(() => {});
+            clickAmbiguousOrHdelFail = true;
+            break;
+          }
           const chunk = clickEntries.slice(i, i + BATCH_CHUNK_SIZE);
+          const hasLaterChunks = i + BATCH_CHUNK_SIZE < clickEntries.length;
           const adIds: string[] = [];
           const userEmails: string[] = [];
           const clickTypes: string[] = [];
@@ -509,6 +674,15 @@ export async function flushMarketTelemetryBuffersToDB(): Promise<{
             const removed = await hdelFields(procClickKey, chunkKeys);
             await clearPendingForChunk();
             if (!removed) {
+              // Selective restore: discard committed unacked chunk while preserving later uncommitted chunks.
+              if (hasLaterChunks) {
+                await (redisConnection as any)
+                  .eval(LUA_RESTORE_EXCEPT_FIELDS_INT, 3, procClickKey, ctaKey, clickIndexKey, ...chunkKeys)
+                  .catch(() => {});
+              } else {
+                await (redisConnection as any).del?.(procClickKey)?.catch?.(() => {});
+              }
+              await (redisConnection as any).srem?.(clickIndexKey, procClickKey)?.catch?.(() => {});
               clickAmbiguousOrHdelFail = true;
               break;
             }
@@ -556,6 +730,14 @@ export async function flushMarketTelemetryBuffersToDB(): Promise<{
             const removed = await hdelFields(procClickKey, chunkKeys);
             await clearPendingForChunk();
             if (!removed) {
+              if (hasLaterChunks) {
+                await (redisConnection as any)
+                  .eval(LUA_RESTORE_EXCEPT_FIELDS_INT, 3, procClickKey, ctaKey, clickIndexKey, ...chunkKeys)
+                  .catch(() => {});
+              } else {
+                await (redisConnection as any).del?.(procClickKey)?.catch?.(() => {});
+              }
+              await (redisConnection as any).srem?.(clickIndexKey, procClickKey)?.catch?.(() => {});
               clickAmbiguousOrHdelFail = true;
               break;
             }
@@ -623,10 +805,20 @@ export async function flushMarketTelemetryBuffersToDB(): Promise<{
   // 2. Flush Impression Focus Time, Earned & View Counters (legacy + all shards)
   // --------------------------------------------------------------------------
   for (let shardPos = 0; shardPos < focusKeys.length; shardPos++) {
+    if (aborted || checkAbort()) {
+      aborted = true;
+      break;
+    }
     const focusKey = focusKeys[shardPos];
     const earnedKey = earnedKeys[shardPos];
     const viewsKey = viewsKeys[shardPos];
     const retainedKey = retainedKeys[shardPos];
+    const hasFocus = keyMayExist(focusKey);
+    const hasEarned = keyMayExist(earnedKey);
+    const hasViews = keyMayExist(viewsKey);
+    const hasRetained = keyMayExist(retainedKey);
+    if (!hasFocus && !hasEarned && !hasViews && !hasRetained) continue;
+
     const procFocusKey = getProcessingBatchKey(focusKey, batchId);
     const procEarnedKey = getProcessingBatchKey(earnedKey, batchId);
     const procViewsKey = getProcessingBatchKey(viewsKey, batchId);
@@ -640,10 +832,10 @@ export async function flushMarketTelemetryBuffersToDB(): Promise<{
 
     try {
       const [rawFocus, rawEarned, rawViews, rawRetained] = await Promise.all([
-        (redisConnection as any).eval(LUA_RENAME_HASH_TO_PROCESSING, 3, focusKey, procFocusKey, focusIndexKey),
-        (redisConnection as any).eval(LUA_RENAME_HASH_TO_PROCESSING, 3, earnedKey, procEarnedKey, earnedIndexKey),
-        (redisConnection as any).eval(LUA_RENAME_HASH_TO_PROCESSING, 3, viewsKey, procViewsKey, viewsIndexKey),
-        (redisConnection as any).eval(LUA_RENAME_HASH_TO_PROCESSING, 3, retainedKey, procRetainedKey, retainedIndexKey),
+        hasFocus ? (redisConnection as any).eval(LUA_RENAME_HASH_TO_PROCESSING, 3, focusKey, procFocusKey, focusIndexKey) : [],
+        hasEarned ? (redisConnection as any).eval(LUA_RENAME_HASH_TO_PROCESSING, 3, earnedKey, procEarnedKey, earnedIndexKey) : [],
+        hasViews ? (redisConnection as any).eval(LUA_RENAME_HASH_TO_PROCESSING, 3, viewsKey, procViewsKey, viewsIndexKey) : [],
+        hasRetained ? (redisConnection as any).eval(LUA_RENAME_HASH_TO_PROCESSING, 3, retainedKey, procRetainedKey, retainedIndexKey) : [],
       ]);
 
       const focusMap = pairsArrayToObject(rawFocus);
@@ -662,6 +854,19 @@ export async function flushMarketTelemetryBuffersToDB(): Promise<{
 
       if (allCompositeKeys.length > 0) {
         for (let i = 0; i < allCompositeKeys.length; i += BATCH_CHUNK_SIZE) {
+          if (checkAbort()) {
+            aborted = true;
+            // All prior committed chunks were already HDEL'd before iteration i, so
+            // full restore scripts atomically restore remaining uncommitted fields, DEL, and SREM.
+            await Promise.all([
+              (redisConnection as any).eval(LUA_RESTORE_INT_HASH, 3, procFocusKey, focusKey, focusIndexKey).catch(() => {}),
+              (redisConnection as any).eval(LUA_RESTORE_FLOAT_HASH, 3, procEarnedKey, earnedKey, earnedIndexKey).catch(() => {}),
+              (redisConnection as any).eval(LUA_RESTORE_INT_HASH, 3, procViewsKey, viewsKey, viewsIndexKey).catch(() => {}),
+              (redisConnection as any).eval(LUA_RESTORE_FLOAT_HASH, 3, procRetainedKey, retainedKey, retainedIndexKey).catch(() => {}),
+            ]);
+            impAmbiguousOrHdelFail = true;
+            break;
+          }
           const chunkKeys = allCompositeKeys.slice(i, i + BATCH_CHUNK_SIZE);
           const adIds: string[] = [];
           const userEmails: string[] = [];
@@ -738,6 +943,28 @@ export async function flushMarketTelemetryBuffersToDB(): Promise<{
               hdelFields(procRetainedKey, chunkKeys),
             ]);
             if (delOk.some((ok) => !ok)) {
+              const hasLaterImpChunks = i + BATCH_CHUNK_SIZE < allCompositeKeys.length;
+              if (hasLaterImpChunks) {
+                await Promise.all([
+                  (redisConnection as any).eval(LUA_RESTORE_EXCEPT_FIELDS_INT, 3, procFocusKey, focusKey, focusIndexKey, ...chunkKeys).catch(() => {}),
+                  (redisConnection as any).eval(LUA_RESTORE_EXCEPT_FIELDS_FLOAT, 3, procEarnedKey, earnedKey, earnedIndexKey, ...chunkKeys).catch(() => {}),
+                  (redisConnection as any).eval(LUA_RESTORE_EXCEPT_FIELDS_INT, 3, procViewsKey, viewsKey, viewsIndexKey, ...chunkKeys).catch(() => {}),
+                  (redisConnection as any).eval(LUA_RESTORE_EXCEPT_FIELDS_FLOAT, 3, procRetainedKey, retainedKey, retainedIndexKey, ...chunkKeys).catch(() => {}),
+                ]);
+              } else {
+                await Promise.all([
+                  (redisConnection as any).del?.(procFocusKey)?.catch?.(() => {}),
+                  (redisConnection as any).del?.(procEarnedKey)?.catch?.(() => {}),
+                  (redisConnection as any).del?.(procViewsKey)?.catch?.(() => {}),
+                  (redisConnection as any).del?.(procRetainedKey)?.catch?.(() => {}),
+                ]);
+              }
+              await Promise.all([
+                (redisConnection as any).srem?.(focusIndexKey, procFocusKey)?.catch?.(() => {}),
+                (redisConnection as any).srem?.(earnedIndexKey, procEarnedKey)?.catch?.(() => {}),
+                (redisConnection as any).srem?.(viewsIndexKey, procViewsKey)?.catch?.(() => {}),
+                (redisConnection as any).srem?.(retainedIndexKey, procRetainedKey)?.catch?.(() => {}),
+              ]);
               impAmbiguousOrHdelFail = true;
               break;
             }
@@ -770,6 +997,28 @@ export async function flushMarketTelemetryBuffersToDB(): Promise<{
               hdelFields(procRetainedKey, chunkKeys),
             ]);
             if (delOk.some((ok) => !ok)) {
+              const hasLaterImpChunks = i + BATCH_CHUNK_SIZE < allCompositeKeys.length;
+              if (hasLaterImpChunks) {
+                await Promise.all([
+                  (redisConnection as any).eval(LUA_RESTORE_EXCEPT_FIELDS_INT, 3, procFocusKey, focusKey, focusIndexKey, ...chunkKeys).catch(() => {}),
+                  (redisConnection as any).eval(LUA_RESTORE_EXCEPT_FIELDS_FLOAT, 3, procEarnedKey, earnedKey, earnedIndexKey, ...chunkKeys).catch(() => {}),
+                  (redisConnection as any).eval(LUA_RESTORE_EXCEPT_FIELDS_INT, 3, procViewsKey, viewsKey, viewsIndexKey, ...chunkKeys).catch(() => {}),
+                  (redisConnection as any).eval(LUA_RESTORE_EXCEPT_FIELDS_FLOAT, 3, procRetainedKey, retainedKey, retainedIndexKey, ...chunkKeys).catch(() => {}),
+                ]);
+              } else {
+                await Promise.all([
+                  (redisConnection as any).del?.(procFocusKey)?.catch?.(() => {}),
+                  (redisConnection as any).del?.(procEarnedKey)?.catch?.(() => {}),
+                  (redisConnection as any).del?.(procViewsKey)?.catch?.(() => {}),
+                  (redisConnection as any).del?.(procRetainedKey)?.catch?.(() => {}),
+                ]);
+              }
+              await Promise.all([
+                (redisConnection as any).srem?.(focusIndexKey, procFocusKey)?.catch?.(() => {}),
+                (redisConnection as any).srem?.(earnedIndexKey, procEarnedKey)?.catch?.(() => {}),
+                (redisConnection as any).srem?.(viewsIndexKey, procViewsKey)?.catch?.(() => {}),
+                (redisConnection as any).srem?.(retainedIndexKey, procRetainedKey)?.catch?.(() => {}),
+              ]);
               impAmbiguousOrHdelFail = true;
               break;
             }
@@ -826,5 +1075,7 @@ export async function flushMarketTelemetryBuffersToDB(): Promise<{
     }
   }
 
-  return { flushedCtaClicks, flushedImpressions };
+  return aborted
+    ? { flushedCtaClicks, flushedImpressions, aborted: true }
+    : { flushedCtaClicks, flushedImpressions };
 }

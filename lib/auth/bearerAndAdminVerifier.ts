@@ -17,7 +17,8 @@ export interface AccountAccessStatus {
 export type AccessEvaluatorFn = (
   email: string,
   iatMs?: number,
-  tokenDigest?: string
+  tokenDigest?: string,
+  options?: { allowBlocked?: boolean }
 ) => Promise<{ allowed: boolean; blockedStatus?: AccountAccessStatus }>;
 
 // Local bounded cache for validated access tokens to prevent redundant userinfo HTTP calls.
@@ -216,9 +217,11 @@ export async function resolveAuthenticatedEmailCore(
   req: NextRequest,
   cleanDomain: string,
   evaluateAccess: AccessEvaluatorFn,
-  options?: { allowMobileHeader?: boolean; requireEmailVerified?: boolean }
+  options?: { allowMobileHeader?: boolean; requireEmailVerified?: boolean; allowBlocked?: boolean }
 ): Promise<{ email: string | null; blocked?: AccountAccessStatus; iatMs?: number }> {
   const requireEmailVerified = options?.requireEmailVerified === true;
+  const allowBlocked = options?.allowBlocked === true && !requireEmailVerified;
+  const accessOptions = allowBlocked ? { allowBlocked: true } : undefined;
   const authHeader = req.headers.get("Authorization");
   if (authHeader && authHeader.toLowerCase().startsWith("bearer ")) {
     const token = authHeader.substring(7).trim();
@@ -241,12 +244,18 @@ export async function resolveAuthenticatedEmailCore(
           // Refresh LRU order
           tokenCache.delete(tokenDigest);
           tokenCache.set(tokenDigest, cached);
-          const access = await evaluateAccess(cached.email, cached.iatMs, tokenDigest);
+          const access = accessOptions
+            ? await evaluateAccess(cached.email, cached.iatMs, tokenDigest, accessOptions)
+            : await evaluateAccess(cached.email, cached.iatMs, tokenDigest);
           if (!access.allowed) {
             tokenCache.delete(tokenDigest);
             return { email: null, blocked: access.blockedStatus };
           }
-          return { email: cached.email, iatMs: cached.iatMs };
+          return {
+            email: cached.email,
+            iatMs: cached.iatMs,
+            ...(access.blockedStatus ? { blocked: access.blockedStatus } : {}),
+          };
         }
         // If requireEmailVerified && cached.emailVerified === undefined (legacy entry),
         // fall through to re-verify via JWKS or /userinfo.
@@ -271,11 +280,14 @@ export async function resolveAuthenticatedEmailCore(
             } else if (requireEmailVerified && parsedRecord.emailVerified === false) {
               return { email: null };
             } else if (!requireEmailVerified || parsedRecord.emailVerified === true) {
-              const access = await evaluateAccess(
-                parsedRecord.email,
-                parsedRecord.iatMs,
-                tokenDigest
-              );
+              const access = accessOptions
+                ? await evaluateAccess(
+                    parsedRecord.email,
+                    parsedRecord.iatMs,
+                    tokenDigest,
+                    accessOptions
+                  )
+                : await evaluateAccess(parsedRecord.email, parsedRecord.iatMs, tokenDigest);
               if (!access.allowed) {
                 tokenCache.delete(tokenDigest);
                 await redisConnection.del(redisTokenKey).catch(() => {});
@@ -291,7 +303,11 @@ export async function resolveAuthenticatedEmailCore(
                 iatMs: parsedRecord.iatMs,
                 emailVerified: parsedRecord.emailVerified,
               });
-              return { email: parsedRecord.email, iatMs: parsedRecord.iatMs };
+              return {
+                email: parsedRecord.email,
+                iatMs: parsedRecord.iatMs,
+                ...(access.blockedStatus ? { blocked: access.blockedStatus } : {}),
+              };
             }
           }
         }
@@ -414,7 +430,9 @@ export async function resolveAuthenticatedEmailCore(
 
       if (email) {
         const normalizedEmail = email.toLowerCase().trim();
-        const access = await evaluateAccess(normalizedEmail, tokenIatMs, tokenDigest);
+        const access = accessOptions
+          ? await evaluateAccess(normalizedEmail, tokenIatMs, tokenDigest, accessOptions)
+          : await evaluateAccess(normalizedEmail, tokenIatMs, tokenDigest);
         if (!access.allowed) {
           return { email: null, blocked: access.blockedStatus };
         }
@@ -444,7 +462,11 @@ export async function resolveAuthenticatedEmailCore(
           }
         } catch {}
 
-        return { email: normalizedEmail, iatMs: tokenIatMs };
+        return {
+          email: normalizedEmail,
+          iatMs: tokenIatMs,
+          ...(access.blockedStatus ? { blocked: access.blockedStatus } : {}),
+        };
       }
       // Security (H11): When an explicit Authorization: Bearer header is supplied and fails verification,
       // fail closed instead of falling through to cookie session auth (which could bypass CSRF Origin checks).
@@ -496,11 +518,17 @@ export async function resolveAuthenticatedEmailCore(
   }
 
   if (resolvedCookieEmail) {
-    const access = await evaluateAccess(resolvedCookieEmail, resolvedCookieLoginAt);
+    const access = accessOptions
+      ? await evaluateAccess(resolvedCookieEmail, resolvedCookieLoginAt, undefined, accessOptions)
+      : await evaluateAccess(resolvedCookieEmail, resolvedCookieLoginAt, undefined);
     if (!access.allowed) {
       return { email: null, blocked: access.blockedStatus };
     }
-    return { email: resolvedCookieEmail, iatMs: resolvedCookieLoginAt };
+    return {
+      email: resolvedCookieEmail,
+      iatMs: resolvedCookieLoginAt,
+      ...(access.blockedStatus ? { blocked: access.blockedStatus } : {}),
+    };
   }
 
   // 5. Mobile client fallback using x-user-email header (ONLY in automated test harness)
@@ -513,11 +541,16 @@ export async function resolveAuthenticatedEmailCore(
     const mobileHeader = req.headers.get("x-user-email");
     if (mobileHeader && mobileHeader.includes("@") && mobileHeader.length <= 254) {
       const normalizedMobile = mobileHeader.toLowerCase().trim();
-      const access = await evaluateAccess(normalizedMobile);
+      const access = accessOptions
+        ? await evaluateAccess(normalizedMobile, undefined, undefined, accessOptions)
+        : await evaluateAccess(normalizedMobile, undefined, undefined);
       if (!access.allowed) {
         return { email: null, blocked: access.blockedStatus };
       }
-      return { email: normalizedMobile };
+      return {
+        email: normalizedMobile,
+        ...(access.blockedStatus ? { blocked: access.blockedStatus } : {}),
+      };
     }
   }
 

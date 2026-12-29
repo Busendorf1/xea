@@ -320,7 +320,7 @@ export async function POST(req: NextRequest) {
       const capacity = await assessAdDeliveryCapacity(supabaseAdmin, {
         requestedImpressions: nextRemainingTarget,
         userFrequencyCap: normalizedUserFrequencyCap ?? existingFreqCap,
-        campaignDays: Math.min(90, Math.max(1, Number(ad.campaign_days || 1)) + addDaysNum),
+        campaignDays: Math.min(365, Math.max(1, Number(ad.campaign_days || 1)) + addDaysNum),
         targetingAll:
           Boolean(ad.targeting_all) &&
           !(

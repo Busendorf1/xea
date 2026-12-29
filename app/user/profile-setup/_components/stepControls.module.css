@@ -149,6 +149,8 @@
   border-radius: var(--radius-inner, 12px);
   max-height: 220px;
   overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   padding: 0.75rem;
   display: flex;
   flex-direction: column;
@@ -184,12 +186,9 @@
 }
 
 .checkboxGroup::-webkit-scrollbar {
-  width: 6px;
-}
-
-.checkboxGroup::-webkit-scrollbar-thumb {
-  background: var(--card-border);
-  border-radius: 3px;
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .checkboxLabel {

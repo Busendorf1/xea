@@ -12,6 +12,11 @@ import {
 import { getCanonicalHighlightFloorRateNgn, convertUsdToNgn } from "@/lib/utils/currency";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { normalizeMutualTargets } from "@/lib/ads/mutualTargets";
+import {
+  AUTO_BROADEN_REQUIRED_MESSAGE,
+  isAutoBroadenDeclined,
+  normalizeSavedAudienceSpec,
+} from "@/lib/ads/savedAudience";
 import { validateTrustedMediaUrl } from "@/lib/security/mediaUrlValidation";
 
 export async function POST(request: NextRequest) {
@@ -63,7 +68,7 @@ export async function POST(request: NextRequest) {
     // Check advertiser account restrictions, country, and mutuals
     const { data: userProfile } = await supabaseAdmin
       .from("users")
-      .select("ad_account_status, ad_ban_until, ad_ban_reason, country, mutuals")
+      .select("id, ad_account_status, ad_ban_until, ad_ban_reason, country, mutuals")
       .eq("email", cleanEmail)
       .maybeSingle();
 
@@ -231,6 +236,54 @@ export async function POST(request: NextRequest) {
         ? normalizeMutualTargets(userProfile?.mutuals, cleanEmail)
         : [];
 
+      const rawRetargetInput = payload.retarget_spec ?? payload.retargetSpec;
+      const retargetDeclined = isAutoBroadenDeclined(rawRetargetInput);
+      const preNormalizedRetarget = normalizeSavedAudienceSpec(rawRetargetInput);
+      const ownerIdForRetarget =
+        preNormalizedRetarget || retargetDeclined
+          ? userProfile?.id
+            ? String(userProfile.id)
+            : null
+          : null;
+      let strippedStaleRetarget = false;
+      let resolvedRetargetSpec =
+        preNormalizedRetarget && ownerIdForRetarget
+          ? normalizeSavedAudienceSpec(rawRetargetInput, { serverAdvertiserId: ownerIdForRetarget })
+          : null;
+
+      if ((resolvedRetargetSpec || retargetDeclined) && ownerIdForRetarget) {
+        try {
+          const { getSavedAudienceSummary } = await import("@/lib/ads/savedAudienceServer");
+          const audCheck = await getSavedAudienceSummary(ownerIdForRetarget);
+          if (
+            !audCheck.available ||
+            audCheck.summary.hidden === true ||
+            audCheck.summary.totalCount <= 0
+          ) {
+            resolvedRetargetSpec = null;
+            strippedStaleRetarget = true;
+          }
+        } catch {
+          // Fail safe when migration/cache is unavailable
+        }
+      }
+      if (!strippedStaleRetarget && retargetDeclined) {
+        return NextResponse.json(
+          { error: AUTO_BROADEN_REQUIRED_MESSAGE },
+          { status: 400 }
+        );
+      }
+      if (preNormalizedRetarget && !ownerIdForRetarget) {
+        return NextResponse.json(
+          { error: "Unable to resolve account for saved audience. Please try again." },
+          { status: 503 }
+        );
+      }
+      const effectiveFreqCap =
+        resolvedRetargetSpec && !resolvedRetargetSpec.includeNew
+          ? Math.max(normalizedFreqCap, resolvedRetargetSpec.savedFrequencyCap)
+          : normalizedFreqCap;
+
       Object.assign(sanitizedPayload, {
         ad_type: pricing.adCategory,
         ad_content: String(payload.ad_content ?? payload.adContent ?? "").slice(0, 2000),
@@ -246,7 +299,7 @@ export async function POST(request: NextRequest) {
         action_watch_now: payload.action_watch_now ?? payload.actionWatchNow ?? null,
         impressions: pricing.impressionsCount,
         campaign_days: normalizedDays,
-        user_frequency_cap: normalizedFreqCap,
+        user_frequency_cap: effectiveFreqCap,
         cost_per_impression: pricing.canonicalRateNgn,
         bid_price: pricing.isBidded ? pricing.canonicalRateNgn : null,
         is_bidded: pricing.isBidded,
@@ -255,6 +308,7 @@ export async function POST(request: NextRequest) {
         display_mutual_button: displayMutualBtn,
         mutual_targets: resolvedMutualTargets,
         targeting_all: Boolean(payload.targeting_all ?? payload.targetingAll),
+        ...(resolvedRetargetSpec ? { retarget_spec: resolvedRetargetSpec } : {}),
         country: payload.country ?? null,
         state: payload.state ?? null,
         province: payload.province ?? null,
@@ -354,7 +408,18 @@ export async function POST(request: NextRequest) {
     if (!queuedJob) {
       // Fail-safe fallback when Redis/BullMQ is unavailable on serverless cold start (never silently drop submissions)
       const targetTable = type === "ad" ? "adds" : "news";
-      const { error: directErr } = await supabaseAdmin.from(targetTable).insert([sanitizedPayload]);
+      let { error: directErr } = await supabaseAdmin.from(targetTable).insert([sanitizedPayload]);
+      if (
+        directErr &&
+        type === "ad" &&
+        "retarget_spec" in sanitizedPayload &&
+        (directErr.code === "42703" || /retarget_spec/i.test(String(directErr.message || "")))
+      ) {
+        const fallbackPayload = { ...sanitizedPayload };
+        delete fallbackPayload.retarget_spec;
+        const retryRes = await supabaseAdmin.from(targetTable).insert([fallbackPayload]);
+        directErr = retryRes.error;
+      }
       if (directErr) {
         console.error(`❌ Direct fallback insert to ${targetTable} failed:`, directErr);
         return NextResponse.json(
@@ -368,15 +433,19 @@ export async function POST(request: NextRequest) {
     try {
       const { default: redisConnection, isRedisReady } = await import("@/lib/redis");
       if (isRedisReady()) {
-        await Promise.allSettled([
-          typeof (redisConnection as any).incr === "function"
-            ? redisConnection.incr("admin:campaigns:version")
-            : redisConnection.del(
-                "admin:campaigns:ad-approvals:0:10:",
-                "admin:campaigns:highlight-approvals:0:10:"
-              ),
-          redisConnection.del("admin:overview:stats", "admin:overview:stats:v2"),
-        ]);
+        const { deleteRedisKeysClusterSafe } = await import("@/lib/redis/clusterKeys");
+        const delKeys = ["admin:overview:stats", "admin:overview:stats:v2"];
+        const tasks: Promise<unknown>[] = [];
+        if (typeof (redisConnection as any).incr === "function") {
+          tasks.push(redisConnection.incr("admin:campaigns:version"));
+        } else {
+          delKeys.push(
+            "admin:campaigns:ad-approvals:0:10:",
+            "admin:campaigns:highlight-approvals:0:10:"
+          );
+        }
+        tasks.push(deleteRedisKeysClusterSafe(redisConnection, delKeys));
+        await Promise.allSettled(tasks);
       }
     } catch {}
 

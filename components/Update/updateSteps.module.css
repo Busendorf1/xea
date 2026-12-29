@@ -70,7 +70,7 @@
   color: var(--background);
   cursor: pointer;
   transition: all 0.2s ease;
-  box-shadow: 0 4px 14px var(--primary-glow);
+  box-shadow: none;
   margin-left: auto;
 }
 
@@ -221,7 +221,7 @@
 
 .cooldownBanner {
   background: rgba(16, 185, 129, 0.1);
-  border: 1px solid #10b981;
+  border: 1px solid var(--card-border-hover);
   border-radius: 8px;
   padding: 0.85rem 1.25rem;
   margin-bottom: 1.5rem;
@@ -230,7 +230,7 @@
   justify-content: center;
   flex-wrap: wrap;
   gap: 8px;
-  color: #10b981;
+  color: var(--foreground);
   font-weight: 600;
 }
 
@@ -254,7 +254,7 @@
 
 .statusBannerSuccess {
   background-color: rgba(16, 185, 129, 0.12);
-  color: #10b981;
+  color: var(--foreground);
   border: 1px solid rgba(16, 185, 129, 0.3);
 }
 
@@ -266,7 +266,7 @@
 
 .statusBannerInfo {
   background-color: rgba(59, 130, 246, 0.12);
-  color: #3b82f6;
+  color: var(--foreground);
   border: 1px solid rgba(59, 130, 246, 0.3);
 }
 
@@ -426,7 +426,7 @@
 .capLimitNotice {
   font-size: 0.76rem;
   font-weight: 600;
-  color: #d97706;
+  color: var(--text-muted);
   background: rgba(245, 158, 11, 0.12);
   border: 1px solid rgba(245, 158, 11, 0.3);
   border-radius: 8px;

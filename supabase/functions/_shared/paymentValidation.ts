@@ -259,9 +259,16 @@ async function validateBoostCampaign(
   )));
   const remaining = Math.max(0, Math.max(0, Number(activeAd.impressions || 0)) - Math.max(0, Number(activeAd.impression_count || 0)));
   const addDays = Math.max(0, Math.floor(Number(meta.additional_days ?? meta.addDays ?? meta.additionalDays ?? 0)));
-  const currentDays = Math.max(1, Number(activeAd.campaign_days || 1));
-  if (!isAdmin && addDays > 0 && currentDays + addDays > 90) {
-    return fail(400, "Maximum campaign duration is 90 days.");
+  const currentDays = Math.max(1, Math.min(365, Math.floor(Number(activeAd.campaign_days || 1))));
+  const extensionDaysUsed = Math.max(0, Math.min(30, Math.floor(Number(activeAd.extension_days_used || 0))));
+  const maxTotalCampaignDays = 90 + extensionDaysUsed;
+  if (!isAdmin && addDays > 0 && currentDays + addDays > maxTotalCampaignDays) {
+    return fail(
+      400,
+      extensionDaysUsed > 0
+        ? `Maximum paid campaign duration is 90 days (+${extensionDaysUsed} extended days = ${maxTotalCampaignDays} max).`
+        : "Maximum campaign duration is 90 days.",
+    );
   }
 
   const currentCpi = Math.max(adFloorRate, Number(activeAd.bid_price || activeAd.cost_per_impression || adFloorRate));
@@ -299,7 +306,7 @@ async function validateBoostCampaign(
     const capacity = await assessAdDeliveryCapacityEdge(supabaseAdmin, {
       requestedImpressions: nextRemainingTarget,
       userFrequencyCap: normalizedFreqCap,
-      campaignDays: Math.min(90, currentDays + addDays),
+      campaignDays: Math.min(365, currentDays + addDays),
       targetingAll: Boolean(activeAd.targeting_all) && !(
         isConcreteTargetingValue(meta.country) ||
         isConcreteTargetingValue(meta.state) ||

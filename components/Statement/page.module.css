@@ -68,7 +68,7 @@
 .downloadBtn:hover {
   background-color: var(--primary-hover);
   transform: translateY(-1px);
-  box-shadow: 0 4px 12px var(--primary-glow);
+  box-shadow: none;
 }
 
 .downloadBtn:disabled,
@@ -175,7 +175,7 @@
 .statCardActive {
   border-color: var(--primary) !important;
   background: var(--sidebar-bg) !important;
-  box-shadow: 0 0 0 1px var(--primary) !important;
+  box-shadow: none !important;
 }
 
 .statIconWrap {
@@ -307,7 +307,7 @@
 
 .searchInput:focus {
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px var(--primary-glow);
+  box-shadow: none;
 }
 
 .statusSelect {
@@ -335,7 +335,7 @@
 
 .statusSelect:focus {
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px var(--primary-glow);
+  box-shadow: none;
 }
 
 .selectWrapper:hover .selectChevron {

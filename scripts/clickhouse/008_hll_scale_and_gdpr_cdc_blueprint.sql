@@ -59,16 +59,40 @@
 -- WHERE lower(interaction_type) IN ('view', 'seen', 'impression', 'earn_view', 'mutual_view', 'mutual_impression', 'earn_claim', 'earn')
 -- GROUP BY ad_id, event_date;
 --
--- Example read (no FINAL required, bounded ~12 KB memory per ad/day):
+-- Example read (no FINAL required, bounded ~12 KB memory per ad/day).
+-- Aligned with lib/clickhouse.ts optional reader flag CLICKHOUSE_USE_HLL_STATS=true (default false):
 -- SELECT
 --     event_date,
---     uniqMerge(views_hll)        AS est_views,
---     uniqMerge(mutual_views_hll) AS est_mutual_views,
---     uniqMerge(earns_hll)        AS est_earns
+--     toUInt64(uniqMerge(views_hll))        AS est_views,
+--     toUInt64(uniqMerge(mutual_views_hll)) AS est_mutual_views,
+--     toUInt64(uniqMerge(earns_hll))        AS est_earns
 -- FROM default.ad_daily_stats_hll
 -- WHERE event_date >= today() - 30
 -- GROUP BY event_date
 -- ORDER BY event_date ASC;
+--
+-- Optional one-time historical backfill (run once per month window; matches 005 predicates):
+-- Note: ad_daily_stats_hll aggregates non-PII event_id only (no user_hash/email stored).
+-- INSERT INTO default.ad_daily_stats_hll (ad_id, event_date, views_hll, mutual_views_hll, earns_hll)
+-- SELECT
+--     ad_id,
+--     event_date,
+--     uniqStateIf(event_id, lower(interaction_type) IN ('view', 'seen', 'impression', 'earn_view')) AS views_hll,
+--     uniqStateIf(event_id, lower(interaction_type) IN ('mutual_view', 'mutual_impression')) AS mutual_views_hll,
+--     uniqStateIf(event_id, lower(interaction_type) IN ('earn_claim', 'earn')) AS earns_hll
+-- FROM default.ad_impressions_v2 FINAL
+-- WHERE event_date >= toDate('2026-12-01') AND event_date < toDate('2027-01-01')
+--   AND lower(interaction_type) IN ('view', 'seen', 'impression', 'earn_view', 'mutual_view', 'mutual_impression', 'earn_claim', 'earn')
+-- GROUP BY ad_id, event_date;
+--
+-- Least-privilege role grant parity (matches 006_least_privilege_app_role.sql):
+-- GRANT SELECT ON default.ad_daily_stats_hll TO xea_app;
+--
+-- Cutover sequence:
+--   1. Create table & MV (Section A), run historical backfill, grant SELECT to app role.
+--   2. Benchmark parity against default.ad_daily_stats_dedup (< ~1% typical HLL error).
+--   3. Set CLICKHOUSE_USE_HLL_STATS=true on runtime (automatic UNKNOWN_TABLE fallback to
+--      ad_daily_stats_dedup remains active as a safety net).
 
 -- ------------------------------------------------------------------------------
 -- Section B: Data-Skipping Bloom Filter Index on `user_hash` (Accelerates GDPR Deletes)

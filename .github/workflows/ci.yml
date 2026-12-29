@@ -140,3 +140,26 @@ jobs:
         env:
           NODE_ENV: production
           NODE_OPTIONS: "--max-old-space-size=4096"
+
+  edge-check:
+    name: Edge Functions Deno Typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Typecheck Supabase Edge Functions
+        run: |
+          deno check --no-lock \
+            supabase/functions/campaigns-action/index.ts \
+            supabase/functions/earn-payout/index.ts \
+            supabase/functions/payments-action/index.ts \
+            supabase/functions/user-action/index.ts \
+            supabase/functions/withdrawals-action/index.ts

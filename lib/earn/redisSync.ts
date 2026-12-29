@@ -7,6 +7,13 @@ import * as cacheUtils from "@/lib/utils/cache";
 import { getCachedProfile, setCachedProfile, publishLiveBalanceUpdate } from "@/lib/utils/cache";
 import { dispatchEarningWebhook } from "@/lib/webhookDispatcher";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
+import {
+  type ViewerGeo,
+  analyzeGeoPipelineTail,
+  getGeoPipelinePlan,
+  queueGeoCommandsOnPipe,
+} from "@/lib/ads/geoDistribution";
+import { scheduleAdGeoPatch } from "@/lib/ads/adGeoBuffer";
 
 export interface VelocityAndAdCheckResult {
   errorResponse?: NextResponse;
@@ -285,6 +292,8 @@ export async function syncPostEarnCaches(params: {
   includePacingAndSeen?: boolean;
   hasCancelledMonetization?: boolean;
   skipImpressionFreqIncrement?: boolean;
+  viewerGeo?: ViewerGeo | null;
+  onGeoCommitted?: () => void;
 }): Promise<void> {
   const {
     emailKey,
@@ -299,6 +308,8 @@ export async function syncPostEarnCaches(params: {
     includePacingAndSeen,
     hasCancelledMonetization,
     skipImpressionFreqIncrement,
+    viewerGeo,
+    onGeoCommitted,
   } = params;
   // Always evict local L1 profile cache immediately (even when Redis is down or lagging)
   // so subsequent /api/sync and /api/profile reads cannot revert balance to a pre-earn snapshot.
@@ -328,45 +339,95 @@ export async function syncPostEarnCaches(params: {
     const shouldFetchProfile = updatedBalance !== null && !suppliedProf;
 
     if (canPipeline && pipe) {
+      let cmdCount = 0;
       pipe.set(`user:live_clicks:v2:${emailKey}`, String(liveClicks), "EX", 86400 * 30);
-      pipe.del(
-        `monetize:status:v2:${emailKey}`,
-        `monetize:status:${emailKey}`,
-        `statement:payments:${emailKey}`,
-        `statement:withdrawals:${emailKey}`,
-        `statement:all:${emailKey}`
-      );
+      cmdCount++;
+      pipe.del(`monetize:status:v2:${emailKey}`);
+      cmdCount++;
+      pipe.del(`monetize:status:${emailKey}`);
+      cmdCount++;
+      pipe.del(`statement:payments:${emailKey}`);
+      cmdCount++;
+      pipe.del(`statement:withdrawals:${emailKey}`);
+      cmdCount++;
+      pipe.del(`statement:all:${emailKey}`);
+      cmdCount++;
       if (typeof (pipe as any).incr === "function") {
         (pipe as any).incr(`statement:ver:${emailKey}`);
+        cmdCount++;
       }
       if (!skipImpressionFreqIncrement) {
         pipe.hincrby(`user:freq:${emailKey}:${todayDate}`, adId, 1);
+        cmdCount++;
         pipe.expire(`user:freq:${emailKey}:${todayDate}`, 86400 * 2);
+        cmdCount++;
         pipe.hincrby(`user:freq_lifetime:${emailKey}`, adId, 1);
+        cmdCount++;
         pipe.expire(`user:freq_lifetime:${emailKey}`, 86400 * 60);
+        cmdCount++;
         pipe.hset(`user:last_viewed:${emailKey}`, adId, nowIso);
+        cmdCount++;
         pipe.expire(`user:last_viewed:${emailKey}`, 86400 * 60);
+        cmdCount++;
       }
       if (reachedCap) {
         pipe.sadd(earnedSetKey, adId);
+        cmdCount++;
         pipe.expire(earnedSetKey, 86400 * 30);
+        cmdCount++;
       }
       if (includePacingAndSeen) {
         if (!skipImpressionFreqIncrement) {
           pipe.hincrby(pacingHashKey, adId, 1);
+          cmdCount++;
           pipe.expire(pacingHashKey, 86400);
+          cmdCount++;
         }
         if (reachedCap) {
           pipe.sadd(seenSetKey, adId);
+          cmdCount++;
           pipe.expire(seenSetKey, 86400 * 60);
+          cmdCount++;
         }
       }
+      const geoPlan = viewerGeo ? getGeoPipelinePlan(adId, viewerGeo, "view", 1) : null;
+      const geoStartIdx = cmdCount;
+      let queuedGeo = false;
+      if (viewerGeo && geoPlan) {
+        try {
+          queuedGeo = queueGeoCommandsOnPipe(pipe, adId, viewerGeo, "view", 1);
+          if (queuedGeo) {
+            cmdCount += geoPlan.cmdCount;
+          }
+        } catch {}
+      }
+      let profileCmdIdx = -1;
       if (shouldFetchProfile) {
+        profileCmdIdx = cmdCount;
         pipe.get(profileKey);
+        cmdCount++;
       }
       const pipeRes = await pipe.exec().catch(() => null);
-      if (shouldFetchProfile && Array.isArray(pipeRes) && pipeRes.length > 0) {
-        cachedRaw = (pipeRes[pipeRes.length - 1]?.[1] as string | null) ?? null;
+      if (shouldFetchProfile && Array.isArray(pipeRes) && profileCmdIdx >= 0 && profileCmdIdx < pipeRes.length) {
+        cachedRaw = (pipeRes[profileCmdIdx]?.[1] as string | null) ?? null;
+      }
+      if (queuedGeo && geoPlan && viewerGeo && Array.isArray(pipeRes) && pipeRes.length >= geoStartIdx) {
+        const geoTail =
+          pipeRes.length > geoStartIdx
+            ? pipeRes.slice(geoStartIdx, geoStartIdx + geoPlan.cmdCount)
+            : [];
+        const geoCheck = analyzeGeoPipelineTail(geoPlan, geoTail);
+        if (geoCheck.allCommitted) {
+          onGeoCommitted?.();
+        } else if (geoCheck.succeeded.country || geoCheck.succeeded.region) {
+          scheduleAdGeoPatch(adId, viewerGeo, "view", {
+            country: geoCheck.missing.country,
+            region: geoCheck.missing.region,
+            dirty: geoCheck.missing.dirty,
+            delta: 1,
+          });
+          onGeoCommitted?.();
+        }
       }
     } else {
       const syncPromises: Promise<any>[] = [

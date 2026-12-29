@@ -1,9 +1,9 @@
 /* components/Analytics/ClientAnalyticsPage.module.css */
 
 .analyticsShell {
-  --ca-positive: #047857;
-  --ca-positive-deep: #065f46;
-  --ca-positive-bg: rgba(4, 120, 87, 0.11);
+  --ca-positive: var(--foreground);
+  --ca-positive-deep: var(--foreground);
+  --ca-positive-bg: rgba(0, 0, 0, 0.06);
   --ca-negative: var(--danger, #dc2626);
   --ca-negative-bg: rgba(220, 38, 38, 0.09);
   --ca-negative-border: rgba(220, 38, 38, 0.28);
@@ -22,9 +22,9 @@
 }
 
 :global([data-theme='dark']) .analyticsShell {
-  --ca-positive: #34d399;
-  --ca-positive-deep: #10b981;
-  --ca-positive-bg: rgba(52, 211, 153, 0.14);
+  --ca-positive: var(--foreground);
+  --ca-positive-deep: var(--foreground);
+  --ca-positive-bg: rgba(255, 255, 255, 0.1);
   --ca-negative: #f87171;
   --ca-negative-bg: rgba(248, 113, 113, 0.14);
   --ca-negative-border: rgba(248, 113, 113, 0.34);
@@ -37,9 +37,9 @@
 
 @media (prefers-color-scheme: dark) {
   :global(:root:not([data-theme='white']):not([data-theme='light'])) .analyticsShell {
-    --ca-positive: #34d399;
-    --ca-positive-deep: #10b981;
-    --ca-positive-bg: rgba(52, 211, 153, 0.14);
+    --ca-positive: var(--foreground);
+    --ca-positive-deep: var(--foreground);
+    --ca-positive-bg: rgba(255, 255, 255, 0.1);
     --ca-negative: #f87171;
     --ca-negative-bg: rgba(248, 113, 113, 0.14);
     --ca-negative-border: rgba(248, 113, 113, 0.34);

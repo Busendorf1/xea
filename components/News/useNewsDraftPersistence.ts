@@ -38,6 +38,7 @@ interface UseNewsDraftPersistenceParams {
   isAiContent: boolean;
   customSponsorName: string;
   customSponsorHandle: string;
+  customSponsorLogo: string;
   mediaFile: File | null;
   mediaPreview: string | null;
   preservedBidInterestRef: MutableRefObject<string | null>;
@@ -65,6 +66,7 @@ export function useNewsDraftPersistence({
   isAiContent,
   customSponsorName,
   customSponsorHandle,
+  customSponsorLogo,
   mediaFile,
   mediaPreview,
   preservedBidInterestRef,
@@ -103,6 +105,7 @@ export function useNewsDraftPersistence({
     !isAiContent &&
     customSponsorName === "" &&
     customSponsorHandle === "" &&
+    customSponsorLogo === "" &&
     !mediaFile &&
     !mediaPreview;
 
@@ -141,6 +144,7 @@ export function useNewsDraftPersistence({
       isAiContent,
       customSponsorName,
       customSponsorHandle,
+      customSponsorLogo,
       mediaPreview: serializableMediaPreview,
       updatedAt: Date.now(),
     },

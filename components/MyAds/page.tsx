@@ -14,6 +14,7 @@ import MyAdCard from "./MyAdCard";
 import MyAdsCommandBar from "./MyAdsCommandBar";
 import MyAdsPagination from "./MyAdsPagination";
 import CampaignBoosterModal from "./CampaignBoosterModal";
+import DeliveryControlModal from "./DeliveryControlModal";
 import PublishAdPaymentModal from "./PublishAdPaymentModal";
 import AudienceRatingModal from "./AudienceRatingModal";
 import BookmarkReminderModal from "./BookmarkReminderModal";
@@ -59,6 +60,9 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
     toggleSpecsDrawer,
     boosterAd,
     setBoosterAd,
+    deliveryControlAd,
+    setDeliveryControlAd,
+    handleDeliveryControlUpdated,
     publishingAd,
     setPublishingAd,
     bookmarkReminderAd,
@@ -86,8 +90,15 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
     totalClicksCount,
     totalMutualsGained,
     totalFraudIntercepted,
+    totalBookmarked,
+    totalPitched,
+    totalPitchRequests,
+    totalPendingPitches,
+    totalRemindersSent,
+    totalPinnedBookmarks,
     analyticsSeries,
     analyticsSummary,
+    geoDistribution,
     adAnalyticsMap,
     autoRefreshEnabled,
     toggleAutoRefresh,
@@ -169,6 +180,12 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
             totalClicks={totalClicksCount}
             totalMutuals={totalMutualsGained}
             totalFraudIntercepted={totalFraudIntercepted}
+            totalBookmarked={totalBookmarked}
+            totalPitched={totalPitched}
+            totalPitchRequests={totalPitchRequests}
+            totalPendingPitches={totalPendingPitches}
+            totalRemindersSent={totalRemindersSent}
+            totalPinnedBookmarks={totalPinnedBookmarks}
           />
           <MyAdsAnalyticsPanel
             series={analyticsSeries}
@@ -176,6 +193,7 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
             totalFraudIntercepted={totalFraudIntercepted}
             currencyCountry={userCountry || "Nigeria"}
             autoRefreshEnabled={autoRefreshEnabled}
+            geoDistribution={geoDistribution}
           />
           <div className={styles.protectionNoticeBanner}>
             <strong className={styles.protectionNoticeTitle}>Bookmarks &amp; 8h Attention Protection:</strong>{" "}
@@ -354,6 +372,7 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
                         isSpecsOpen={!!expandedSpecsMap[ad.id]}
                         onToggleSpecs={() => toggleSpecsDrawer(ad.id)}
                         onOpenBooster={(a) => setBoosterAd(a)}
+                        onOpenDeliveryControl={(a) => setDeliveryControlAd(a)}
                         onOpenRating={(id) => setRatingAdId(id)}
                         onTogglePause={handleTogglePause}
                         onShare={handleShare}
@@ -425,6 +444,13 @@ export default function MyAdsDashboard({ session }: MyAdsProps) {
           fetchAds(true);
         }}
         onShowNotice={(title, message, adId) => setNoticeModal({ title, message, adId })}
+      />
+
+      <DeliveryControlModal
+        ad={deliveryControlAd}
+        timeNow={timeNow}
+        onClose={() => setDeliveryControlAd(null)}
+        onUpdated={handleDeliveryControlUpdated}
       />
 
       <NoticeModal notice={noticeModal} onClose={() => setNoticeModal(null)} />

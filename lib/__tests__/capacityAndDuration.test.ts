@@ -1504,7 +1504,8 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
     expect(webBoosterModal).toContain("Use +");
     expect(webBoosterModal).toContain("Custom extra attentions");
     expect(webBoosterModal).toContain("checkingBoostCapacity");
-    expect(webBoosterModal).toContain("90 - currentCampaignDays");
+    expect(webBoosterModal).toContain("const maxTotalCampaignDays = 90 + extensionDaysUsed;");
+    expect(webBoosterModal).toContain("maxTotalCampaignDays - currentCampaignDays");
     expect(webMigration19).toContain("DROP FUNCTION IF EXISTS public.get_ad_capacity_counts");
     expect(webMigration21).toContain("DROP FUNCTION IF EXISTS public.get_ad_capacity_counts");
 
@@ -1532,7 +1533,7 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
       expect(mobileBoosterModal).toContain("userFrequencyCap: parsedFreqCap");
     }
     expect(webEdgeCapacity).toContain("100,");
-    expect(webEdgeCapacity).toContain("Math.min(90,");
+    expect(webEdgeCapacity).toContain("Math.min(365,");
     expect(webEdgeCapacity).not.toContain("Current setup can deliver");
   });
 

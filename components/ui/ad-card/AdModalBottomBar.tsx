@@ -104,6 +104,12 @@ export function AdModalBottomBar({
   onToggleBookmark,
 }: AdModalBottomBarProps) {
   const { t } = useI18n();
+  if (String(ad.post_style || "").toLowerCase() === "plain") {
+    return null;
+  }
+  const effectiveIsPlatformPost = Boolean(
+    isPlatformPost || ad.is_admin_post || (ad as any).is_platform_post
+  );
   const isAdEarned = earnedAds.includes(ad.id) || Boolean((ad as any).is_earned);
   const isAdSeen = seenAds.includes(ad.id) || isAdEarned || Boolean((ad as any).is_seen);
   const defaultCtaLabel =
@@ -114,7 +120,8 @@ export function AdModalBottomBar({
       !isBookmarkView &&
       !isAlreadyMutual &&
       !isMutualTarget &&
-      (isPlatformPost ? ad.display_mutual_button === true : ad.display_mutual_button !== false)
+      !effectiveIsPlatformPost &&
+      ad.display_mutual_button !== false
   );
   const standaloneMutualButton = canShowStandaloneMutualBtn ? (
     <Button
@@ -151,7 +158,7 @@ export function AdModalBottomBar({
       <div className={styles.lightboxCtaGroup}>
         {showProductPrice && ad.ad_type === "product_sales" && ad.product_price ? (
           <span className={styles.productPriceText}>
-            {formatCurrency(ad.product_price || 0, ad.country)}
+            {formatCurrency(ad.product_price || 0, effectiveIsPlatformPost ? undefined : ad.country)}
           </span>
         ) : null}
 
@@ -224,7 +231,7 @@ export function AdModalBottomBar({
       </div>
 
       <div className={styles.lightboxInteractionGroup}>
-        {isPlatformPost || isOwner || isBookmarkView ? (
+        {effectiveIsPlatformPost || isOwner || isBookmarkView ? (
           <div className={styles.fromBrandContainer}>
             {isBookmarkView ? (
               <span className={styles.fromBrandText}>Bookmarked</span>
@@ -240,7 +247,9 @@ export function AdModalBottomBar({
                 Visit {brandName}
               </a>
             ) : (
-              <span className={styles.fromBrandText}>Visit {brandName}</span>
+              <span className={styles.fromBrandText}>
+                {effectiveIsPlatformPost ? brandName : `Visit ${brandName}`}
+              </span>
             )}
             {standaloneMutualButton}
           </div>
@@ -248,7 +257,7 @@ export function AdModalBottomBar({
           <AdInteractionHandler
             ad={ad}
             userEmail={userEmail}
-            isPlatformPost={isPlatformPost}
+            isPlatformPost={effectiveIsPlatformPost}
             isMutualTarget={isMutualTarget}
             isAlreadyMutual={isAlreadyMutual}
             viewerProfile={viewerProfile}

@@ -1,3 +1,4 @@
+import { resolveNewEdgeSharedFallback } from "./helpers/edgeNewSharedMocks";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import fs from "fs";
 import path from "path";
@@ -327,6 +328,8 @@ function loadEdgeModule(relPath: string, stubs: Record<string, unknown>) {
     ) {
       return loadEdgeModule(path.posix.join("supabase/functions/_shared", path.posix.basename(id)), {});
     }
+    const sharedFallback = resolveNewEdgeSharedFallback(relPath, id);
+    if (sharedFallback) return sharedFallback;
     throw new Error(`Unexpected require('${id}') while loading ${relPath}`);
   };
   const fn = new Function("require", "exports", "module", transpiled.outputText);

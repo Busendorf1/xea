@@ -1,6 +1,18 @@
 import crypto from "crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as Sentry from "@sentry/nextjs";
+import {
+  BASIC_AUTH_RE,
+  BEARER_RE,
+  EMAIL_RE,
+  replaceSensitiveHeaderKv,
+  replaceSensitiveKv,
+  SENSITIVE_ESCAPED_JSON_KV_RE,
+  SENSITIVE_HEADER_KV_RE,
+  SENSITIVE_JSON_KV_RE,
+  SENSITIVE_KEY_RE,
+  SENSITIVE_KV_RE,
+} from "./security/sentryScrub";
 
 export interface LogRequestContext {
   requestId: string;
@@ -9,11 +21,6 @@ export interface LogRequestContext {
 
 const requestContextStorage = new AsyncLocalStorage<LogRequestContext>();
 
-const EMAIL_RE = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
-const BEARER_RE = /Bearer\s+[A-Za-z0-9._~+/=-]+/gi;
-const SENSITIVE_KEY_RE =
-  /^(authorization|cookie|set-cookie|x-user-authorization|password|passphrase|pin|walletpin|currentpin|newpin|confirmpin|token|access_token|refresh_token|id_token|secret|client_secret|apikey|api_key|accountnumber|account_number|bvn|nin|phone|email|user_email)$/i;
-
 export function hashEmailForTelemetry(email: string | null | undefined): string | undefined {
   const clean = String(email || "").toLowerCase().trim();
   if (!clean) return undefined;
@@ -21,13 +28,23 @@ export function hashEmailForTelemetry(email: string | null | undefined): string 
 }
 
 export function redactPiiString(input: string): string {
-  return input
+  let out = input
     .replace(BEARER_RE, "Bearer [REDACTED]")
-    .replace(EMAIL_RE, (match) => hashEmailForTelemetry(match) || "[EMAIL_REDACTED]")
-    .replace(/(\b(?:pin|passphrase|secret|token)=)[^\s&;]+/gi, "$1[REDACTED]");
+    .replace(BASIC_AUTH_RE, "Basic [REDACTED]");
+  if (out.includes("@") || /%40/i.test(out)) {
+    out = out.replace(
+      EMAIL_RE,
+      (match) => hashEmailForTelemetry(match.replace(/%40/gi, "@")) || "[EMAIL_REDACTED]"
+    );
+  }
+  return out
+    .replace(SENSITIVE_HEADER_KV_RE, replaceSensitiveHeaderKv)
+    .replace(SENSITIVE_KV_RE, replaceSensitiveKv)
+    .replace(SENSITIVE_JSON_KV_RE, '$1"[REDACTED]"')
+    .replace(SENSITIVE_ESCAPED_JSON_KV_RE, '$1\\"[REDACTED]\\"');
 }
 
-export function redactPiiValue(value: unknown, depth = 0): unknown {
+function redactPiiValueInner(value: unknown, seen: WeakSet<object>, depth: number): unknown {
   if (depth > 4) return "[MAX_DEPTH]";
   if (typeof value === "string") return redactPiiString(value);
   if (value === null || value === undefined || typeof value === "number" || typeof value === "boolean") {
@@ -39,23 +56,44 @@ export function redactPiiValue(value: unknown, depth = 0): unknown {
       message: redactPiiString(value.message || ""),
     };
   }
-  if (Array.isArray(value)) {
-    return value.slice(0, 25).map((item) => redactPiiValue(item, depth + 1));
+  if (value instanceof Date) {
+    return value.toISOString();
+  }
+  if (
+    ArrayBuffer.isView(value) ||
+    value instanceof ArrayBuffer ||
+    (typeof SharedArrayBuffer !== "undefined" && value instanceof SharedArrayBuffer)
+  ) {
+    return "[BINARY_REDACTED]";
   }
   if (typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>).slice(0, 40)) {
-      if (SENSITIVE_KEY_RE.test(k)) {
-        out[k] = k.toLowerCase().includes("email") && typeof v === "string"
-          ? hashEmailForTelemetry(v) || "[REDACTED]"
-          : "[REDACTED]";
-      } else {
-        out[k] = redactPiiValue(v, depth + 1);
+    if (seen.has(value)) return "[CIRCULAR]";
+    seen.add(value);
+    try {
+      if (Array.isArray(value)) {
+        return value.slice(0, 25).map((item) => redactPiiValueInner(item, seen, depth + 1));
       }
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value as Record<string, unknown>).slice(0, 40)) {
+        if (SENSITIVE_KEY_RE.test(k)) {
+          out[k] =
+            k.toLowerCase().includes("email") && typeof v === "string"
+              ? hashEmailForTelemetry(v.replace(/%40/gi, "@")) || "[REDACTED]"
+              : "[REDACTED]";
+        } else {
+          out[k] = redactPiiValueInner(v, seen, depth + 1);
+        }
+      }
+      return out;
+    } finally {
+      seen.delete(value);
     }
-    return out;
   }
   return String(value);
+}
+
+export function redactPiiValue(value: unknown, depth = 0): unknown {
+  return redactPiiValueInner(value, new WeakSet<object>(), depth);
 }
 
 export function runWithRequestContext<T>(ctx: LogRequestContext, fn: () => T): T {

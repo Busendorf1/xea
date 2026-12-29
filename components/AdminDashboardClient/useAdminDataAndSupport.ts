@@ -54,6 +54,7 @@ export function useAdminDataAndSupport(params: {
   setAdActionLoading: (l: string | null) => void;
   searchQuery: string;
   setSearchQuery: (q: string) => void;
+  activeAdsFilter?: string;
   setDlqLoading: (l: boolean) => void;
   setDlqJobs: (j: any[]) => void;
   setDlqCount: (c: number) => void;
@@ -65,10 +66,7 @@ export function useAdminDataAndSupport(params: {
   helpTicketSearch: string;
   setHelpTicketSearch: (s: string) => void;
   setHelpTicketsCount: (c: number) => void;
-  replyText: string;
-  setReplyText: (s: string) => void;
-  setReplyingTicket: (t: any) => void;
-  setReplyLoading: (l: boolean) => void;
+  setHelpTicketsHasMore?: (hasMore: boolean | undefined) => void;
   notificationTarget: AdminNotificationTarget;
   notificationTargetEmail: string;
   setNotificationTargetEmail: (s: string) => void;
@@ -127,6 +125,7 @@ export function useAdminDataAndSupport(params: {
     setAdActionLoading,
     searchQuery,
     setSearchQuery,
+    activeAdsFilter = "all",
     setDlqLoading,
     setDlqJobs,
     setDlqCount,
@@ -138,10 +137,7 @@ export function useAdminDataAndSupport(params: {
     helpTicketSearch,
     setHelpTicketSearch,
     setHelpTicketsCount,
-    replyText,
-    setReplyText,
-    setReplyingTicket,
-    setReplyLoading,
+    setHelpTicketsHasMore,
     notificationTarget,
     notificationTargetEmail,
     setNotificationTargetEmail,
@@ -183,7 +179,6 @@ export function useAdminDataAndSupport(params: {
 
   const {
     fetchHelpTickets,
-    handleReplyTicket,
     handleCloseTicket,
     handleDeleteTicket,
     handleSendNotification,
@@ -194,10 +189,7 @@ export function useAdminDataAndSupport(params: {
     helpTicketsPage,
     helpTicketSearch,
     setHelpTicketsCount,
-    replyText,
-    setReplyText,
-    setReplyingTicket,
-    setReplyLoading,
+    setHelpTicketsHasMore,
     notificationTarget,
     notificationTargetEmail,
     setNotificationTargetEmail,
@@ -390,7 +382,13 @@ export function useAdminDataAndSupport(params: {
     }
   };
 
-  const fetchActiveAdsTab = async (page: number, search: string, fresh = false, silent = false) => {
+  const fetchActiveAdsTab = async (
+    page: number,
+    search: string,
+    fresh = false,
+    silent = false,
+    filter = activeAdsFilter
+  ) => {
     tabAbortRef.current?.abort();
     const controller = new AbortController();
     tabAbortRef.current = controller;
@@ -401,7 +399,7 @@ export function useAdminDataAndSupport(params: {
       const res = await fetch(
         `/api/admin/campaigns?tab=active-ads&page=${page}&limit=10&search=${encodeURIComponent(
           search || ""
-        )}${fresh ? "&fresh=true" : ""}`,
+        )}&filter=${encodeURIComponent(filter || "all")}${fresh ? "&fresh=true" : ""}`,
         { cache: "no-store", signal: controller.signal }
       );
       if (seq !== tabSeqRef.current) return;
@@ -523,13 +521,16 @@ export function useAdminDataAndSupport(params: {
       } else if (activeTab === "ad-approvals") {
         fetchPendingAdsTab(pendingAdsPage);
       } else if (activeTab === "active-ads") {
-        fetchActiveAdsTab(activeAdsPage, searchQuery);
+        fetchActiveAdsTab(activeAdsPage, searchQuery, false, false, activeAdsFilter);
       } else if (activeTab === "highlight-approvals") {
         fetchPendingHighlightsTab(pendingHighlightsPage);
       } else if (activeTab === "active-highlights") {
         fetchActiveHighlightsTab(activeHighlightsPage, searchQuery);
       } else if (activeTab === "help-center") {
-        fetchHelpTickets(helpTicketsPage, helpTicketSearch);
+        // Pages > 0 are fetched by AdminHelpCenterTab via keyset cursor pagination.
+        if (helpTicketsPage === 0) {
+          fetchHelpTickets(0, helpTicketSearch);
+        }
       } else if (activeTab === "reported-ads") {
         fetchReportedAds(reportedAdsPage, reportedAdsSearch);
       } else if (activeTab === "queues") {
@@ -550,6 +551,7 @@ export function useAdminDataAndSupport(params: {
     usersFilter,
     pendingAdsPage,
     activeAdsPage,
+    activeAdsFilter,
     pendingHighlightsPage,
     activeHighlightsPage,
     searchQuery,
@@ -602,7 +604,7 @@ export function useAdminDataAndSupport(params: {
           await fetchPendingAdsTab(pendingAdsPage, true, true);
           break;
         case "active-ads":
-          await fetchActiveAdsTab(activeAdsPage, searchQuery, true, true);
+          await fetchActiveAdsTab(activeAdsPage, searchQuery, true, true, activeAdsFilter);
           break;
         case "highlight-approvals":
           await fetchPendingHighlightsTab(pendingHighlightsPage, true, true);
@@ -611,7 +613,10 @@ export function useAdminDataAndSupport(params: {
           await fetchActiveHighlightsTab(activeHighlightsPage, searchQuery, true, true);
           break;
         case "help-center":
-          await fetchHelpTickets(helpTicketsPage, helpTicketSearch, true, true);
+          if (helpTicketsPage === 0) {
+            await fetchHelpTickets(0, helpTicketSearch, true, true);
+          }
+          dispatchTabRefresh("help-center");
           break;
         case "reported-ads":
           await fetchReportedAds(reportedAdsPage, reportedAdsSearch, true, true);
@@ -676,8 +681,6 @@ export function useAdminDataAndSupport(params: {
     setHelpTicketSearch("");
     setReportedAdsPage(0);
     setReportedAdsSearch("");
-    setReplyingTicket(null);
-    setReplyText("");
   };
 
   return {
@@ -692,7 +695,6 @@ export function useAdminDataAndSupport(params: {
     handleClearDlqAll,
     handleRefresh,
     handleTabChange,
-    handleReplyTicket,
     handleCloseTicket,
     handleDeleteTicket,
     handleSendNotification,

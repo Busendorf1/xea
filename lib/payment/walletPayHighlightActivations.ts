@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady, scanDeletePattern } from "@/lib/redis";
+import { deleteRedisKeysClusterSafe } from "@/lib/redis/clusterKeys";
 import { resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
 import {
   ACTIVE_HIGHLIGHT_PRESERVED_SELECT_COLS,
@@ -236,14 +237,12 @@ export async function executeWalletPublishHighlight(
       ? Promise.resolve(cacheMod.invalidateSharedHighlightsPool())
       : Promise.resolve(),
     redisConnection.incr(`statement:ver:${emailLower}`).catch(() => {}),
-    redisConnection
-      .del(
-        `statement:payments:${emailLower}`,
-        `statement:all:${emailLower}`,
-        `hl:meta:${targetActiveHlId}`,
-        `hl:meta:${highlightId}`
-      )
-      .catch(() => {}),
+    deleteRedisKeysClusterSafe(redisConnection, [
+      `statement:payments:${emailLower}`,
+      `statement:all:${emailLower}`,
+      `hl:meta:${targetActiveHlId}`,
+      `hl:meta:${highlightId}`,
+    ]),
     typeof isRedisReady === "function" && isRedisReady() && typeof scanDeletePattern === "function"
       ? scanDeletePattern("hl:highest_bid:*").catch(() => 0)
       : Promise.resolve(),

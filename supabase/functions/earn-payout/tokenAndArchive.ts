@@ -3,6 +3,10 @@ import { buildCompletedAdSnapshot } from "../_shared/completedAdSnapshot.ts";
 import { jsonResponse } from "../_shared/cors.ts";
 import { upstashPipeline } from "../_shared/rateLimit.ts";
 import {
+  invalidateActiveRetargetAdvertisersEdge,
+  invalidateSavedAudienceCacheByEmailEdge,
+} from "../_shared/savedAudience.ts";
+import {
   buildEdgeTelemetryReplayKey,
   buildEdgeTelemetryReplayKeys,
   type EdgeTelemetryReplayKeys,
@@ -1055,6 +1059,17 @@ export async function archiveExhaustedAd(
       isAdminPost: Boolean(adRow.is_admin_post),
       country: typeof adRow.country === "string" ? adRow.country : null,
     });
+    if (adRow.retarget_spec) {
+      invalidateActiveRetargetAdvertisersEdge();
+    }
+    if (
+      adRow.user_email &&
+      !Boolean(adRow.is_admin_post) &&
+      Number(adRow.cost_per_impression ?? 0) > 0 &&
+      Number(adRow.impressions ?? 0) > 0
+    ) {
+      await invalidateSavedAudienceCacheByEmailEdge(supabase, String(adRow.user_email)).catch(() => {});
+    }
     return;
   }
 
@@ -1137,4 +1152,15 @@ export async function archiveExhaustedAd(
     isAdminPost: Boolean(liveRow.is_admin_post),
     country: typeof liveRow.country === "string" ? liveRow.country : null,
   });
+  if (liveRow.retarget_spec) {
+    invalidateActiveRetargetAdvertisersEdge();
+  }
+  if (
+    liveRow.user_email &&
+    !Boolean(liveRow.is_admin_post) &&
+    Number(liveRow.cost_per_impression ?? 0) > 0 &&
+    Number(liveRow.impressions ?? 0) > 0
+  ) {
+    await invalidateSavedAudienceCacheByEmailEdge(supabase, String(liveRow.user_email)).catch(() => {});
+  }
 }

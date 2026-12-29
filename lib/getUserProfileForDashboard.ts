@@ -12,6 +12,11 @@ import { signAdImpressionToken, evaluateAdTargeting, computeCampaignBroadeningPl
 import { signHighlightImpressionToken } from "@/lib/highlights/highlightImpressionToken";
 import { sanitizePublicFeedItems } from "./feed/publisherProfiles";
 import { normalizeMutualTargets } from "./ads/mutualTargets";
+
+const FEED_POOL_VERSION_KEY_LOCAL = "feed:pool:version";
+function formatVersionedFeedKey(baseKey: string, version: string): string {
+  return version === "0" ? baseKey : `${baseKey}:v${version}`;
+}
 import { hydrateFeedPollAndStyleMetadata } from "./feed/pollVoteCache";
 import { decryptProfilePII, maskPhoneNumber } from "@/lib/security/piiCrypto";
 import {
@@ -108,6 +113,9 @@ const PROFILE_COLUMNS = `
   lifestyle,
   personality,
   gender,
+  dob,
+  employment,
+  employment_status,
   monetized,
   monetized_at,
   created_at,
@@ -162,19 +170,31 @@ export async function getUserProfileForDashboard(
 
   if (isRedisReady()) {
     try {
-      const [rawProfile, rawLiveClicks, rawAdIds, rawProfiles, rawCooldown] = await redisConnection.mget([
+      const [rawProfile, rawLiveClicks, rawAdIds, rawProfiles, rawCooldown, rawPoolVersion] = await redisConnection.mget([
         `user:profile:${email}`,
         `user:live_clicks:v2:${email}`,
         `feed:ad_ids:${email}`,
         `feed:profiles:${email}`,
         `user:cooldown:${email}`,
+        FEED_POOL_VERSION_KEY_LOCAL,
       ]);
       if (!user && rawProfile) {
         user = JSON.parse(rawProfile);
       }
+      const cleanPoolVer =
+        rawPoolVersion && /^\d+$/.test(String(rawPoolVersion)) ? String(rawPoolVersion) : "0";
+      if (cleanPoolVer !== "0") {
+        const [verAdIds, verProfiles] = await redisConnection.mget([
+          formatVersionedFeedKey(`feed:ad_ids:${email}`, cleanPoolVer),
+          formatVersionedFeedKey(`feed:profiles:${email}`, cleanPoolVer),
+        ]);
+        prefetchedAdIdsStr = verAdIds ?? null;
+        prefetchedProfilesStr = verProfiles ?? null;
+      } else {
+        prefetchedAdIdsStr = rawAdIds;
+        prefetchedProfilesStr = rawProfiles;
+      }
       prefetchedLiveClicksStr = rawLiveClicks;
-      prefetchedAdIdsStr = rawAdIds;
-      prefetchedProfilesStr = rawProfiles;
       prefetchedCooldownStr = rawCooldown;
     } catch {}
   }
@@ -268,10 +288,44 @@ export async function getUserProfileForDashboard(
         const detailKeys = adIds.map((id) => `ad:detail:${id}`);
         const cleanViewerEmail = email.toLowerCase().trim();
         const todayDate = new Date().toISOString().slice(0, 10);
+        let redisFreqReadFailed = false;
         const safeHgetAll = (k: string): Promise<Record<string, string>> =>
           typeof (redisConnection as any)?.hgetall === "function"
-            ? Promise.resolve((redisConnection as any).hgetall(k)).catch(() => ({}))
+            ? Promise.resolve((redisConnection as any).hgetall(k))
+                .then((res) => {
+                  if (!res || typeof res !== "object" || Array.isArray(res)) {
+                    redisFreqReadFailed = true;
+                    return {};
+                  }
+                  return res as Record<string, string>;
+                })
+                .catch(() => {
+                  redisFreqReadFailed = true;
+                  return {};
+                })
             : Promise.resolve({});
+        const safeSmembers = (k: string): Promise<string[]> =>
+          typeof (redisConnection as any)?.smembers === "function"
+            ? Promise.resolve((redisConnection as any).smembers(k))
+                .then((res) => {
+                  if (!Array.isArray(res)) {
+                    redisFreqReadFailed = true;
+                    return [];
+                  }
+                  return res;
+                })
+                .catch(() => {
+                  redisFreqReadFailed = true;
+                  return [];
+                })
+            : Promise.resolve([]);
+        const safeGet = (k: string): Promise<string | null> =>
+          typeof (redisConnection as any)?.get === "function"
+            ? Promise.resolve((redisConnection as any).get(k)).catch(() => {
+                redisFreqReadFailed = true;
+                return null;
+              })
+            : Promise.resolve(null);
         const [
           rawDetails,
           cachedHighlights,
@@ -281,17 +335,17 @@ export async function getUserProfileForDashboard(
           todayFreqMap,
           lifetimeFreqMap,
           lastViewedMap,
+          seenHydratedVal,
         ] = await Promise.all([
           redisConnection.mget(detailKeys).catch(() => []),
           highlightsPromise,
-          redisConnection.smembers(`seen:ads:${cleanViewerEmail}`).catch(() => []),
-          typeof (redisConnection as any)?.smembers === "function"
-            ? Promise.resolve((redisConnection as any).smembers(`earned:ads:${cleanViewerEmail}`)).catch(() => [])
-            : Promise.resolve([]),
+          safeSmembers(`seen:ads:${cleanViewerEmail}`),
+          safeSmembers(`earned:ads:${cleanViewerEmail}`),
           safeHgetAll(`user:pacing:${cleanViewerEmail}:${todayDate}`),
           safeHgetAll(`user:freq:${cleanViewerEmail}:${todayDate}`),
           safeHgetAll(`user:freq_lifetime:${cleanViewerEmail}`),
           safeHgetAll(`user:last_viewed:${cleanViewerEmail}`),
+          safeGet(`seen:hydrated:${cleanViewerEmail}`),
         ]);
         const parsedRawAds = (rawDetails || [])
           .map((raw: any) => {
@@ -303,10 +357,76 @@ export async function getUserProfileForDashboard(
             }
           })
           .filter(Boolean);
-        const deactSet = await resolveDeactivatedAdOwners(parsedRawAds);
         const seenSet = new Set<string>(seenAdIds || []);
         const earnedSet = new Set<string>(earnedAdIds || []);
+        const lifetimeMap = (lifetimeFreqMap || {}) as Record<string, string>;
+        const needsDbImpFallback =
+          !isRedisReady() ||
+          redisFreqReadFailed ||
+          (seenHydratedVal !== "1" &&
+            adIds.some(
+              (id) =>
+                !Object.prototype.hasOwnProperty.call(lifetimeMap, String(id)) &&
+                !seenSet.has(String(id)) &&
+                !earnedSet.has(String(id))
+            ));
+        const dbImpMap = new Map<
+          string,
+          { view_count: number; today_view_count: number; last_viewed_at: string | null }
+        >();
+        let dbImpLookupFailed = false;
+        const dbImpPromise = needsDbImpFallback
+          ? (async () => {
+              let timer: ReturnType<typeof setTimeout> | undefined;
+              try {
+                let q: any = supabaseAdmin
+                  .from("ad_impressions")
+                  .select("ad_id, view_count, today_view_count, last_viewed_at");
+                q = user?.id
+                  ? q.eq("user_id", user.id)
+                  : q.eq("user_email", cleanViewerEmail);
+                if (typeof q?.in !== "function") {
+                  dbImpLookupFailed = true;
+                  return;
+                }
+                const inRes = q.in("ad_id", adIds);
+                const queryPromise =
+                  typeof inRes?.limit === "function" ? inRes.limit(adIds.length) : inRes;
+                const timeoutPromise = new Promise<{ data: null; error: Error }>((resolve) => {
+                  timer = setTimeout(() => resolve({ data: null, error: new Error("timeout") }), 800);
+                });
+                const res: any = await Promise.race([
+                  Promise.resolve(queryPromise).catch((err) => ({ data: null, error: err || new Error("db_error") })),
+                  timeoutPromise,
+                ]);
+                if (res?.error || !Array.isArray(res?.data)) {
+                  dbImpLookupFailed = true;
+                  return;
+                }
+                for (const row of res.data) {
+                  if (!row?.ad_id) continue;
+                  dbImpMap.set(String(row.ad_id), {
+                    view_count: Math.max(0, Number(row.view_count || 0)),
+                    today_view_count: Math.max(0, Number(row.today_view_count || 0)),
+                    last_viewed_at: row.last_viewed_at ? String(row.last_viewed_at) : null,
+                  });
+                }
+              } catch {
+                dbImpLookupFailed = true;
+              } finally {
+                if (timer !== undefined) clearTimeout(timer);
+              }
+            })()
+          : Promise.resolve();
+        const [deactSet] = await Promise.all([
+          resolveDeactivatedAdOwners(parsedRawAds),
+          dbImpPromise,
+        ]);
         initialHighlights = filterAndSortInitialHighlights(cachedHighlights);
+        if (needsDbImpFallback && dbImpLookupFailed) {
+          // Neither Redis nor Postgres could verify impression history — defer to /api/feed instead of flashing viewed ads.
+          initialAds = undefined;
+        } else {
         const servedAt = Date.now();
 
         initialAds = parsedRawAds
@@ -317,7 +437,13 @@ export async function getUserProfileForDashboard(
               const ownerEmail = (ad.user_email || ad.email || "").toLowerCase().trim();
               if (ownerEmail && deactSet.has(ownerEmail)) return null;
               const idStr = String(ad.id);
-              if (seenSet.has(idStr)) return null;
+              const isPost = Boolean(
+                ad.is_admin_post ||
+                  isAdminEmail(ad.user_email || ad.email) ||
+                  !ad.cost_per_impression ||
+                  Number(ad.cost_per_impression) <= 0
+              );
+              if (!isPost && seenSet.has(idStr)) return null;
               const plan =
                 typeof computeCampaignBroadeningPlan === "function"
                   ? computeCampaignBroadeningPlan(ad as any, servedAt)
@@ -329,31 +455,45 @@ export async function getUserProfileForDashboard(
                       broadeningStage: 1 as const,
                     };
               if (plan.isScheduledFuture || plan.isExpiredPlatformPost) return null;
+              const dbImp = dbImpMap.get(idStr);
+              const dbIsToday = Boolean(
+                dbImp?.last_viewed_at && dbImp.last_viewed_at.slice(0, 10) === todayDate
+              );
               const viewsToday = Math.max(
                 Number((todayPacingMap as Record<string, string> | null)?.[idStr] || 0),
-                Number((todayFreqMap as Record<string, string> | null)?.[idStr] || 0)
+                Number((todayFreqMap as Record<string, string> | null)?.[idStr] || 0),
+                dbIsToday ? dbImp?.today_view_count || 0 : 0
               );
               const lifetimeViews = Math.max(
-                Number((lifetimeFreqMap as Record<string, string> | null)?.[idStr] || 0),
+                Number(lifetimeMap[idStr] || 0),
+                dbImp?.view_count || 0,
                 viewsToday,
                 earnedSet.has(idStr) ? 1 : 0
               );
-              const isPost = Boolean(
-                ad.is_admin_post ||
-                  isAdminEmail(ad.user_email || ad.email) ||
-                  !ad.cost_per_impression ||
-                  Number(ad.cost_per_impression) <= 0
-              );
-              if (!isPost && lifetimeViews >= plan.effectiveUserCap) return null;
-              if (!isPost && lifetimeViews > 0 && viewsToday >= plan.dailyUserCap) return null;
+              if (lifetimeViews >= plan.effectiveUserCap) return null;
+              if (lifetimeViews > 0 && viewsToday >= plan.dailyUserCap) return null;
               if (earnedSet.has(idStr) && plan.effectiveUserCap <= 1) return null;
               if (lifetimeViews > 0 && Number((plan as any).minSpacingMs || 0) > 0) {
-                const lastViewedRaw = (lastViewedMap as Record<string, string> | null)?.[idStr];
-                if (lastViewedRaw) {
-                  const lastViewedMs = new Date(lastViewedRaw).getTime();
-                  if (!Number.isNaN(lastViewedMs) && servedAt - lastViewedMs < Number((plan as any).minSpacingMs || 0)) {
-                    return null;
-                  }
+                const redisLastRaw = (lastViewedMap as Record<string, string> | null)?.[idStr] || null;
+                const dbLastRaw = dbImp?.last_viewed_at || null;
+                const parseTsMs = (rawTs: string | null): number => {
+                  if (!rawTs) return NaN;
+                  return Date.parse(
+                    rawTs
+                      .replace(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})/, "$1T$2")
+                      .replace(/([+-]\d{2})$/, "$1:00")
+                  );
+                };
+                const redisLastMs = parseTsMs(redisLastRaw);
+                const dbLastMs = parseTsMs(dbLastRaw);
+                const lastViewedMs =
+                  !Number.isNaN(redisLastMs) && !Number.isNaN(dbLastMs)
+                    ? Math.max(redisLastMs, dbLastMs)
+                    : !Number.isNaN(dbLastMs)
+                    ? dbLastMs
+                    : redisLastMs;
+                if (!Number.isNaN(lastViewedMs) && servedAt - lastViewedMs < Number((plan as any).minSpacingMs || 0)) {
+                  return null;
                 }
               }
               const impressionsTarget = Number(ad.impressions || 0);
@@ -400,6 +540,7 @@ export async function getUserProfileForDashboard(
         }
 
         initialProfiles = await hydrateMissingInitialAdProfiles(initialAds, initialProfiles);
+        }
       } else {
         const cachedHighlights = await highlightsPromise;
         initialHighlights = filterAndSortInitialHighlights(cachedHighlights);
@@ -423,15 +564,21 @@ export async function getUserProfileForDashboard(
     }
   } catch {}
 
-  // Strip sensitive credentials, decrypt PII, and mask phone number in RSC client payload
+  // Strip sensitive credentials, targeting-only fields, decrypt PII, and mask phone number in RSC client payload
   const decrypted = decryptProfilePII(user) || user;
+  const {
+    dob: _dob,
+    employment: _employment,
+    employment_status: _employmentStatus,
+    ...safeDecrypted
+  } = decrypted;
   const specialRole = getSpecialRoleProfile(email, decrypted);
   const maskedPhone =
     typeof decrypted.phone === "string" && decrypted.phone.trim() !== ""
       ? maskPhoneNumber(decrypted.phone)
       : "";
   const sanitizedUser = {
-    ...decrypted,
+    ...safeDecrypted,
     phone: maskedPhone,
     has_phone: Boolean(maskedPhone),
     passphrase: "",

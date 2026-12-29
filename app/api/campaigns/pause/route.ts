@@ -149,16 +149,26 @@ export async function POST(req: NextRequest) {
     }
     await invalidateCachedUserCampaigns(ownerEmail);
     if (isRedisReady()) {
-      const { evictAdFromRedisCategoryPools } = await import("@/lib/feed/categoryPoolKeys");
-      const { invalidateAdBudgetCache } = await import("@/lib/impressions/budgetReservation");
+      const [{ evictAdFromRedisCategoryPools }, { invalidateAdBudgetCache }, { deleteRedisKeysClusterSafe }] =
+        await Promise.all([
+          import("@/lib/feed/categoryPoolKeys"),
+          import("@/lib/impressions/budgetReservation"),
+          import("@/lib/redis/clusterKeys"),
+        ]);
       await Promise.allSettled([
-        redisConnection.del(`ad:detail:${cleanAdId}`, `ad:public:status:${cleanAdId}`).catch(() => {}),
+        deleteRedisKeysClusterSafe(redisConnection, [
+          `ad:detail:${cleanAdId}`,
+          `ad:public:status:${cleanAdId}`,
+        ]),
         !isPaused ? invalidateAdBudgetCache(cleanAdId) : Promise.resolve(),
         isPaused
           ? evictAdFromRedisCategoryPools(redisConnection, cleanAdId, {
               adType: (ad as any).ad_type,
               isAdminPost: Boolean((ad as any).is_admin_post),
-              country: typeof (ad as any).country === "string" ? (ad as any).country : null,
+              country:
+                typeof (ad as any).country === "string" || Array.isArray((ad as any).country)
+                  ? (ad as any).country
+                  : null,
             })
           : Boolean((ad as any).is_bidded) && !Boolean((ad as any).is_admin_post)
           ? import("@/lib/ads/biddedAdsSync").then(({ syncBiddedAdActivation }) =>

@@ -395,7 +395,7 @@ export default function Step3ContactButtonsSection({
                     )}
 
                     {isPhoneField && !isPhoneInvalid && (
-                      <p style={{ fontSize: "0.74rem", color: "var(--text-muted)", margin: "4px 0 0" }}>
+                      <p className={styles.phoneHintText}>
                         {PHONE_FORMAT_HINT}
                       </p>
                     )}

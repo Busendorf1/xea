@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useRef, useLayoutEffect } from "react";
+import React, { useState, useEffect, useCallback, useRef, useLayoutEffect, useMemo } from "react";
+import { Pin, PinOff } from "lucide-react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import AdCard from "@/components/ui/AdCard";
 import type { AdReportType } from "@/components/ui/AdOptionsMenu";
@@ -11,12 +12,19 @@ import {
   clearGlobalBookmarkUnreadBadge,
   mergeGlobalBookmarkSummary,
   setGlobalBookmarkSummary,
+  toggleAdBookmarkPinShared,
   toggleAdBookmarkShared,
   useBookmarkSummary,
 } from "@/lib/hooks/useBookmarks";
 import FeedSkeleton from "@/components/ui/FeedSkeleton";
 import styles from "./BookmarksFeed.module.css";
-import { BookmarkItemFooter, type BookmarkedAdRecord } from "./BookmarkFeedItem";
+import {
+  BookmarkItemFooter,
+  BookmarkPinnedBanner,
+  isBookmarkEffectivelyPinned,
+  parsePinTimestamp,
+  type BookmarkedAdRecord,
+} from "./BookmarkFeedItem";
 import { useI18n } from "@/lib/i18n/I18nProvider";
 import {
   BookmarksEmptyState,
@@ -36,6 +44,65 @@ interface BookmarksFeedProps {
 interface RemovedBookmarkEntry {
   item: BookmarkedAdRecord;
   index: number;
+}
+
+export const MAX_PINNED_BOOKMARKS = 3;
+
+export function getBookmarkNaturalSortMs(ad: BookmarkedAdRecord): number {
+  const bmMs = ad?.bookmarked_at ? Date.parse(String(ad.bookmarked_at)) : NaN;
+  const msgMs = ad?.bookmark_message?.created_at
+    ? Date.parse(String(ad.bookmark_message.created_at))
+    : NaN;
+  const validBm = Number.isFinite(bmMs) ? bmMs : 0;
+  const validMsg = Number.isFinite(msgMs) ? msgMs : 0;
+  return Math.max(validBm, validMsg);
+}
+
+export function sortBookmarksWithPins(ads: BookmarkedAdRecord[]): BookmarkedAdRecord[] {
+  return [...ads].sort((a, b) => {
+    const aPinTs = a.is_pinned && a.pinned_at ? parsePinTimestamp(String(a.pinned_at)) : null;
+    const bPinTs = b.is_pinned && b.pinned_at ? parsePinTimestamp(String(b.pinned_at)) : null;
+    const aPinned = Boolean(a.is_pinned) && aPinTs !== null;
+    const bPinned = Boolean(b.is_pinned) && bPinTs !== null;
+    if (aPinned !== bPinned) return aPinned ? -1 : 1;
+    if (aPinned && bPinned && aPinTs && bPinTs) {
+      if (bPinTs.sec !== aPinTs.sec) return bPinTs.sec - aPinTs.sec;
+      if (bPinTs.micros !== aPinTs.micros) return bPinTs.micros - aPinTs.micros;
+      return String(b.id || "").localeCompare(String(a.id || ""));
+    }
+    const sortDiff = getBookmarkNaturalSortMs(b) - getBookmarkNaturalSortMs(a);
+    if (sortDiff !== 0) return sortDiff;
+    return String(b.id || "").localeCompare(String(a.id || ""));
+  });
+}
+
+export function applyBookmarkPinChange(
+  ads: BookmarkedAdRecord[],
+  adId: string,
+  pinned: boolean,
+  pinnedAt: string | null
+): BookmarkedAdRecord[] {
+  const cleanId = String(adId || "").trim();
+  if (!cleanId) return ads;
+  const updated = ads.map((item) =>
+    String(item.id) === cleanId
+      ? {
+          ...item,
+          is_pinned: pinned,
+          pinned_at: pinned ? pinnedAt : null,
+        }
+      : item
+  );
+  return sortBookmarksWithPins(updated);
+}
+
+function getPinnedPreviewLabel(ad: BookmarkedAdRecord): string {
+  const candidate =
+    String(ad.custom_brand_name || "").trim() ||
+    String(ad.product_name || "").trim() ||
+    String(ad.ad_content || "").replace(/\s+/g, " ").trim();
+  if (!candidate) return "Saved bookmark";
+  return candidate.length > 52 ? `${candidate.slice(0, 52).trimEnd()}...` : candidate;
 }
 
 export function restoreRemovedBookmarkEntries(
@@ -149,6 +216,9 @@ export default function BookmarksFeed({
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [removingIds, setRemovingIds] = useState<Set<string>>(() => new Set());
+  const [pinningIds, setPinningIds] = useState<Set<string>>(() => new Set());
+  const [hiddenPinnedIds, setHiddenPinnedIds] = useState<string[]>([]);
+  const [pinLimitPrompt, setPinLimitPrompt] = useState<string | null>(null);
   const [pitchingId, setPitchingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pitchNotice, setPitchNotice] = useState<string | null>(null);
@@ -160,7 +230,10 @@ export default function BookmarksFeed({
 
   const adsRef = useRef<BookmarkedAdRecord[]>(ads);
   adsRef.current = ads;
+  const hiddenPinnedIdsRef = useRef<string[]>(hiddenPinnedIds);
+  hiddenPinnedIdsRef.current = hiddenPinnedIds;
   const removingIdsRef = useRef<Set<string>>(new Set());
+  const pinningIdsRef = useRef<Set<string>>(new Set());
   const externalRemovedAtSeqRef = useRef<Map<string, number>>(new Map());
   const loadSeqRef = useRef(0);
   const loadAbortRef = useRef<AbortController | null>(null);
@@ -170,6 +243,28 @@ export default function BookmarksFeed({
   const { totalBookmarks: summaryTotalBookmarks } = useBookmarkSummary();
   const totalCount =
     summaryTotalBookmarks > 0 ? Math.max(summaryTotalBookmarks, ads.length) : ads.length;
+
+  const pinnedAds = useMemo(
+    () =>
+      sortBookmarksWithPins(ads.filter((item) => isBookmarkEffectivelyPinned(item))),
+    [ads]
+  );
+
+  const unresolvedPinnedIds = useMemo(() => {
+    if (hiddenPinnedIds.length === 0) return [];
+    const visibleIds = new Set(pinnedAds.map((item) => String(item.id)));
+    return hiddenPinnedIds.filter((id) => !visibleIds.has(id));
+  }, [hiddenPinnedIds, pinnedAds]);
+
+  const effectivePinnedCount = pinnedAds.length + unresolvedPinnedIds.length;
+
+  const pinRankById = useMemo(() => {
+    const map = new Map<string, number>();
+    pinnedAds.forEach((item, idx) => {
+      map.set(String(item.id), idx + 1);
+    });
+    return map;
+  }, [pinnedAds]);
 
   const {
     viewerProfile,
@@ -217,7 +312,7 @@ export default function BookmarksFeed({
   );
 
   const loadBookmarks = useCallback(
-    async (isRefresh = false) => {
+    async (isRefresh = false, opts?: { preservePinLimitPrompt?: boolean }) => {
       const seq = ++loadSeqRef.current;
       loadAbortRef.current?.abort();
       loadMoreAbortRef.current?.abort();
@@ -260,7 +355,16 @@ export default function BookmarksFeed({
           return true;
         });
         markAdSeenAndEarnedState(nextAds);
-        setAds(nextAds);
+        setAds(sortBookmarksWithPins(nextAds));
+        if (!opts?.preservePinLimitPrompt) {
+          setPinLimitPrompt(null);
+          setHiddenPinnedIds([]);
+        } else {
+          const nextPinnedSet = new Set(
+            nextAds.filter((a) => isBookmarkEffectivelyPinned(a)).map((a) => String(a.id))
+          );
+          setHiddenPinnedIds((prev) => prev.filter((id) => !nextPinnedSet.has(id)));
+        }
         setProfiles(data.profiles && typeof data.profiles === "object" ? data.profiles : {});
         const pageNextCursor =
           typeof data.nextCursor === "string" && data.nextCursor ? data.nextCursor : null;
@@ -351,7 +455,10 @@ export default function BookmarksFeed({
           existingIds.add(idStr);
           return true;
         });
-        return [...prev, ...uniqueNew];
+        const merged = [...prev, ...uniqueNew];
+        return uniqueNew.some((item) => Boolean(item.is_pinned))
+          ? sortBookmarksWithPins(merged)
+          : merged;
       });
       if (data.profiles && typeof data.profiles === "object") {
         setProfiles((prev) => ({ ...prev, ...data.profiles }));
@@ -465,6 +572,13 @@ export default function BookmarksFeed({
         const targetId = String(detail.adId);
         // Record against current request sequence so in-flight page loads cannot resurrect it
         externalRemovedAtSeqRef.current.set(targetId, loadSeqRef.current);
+        const wasTrackedPinned =
+          adsRef.current.some((item) => String(item.id) === targetId && isBookmarkEffectivelyPinned(item)) ||
+          hiddenPinnedIdsRef.current.includes(targetId);
+        if (wasTrackedPinned) {
+          setPinLimitPrompt(null);
+          setHiddenPinnedIds((prev) => prev.filter((id) => id !== targetId));
+        }
         setAds((prev) => prev.filter((item) => String(item.id) !== targetId));
         return;
       }
@@ -558,6 +672,14 @@ export default function BookmarksFeed({
     const removedEntries: RemovedBookmarkEntry[] = adsRef.current
       .map((item, index) => ({ item, index }))
       .filter(({ item }) => idSet.has(String(item.id)));
+    const removedAnyPinned =
+      removedEntries.some(({ item }) => isBookmarkEffectivelyPinned(item)) ||
+      ids.some((id) => hiddenPinnedIdsRef.current.includes(id));
+
+    if (removedAnyPinned) {
+      setPinLimitPrompt(null);
+      setHiddenPinnedIds((prev) => prev.filter((id) => !idSet.has(id)));
+    }
 
     for (const id of ids) {
       removingIdsRef.current.add(id);
@@ -599,11 +721,124 @@ export default function BookmarksFeed({
     }
   }, []);
 
+  const scrollToTop = useCallback(() => {
+    const scrollEl = parentRef.current?.parentElement;
+    if (scrollEl && scrollEl.scrollHeight > scrollEl.clientHeight) {
+      scrollEl.scrollTo?.({ top: 0, behavior: "smooth" });
+    } else if (typeof window !== "undefined") {
+      window.scrollTo?.({ top: 0, behavior: "smooth" });
+    }
+  }, []);
+
   const handleRemoveBookmark = useCallback(
     async (adId: string) => {
       await removeMultipleBookmarks([adId]);
     },
     [removeMultipleBookmarks]
+  );
+
+  const handleTogglePin = useCallback(
+    async (adId: string, explicitAction?: "pin" | "unpin") => {
+      const cleanId = String(adId || "").trim();
+      if (!cleanId || pinningIdsRef.current.has(cleanId) || removingIdsRef.current.has(cleanId)) {
+        return;
+      }
+
+      const targetAd = adsRef.current.find((item) => String(item.id) === cleanId);
+      const targetIsPinned = isBookmarkEffectivelyPinned(targetAd);
+      const desiredAction: "pin" | "unpin" =
+        explicitAction ?? (targetIsPinned ? "unpin" : "pin");
+
+      pinningIdsRef.current.add(cleanId);
+      setPinningIds((prev) => {
+        const next = new Set(prev);
+        next.add(cleanId);
+        return next;
+      });
+
+      try {
+        const result = await toggleAdBookmarkPinShared(cleanId, desiredAction, {
+          suppressToast: desiredAction === "unpin",
+        });
+        if (!result.success) {
+          if (result.code === "PIN_LIMIT_REACHED") {
+            setPinLimitPrompt(
+              result.error ||
+                t(
+                  "bookmarks.pinLimitError",
+                  "You can pin up to 3 bookmarks. Unpin one below to clear space for your next pin."
+                )
+            );
+            const serverPinnedIds = Array.isArray(result.pinnedAdIds)
+              ? result.pinnedAdIds.map((id) => String(id || "").trim()).filter(Boolean)
+              : [];
+            const localPinnedIds = new Set(
+              adsRef.current
+                .filter((item) => isBookmarkEffectivelyPinned(item))
+                .map((item) => String(item.id))
+            );
+            const missingIds = serverPinnedIds.filter((id) => !localPinnedIds.has(id));
+            if (missingIds.length > 0) {
+              setHiddenPinnedIds(missingIds);
+              void loadBookmarks(true, { preservePinLimitPrompt: true });
+            } else {
+              setHiddenPinnedIds([]);
+            }
+            scrollToTop();
+          } else if (result.code === "NOT_BOOKMARKED" || result.code === "AD_EXPIRED") {
+            if (targetIsPinned || hiddenPinnedIdsRef.current.includes(cleanId)) {
+              setPinLimitPrompt(null);
+              setHiddenPinnedIds((prev) => prev.filter((id) => id !== cleanId));
+            }
+            setAds((prev) => prev.filter((item) => String(item.id) !== cleanId));
+            if (result.error) setPitchNotice(result.error);
+          } else if (result.code !== "IN_FLIGHT" && result.error) {
+            setPitchNotice(result.error);
+          }
+          return;
+        }
+
+        const nextPinned = Boolean(result.pinned);
+        if (nextPinned && !result.pinnedAt) {
+          // Never fabricate a client-clock timestamp; fetch authoritative DB order instead.
+          setPinLimitPrompt(null);
+          setHiddenPinnedIds((prev) => prev.filter((id) => id !== cleanId));
+          void loadBookmarks(true);
+          scrollToTop();
+          return;
+        }
+
+        const nextPinnedAt = nextPinned ? result.pinnedAt || null : null;
+        if (targetAd) {
+          setAds((prev) => applyBookmarkPinChange(prev, cleanId, nextPinned, nextPinnedAt));
+        }
+
+        if (!nextPinned) {
+          setPinLimitPrompt(null);
+          setHiddenPinnedIds((prev) => prev.filter((id) => id !== cleanId));
+          setPitchNotice(
+            typeof result.pinnedCount === "number"
+              ? `${t("bookmarks.unpinnedSpaceCleared", "Unpinned bookmark. Space cleared for your next pin.")} (${result.pinnedCount}/${result.maxPins ?? MAX_PINNED_BOOKMARKS})`
+              : t(
+                  "bookmarks.unpinnedSpaceCleared",
+                  "Unpinned bookmark. Space cleared for your next pin."
+                )
+          );
+        } else {
+          setPinLimitPrompt(null);
+          setHiddenPinnedIds((prev) => prev.filter((id) => id !== cleanId));
+          scrollToTop();
+        }
+      } finally {
+        pinningIdsRef.current.delete(cleanId);
+        setPinningIds((prev) => {
+          const next = new Set(prev);
+          next.delete(cleanId);
+          return next;
+        });
+      }
+    },
+    [loadBookmarks, scrollToTop, t]
   );
 
   const handleRequestPitch = useCallback(async (adId: string) => {
@@ -677,6 +912,94 @@ export default function BookmarksFeed({
         </div>
       )}
 
+      {(effectivePinnedCount > 0 || pinLimitPrompt) && (
+        <section
+          className={`${styles.pinnedManagerBar} ${pinLimitPrompt ? styles.pinnedManagerBarAlert : ""}`}
+          aria-label="Pinned bookmarks"
+        >
+          <div className={styles.pinnedManagerHeader}>
+            <span className={styles.pinnedManagerTitle}>
+              <Pin size={13} aria-hidden="true" />
+              <span>
+                {t("bookmarks.pinned", "Pinned")} ({effectivePinnedCount}/{MAX_PINNED_BOOKMARKS})
+              </span>
+            </span>
+            <span className={styles.pinnedManagerHint}>
+              {t("bookmarks.pinNewestHint", "Newest pin appears at the top")}
+            </span>
+          </div>
+          {pinLimitPrompt && (
+            <div className={styles.pinLimitAlertRow} role="alert">
+              <span>{pinLimitPrompt}</span>
+              <button
+                type="button"
+                className={styles.pitchNoticeClose}
+                onClick={() => setPinLimitPrompt(null)}
+                aria-label="Dismiss pin limit alert"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+          {(pinnedAds.length > 0 || unresolvedPinnedIds.length > 0) && (
+            <div className={styles.pinnedSlotList}>
+              {pinnedAds.map((pinnedItem, idx) => {
+                const pId = String(pinnedItem.id);
+                const busy = pinningIds.has(pId);
+                return (
+                  <div key={`pinned-slot-${pId}`} className={styles.pinnedSlotRow}>
+                    <span className={styles.pinnedSlotRank}>#{idx + 1}</span>
+                    <span className={styles.pinnedSlotLabel}>
+                      {getPinnedPreviewLabel(pinnedItem)}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={busy || removingIds.has(pId)}
+                      onClick={() => void handleTogglePin(pId, "unpin")}
+                      className={styles.pinnedSlotClearBtn}
+                      aria-label={`${t("bookmarks.unpin", "Unpin")} #${idx + 1}`}
+                    >
+                      <PinOff size={12} aria-hidden="true" />
+                      <span>
+                        {busy
+                          ? t("bookmarks.pinClearing", "Clearing...")
+                          : t("bookmarks.unpin", "Unpin")}
+                      </span>
+                    </button>
+                  </div>
+                );
+              })}
+              {unresolvedPinnedIds.map((pId, idx) => {
+                const rank = pinnedAds.length + idx + 1;
+                const busy = pinningIds.has(pId);
+                return (
+                  <div key={`pinned-slot-hidden-${pId}`} className={styles.pinnedSlotRow}>
+                    <span className={styles.pinnedSlotRank}>#{rank}</span>
+                    <span className={styles.pinnedSlotLabel}>
+                      {t("bookmarks.pinUnavailable", "Pinned bookmark (unavailable)")}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={busy || removingIds.has(pId)}
+                      onClick={() => void handleTogglePin(pId, "unpin")}
+                      className={styles.pinnedSlotClearBtn}
+                      aria-label={`${t("bookmarks.unpin", "Unpin")} #${rank}`}
+                    >
+                      <PinOff size={12} aria-hidden="true" />
+                      <span>
+                        {busy
+                          ? t("bookmarks.pinClearing", "Clearing...")
+                          : t("bookmarks.unpin", "Unpin")}
+                      </span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
       {loading ? (
         <FeedSkeleton count={3} />
       ) : error ? (
@@ -701,6 +1024,15 @@ export default function BookmarksFeed({
                   measureElement={virtualizer.measureElement}
                 >
                   <div className={styles.bookmarkCardWrapper}>
+                    {isBookmarkEffectivelyPinned(ad) && (
+                      <BookmarkPinnedBanner
+                        rank={pinRankById.get(String(ad.id)) || 1}
+                        adId={String(ad.id)}
+                        isPinning={pinningIds.has(String(ad.id))}
+                        isRemoving={removingIds.has(String(ad.id))}
+                        onTogglePin={(id) => void handleTogglePin(id, "unpin")}
+                      />
+                    )}
                     <AdCard
                       ad={ad}
                       userEmail={userEmail}
@@ -724,7 +1056,10 @@ export default function BookmarksFeed({
                         null
                       }
                       isRemoving={removingIds.has(String(ad.id))}
+                      isPinning={pinningIds.has(String(ad.id))}
+                      pinRank={pinRankById.get(String(ad.id)) || null}
                       isRequestingPitch={pitchingId === ad.id}
+                      onTogglePin={(id) => void handleTogglePin(id)}
                       onRequestPitch={(id) => void handleRequestPitch(id)}
                       onRemoveBookmark={(id) => void handleRemoveBookmark(id)}
                     />

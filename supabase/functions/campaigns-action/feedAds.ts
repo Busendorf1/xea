@@ -19,6 +19,13 @@ import {
   resolveAdPoolCategoryEdge,
   resolveViewerRelevantCategoriesEdge,
 } from "../_shared/categoryPool.ts";
+
+const FEED_POOL_VERSION_KEY_EDGE_LOCAL = "feed:pool:version";
+
+function formatVersionedPoolKeyEdge(baseKey: string, version?: string | null): string {
+  const cleanVer = version && /^\d+$/.test(String(version)) ? String(version) : "0";
+  return cleanVer === "0" ? baseKey : `${baseKey}:v${cleanVer}`;
+}
 import {
   type CampaignCandidate,
   computeCampaignBroadeningPlanEdge,
@@ -38,9 +45,44 @@ import {
   evaluateFreshCohortEnrollmentEdge,
   loadReservedSlotsByAdIdsEdge,
 } from "../_shared/retargetCohort.ts";
+import {
+  hasSufficientNewSignupSupplyEdge,
+  isNewSignupViewerEdge,
+} from "../_shared/deliveryControl.ts";
+import { loadEligibleNewSignupCountsByAdIdsEdge } from "../_shared/newSignupSupply.ts";
+import {
+  type SavedAudienceMatchRowEdge,
+  evaluateSavedAudienceDeliveryEdge,
+  extractRetargetAdvertiserIdEdge,
+  fetchViewerRetargetCandidateAdsEdge,
+  getActiveRetargetAdvertiserIdsEdge,
+  loadSavedAudienceEnrolledEdge,
+  matchViewerSavedAudiencesEdge,
+} from "../_shared/savedAudience.ts";
+
+const EDGE_AD_SELECT_FIELDS_FALLBACK =
+  "id, user_email, title, ad_media, ad_media_type, hls_url, ad_content, ad_type, custom_sponsor_name, custom_sponsor_handle, custom_sponsor_logo, post_style, custom_brand_name, custom_logo_url, product_name, product_price, product_cta_type, product_cta_link, action_phone, action_whatsapp, action_email, action_website, action_ios, action_android, action_watch_now, ad_action_buttons, poll_question, poll_options, poll_vote_counts, poll_total_votes, clicks_poll, allow_bookmark, bookmark_count, cost_per_impression, bid_price, is_bidded, is_boosted, boosted_amount, boosted_at, display_mutual_button, mutual_targets, mutual_adds_count, mutual_impression_count, interest, industry, behavior, lifestyle, personality, country, state, province, gender, employment_status, age_range, targeting_all, is_paused, is_admin_post, admin_statement, user_frequency_cap, campaign_days, impressions, impression_count, completed_at, created_at, approved_at, scheduled_start_at, scheduled_end_at, is_rollover, rollover_started_at, broadening_stage, rollover_balance, daily_impression_cap, daily_impression_count, last_reset_date, is_ai_content, target_behavior_segments, target_user_emails";
 
 const EDGE_AD_SELECT_FIELDS =
-  "id, user_email, title, ad_media, ad_media_type, hls_url, ad_content, ad_type, custom_sponsor_name, custom_sponsor_handle, custom_sponsor_logo, post_style, custom_brand_name, custom_logo_url, product_name, product_price, product_cta_type, product_cta_link, action_phone, action_whatsapp, action_email, action_website, action_ios, action_android, action_watch_now, ad_action_buttons, poll_question, poll_options, poll_vote_counts, poll_total_votes, clicks_poll, allow_bookmark, bookmark_count, cost_per_impression, bid_price, is_bidded, is_boosted, boosted_amount, boosted_at, display_mutual_button, mutual_targets, mutual_adds_count, mutual_impression_count, interest, industry, behavior, lifestyle, personality, country, state, province, gender, employment_status, age_range, targeting_all, is_paused, is_admin_post, admin_statement, user_frequency_cap, campaign_days, impressions, impression_count, completed_at, created_at, approved_at, scheduled_start_at, scheduled_end_at, is_rollover, rollover_started_at, broadening_stage, rollover_balance, daily_impression_cap, daily_impression_count, last_reset_date, is_ai_content, target_behavior_segments, target_user_emails";
+  "id, user_email, title, ad_media, ad_media_type, hls_url, ad_content, ad_type, custom_sponsor_name, custom_sponsor_handle, custom_sponsor_logo, post_style, custom_brand_name, custom_logo_url, product_name, product_price, product_cta_type, product_cta_link, action_phone, action_whatsapp, action_email, action_website, action_ios, action_android, action_watch_now, ad_action_buttons, poll_question, poll_options, poll_vote_counts, poll_total_votes, clicks_poll, allow_bookmark, bookmark_count, cost_per_impression, bid_price, is_bidded, is_boosted, boosted_amount, boosted_at, display_mutual_button, mutual_targets, mutual_adds_count, mutual_impression_count, interest, industry, behavior, lifestyle, personality, country, state, province, gender, employment_status, age_range, targeting_all, is_paused, is_admin_post, admin_statement, user_frequency_cap, campaign_days, impressions, impression_count, completed_at, created_at, approved_at, scheduled_start_at, scheduled_end_at, is_rollover, rollover_started_at, broadening_stage, rollover_balance, daily_impression_cap, daily_impression_count, last_reset_date, is_ai_content, target_behavior_segments, target_user_emails, retarget_spec, saved_audience_enrolled, extension_days_used, allow_new_signups, allow_smart_broadening, broadening_control_updated_at";
+
+const EDGE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isMissingRetargetColErrEdge(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const rec = err as { code?: unknown; message?: unknown };
+  const code = String(rec.code || "");
+  const msg = String(rec.message || "").toLowerCase();
+  return (
+    (code === "42703" || code === "PGRST204" || msg.includes("does not exist") || msg.includes("could not find")) &&
+    (msg.includes("retarget_spec") ||
+      msg.includes("saved_audience_enrolled") ||
+      msg.includes("extension_days_used") ||
+      msg.includes("allow_new_signups") ||
+      msg.includes("allow_smart_broadening") ||
+      msg.includes("broadening_control_updated_at"))
+  );
+}
 
 const L1_SHARED_ADS_POOL_TTL_MS = 25 * 1000;
 const L1_AD_DETAIL_TTL_MS = 30 * 1000;
@@ -411,6 +453,7 @@ export async function handleGetFeed(
   let preRedisBlockedAdsRaw: string[] | null = null;
   let preRedisBlockedAdvRaw: string[] | null = null;
   let redisConnectedForPrePipe = false;
+  let feedPoolVersion = "0";
   try {
     const preCmds: Array<Array<string | number>> = [];
     if (!cachedViewerProfile) {
@@ -421,6 +464,7 @@ export async function handleGetFeed(
       ["SMEMBERS", `blocked:ads:${viewerEmail}`],
       ["GET", `blocked:advertisers:sync:${viewerEmail}`],
       ["SMEMBERS", `blocked:advertisers:${viewerEmail}`],
+      ["GET", FEED_POOL_VERSION_KEY_EDGE_LOCAL],
     );
     const prePipe = await upstashPipeline(preCmds, 800);
     if (Array.isArray(prePipe) && prePipe.length >= preCmds.length) {
@@ -472,14 +516,18 @@ export async function handleGetFeed(
       if (String(prePipe[idx + 2]?.result || "") === "1" && preRedisBlockedAdvRaw !== null) {
         redisBlockedAdvertisers = preRedisBlockedAdvRaw;
       }
+      const rawPoolVer = prePipe[idx + 4]?.result;
+      if (rawPoolVer && /^\d+$/.test(String(rawPoolVer))) {
+        feedPoolVersion = String(rawPoolVer);
+      }
     }
   } catch {
     // Non-fatal: fall back to Postgres queries below
   }
 
   const viewerSelectCols = cachedViewerProfile
-    ? "id, email, ad_account_status, suspended_until, ad_ban_reason, mutuals, is_career, is_affiliate, monetized, monetization_clicks, has_cancelled_monetization"
-    : "id, email, gender, dob, country, state, location, interest, industry, behavior, lifestyle, personality, employment, employment_status, ad_account_status, suspended_until, ad_ban_reason, mutuals, is_career, is_affiliate, monetized, monetization_clicks, has_cancelled_monetization";
+    ? "id, email, created_at, ad_account_status, suspended_until, ad_ban_reason, mutuals, is_career, is_affiliate, monetized, monetization_clicks, has_cancelled_monetization"
+    : "id, email, created_at, gender, dob, country, state, location, interest, industry, behavior, lifestyle, personality, employment, employment_status, ad_account_status, suspended_until, ad_ban_reason, mutuals, is_career, is_affiliate, monetized, monetization_clicks, has_cancelled_monetization";
 
   const isEdgeTombActive = (row: { reason?: unknown; rejoined_at?: unknown } | null | undefined): boolean => {
     if (!row) return false;
@@ -780,8 +828,20 @@ export async function handleGetFeed(
       viewerMutuals,
       profiles,
     );
+    const nonPlatformPubKeys = new Set<string>();
+    for (const item of sanitizedAds) {
+      if (item.is_platform_post !== true && typeof item.publisher_key === "string" && item.publisher_key) {
+        nonPlatformPubKeys.add(item.publisher_key);
+      }
+    }
+    const safeProfiles: Record<string, Record<string, unknown>> = {};
+    for (const [k, v] of Object.entries(profiles)) {
+      if (nonPlatformPubKeys.has(k)) {
+        safeProfiles[k] = v;
+      }
+    }
 
-    return jsonResponse({ ads: sanitizedAds, profiles, count: sanitizedAds.length, ...extraPayload });
+    return jsonResponse({ ads: sanitizedAds, profiles: safeProfiles, count: sanitizedAds.length, ...extraPayload });
   };
 
   // Dedicated single-ad branch matching Web app/api/feed/route.ts
@@ -818,11 +878,20 @@ export async function handleGetFeed(
       }
     }
     if (!sharedAd) {
-      const { data: dbSharedAd, error: dbSharedErr } = await supabase
+      let { data: dbSharedAd, error: dbSharedErr } = await supabase
         .from("addsactive")
         .select(EDGE_AD_SELECT_FIELDS)
         .eq("id", sharedAdId)
         .maybeSingle();
+      if (dbSharedErr && isMissingRetargetColErrEdge(dbSharedErr)) {
+        const fbShared = await supabase
+          .from("addsactive")
+          .select(EDGE_AD_SELECT_FIELDS_FALLBACK)
+          .eq("id", sharedAdId)
+          .maybeSingle();
+        dbSharedAd = fbShared.data;
+        dbSharedErr = fbShared.error;
+      }
       if (!dbSharedErr && isLiveSharedAdRowEdge(dbSharedAd)) {
         sharedAd = dbSharedAd;
         setBoundedMapEdge(
@@ -943,13 +1012,14 @@ export async function handleGetFeed(
     return typeof q?.eq === "function" ? q.eq("ad_type", category) : q;
   };
 
-  const buildCategoryPoolQuery = (
+  const buildCategoryPoolQuery = async (
     category: string,
     sliceMode: "main" | "standard" | "rollover",
+    selectFields: string = EDGE_AD_SELECT_FIELDS,
   ) => {
     let q = supabase
       .from("addsactive")
-      .select(EDGE_AD_SELECT_FIELDS)
+      .select(selectFields)
       .is("completed_at", null)
       .or("is_paused.is.null,is_paused.eq.false");
 
@@ -997,27 +1067,35 @@ export async function handleGetFeed(
         : sliceMode === "main" ? 80 : sliceMode === "standard" ? 40 : 25;
 
     if (sliceLimit <= 0) {
-      return Promise.resolve({ data: [], error: null });
+      return { data: [], error: null };
     }
 
-    return q
+    const res = await q
       .order("bid_price", { ascending: false, nullsFirst: false })
       .order("cost_per_impression", { ascending: false, nullsFirst: false })
       .order("created_at", { ascending: false })
       .limit(sliceLimit);
+    if (res?.error && selectFields === EDGE_AD_SELECT_FIELDS && isMissingRetargetColErrEdge(res.error)) {
+      return buildCategoryPoolQuery(category, sliceMode, EDGE_AD_SELECT_FIELDS_FALLBACK);
+    }
+    return res;
   };
 
-  const buildMutualQuery = () => {
-    if (!viewerEmail) return Promise.resolve({ data: [], error: null });
+  const buildMutualQuery = async (selectFields: string = EDGE_AD_SELECT_FIELDS): Promise<{ data: unknown; error: unknown }> => {
+    if (!viewerEmail) return { data: [], error: null };
     const q = supabase
       .from("addsactive")
-      .select(EDGE_AD_SELECT_FIELDS)
+      .select(selectFields)
       .is("completed_at", null)
       .or("is_paused.is.null,is_paused.eq.false");
     if (typeof q?.contains !== "function") {
-      return Promise.resolve({ data: [], error: null });
+      return { data: [], error: null };
     }
-    return q.contains("mutual_targets", [viewerEmail]).limit(25);
+    const res = await q.contains("mutual_targets", [viewerEmail]).limit(25);
+    if (res?.error && selectFields === EDGE_AD_SELECT_FIELDS && isMissingRetargetColErrEdge(res.error)) {
+      return buildMutualQuery(EDGE_AD_SELECT_FIELDS_FALLBACK);
+    }
+    return res;
   };
 
   const getSliceLimitsEdge = (category: string) => {
@@ -1081,7 +1159,7 @@ export async function handleGetFeed(
   };
 
   const loadSingleCategoryPoolEdge = (category: string): Promise<CampaignCandidate[]> => {
-    const cacheKey = `${poolCountryKey}:${category}`;
+    const cacheKey = formatVersionedPoolKeyEdge(`${poolCountryKey}:${category}`, feedPoolVersion);
     const nowTs = Date.now();
     const l1Hit = l1SharedCampaignsPoolEdge.get(cacheKey);
     if (l1Hit && nowTs < l1Hit.expiresAt) {
@@ -1098,9 +1176,9 @@ export async function handleGetFeed(
 
     const zsetKey =
       category === TARGETING_ALL_SHARD_KEY
-        ? `pool:cat:zset:${poolCountryKey}:${TARGETING_ALL_SHARD_KEY}`
-        : getCategoryPoolZsetKeyEdge(poolCountryKey, category);
-    const emptyKey = `pool:cat:empty:${poolCountryKey}:${category}`;
+        ? formatVersionedPoolKeyEdge(`pool:cat:zset:${poolCountryKey}:${TARGETING_ALL_SHARD_KEY}`, feedPoolVersion)
+        : formatVersionedPoolKeyEdge(getCategoryPoolZsetKeyEdge(poolCountryKey, category), feedPoolVersion);
+    const emptyKey = formatVersionedPoolKeyEdge(`pool:cat:empty:${poolCountryKey}:${category}`, feedPoolVersion);
 
     const fetchPromise = (async (): Promise<CampaignCandidate[]> => {
       try {
@@ -1202,12 +1280,19 @@ export async function handleGetFeed(
                     chunks.push(missingFromL2.slice(i, i + CHUNK));
                   }
                   const chunkResults = await Promise.all(
-                    chunks.map((chunk) =>
-                      supabase
+                    chunks.map(async (chunk) => {
+                      const primary = await supabase
                         .from("addsactive")
                         .select(EDGE_AD_SELECT_FIELDS)
-                        .in("id", chunk),
-                    ),
+                        .in("id", chunk);
+                      if (primary?.error && isMissingRetargetColErrEdge(primary.error)) {
+                        return await supabase
+                          .from("addsactive")
+                          .select(EDGE_AD_SELECT_FIELDS_FALLBACK)
+                          .in("id", chunk);
+                      }
+                      return primary;
+                    }),
                   );
                   if (chunkResults.some((r) => r?.error || !Array.isArray(r?.data))) {
                     fetchMissingFailed = true;
@@ -1515,8 +1600,32 @@ export async function handleGetFeed(
     return p;
   };
 
-  const [mutualAds, ...categoryPoolResults] = await Promise.all([
+  const viewerUserId = viewerEmail
+    ? await resolveUserIdByEmailEdge(supabase, viewerEmail).catch(() => null)
+    : null;
+
+  const loadRetargetAdsEdge = async (): Promise<CampaignCandidate[]> => {
+    if (!viewerUserId) return [];
+    try {
+      const adRows = await fetchViewerRetargetCandidateAdsEdge(
+        viewerUserId,
+        EDGE_AD_SELECT_FIELDS,
+        supabase,
+        {
+          useCache: true,
+          loadLegacyActiveAdvertiserIds: () =>
+            getActiveRetargetAdvertiserIdsEdge(supabase, { useCache: true }),
+        },
+      );
+      return adRows.filter((r) => isLiveSharedAdRowEdge(r)) as CampaignCandidate[];
+    } catch {
+      return [];
+    }
+  };
+
+  const [mutualAds, retargetCrossAds, ...categoryPoolResults] = await Promise.all([
     loadMutualAdsEdge().catch(() => [] as CampaignCandidate[]),
+    loadRetargetAdsEdge().catch(() => [] as CampaignCandidate[]),
     ...shardCategories.map((cat) => loadSingleCategoryPoolEdge(cat).catch(() => [] as CampaignCandidate[])),
   ]);
 
@@ -1529,6 +1638,9 @@ export async function handleGetFeed(
     }
   }
   for (const ad of mutualAds) {
+    if (ad?.id && !mergedById.has(String(ad.id))) mergedById.set(String(ad.id), ad);
+  }
+  for (const ad of retargetCrossAds) {
     if (ad?.id && !mergedById.has(String(ad.id))) mergedById.set(String(ad.id), ad);
   }
 
@@ -1551,7 +1663,6 @@ export async function handleGetFeed(
 
   const fetchAllCandidateImpressions = async () => {
     if (!viewerEmail || candidateAdIds.length === 0) return [] as Array<Record<string, unknown>>;
-    const viewerUserId = await resolveUserIdByEmailEdge(supabase, viewerEmail);
     const CHUNK = 200;
     const chunks: string[][] = [];
     for (let i = 0; i < candidateAdIds.length; i += CHUNK) {
@@ -1574,6 +1685,16 @@ export async function handleGetFeed(
 
   const multiViewCandidateIds = poolAds
     .filter((a) => !a.is_admin_post && Number(a.user_frequency_cap ?? a.frequency_cap ?? 1) > 1)
+    .map((a) => String(a.id));
+  const edgeRetargetAdvIds = Array.from(
+    new Set(
+      poolAds
+        .map((a) => extractRetargetAdvertiserIdEdge(a as Record<string, unknown>))
+        .filter((id): id is string => Boolean(id)),
+    ),
+  );
+  const edgeCustomRetargetIds = poolAds
+    .filter((a) => (a as Record<string, unknown> & { retarget_spec?: { mode?: string } })?.retarget_spec?.mode === "custom")
     .map((a) => String(a.id));
 
   const fetchDeactivatedOwners = async () => {
@@ -1604,13 +1725,28 @@ export async function handleGetFeed(
     return { data: results.flat() };
   };
 
-  const [deactOwnersRes, impressionRows, redisFreq, reservedSlotsByAdId] = await Promise.all([
+  const newSignupOnlyAdsEdge = poolAds.filter((ad) => {
+    if (!ad?.id || !ad?.allow_new_signups || ad?.allow_smart_broadening !== false) return false;
+    return computeCampaignBroadeningPlanEdge(ad, nowMs).broadeningStage === 1;
+  });
+  const viewerIsNewSignupEdge = isNewSignupViewerEdge(viewerProfile?.created_at, nowMs);
+
+  const [deactOwnersRes, impressionRows, redisFreq, reservedSlotsByAdId, savedAudienceMatchesEdge, savedEnrolledByAdIdEdge, recentNewSignupCountsByAdIdEdge] = await Promise.all([
     fetchDeactivatedOwners(),
     fetchAllCandidateImpressions(),
     fetchEdgeRedisViewerFreq(viewerEmail, todayDate, candidateAdIds),
     multiViewCandidateIds.length > 0
       ? loadReservedSlotsByAdIdsEdge(multiViewCandidateIds, supabase)
       : Promise.resolve({} as Record<string, number>),
+    viewerUserId && edgeRetargetAdvIds.length > 0
+      ? matchViewerSavedAudiencesEdge(viewerUserId, edgeRetargetAdvIds, supabase, { useCache: true })
+      : Promise.resolve(new Map<string, SavedAudienceMatchRowEdge>()),
+    edgeCustomRetargetIds.length > 0
+      ? loadSavedAudienceEnrolledEdge(edgeCustomRetargetIds, supabase, { useCache: true })
+      : Promise.resolve({} as Record<string, number>),
+    newSignupOnlyAdsEdge.length > 0
+      ? loadEligibleNewSignupCountsByAdIdsEdge(newSignupOnlyAdsEdge)
+      : Promise.resolve({} as Record<string, number | null>),
   ]);
 
   const deactivatedSet = new Set<string>(
@@ -1669,6 +1805,7 @@ export async function handleGetFeed(
     : null;
 
   const strictFresh: Array<CampaignCandidate & { _relevanceScore?: number }> = [];
+  const strictNewSignups: Array<CampaignCandidate & { _relevanceScore?: number }> = [];
   const strictRetargeted: Array<CampaignCandidate & { _relevanceScore?: number }> = [];
 
   for (const ad of poolAds) {
@@ -1716,10 +1853,47 @@ export async function handleGetFeed(
     if (plan.isScheduledFuture || plan.isExpiredPlatformPost) continue;
 
     const impInfo = impressionMap.get(adId);
+    const retargetAdvIdEdge = extractRetargetAdvertiserIdEdge(ad as Record<string, unknown>);
+    const savedDecision = (ad as Record<string, unknown>).retarget_spec
+      ? evaluateSavedAudienceDeliveryEdge({
+          rawSpec: (ad as Record<string, unknown>).retarget_spec,
+          viewerMatch: retargetAdvIdEdge ? savedAudienceMatchesEdge.get(retargetAdvIdEdge) ?? null : null,
+          alreadyEnrolledViews: Math.max(0, Number(impInfo?.viewCount || 0)),
+          savedEnrolledCount: Math.max(
+            0,
+            Number(savedEnrolledByAdIdEdge[adId] ?? (ad as Record<string, unknown>).saved_audience_enrolled ?? 0),
+          ),
+          broadeningStage: plan.broadeningStage,
+          nowMs,
+          adCreatedAt: ((ad as Record<string, unknown>).created_at as string | null | undefined) ?? null,
+        })
+      : null;
+    if (savedDecision && !savedDecision.eligible) continue;
+
+    const hasCapOverride =
+      savedDecision?.effectiveCapOverride !== null &&
+      savedDecision?.effectiveCapOverride !== undefined;
+    const effectiveUserCap = hasCapOverride
+      ? Math.max(plan.effectiveUserCap, savedDecision!.effectiveCapOverride!)
+      : plan.effectiveUserCap;
+    const useSavedCapSchedule =
+      hasCapOverride && savedDecision!.effectiveCapOverride! > plan.effectiveUserCap;
+    const savedDailyUserCap = useSavedCapSchedule
+      ? Math.max(1, Math.ceil(effectiveUserCap / Math.max(1, Number(ad.campaign_days || 1))))
+      : plan.dailyUserCap;
+    const effectiveDailyUserCap = Math.max(plan.dailyUserCap, savedDailyUserCap);
+    const effectiveMinSpacingMs = useSavedCapSchedule
+      ? effectiveUserCap <= 1
+        ? plan.durationMs * 2
+        : effectiveDailyUserCap > 12
+        ? Math.max(5 * 60_000, Math.floor(86_400_000 / Math.max(1, effectiveDailyUserCap)))
+        : Math.max(2 * 3600_000, Math.min(86_400_000, Math.floor(86_400_000 / Math.max(1, effectiveDailyUserCap))))
+      : plan.minSpacingMs;
+
     const todayViews = impInfo?.todayViewCount || 0;
     const rawSeenCount = impInfo
       ? impInfo.viewCount
-      : redisFreq.seenSet.has(adId)
+      : !ad.is_admin_post && redisFreq.seenSet.has(adId)
       ? plan.baseUserCap
       : 0;
     const seenCount = Math.max(rawSeenCount, todayViews);
@@ -1728,20 +1902,20 @@ export async function handleGetFeed(
       if (isMutualTargetViewer) {
         // Each targeted mutual receives the Mutual Ad at most once (matches separate 0..50 counter)
         if (seenCount >= 1) continue;
-      } else if (!ad.is_admin_post) {
-        if (seenCount >= plan.effectiveUserCap) continue;
+      } else {
+        if (seenCount >= effectiveUserCap) continue;
         if (seenCount > 0) {
-          if (todayViews >= plan.dailyUserCap) continue;
+          if (todayViews >= effectiveDailyUserCap) continue;
           if (impInfo?.lastViewedMs !== null && impInfo?.lastViewedMs !== undefined) {
-            if (nowMs - impInfo.lastViewedMs < plan.minSpacingMs) continue;
+            if (nowMs - impInfo.lastViewedMs < effectiveMinSpacingMs) continue;
           }
-        } else if (plan.effectiveUserCap > 1) {
+        } else if (!ad.is_admin_post && !savedDecision?.isSavedViewer && effectiveUserCap > 1) {
           const reservedSlots = Number(reservedSlotsByAdId[adId] || 0);
-          if (reservedSlots > 0 || (targetImps > 0 && targetImps - curImps < plan.effectiveUserCap)) {
+          if (reservedSlots > 0 || (targetImps > 0 && targetImps - curImps < effectiveUserCap)) {
             const cohortCheck = evaluateFreshCohortEnrollmentEdge({
               impressionsTarget: targetImps,
               impressionCount: curImps,
-              effectiveUserCap: plan.effectiveUserCap,
+              effectiveUserCap,
               broadeningStage: plan.broadeningStage,
               reservedSlots,
               isPlatformPost: plan.isUnpaidPlatform,
@@ -1749,10 +1923,12 @@ export async function handleGetFeed(
             if (!cohortCheck.allowed) continue;
           }
         }
-      } else if (Number(ad.user_frequency_cap) > 0) {
-        const adminCap = Math.max(1, Math.floor(Number(ad.user_frequency_cap)));
-        if (seenCount >= adminCap) continue;
       }
+    }
+
+    if (savedDecision?.bypassTargeting) {
+      strictRetargeted.push({ ...ad, _relevanceScore: 140 });
+      continue;
     }
 
     const effectiveViewerProfile: ViewerTargetingProfile | null = viewerProfile
@@ -1768,9 +1944,40 @@ export async function handleGetFeed(
     const urgencyBoost = (plan.urgencyMultiplier - 1) * 20;
 
     if (strictCheck.eligible) {
+      const strictNicheMatched = plan.allowNewSignups
+        ? evaluateAdTargeting(ad, effectiveViewerProfile, { broadeningStage: 0 }).eligible
+        : false;
+      if (
+        !isMutualTargetViewer &&
+        !savedDecision?.isSavedViewer &&
+        seenCount === 0 &&
+        plan.broadeningStage === 1 &&
+        plan.allowNewSignups &&
+        !plan.allowSmartBroadening
+      ) {
+        const supplyReady = hasSufficientNewSignupSupplyEdge({
+          availableNewSignups: Object.prototype.hasOwnProperty.call(
+            recentNewSignupCountsByAdIdEdge,
+            adId,
+          )
+            ? recentNewSignupCountsByAdIdEdge[adId]
+            : null,
+          remainingImpressions:
+            plan.remainingImpressions ?? Math.max(0, targetImps - curImps),
+          effectiveUserCap,
+        });
+        if (supplyReady && !(viewerIsNewSignupEdge && strictNicheMatched)) {
+          continue;
+        }
+      }
+
       const enriched = { ...ad, _relevanceScore: strictCheck.relevanceScore + urgencyBoost };
-      if (seenCount > 0) strictRetargeted.push(enriched);
-      else strictFresh.push(enriched);
+      if (seenCount > 0 || savedDecision?.prioritize) strictRetargeted.push(enriched);
+      else if (plan.prioritizeNewSignups && viewerIsNewSignupEdge && strictNicheMatched) {
+        strictNewSignups.push(enriched);
+      } else {
+        strictFresh.push(enriched);
+      }
       continue;
     }
 
@@ -1781,9 +1988,12 @@ export async function handleGetFeed(
   const freshPool = strictFresh;
   const retargetPool = strictRetargeted;
 
-  // Retarget-completion-first prioritization: due enrolled retargets precede fresh ads
+  // Retarget-completion-first prioritization: due enrolled retargets precede niche new sign-ups, which precede fresh/broadened ads
   const spacedRetargeted = interleaveBiddedAndStandardAds(rankAndSpaceAds(retargetPool));
-  const spacedFresh = interleaveBiddedAndStandardAds(rankAndSpaceAds(freshPool));
+  const spacedFresh = [
+    ...interleaveBiddedAndStandardAds(rankAndSpaceAds(strictNewSignups)),
+    ...interleaveBiddedAndStandardAds(rankAndSpaceAds(freshPool)),
+  ];
   const combined: Array<CampaignCandidate & { _relevanceScore?: number }> = [
     ...spacedRetargeted,
     ...spacedFresh,

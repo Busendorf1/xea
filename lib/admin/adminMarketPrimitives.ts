@@ -178,6 +178,7 @@ export function computeAdFinancials(
     fraudIntercepted: toPosInt(ad?.fraud_intercepted_count),
     mutualAddsCount: toPosInt(ad?.mutual_adds_count),
     bookmarkCount: toPosInt(ad?.bookmark_count),
+    pinCount: toPosInt(ad?.pin_count),
     createdAt: ad?.created_at ? String(ad.created_at) : null,
     completedAt: ad?.completed_at ? String(ad.completed_at) : null,
     country: ad?.country ? String(ad.country) : null,

@@ -459,7 +459,10 @@ export async function POST(req: NextRequest) {
         if (verifyRes.configError || verifyRes.matchedKid === false) {
           return NextResponse.json(
             {
-              error: "Wallet security service is temporarily unavailable. Please try again shortly.",
+              error:
+                verifyRes.matchedKid === false
+                  ? "Can't verify your PIN. Try again or use Forgot PIN?"
+                  : "Can't check your PIN right now. Please try again.",
               code: "PIN_CONFIG_ERROR",
             },
             { status: 503 }
@@ -468,7 +471,7 @@ export async function POST(req: NextRequest) {
         if (!verifyRes.valid && verifyRes.legacyFormat === "hash:v1") {
           return NextResponse.json(
             {
-              error: "For your security, your legacy Wallet PIN format is no longer supported. Please reset your Wallet PIN to continue.",
+              error: "Please reset your old PIN to continue.",
               code: "PIN_RESET_REQUIRED",
             },
             { status: 403 }
@@ -476,7 +479,11 @@ export async function POST(req: NextRequest) {
         }
         isValid = verifyRes.valid;
         if (!isValid) {
-          const failInfo = await recordFailedPinAttempt(pinAttemptBucket, { userId: user.id });
+          const failInfo = await recordFailedPinAttempt(pinAttemptBucket, {
+            userId: user.id,
+            ip: getClientIp(req),
+            path: req.nextUrl?.pathname || "/api/wallet/pin",
+          });
           if (failInfo.serviceUnavailable) {
             return NextResponse.json(
               {
@@ -617,7 +624,10 @@ export async function POST(req: NextRequest) {
         if (currentVerify.configError || currentVerify.matchedKid === false) {
           return NextResponse.json(
             {
-              error: "Wallet security service is temporarily unavailable. Please try again shortly.",
+              error:
+                currentVerify.matchedKid === false
+                  ? "Can't verify your PIN. Try again or use Forgot PIN?"
+                  : "Can't check your PIN right now. Please try again.",
               code: "PIN_CONFIG_ERROR",
             },
             { status: 503 }
@@ -626,14 +636,18 @@ export async function POST(req: NextRequest) {
         if (!currentVerify.valid && currentVerify.legacyFormat === "hash:v1") {
           return NextResponse.json(
             {
-              error: "For your security, your legacy Wallet PIN format is no longer supported. Please reset your Wallet PIN to continue.",
+              error: "Please reset your old PIN to continue.",
               code: "PIN_RESET_REQUIRED",
             },
             { status: 403 }
           );
         }
         if (!currentVerify.valid) {
-          const failInfo = await recordFailedPinAttempt(pinAttemptBucket, { userId: user.id });
+          const failInfo = await recordFailedPinAttempt(pinAttemptBucket, {
+            userId: user.id,
+            ip: getClientIp(req),
+            path: req.nextUrl?.pathname || "/api/wallet/pin",
+          });
           if (failInfo.serviceUnavailable) {
             return NextResponse.json(
               {

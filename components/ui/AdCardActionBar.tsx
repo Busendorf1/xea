@@ -98,6 +98,9 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
     return null;
   }
 
+  const effectiveIsPlatformPost = Boolean(
+    isPlatformPost || ad.is_admin_post || (ad as any).is_platform_post
+  );
   const isAdEarned = earnedAds.includes(ad.id) || Boolean((ad as any).is_earned);
   const isAdSeen = seenAds.includes(ad.id) || isAdEarned || Boolean((ad as any).is_seen);
   const mutualCount = Number(viewerProfile?.mutual_count ?? 0);
@@ -106,7 +109,8 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
       !isBookmarkView &&
       !isAlreadyMutual &&
       !isMutualTarget &&
-      (isPlatformPost ? ad.display_mutual_button === true : ad.display_mutual_button !== false)
+      !effectiveIsPlatformPost &&
+      ad.display_mutual_button !== false
   );
   const standaloneMutualButton = canShowStandaloneMutualBtn ? (
     <Button
@@ -143,7 +147,7 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
       <div className={styles.productSalesActionBar}>
         <div className={styles.ctaButtonsGroup}>
           <span className={styles.productPriceText}>
-            {formatCurrency(ad.product_price || 0, isPlatformPost ? undefined : ad.country)}
+            {formatCurrency(ad.product_price || 0, effectiveIsPlatformPost ? undefined : ad.country)}
           </span>
           <a
             href={ad.product_cta_link ? sanitizeSafeHttpHref(ad.product_cta_link) : "#"}
@@ -229,13 +233,13 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
           )}
         </div>
 
-        {!isPlatformPost && !isOwner && !isBookmarkView ? (
+        {!effectiveIsPlatformPost && !isOwner && !isBookmarkView ? (
           <div className={styles.productRightGroup}>
             {!isAdSeen || activeAction !== null || successAction !== null ? (
               <AdInteractionHandler
                 ad={ad}
                 userEmail={userEmail}
-                isPlatformPost={isPlatformPost}
+                isPlatformPost={effectiveIsPlatformPost}
                 isMutualTarget={isMutualTarget}
                 isAlreadyMutual={isAlreadyMutual}
                 viewerProfile={viewerProfile}
@@ -300,7 +304,7 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
         )}
         {actionButtons.map((type) => {
           const isReadMore = type === "action_read_more";
-          if (!isReadMore && !isVerified && !isPlatformPost && !isBookmarkView) return null;
+          if (!isReadMore && !isVerified && !effectiveIsPlatformPost && !isBookmarkView) return null;
 
           if (isReadMore) {
             return (
@@ -369,13 +373,13 @@ export const AdCardActionBar: React.FC<AdCardActionBarProps> = React.memo(functi
         )}
       </div>
 
-      {!isPlatformPost && !isOwner && !isBookmarkView ? (
+      {!effectiveIsPlatformPost && !isOwner && !isBookmarkView ? (
         <div className={styles.interactionButtonGroup}>
           {!isAdSeen || activeAction !== null || successAction !== null ? (
             <AdInteractionHandler
               ad={ad}
               userEmail={userEmail}
-              isPlatformPost={isPlatformPost}
+              isPlatformPost={effectiveIsPlatformPost}
               isMutualTarget={isMutualTarget}
               isAlreadyMutual={isAlreadyMutual}
               viewerProfile={viewerProfile}

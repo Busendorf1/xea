@@ -264,9 +264,9 @@
 }
 
 .typeEarning {
-  color: #059669;
-  background-color: rgba(16, 185, 129, 0.12);
-  border-color: rgba(16, 185, 129, 0.35);
+  color: var(--foreground);
+  background-color: var(--primary-glow);
+  border-color: var(--card-border-hover);
 }
 
 .earningSubRef {
@@ -307,39 +307,39 @@
 }
 
 .earningTagBidded {
-  color: #d97706;
-  background-color: rgba(245, 158, 11, 0.12);
-  border-color: rgba(245, 158, 11, 0.32);
+  color: var(--foreground);
+  background-color: var(--sidebar-bg);
+  border-color: var(--card-border-hover);
 }
 
 .earningTagPoll {
-  color: #2563eb;
-  background-color: rgba(59, 130, 246, 0.12);
-  border-color: rgba(59, 130, 246, 0.32);
+  color: var(--foreground);
+  background-color: var(--sidebar-bg);
+  border-color: var(--card-border);
 }
 
 @media (prefers-color-scheme: dark) {
   :global(:root:not([data-theme='white']):not([data-theme='light'])) .typeEarning {
-    color: #34d399;
+    color: var(--foreground);
   }
   :global(:root:not([data-theme='white']):not([data-theme='light'])) .earningTagBidded {
-    color: #fbbf24;
+    color: var(--foreground);
   }
   :global(:root:not([data-theme='white']):not([data-theme='light'])) .earningTagPoll {
-    color: #60a5fa;
+    color: var(--foreground);
   }
 }
 
 :global([data-theme='dark']) .typeEarning {
-  color: #34d399;
+  color: var(--foreground);
 }
 
 :global([data-theme='dark']) .earningTagBidded {
-  color: #fbbf24;
+  color: var(--foreground);
 }
 
 :global([data-theme='dark']) .earningTagPoll {
-  color: #60a5fa;
+  color: var(--foreground);
 }
 
 .earningMetaLine {

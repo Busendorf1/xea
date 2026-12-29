@@ -1,3 +1,4 @@
+import { resolveNewEdgeSharedFallback } from "./helpers/edgeNewSharedMocks";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -69,12 +70,23 @@ function loadEdgeModule(
     if (mocks.moduleExports && specifier in mocks.moduleExports) {
       return mocks.moduleExports[specifier];
     }
-    if (specifier === "../_shared/bufferShards.ts") {
+    if (specifier === "../_shared/bufferShards.ts" || specifier === "./bufferShards.ts") {
       return loadEdgeModule("supabase/functions/_shared/bufferShards.ts");
+    }
+    if (specifier === "../_shared/geoDistribution.ts") {
+      return loadEdgeModule("supabase/functions/_shared/geoDistribution.ts", {
+        env: mocks.env,
+        moduleExports: {
+          "./bufferShards.ts": loadEdgeModule("supabase/functions/_shared/bufferShards.ts"),
+          "./rateLimit.ts": mocks.moduleExports?.["../_shared/rateLimit.ts"] || { upstashPipeline: async () => [] },
+        },
+      });
     }
     if (specifier === "../_shared/userIdResolver.ts") {
       return { resolveUserIdByEmailEdge: async () => null, primeUserIdCacheEdge: () => {} };
     }
+    const sharedFallback = resolveNewEdgeSharedFallback(relPath, specifier);
+    if (sharedFallback) return sharedFallback;
     throw new Error(`Unexpected import in ${relPath}: ${specifier}`);
   };
 

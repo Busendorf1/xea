@@ -96,6 +96,7 @@ export async function submitHighlightRequest(params: {
   bidPrice: number;
   customSponsorName: string;
   customSponsorHandle: string;
+  customSponsorLogo?: string;
   isAiContent: boolean;
 }) {
   const safeRetargetCap = params.highlightType === "feed" ? Math.max(1, Math.min(3, params.dailyRetargetCap || 1)) : 1;
@@ -122,7 +123,10 @@ export async function submitHighlightRequest(params: {
         bidPrice: params.isBiddingEnabled ? params.bidPrice : null,
         currency: "NGN",
         customSponsorName: params.customSponsorName || null,
+        customBrandName: params.customSponsorName || null,
         customSponsorHandle: params.customSponsorHandle || null,
+        customSponsorLogo: params.customSponsorLogo || null,
+        customLogoUrl: params.customSponsorLogo || null,
         isAiContent: params.isAiContent,
       },
     }),

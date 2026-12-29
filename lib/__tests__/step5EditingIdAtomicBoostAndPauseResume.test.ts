@@ -1,3 +1,4 @@
+import { resolveNewEdgeSharedFallback } from "./helpers/edgeNewSharedMocks";
 import fs from "node:fs";
 import path from "node:path";
 import ts from "typescript";
@@ -53,6 +54,8 @@ function loadEdgeModule(
     if (specifier === "../_shared/bufferShards.ts" || specifier === "./bufferShards.ts") {
       return loadEdgeModule("supabase/functions/_shared/bufferShards.ts", { env: envMap });
     }
+    const sharedFallback = resolveNewEdgeSharedFallback(relPath, specifier);
+    if (sharedFallback) return sharedFallback;
     throw new Error(`Unexpected import in ${relPath}: ${specifier}`);
   };
 

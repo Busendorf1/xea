@@ -11,6 +11,15 @@ import { computeCampaignBroadeningPlan } from "@/lib/targetingEngine";
 import { checkAndNotifyClickAndAtwMilestones } from "@/lib/notifications/milestoneNotifications";
 import { isEmailInMutualTargets } from "@/lib/ads/mutualTargets";
 import { resolveClickHouseCountry, resolveClickHouseDeviceType } from "@/lib/utils/deviceType";
+import {
+  analyzeGeoPipelineTail,
+  extractViewerGeoFromHeaders,
+  getGeoPipelinePlan,
+  normalizeGeoCountryCode,
+  normalizeGeoRegionCode,
+  queueGeoCommandsOnPipe,
+} from "@/lib/ads/geoDistribution";
+import { scheduleAdGeoDelta, scheduleAdGeoPatch } from "@/lib/ads/adGeoBuffer";
 import { isExplicitlyDisabledMonetized } from "@/lib/utils/monetizationStatus";
 
 export interface MutualClaimInput {
@@ -54,6 +63,14 @@ export async function processMutualClaim(input: MutualClaimInput): Promise<Mutua
   const { adId, emailKey, deviceId, adDetail } = input;
   const deviceType = input.deviceType || resolveClickHouseDeviceType(input.request);
   const geoCountry = input.country || resolveClickHouseCountry(input.request);
+  const extractedGeo = extractViewerGeoFromHeaders(input.request);
+  const overrideGeoCountry = input.country ? normalizeGeoCountryCode(input.country) : "XX";
+  const resolvedGeoCountry =
+    overrideGeoCountry !== "XX" ? overrideGeoCountry : extractedGeo.country;
+  const viewerGeo = {
+    country: resolvedGeoCountry,
+    region: normalizeGeoRegionCode(resolvedGeoCountry, extractedGeo.region),
+  };
   const progressAlreadyCounted = Boolean(input.progressAlreadyCounted);
   const mutualTokenHash = String(input.tokenHash || "").trim();
   let updatedBalance: number | null = null;
@@ -71,6 +88,7 @@ export async function processMutualClaim(input: MutualClaimInput): Promise<Mutua
   let maxCap = 3;
   let handledByRpc = false;
   let isMutualTargetViewer = isEmailInMutualTargets(adDetail?.mutual_targets, emailKey);
+  let needMutualGeoView = false;
   let rpcMilestonePayload: {
     prevClicks: number;
     prevMonetized: boolean;
@@ -244,10 +262,13 @@ export async function processMutualClaim(input: MutualClaimInput): Promise<Mutua
       // actually in mutual_targets AND used:feed_progress was not already burned,
       // so non-mutual Mutual+ clicks never inflate the advertiser's mutual reach metric.
       const recordMutualImpression = !progressAlreadyCounted && isMutualTargetViewer;
-      if (redisReady && recordMutualImpression) {
-        Promise.resolve()
-          .then(() => bufferAdMutualImpression(adId))
-          .catch(() => {});
+      if (recordMutualImpression) {
+        if (redisReady) {
+          Promise.resolve()
+            .then(() => bufferAdMutualImpression(adId))
+            .catch(() => {});
+        }
+        needMutualGeoView = true;
       }
 
       const clickHouseEventId = mutualTokenHash
@@ -551,6 +572,11 @@ export async function processMutualClaim(input: MutualClaimInput): Promise<Mutua
         // progress was not already counted. Only increment mutual_adds_count if legacy
         // handle_mutual_click did not already increment it. NEVER increment paid impression_count.
         const recordFallbackMutualImpression = !progressAlreadyCounted && isMutualTargetViewer;
+        // Legacy handle_mutual_click does not record geo views, so track mutual geo views
+        // regardless of whether legacyRpcSucceeded is true or false.
+        if (recordFallbackMutualImpression) {
+          needMutualGeoView = true;
+        }
         if (!legacyRpcSucceeded) {
           if (redisReady) {
             if (recordFallbackMutualImpression) {
@@ -612,6 +638,7 @@ export async function processMutualClaim(input: MutualClaimInput): Promise<Mutua
   }
 
   const shouldTrackMutualViewFreq = !progressAlreadyCounted && isMutualTargetViewer;
+  let mutualGeoCommitted = false;
   if (isRedisReady()) {
     const mutualNowIso = new Date().toISOString();
     const mutualToday = mutualNowIso.slice(0, 10);
@@ -621,9 +648,11 @@ export async function processMutualClaim(input: MutualClaimInput): Promise<Mutua
           ? redisConnection.pipeline()
           : null;
       if (pipe && typeof (pipe as any).set === "function" && typeof (pipe as any).del === "function") {
+        let cmdCount = 0;
         // Never bump user:live_clicks:v2 for cancelled users or when progress was already counted.
         if (!hasCancelledResolved && !progressAlreadyCounted) {
           pipe.set(`user:live_clicks:v2:${emailKey}`, String(liveClicks), "EX", 86400 * 30);
+          cmdCount++;
         }
         // NOTE: record_mutual_click_atomic already increments mutual_adds_count by +1
         // atomically in Postgres regardless of p_skip_ad_impression — do NOT also HINCRBY
@@ -632,21 +661,55 @@ export async function processMutualClaim(input: MutualClaimInput): Promise<Mutua
         // Mutual+ clicks never frequency-cap a subsequent paid /api/seen or Earn+ impression.
         if (shouldTrackMutualViewFreq && typeof (pipe as any).hincrby === "function") {
           pipe.hincrby(`user:freq:${emailKey}:${mutualToday}`, adId, 1);
+          cmdCount++;
           pipe.expire(`user:freq:${emailKey}:${mutualToday}`, 86400 * 2);
+          cmdCount++;
           pipe.hincrby(`user:freq_lifetime:${emailKey}`, adId, 1);
+          cmdCount++;
           pipe.expire(`user:freq_lifetime:${emailKey}`, 86400 * 60);
+          cmdCount++;
         }
         if (shouldTrackMutualViewFreq && typeof (pipe as any).hset === "function") {
           pipe.hset(`user:last_viewed:${emailKey}`, adId, mutualNowIso);
+          cmdCount++;
           pipe.expire(`user:last_viewed:${emailKey}`, 86400 * 60);
+          cmdCount++;
         }
-        pipe.del(
-          `monetize:status:v2:${emailKey}`,
-          `monetize:status:${emailKey}`,
-          `user:profile:${emailKey}`
-        );
+        pipe.del(`monetize:status:v2:${emailKey}`);
+        cmdCount++;
+        pipe.del(`monetize:status:${emailKey}`);
+        cmdCount++;
+        pipe.del(`user:profile:${emailKey}`);
+        cmdCount++;
+        // Append geo commands AFTER del so existing pipeline ordering stays intact (0 extra RTTs).
+        const geoPlan = needMutualGeoView
+          ? getGeoPipelinePlan(adId, viewerGeo, "view", 1)
+          : null;
+        const geoStartIdx = cmdCount;
+        let queuedGeo = false;
+        if (needMutualGeoView && geoPlan) {
+          queuedGeo = queueGeoCommandsOnPipe(pipe, adId, viewerGeo, "view", 1);
+        }
+        const pipeRes = await pipe.exec().catch(() => null);
+        if (queuedGeo && geoPlan && Array.isArray(pipeRes) && pipeRes.length >= geoStartIdx) {
+          const geoTail =
+            pipeRes.length > geoStartIdx
+              ? pipeRes.slice(geoStartIdx, geoStartIdx + geoPlan.cmdCount)
+              : [];
+          const geoCheck = analyzeGeoPipelineTail(geoPlan, geoTail);
+          if (geoCheck.allCommitted) {
+            mutualGeoCommitted = true;
+          } else if (geoCheck.succeeded.country || geoCheck.succeeded.region) {
+            scheduleAdGeoPatch(adId, viewerGeo, "view", {
+              country: geoCheck.missing.country,
+              region: geoCheck.missing.region,
+              dirty: geoCheck.missing.dirty,
+              delta: 1,
+            });
+            mutualGeoCommitted = true;
+          }
+        }
         await Promise.all([
-          pipe.exec().catch(() => {}),
           incrementCachedMutualCount(emailKey).catch(() => {}),
           invalidateCachedProfile(emailKey).catch(() => {}),
         ]);
@@ -680,6 +743,10 @@ export async function processMutualClaim(input: MutualClaimInput): Promise<Mutua
         ]);
       }
     } catch {}
+  }
+
+  if (needMutualGeoView && !mutualGeoCommitted) {
+    scheduleAdGeoDelta(adId, viewerGeo, "view");
   }
 
   dispatchEarningWebhook({

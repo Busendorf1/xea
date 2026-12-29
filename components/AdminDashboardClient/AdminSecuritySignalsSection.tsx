@@ -113,6 +113,20 @@ function isActionableIp(ip?: string): boolean {
   );
 }
 
+function findBlockingRule(ip: string | undefined, blockedIpSet: Set<string>): string | null {
+  if (!ip) return null;
+  const clean = ip.trim().toLowerCase();
+  if (blockedIpSet.has(clean)) return clean;
+  const bare = clean.startsWith("::ffff:") ? clean.slice(7) : clean;
+  if (blockedIpSet.has(bare)) return bare;
+  const m = bare.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.\d{1,3}$/);
+  if (m) {
+    const subnet = `${m[1]}.${m[2]}.${m[3]}.0/24`;
+    if (blockedIpSet.has(subnet)) return subnet;
+  }
+  return null;
+}
+
 export default function AdminSecuritySignalsSection({
   onInspectUser,
   onOpenReconciliation,
@@ -176,10 +190,10 @@ export default function AdminSecuritySignalsSection({
   }, [load]);
 
   const runContainmentAction = useCallback(
-    async (busyKey: string, payload: Record<string, any>, confirmText?: string) => {
-      if (actionBusyKey) return;
+    async (busyKey: string, payload: Record<string, any>, confirmText?: string): Promise<boolean> => {
+      if (actionBusyKey) return false;
       if (confirmText && !(await confirmDialog(confirmText, "Confirm Containment Action", true))) {
-        return;
+        return false;
       }
       setActionBusyKey(busyKey);
       setActionFeedback(null);
@@ -195,18 +209,20 @@ export default function AdminSecuritySignalsSection({
             kind: "error",
             text: json.error || `Containment action failed (HTTP ${res.status})`,
           });
-          return;
+          return false;
         }
         setActionFeedback({
           kind: "ok",
           text: json.message || "Containment action executed.",
         });
         await load(true);
+        return true;
       } catch (err: any) {
         setActionFeedback({
           kind: "error",
           text: err?.message || "Network error executing containment action.",
         });
+        return false;
       } finally {
         if (mountedRef.current) setActionBusyKey(null);
       }
@@ -438,7 +454,9 @@ export default function AdminSecuritySignalsSection({
                       reason: "Manual containment block from Admin Security Signals",
                     },
                     `Block IP ${target} across the platform for ${hrs} hour(s)?`
-                  ).then(() => setManualIp(""));
+                  ).then((ok) => {
+                    if (ok) setManualIp("");
+                  });
                 }}
               >
                 Block IP
@@ -501,7 +519,9 @@ export default function AdminSecuritySignalsSection({
                       reason: "Manual 24h security freeze from Admin",
                     },
                     `Freeze ${target} for 24h and revoke all sessions immediately?`
-                  ).then(() => setManualEmail(""));
+                  ).then((ok) => {
+                    if (ok) setManualEmail("");
+                  });
                 }}
               >
                 Freeze 24h
@@ -586,7 +606,8 @@ export default function AdminSecuritySignalsSection({
                         </p>
                         <ul className={s.ipList}>
                           {sig.topIps.map((row) => {
-                            const isBlocked = blockedIpSet.has(row.ip);
+                            const blockingRule = findBlockingRule(row.ip, blockedIpSet);
+                            const isBlocked = Boolean(blockingRule);
                             return (
                               <li key={row.ip}>
                                 <span>
@@ -599,9 +620,9 @@ export default function AdminSecuritySignalsSection({
                                     disabled={actionBusyKey !== null}
                                     onClick={() =>
                                       void runContainmentAction(
-                                        `${isBlocked ? "unblock" : "block"}:${row.ip}`,
+                                        `${isBlocked ? "unblock" : "block"}:${blockingRule || row.ip}`,
                                         isBlocked
-                                          ? { action: "unblock_ip", ip: row.ip }
+                                          ? { action: "unblock_ip", ip: blockingRule }
                                           : {
                                               action: "block_ip",
                                               ip: row.ip,
@@ -609,7 +630,7 @@ export default function AdminSecuritySignalsSection({
                                               reason: `High volume on ${sig.label} (${row.count} events)`,
                                             },
                                         isBlocked
-                                          ? `Unblock IP ${row.ip}?`
+                                          ? `Unblock ${blockingRule}?`
                                           : `Block IP ${row.ip} across rate-limited API endpoints for 24 hours?`
                                       )
                                     }
@@ -727,7 +748,8 @@ export default function AdminSecuritySignalsSection({
               <tbody>
                 {(data?.recentEvents || []).map((ev, idx) => {
                   const canBlockIp = isActionableIp(ev.ip);
-                  const isBlocked = Boolean(ev.ip && blockedIpSet.has(ev.ip));
+                  const blockingRule = findBlockingRule(ev.ip, blockedIpSet);
+                  const isBlocked = Boolean(blockingRule);
                   const canActOnUser = Boolean(ev.email && ev.email.includes("@"));
                   return (
                     <tr key={`${ev.at}-${ev.type}-${idx}`}>
@@ -745,22 +767,22 @@ export default function AdminSecuritySignalsSection({
                               type="button"
                               variant={isBlocked ? "primary" : "danger"}
                               size="sm"
-                              loading={actionBusyKey === `${isBlocked ? "unblock" : "block"}:${ev.ip}`}
+                              loading={actionBusyKey === `${isBlocked ? "unblock" : "block"}:${blockingRule || ev.ip}`}
                               disabled={actionBusyKey !== null}
                               icon={<Ban size={11} />}
-                              title={isBlocked ? "Unblock IP" : "Block IP for 24h"}
+                              title={isBlocked ? `Unblock ${blockingRule}` : "Block IP for 24h"}
                               onClick={() =>
                                 void runContainmentAction(
-                                  `${isBlocked ? "unblock" : "block"}:${ev.ip}`,
+                                  `${isBlocked ? "unblock" : "block"}:${blockingRule || ev.ip}`,
                                   isBlocked
-                                    ? { action: "unblock_ip", ip: ev.ip }
+                                    ? { action: "unblock_ip", ip: blockingRule }
                                     : {
                                         action: "block_ip",
                                         ip: ev.ip,
                                         durationHours: 24,
                                         reason: `${ev.label} (${ev.path || "api"})`,
                                       },
-                                  isBlocked ? `Unblock IP ${ev.ip}?` : `Block IP ${ev.ip} for 24 hours?`
+                                  isBlocked ? `Unblock ${blockingRule}?` : `Block IP ${ev.ip} for 24 hours?`
                                 )
                               }
                             >

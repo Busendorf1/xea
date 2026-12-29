@@ -711,15 +711,16 @@ describe("Edge cache invalidation in supabase/functions/_shared/paymentResourceA
       ad_id: "ad-pub-1",
     });
     expect(pubAd.success).toBe(true);
-    expect(executedCommands).toContainEqual([
-      "DEL",
+    for (const key of [
       "campaigns:shared_pool:v1",
       "ad:detail:ad-live-1",
       "ad:public:status:ad-live-1",
       "user:campaigns:adv@paayh.com",
       "edge:campaigns:v1:adv@paayh.com",
       "user:campaign_analytics:adv@paayh.com",
-    ]);
+    ]) {
+      expect(executedCommands).toContainEqual(["DEL", key]);
+    }
     expect(executedCommands).toContainEqual([
       "SCAN",
       "0",
@@ -728,11 +729,8 @@ describe("Edge cache invalidation in supabase/functions/_shared/paymentResourceA
       "COUNT",
       100,
     ]);
-    expect(executedCommands).toContainEqual([
-      "DEL",
-      "pool:cat:zset:ng:business",
-      "pool:cat:zset:us:business",
-    ]);
+    expect(executedCommands).toContainEqual(["DEL", "pool:cat:zset:ng:business"]);
+    expect(executedCommands).toContainEqual(["DEL", "pool:cat:zset:us:business"]);
 
     // 2. continue_campaign
     executedCommands.length = 0;
@@ -744,14 +742,8 @@ describe("Edge cache invalidation in supabase/functions/_shared/paymentResourceA
       { ad_id: "ad-cont-2" }
     );
     expect(contAd.success).toBe(true);
-    expect(
-      executedCommands.some(
-        (cmd) =>
-          cmd[0] === "DEL" &&
-          cmd.includes("campaigns:shared_pool:v1") &&
-          cmd.includes("ad:detail:ad-live-1")
-      )
-    ).toBe(true);
+    expect(executedCommands).toContainEqual(["DEL", "campaigns:shared_pool:v1"]);
+    expect(executedCommands).toContainEqual(["DEL", "ad:detail:ad-live-1"]);
     expect(executedCommands).toContainEqual([
       "SCAN",
       "0",

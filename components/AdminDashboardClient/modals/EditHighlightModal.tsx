@@ -1,10 +1,13 @@
 "use client";
 
-import React from "react";
-import { XCircle } from "lucide-react";
+import React, { useState } from "react";
+import { XCircle, Upload, X, Loader2 } from "lucide-react";
 import Button from "@/components/ui/Button";
+import { showAppleAlert } from "@/components/ui/AppleAlert";
 import styles from "../adminStyles";
 import localStyles from "../AdminDashboardModals.module.css";
+import directStyles from "../AdminDirectPost.module.css";
+import { uploadAdminMediaAsset } from "../adminDirectUploadHelper";
 
 interface EditHighlightModalProps {
   editHighlightData: any;
@@ -19,7 +22,51 @@ export function EditHighlightModal({
   handleSaveHighlightEdit,
   interestsList,
 }: EditHighlightModalProps) {
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+
   if (!editHighlightData) return null;
+
+  const currentLogoUrl = String(editHighlightData.custom_logo_url ?? "").trim();
+  const currentBrandPreview =
+    String(editHighlightData.custom_brand_name ?? editHighlightData.custom_sponsor_name ?? "")
+      .trim()
+      .replace(/^@+/, "") || "Paayh";
+
+  const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
+    inputEl.value = "";
+    if (!file) return;
+    const isImage =
+      file.type.startsWith("image/") ||
+      /\.(jpg|jpeg|png|webp|gif|svg)$/i.test(file.name);
+    if (!isImage) {
+      showAppleAlert("Please select a valid image file for the logo.", "warning");
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      showAppleAlert("Logo image must be smaller than 8 MB.", "warning");
+      return;
+    }
+    setUploadingLogo(true);
+    try {
+      const uploadedUrl = await uploadAdminMediaAsset(
+        file,
+        "news",
+        `${editHighlightData.id || Date.now()}_logo`
+      );
+      if (!uploadedUrl) {
+        throw new Error("Logo upload returned an empty URL.");
+      }
+      setEditHighlightData((prev: any) =>
+        prev ? { ...prev, custom_logo_url: uploadedUrl } : prev
+      );
+    } catch (err: any) {
+      showAppleAlert(err?.message || "Failed to upload logo image.", "warning");
+    } finally {
+      setUploadingLogo(false);
+    }
+  };
 
   return (
     <div className={`${styles.modalOverlay} ${localStyles.modalFontRoot}`}>
@@ -50,14 +97,14 @@ export function EditHighlightModal({
             )}
 
             {editHighlightData.is_admin_post && editHighlightData.post_style !== "plain" && (
-              <div className={styles.gridTwoCol}>
+              <div className={styles.directBrandSectionBox}>
                 <div className={styles.formGroup}>
-                  <label className={styles.formLabel}>Custom Brand Name</label>
+                  <label className={styles.formLabel}>Custom Brand Name (Optional)</label>
                   <input
                     type="text"
                     maxLength={60}
-                    placeholder="e.g. Paayh Newsroom"
-                    value={editHighlightData.custom_brand_name || ""}
+                    placeholder="e.g. Paayh, Admin, Team (blank = Paayh)"
+                    value={editHighlightData.custom_brand_name ?? ""}
                     onChange={(e) =>
                       setEditHighlightData({
                         ...editHighlightData,
@@ -67,21 +114,59 @@ export function EditHighlightModal({
                     className={styles.inputField}
                   />
                 </div>
-                <div className={styles.formGroup}>
-                  <label className={styles.formLabel}>Custom Logo URL</label>
-                  <input
-                    type="text"
-                    placeholder="https://..."
-                    value={editHighlightData.custom_logo_url || ""}
-                    onChange={(e) =>
-                      setEditHighlightData({
-                        ...editHighlightData,
-                        custom_logo_url: e.target.value,
-                      })
-                    }
-                    className={styles.inputField}
-                  />
+                <div className={styles.gridTwoCol}>
+                  <div className={styles.formGroup}>
+                    <label className={styles.formLabel}>Upload Custom Logo</label>
+                    <label className={styles.logoUploadTrigger}>
+                      {uploadingLogo ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
+                      <span>{uploadingLogo ? "Uploading..." : "Choose Logo Image..."}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        disabled={uploadingLogo}
+                        className={directStyles.hiddenFileInput}
+                        onChange={handleLogoFileChange}
+                      />
+                    </label>
+                  </div>
+                  <div className={styles.formGroup}>
+                    <label className={styles.formLabel}>Or Custom Logo URL</label>
+                    <input
+                      type="text"
+                      placeholder="https://..."
+                      value={editHighlightData.custom_logo_url ?? ""}
+                      onChange={(e) =>
+                        setEditHighlightData({
+                          ...editHighlightData,
+                          custom_logo_url: e.target.value,
+                        })
+                      }
+                      className={styles.inputField}
+                    />
+                  </div>
                 </div>
+                {currentLogoUrl && (
+                  <div className={styles.brandPreviewRow}>
+                    <img
+                      src={currentLogoUrl}
+                      alt="Custom highlight logo preview"
+                      className={styles.adminBrandLogoThumb}
+                    />
+                    <span className={styles.adminBrandNameText}>{currentBrandPreview}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditHighlightData({
+                          ...editHighlightData,
+                          custom_logo_url: "",
+                        })
+                      }
+                      className={styles.clearInlineBtn}
+                    >
+                      <X size={12} /> Clear
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -145,8 +230,8 @@ export function EditHighlightModal({
             <Button type="button" variant="secondary" size="sm" onClick={() => setEditHighlightData(null)}>
               Cancel
             </Button>
-            <Button type="submit" variant="primary" size="sm">
-              Save Updates
+            <Button type="submit" variant="primary" size="sm" disabled={uploadingLogo}>
+              {uploadingLogo ? "Uploading Logo..." : "Save Updates"}
             </Button>
           </div>
         </form>

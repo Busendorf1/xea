@@ -8,6 +8,7 @@ import {
   AD_SELECT_FIELDS_FALLBACK,
   AD_SELECT_FIELDS_MINIMAL,
   L1_SHARED_ADS_POOL_TTL_MS,
+  getFeedPoolCacheVersion,
   inFlightCampaignPoolPromises,
   l1AdDetailsCache,
   l1SharedCampaignsPool,
@@ -15,6 +16,7 @@ import {
 import {
   ALL_POOL_CATEGORIES,
   CANONICAL_AD_CATEGORIES,
+  formatVersionedCacheKey,
   getAuctionPoolScore,
   getCategoryAuctionPoolScore,
   getCategoryPoolZsetKey,
@@ -529,9 +531,10 @@ async function loadCategoryPoolFromDb(
 async function loadSingleCategoryPool(
   poolKey: string,
   cleanCountry: string,
-  category: string
+  category: string,
+  poolVersion = "0"
 ): Promise<any[]> {
-  const cacheKey = `${poolKey}:${category}`;
+  const cacheKey = formatVersionedCacheKey(`${poolKey}:${category}`, poolVersion);
   const cachedPool = l1SharedCampaignsPool.get(cacheKey);
   if (cachedPool && Date.now() < cachedPool.expiresAt) {
     return cachedPool.ads;
@@ -544,8 +547,8 @@ async function loadSingleCategoryPool(
 
   const zsetKey =
     category === TARGETING_ALL_SHARD_KEY
-      ? `pool:cat:zset:${poolKey}:${TARGETING_ALL_SHARD_KEY}`
-      : getCategoryPoolZsetKey(poolKey, category);
+      ? formatVersionedCacheKey(`pool:cat:zset:${poolKey}:${TARGETING_ALL_SHARD_KEY}`, poolVersion)
+      : getCategoryPoolZsetKey(poolKey, category, poolVersion);
 
   const fetchPromise = (async () => {
     try {
@@ -837,9 +840,10 @@ export async function loadSharedActiveAdsForCountry(
     shardList.push(TARGETING_ALL_SHARD_KEY);
   }
 
+  const poolVersion = await getFeedPoolCacheVersion();
   const categoryResults = await Promise.all(
     shardList.map((cat) =>
-      loadSingleCategoryPool(poolKey, cleanCountry, cat).catch(() => [] as any[])
+      loadSingleCategoryPool(poolKey, cleanCountry, cat, poolVersion).catch(() => [] as any[])
     )
   );
 

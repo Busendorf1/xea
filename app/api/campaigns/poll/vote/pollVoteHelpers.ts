@@ -5,6 +5,8 @@ import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
 import { streamImpressionsToClickHouse } from "@/lib/clickhouse";
 import { resolveClickHouseCountry, resolveClickHouseDeviceType } from "@/lib/utils/deviceType";
+import { extractViewerGeoFromHeaders } from "@/lib/ads/geoDistribution";
+import { scheduleAdGeoDelta } from "@/lib/ads/adGeoBuffer";
 import { invalidateCachedUserCampaigns } from "@/lib/utils/cache";
 import * as impressionBuffer from "@/lib/impressionBuffer";
 import { dispatchImpressionWebhook } from "@/lib/webhookDispatcher";
@@ -681,10 +683,12 @@ export async function processNewPollVoteSideEffects(params: {
     }
   }
 
+  const viewerGeo = extractViewerGeoFromHeaders(request);
+
   if (canCreditProgress) {
     const nowIso = new Date(now).toISOString();
     const pollMarkSeenAds = Boolean(
-      isPollPlatformPost || isPollMutualView || pollCurrentViews + 1 >= pollMaxPossibleCap
+      isPollMutualView || (!isPollPlatformPost && pollCurrentViews + 1 >= pollMaxPossibleCap)
     );
     let seenRecordedOk = false;
     try {
@@ -698,6 +702,7 @@ export async function processNewPollVoteSideEffects(params: {
         dbMutualImpressionCount: Number(targetAd.mutual_impression_count || 0),
         dbMutualTargetCount: getMutualTargetCount(targetAd),
         markSeenAds: pollMarkSeenAds,
+        viewerGeo,
       });
       if (typeof updatedImp === "number") {
         impressionCount = isPollMutualView ? pollDbImpressionCount : updatedImp;
@@ -741,7 +746,21 @@ export async function processNewPollVoteSideEffects(params: {
   const deviceType = resolveClickHouseDeviceType(request);
   const geoCountry = resolveClickHouseCountry(request);
 
-  bufferAdCtaClick(adId, emailLower, "poll").catch(() => {});
+  let geoClickCommitted = false;
+  const ctaClickTask = Promise.resolve(
+    bufferAdCtaClick(adId, emailLower, "poll", {
+      viewerGeo,
+      onGeoCommitted: () => {
+        geoClickCommitted = true;
+      },
+    })
+  ).catch(() => {});
+  if (isRedisReady()) {
+    await ctaClickTask;
+  }
+  if (!geoClickCommitted) {
+    scheduleAdGeoDelta(adId, viewerGeo, "click");
+  }
 
   const pollEventId = pollTokenHash
     ? `poll_${adId}_${pollTokenHash.slice(0, 32)}`

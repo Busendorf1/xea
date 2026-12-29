@@ -905,7 +905,7 @@ export async function getPinLockoutStatus(
 
 export async function recordFailedPinAttempt(
   bucketKey: string,
-  options?: { userId?: string | null }
+  options?: { userId?: string | null; ip?: string | null; path?: string | null }
 ): Promise<{
   locked: boolean;
   attemptsRemaining: number;
@@ -919,15 +919,21 @@ export async function recordFailedPinAttempt(
     const bucketKind = String(bucketKey).split(":")[0] || "pin";
     import("./securitySignals")
       .then(async (mod) => {
-        await mod.recordSecuritySignal("wallet_pin_failed", {
-          email: email.includes("@") ? email : undefined,
-          detail: `bucket=${bucketKind}`,
-        });
-        if (result.locked) {
-          await mod.recordSecuritySignal("wallet_pin_lockout", {
+        if (!result.serviceUnavailable) {
+          await mod.recordSecuritySignal("wallet_pin_failed", {
             email: email.includes("@") ? email : undefined,
-            detail: `bucket=${bucketKind} locked ${result.minsLeft}m`,
+            ip: options?.ip || undefined,
+            path: options?.path || undefined,
+            detail: `bucket=${bucketKind}`,
           });
+          if (result.locked) {
+            await mod.recordSecuritySignal("wallet_pin_lockout", {
+              email: email.includes("@") ? email : undefined,
+              ip: options?.ip || undefined,
+              path: options?.path || undefined,
+              detail: `bucket=${bucketKind} locked ${result.minsLeft}m`,
+            });
+          }
         }
       })
       .catch(() => {});
@@ -1389,7 +1395,7 @@ export async function verifyTransactionPin({
     emitWalletPinDiagnostic("legacy_hash_v1_disabled", storedPinHash);
     return {
       valid: false,
-      error: "For your security, your legacy Wallet PIN format is no longer supported. Please reset your Wallet PIN to continue.",
+      error: "Please reset your old PIN to continue.",
       statusCode: 403,
       code: "PIN_RESET_REQUIRED",
     };
@@ -1470,7 +1476,10 @@ export async function verifyTransactionPin({
     if (verifyRes.configError || verifyRes.matchedKid === false) {
       return {
         valid: false,
-        error: "Wallet security service is temporarily unavailable. Please try again shortly.",
+        error:
+          verifyRes.matchedKid === false
+            ? "Can't verify your PIN. Try again or use Forgot PIN?"
+            : "Can't check your PIN right now. Please try again.",
         statusCode: 503,
         code: "PIN_CONFIG_ERROR",
       };
@@ -1478,7 +1487,7 @@ export async function verifyTransactionPin({
     if (!verifyRes.valid && verifyRes.legacyFormat === "hash:v1") {
       return {
         valid: false,
-        error: "For your security, your legacy Wallet PIN format is no longer supported. Please reset your Wallet PIN to continue.",
+        error: "Please reset your old PIN to continue.",
         statusCode: 403,
         code: "PIN_RESET_REQUIRED",
       };

@@ -136,17 +136,9 @@ export function BookmarksLoadMoreFooter({
   if (!hasMore && !loadingMore && !loadMoreError) return null;
 
   return (
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "center",
-        gap: "10px",
-        padding: "20px 16px 8px",
-      }}
-    >
+    <div className={styles.loadMoreFooter}>
       {loadMoreError && (
-        <p className={styles.errorText} role="alert" style={{ margin: 0 }}>
+        <p className={`${styles.errorText} ${styles.loadMoreError}`} role="alert">
           {loadMoreError}
         </p>
       )}

@@ -10,6 +10,7 @@ import {
 
 export interface EdgeAccountBlockStatus {
   blocked: boolean;
+  accountState?: "active" | "temp_blocked" | "perm_banned" | "deactivated";
   blockType?: "temporary" | "permanent";
   blockedUntil?: string | null;
   reason?: string | null;
@@ -110,11 +111,12 @@ function parseSharedAuthStatus(raw: string): EdgeAccountBlockStatus | null {
           : null;
 
       if (state === "active") {
-        return { blocked: false };
+        return { blocked: false, accountState: "active" };
       }
       if (state === "perm_banned") {
         return {
           blocked: true,
+          accountState: "perm_banned",
           blockType: "permanent",
           blockedUntil: null,
           reason,
@@ -129,6 +131,7 @@ function parseSharedAuthStatus(raw: string): EdgeAccountBlockStatus | null {
         // while `user-action` routes `logout`, `get_profile`, and `boot_bundle` around it.
         return {
           blocked: true,
+          accountState: "deactivated",
           blockType: "permanent",
           blockedUntil: null,
           reason: reason || "deactivated",
@@ -144,6 +147,7 @@ function parseSharedAuthStatus(raw: string): EdgeAccountBlockStatus | null {
         }
         return {
           blocked: true,
+          accountState: "temp_blocked",
           blockType: "temporary",
           blockedUntil,
           reason,
@@ -162,6 +166,21 @@ function parseSharedAuthStatus(raw: string): EdgeAccountBlockStatus | null {
         const untilMs = new Date(legacy.blockedUntil).getTime();
         if (Number.isFinite(untilMs) && untilMs <= Date.now()) {
           return null;
+        }
+      }
+      if (!legacy.accountState) {
+        const legacyReason = String(legacy.reason || "").toLowerCase().trim();
+        if (!legacy.blocked) {
+          return { ...legacy, accountState: "active" };
+        }
+        if (legacy.blockType === "temporary" && legacyReason !== "account_status_unavailable") {
+          return { ...legacy, accountState: "temp_blocked" };
+        }
+        if (PERM_BAN_REASONS.has(legacyReason)) {
+          return { ...legacy, accountState: "perm_banned" };
+        }
+        if (legacyReason === "deactivated") {
+          return { ...legacy, accountState: "deactivated" };
         }
       }
       return legacy;
@@ -234,6 +253,7 @@ export async function evaluateAccountBlockRows(
     ) {
       return {
         blocked: true,
+        accountState: "perm_banned",
         blockType: "permanent",
         blockedUntil: null,
         reason: banReason,
@@ -244,6 +264,7 @@ export async function evaluateAccountBlockRows(
     if (Boolean(activeDeact) || status === "deactivated") {
       return {
         blocked: true,
+        accountState: "deactivated",
         blockType: "permanent",
         blockedUntil: null,
         reason: banReason || deactReason || "deactivated",
@@ -261,7 +282,7 @@ export async function evaluateAccountBlockRows(
             .update({ ad_account_status: "active", suspended_until: null, ad_ban_reason: null })
             .eq("id", userRow.id);
         }
-        return { blocked: false };
+        return { blocked: false, accountState: "active" };
       }
       const untilLabel =
         rawUntil && Number.isFinite(untilMs)
@@ -273,6 +294,7 @@ export async function evaluateAccountBlockRows(
           : "";
       return {
         blocked: true,
+        accountState: "temp_blocked",
         blockType: "temporary",
         blockedUntil: rawUntil,
         reason: banReason,
@@ -283,7 +305,7 @@ export async function evaluateAccountBlockRows(
     // Non-blocking lookup failure falls through
   }
 
-  return { blocked: false };
+  return { blocked: false, accountState: "active" };
 }
 
 function getL1BlockStatus(email: string): EdgeAccountBlockStatus | null {

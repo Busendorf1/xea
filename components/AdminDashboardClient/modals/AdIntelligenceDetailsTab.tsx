@@ -6,6 +6,7 @@ import styles from "../adminStyles";
 import localStyles from "../AdminAdIntelligenceModal.module.css";
 import { AdminAdMediaBox } from "../AdminAdMediaBox";
 import { AdminPollResultsBox } from "../AdminPollResultsBox";
+import GeoDistributionCard from "@/components/MyAds/GeoDistributionCard";
 import { sanitizeSafeHttpHref } from "@/lib/utils/adShare";
 import {
   getAdClickBreakdown,
@@ -289,6 +290,16 @@ export function AdIntelligenceDetailsTab({
             </span>
             <span className={styles.edMetricNote}>users that saved to take action later</span>
           </div>
+
+          <div className={styles.edMetricCellFlat} title="users who pinned this bookmark to the top">
+            <span className={styles.edMetricLabel}>Pinned Bookmarks</span>
+            <span className={`${styles.edMetricValue} ${styles.edMetricValueMd}`}>
+              {adObj.allow_bookmark === false
+                ? "Off"
+                : (fin?.pinCount ?? Number(adObj.pin_count || 0)).toLocaleString()}
+            </span>
+            <span className={styles.edMetricNote}>users who pinned this ad to the top</span>
+          </div>
         </div>
       </div>
 
@@ -344,6 +355,20 @@ export function AdIntelligenceDetailsTab({
           )}
         </div>
       )}
+
+      {/* Viewer & Click Location Distribution */}
+      <div className={styles.edModalSection}>
+        <GeoDistributionCard
+          title="Location Distribution (Viewers & Clicks)"
+          geoViews={adObj.geo_views as Record<string, number> | null | undefined}
+          geoClicks={adObj.geo_clicks as Record<string, number> | null | undefined}
+          geoRegionViews={adObj.geo_region_views as Record<string, number> | null | undefined}
+          geoRegionClicks={adObj.geo_region_clicks as Record<string, number> | null | undefined}
+          expectedTotalViews={fin?.totalViews}
+          expectedTotalClicks={fin?.totalCtaClicks}
+          compact
+        />
+      </div>
 
       {/* Quick Transition to Audience View */}
       <div className={styles.edAudienceCtaRow}>

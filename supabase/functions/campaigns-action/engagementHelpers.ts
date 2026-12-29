@@ -424,11 +424,17 @@ export async function evictExhaustedAdCachesEdge(
 ): Promise<void> {
   if (!adId) return;
   await Promise.allSettled([
-    upstashPipeline([["DEL", `ad:detail:${adId}`, "campaigns:shared_pool:v1"]]).catch(() => null),
+    upstashPipeline([
+      ["DEL", `ad:detail:${adId}`],
+      ["DEL", "campaigns:shared_pool:v1"],
+    ]).catch(() => null),
     evictAdFromRedisCategoryPoolsEdge(adId, {
       adType: adRow?.ad_type,
       isAdminPost: Boolean(adRow?.is_admin_post),
-      country: typeof adRow?.country === "string" ? adRow.country : null,
+      country:
+        typeof adRow?.country === "string" || Array.isArray(adRow?.country)
+          ? (adRow.country as string | string[])
+          : null,
     }),
   ]);
 }
@@ -613,7 +619,8 @@ export async function finalizeSeenUserProgress(params: {
     const todayUtc = nowIso.slice(0, 10);
     const nextLifetimeViews = Math.max(0, Number(currentViews || 0)) + 1;
     const markSeenAds =
-      Boolean(isPlatformPost) || Boolean(isMutualView) || nextLifetimeViews >= Math.max(1, maxPossibleCap);
+      Boolean(isMutualView) ||
+      (!Boolean(isPlatformPost) && nextLifetimeViews >= Math.max(1, maxPossibleCap));
     syncCmds.push(
       ["HINCRBY", `user:freq_lifetime:${cleanEmail}`, adId, 1],
       ["EXPIRE", `user:freq_lifetime:${cleanEmail}`, 86400 * 60],
@@ -840,9 +847,8 @@ export async function tryBufferEdgeUserClickProgress(params: {
       const todayUtc = nowIso.slice(0, 10);
       const nextLifetimeViews = Math.max(0, Number(currentViews || 0)) + 1;
       const markSeenAds =
-        Boolean(isPlatformPost) ||
         Boolean(isMutualView) ||
-        nextLifetimeViews >= Math.max(1, maxPossibleCap);
+        (!Boolean(isPlatformPost) && nextLifetimeViews >= Math.max(1, maxPossibleCap));
       writeCmds.push(
         ["HINCRBY", `user:freq_lifetime:${cleanEmail}`, adId, 1],
         ["EXPIRE", `user:freq_lifetime:${cleanEmail}`, 86400 * 60],

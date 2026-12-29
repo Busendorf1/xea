@@ -130,7 +130,7 @@
 }
 
 .metricHighlight {
-  color: #10b981;
+  color: var(--foreground);
 }
 
 .metricSubtext {
@@ -151,21 +151,21 @@
 
 .barEarner {
   width: 85%;
-  background: linear-gradient(90deg, #10b981, #059669);
+  background: var(--foreground);
   transition: width 0.3s ease;
 }
 
 .barAffiliate {
   width: 1.5%;
   min-width: 6px;
-  background: linear-gradient(90deg, #fbbf24, #f59e0b);
+  background: var(--text-muted);
   transition: width 0.3s ease;
 }
 
 .barPlatform {
   width: 13.5%;
   flex: 1;
-  background: linear-gradient(90deg, #6366f1, #4f46e5);
+  background: var(--card-border-hover);
   transition: width 0.3s ease;
 }
 
@@ -187,7 +187,7 @@
   width: 12px;
   height: 12px;
   border-radius: 3px;
-  background: #10b981;
+  background: var(--foreground);
   flex-shrink: 0;
 }
 
@@ -195,7 +195,7 @@
   width: 12px;
   height: 12px;
   border-radius: 3px;
-  background: #fbbf24;
+  background: var(--text-muted);
   flex-shrink: 0;
 }
 
@@ -203,7 +203,7 @@
   width: 12px;
   height: 12px;
   border-radius: 3px;
-  background: #6366f1;
+  background: var(--card-border-hover);
   flex-shrink: 0;
 }
 
@@ -308,7 +308,7 @@
 
 .input:focus {
   outline: none;
-  border-color: #6366f1;
+  border-color: var(--primary);
   box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.15);
 }
 
@@ -322,18 +322,18 @@
 
 .btnPrimary {
   padding: 0.55rem 1.1rem;
-  border-radius: 8px;
-  font-size: 0.88rem;
+  border-radius: var(--radius-btn, 9999px);
+  font-size: var(--font-size-sm, 0.8125rem);
   font-weight: 600;
-  background: #10b981;
-  color: #ffffff;
-  border: none;
+  background: var(--primary);
+  color: var(--background);
+  border: 1px solid var(--primary);
   cursor: pointer;
   transition: background-color 0.15s ease;
 }
 
 .btnPrimary:hover {
-  background: #059669;
+  background: var(--primary-hover);
 }
 
 .btnSecondary {

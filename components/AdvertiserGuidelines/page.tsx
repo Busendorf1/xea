@@ -231,9 +231,44 @@ export default function AdvertiserGuidelinesPage() {
           </p>
           <ul className={styles.list}>
             <li className={styles.listItem}>
-              <strong>Rollover &amp; Gradual Exhaustion:</strong> When scheduled campaign days expire before paid
-              attentions are exhausted, campaigns automatically enter Rollover mode and gradually broaden audience reach
-              until purchased attentions are fulfilled, subject to viewer frequency and feed safety limits.
+              <strong>Standard Operating Rule for Progressive Broadening &amp; Rollover:</strong> Paid campaigns follow
+              a strict three-stage delivery rule designed to honor advertiser targeting and frequency limits first.
+              Unpaid platform posts never broaden or enter Rollover mode.
+              <ul>
+                <li>
+                  <strong>Stage 0 (Strict Delivery &mdash; 0% to 80% of Scheduled Duration, or while at least 80% of
+                  paid attentions are delivered):</strong> All selected targeting fields (<code>country</code>,{" "}
+                  <code>state</code>/<code>province</code>, <code>gender</code>, <code>age_range</code>,{" "}
+                  <code>employment_status</code>, and psychographic tags: <code>interest</code>,{" "}
+                  <code>industry</code>, <code>behavior</code>, <code>lifestyle</code>, and <code>personality</code>)
+                  are strictly enforced. Under the blank-profile rule, viewers whose profile leaves a targeted field
+                  blank (or has zero persona tags for psychographically targeted campaigns) do not bypass Stage 0
+                  targeting. The advertiser&apos;s chosen <code>user_frequency_cap</code> is strictly honored with zero
+                  cap expansion, and repeat views are spaced at <code>24h / dailyUserCap</code>.
+                </li>
+                <li>
+                  <strong>Stage 1 (Controlled Broadening &mdash; duration &ge;80% AND delivered &lt;80%):</strong>{" "}
+                  Eligibility expands with relevance-weighted preference in order of lowest intent loss (closest
+                  matches remain prioritized first): (1) psychographics &rarr; (2) <code>employment_status</code> and{" "}
+                  <code>age_range</code> &rarr; (3) <code>state</code>/<code>province</code>. Both{" "}
+                  <code>country</code> and <code>gender</code> remain strictly enforced. Frequency cap expansion
+                  remains zero so newly eligible viewers see the campaign before repeating on the same viewer, and{" "}
+                  <code>24h / dailyUserCap</code> spacing continues to apply.
+                </li>
+                <li>
+                  <strong>Stage 2 / Rollover (duration &ge;100% AND remaining paid attentions &gt;0):</strong>{" "}
+                  <code>country</code> remains strictly locked (no silent global spillover to other countries or blank
+                  country profiles unless explicitly opted in). <code>gender</code> may relax alongside the Stage 1
+                  relaxed dimensions (psychographics, <code>employment_status</code>, <code>age_range</code>, and{" "}
+                  <code>state</code>/<code>province</code>) so remaining paid attentions complete within the targeted
+                  country. Frequency cap expansion applies exclusively in Stage 2: <code>+1</code> view per user when
+                  less than 85% is delivered, or a maximum of <code>+2</code> views per user when less than 50% is
+                  delivered (<code>0</code> expansion at 85% or higher). Repeat-view spacing of{" "}
+                  <code>24h / dailyUserCap</code> (subject to a 2-hour floor when <code>dailyUserCap &le; 12</code>,
+                  or a 5-minute floor when <code>dailyUserCap &gt; 12</code>) and daily campaign caps remain strictly
+                  preserved.
+                </li>
+              </ul>
             </li>
             <li className={styles.listItem}>
               <strong>Campaign Performance Reports (72 Hour Exit Window):</strong> Completed campaigns remain in My Ads

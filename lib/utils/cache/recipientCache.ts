@@ -1,4 +1,5 @@
 import redisConnection, { isRedisReady } from "../../redis";
+import { deleteRedisKeysClusterSafe } from "../../redis/clusterKeys";
 import { getL1Profile } from "./profileCache";
 
 // ----------------------------------------------------
@@ -145,7 +146,7 @@ export async function invalidateCachedRecipient(
   }
   if (keys.length === 0) return;
   try {
-    await redisConnection.del(...keys);
+    await deleteRedisKeysClusterSafe(redisConnection, keys);
   } catch (err: any) {
     if (err?.message !== "Connection is closed.") {
       console.warn("⚠️ Redis invalidateCachedRecipient notice:", err.message || err);

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import redisConnection, { isRedisReady } from "@/lib/redis";
+import { deleteRedisKeysClusterSafe } from "@/lib/redis/clusterKeys";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import * as cacheUtils from "@/lib/utils/cache";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
@@ -24,9 +25,10 @@ export async function evictExhaustedAdCaches(adId: string): Promise<void> {
   if (isRedisReady()) {
     const { evictAdFromRedisCategoryPools } = await import("@/lib/feed/categoryPoolKeys");
     await Promise.allSettled([
-      redisConnection
-        .del(`ad:detail:${adId}`, "campaigns:shared_pool:v1")
-        .catch(() => {}),
+      deleteRedisKeysClusterSafe(redisConnection, [
+        `ad:detail:${adId}`,
+        "campaigns:shared_pool:v1",
+      ]),
       evictAdFromRedisCategoryPools(redisConnection, adId),
     ]);
   }

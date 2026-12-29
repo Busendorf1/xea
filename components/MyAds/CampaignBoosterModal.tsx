@@ -106,13 +106,17 @@ export default function CampaignBoosterModal({
   const remainingBoostBase = boosterAd
     ? Math.max(0, Number(boosterAd.impressions || 0) - Number(boosterAd.impression_count || 0))
     : 0;
+  const extensionDaysUsed = boosterAd
+    ? Math.max(0, Math.min(30, Math.floor(Number(boosterAd.extension_days_used || 0))))
+    : 0;
+  const maxTotalCampaignDays = 90 + extensionDaysUsed;
   const currentCampaignDays = boosterAd
-    ? Math.max(1, Math.min(90, Math.floor(Number(boosterAd.campaign_days || 1))))
+    ? Math.max(1, Math.min(365, Math.floor(Number(boosterAd.campaign_days || 1))))
     : 1;
-  const maxAdditionalBoostDays = Math.max(0, 90 - currentCampaignDays);
+  const maxAdditionalBoostDays = Math.max(0, maxTotalCampaignDays - currentCampaignDays);
   const origFreqCap = boosterAd ? clampFrequencyCap(boosterAd.user_frequency_cap || 1, 1) : 1;
   const normalizedBoostFreqCap = clampFrequencyCap(boosterFrequencyCap, origFreqCap);
-  const effectiveBoostDays = Math.min(90, currentCampaignDays + Math.max(0, addDays));
+  const effectiveBoostDays = Math.min(365, currentCampaignDays + Math.max(0, addDays));
   const boostDailySummary = computeAudienceDailyViewSummary(
     remainingBoostBase + addImpressions,
     effectiveBoostDays,
@@ -158,7 +162,7 @@ export default function CampaignBoosterModal({
     enabled: shouldCheckBoostCapacity,
     impressions: remainingBoostBase + addImpressions,
     minImpressions: 1,
-    campaignDays: Math.min(90, currentCampaignDays + Math.max(0, addDays)),
+    campaignDays: Math.min(365, currentCampaignDays + Math.max(0, addDays)),
     userFrequencyCap: normalizedBoostFreqCap,
     targetingAll: effectiveTargetingAll,
     country: boosterCountry || boosterAd?.country || null,
@@ -286,7 +290,7 @@ export default function CampaignBoosterModal({
           >
             <div className={styles.modalHeader}>
               <div className={styles.modalHeaderLeft}>
-                <TrendingUp size={18} color="var(--primary)" />
+                <TrendingUp size={18} className={styles.headerIcon} />
                 <h3 className={styles.modalTitle}>Boost &amp; Top Up Campaign</h3>
               </div>
               <button
@@ -339,6 +343,7 @@ export default function CampaignBoosterModal({
               <BoosterDurationAndBidFields
                 addDays={addDays}
                 maxAdditionalBoostDays={maxAdditionalBoostDays}
+                maxTotalCampaignDays={maxTotalCampaignDays}
                 onChangeAddDays={setAddDays}
                 currencySymbol={currencySymbol}
                 currentCostLocal={boostQuote.currentCostLocal}
@@ -494,13 +499,13 @@ export default function CampaignBoosterModal({
                   <div className={`${styles.capacityStatusBox} ${statusClass}`}>
                     <div className={styles.capacityStatusInner}>
                       {isUnavailable ? (
-                        <Info size={14} color="var(--text-muted)" className={styles.capacityStatusIcon} />
+                        <Info size={14} className={`${styles.capacityStatusIcon} ${styles.capacityIconMuted}`} />
                       ) : boostCapacity.status === "capped" ? (
-                        <AlertCircle size={14} color="#ef4444" className={styles.capacityStatusIcon} />
+                        <AlertCircle size={14} className={`${styles.capacityStatusIcon} ${styles.capacityIconDanger}`} />
                       ) : boostCapacity.status === "optimal" ? (
-                        <CheckCircle2 size={14} color="#10b981" className={styles.capacityStatusIcon} />
+                        <CheckCircle2 size={14} className={`${styles.capacityStatusIcon} ${styles.capacityIconSuccess}`} />
                       ) : (
-                        <Info size={14} color="#f59e0b" className={styles.capacityStatusIcon} />
+                        <Info size={14} className={`${styles.capacityStatusIcon} ${styles.capacityIconWarning}`} />
                       )}
                       <span>{boostCapacity.message}</span>
                     </div>

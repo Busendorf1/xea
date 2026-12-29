@@ -7,6 +7,7 @@ import {
 import {
   WILDCARD_VALUES,
   getViewerAge,
+  isAgeTargetRestricted,
   isUnrestrictedTarget,
   matchesAgeRange,
   normalizeGender,
@@ -42,7 +43,8 @@ export function evaluateAdTargeting(
     return { matches: false, isStrictMatch: false, relevanceScore: 0, matchedDimensions, reason: "scheduled_future" };
   }
 
-  const stage: BroadeningStage = options.broadeningStage ?? 0;
+  const stage: BroadeningStage =
+    options.broadeningStage === 2 ? 2 : options.broadeningStage === 1 ? 1 : 0;
 
   const viewerEmail = (viewer.email || "").toLowerCase().trim();
   const adOwnerEmail = (ad.user_email || ad.email || "").toLowerCase().trim();
@@ -104,7 +106,7 @@ export function evaluateAdTargeting(
     if (viewerCountryHash) {
       return matchesHashedLocationToken(viewerCountryHash, adCountries, "country");
     }
-    return true;
+    return false;
   };
 
   const hasViewerCountryValue =
@@ -137,17 +139,11 @@ export function evaluateAdTargeting(
     const entriesHaveExplicitCountries = locationEntries.some((entry) => entry.includes(","));
 
     if (!entriesHaveExplicitCountries && !isUnrestrictedTarget(adCountries)) {
-      if (hasViewerCountryValue) {
-        const countryMatched = matchesViewerCountry(adCountries);
-        if (!countryMatched) {
-          if (stage === 2 && plan.impressionRatio < 0.5) {
-            matchedDimensions.push("global_broadened");
-            relevanceScore += 5;
-          } else {
-            return { matches: false, isStrictMatch: false, relevanceScore: 0, matchedDimensions, reason: "country_mismatch" };
-          }
-        }
+      if (!hasViewerCountryValue || !matchesViewerCountry(adCountries)) {
+        return { matches: false, isStrictMatch: false, relevanceScore: 0, matchedDimensions, reason: "country_mismatch" };
       }
+      matchedDimensions.push("country");
+      relevanceScore += 20;
     }
 
     let matchedAnyMultiLoc = false;
@@ -155,131 +151,141 @@ export function evaluateAdTargeting(
 
     for (const entry of locationEntries) {
       const parts = entry.split(",").map((p) => p.trim()).filter(Boolean);
-      const entryTokens = parts.map(normalizeLocationToken).filter(Boolean);
-      if (entryTokens.length === 0) continue;
+      if (parts.length === 0) continue;
 
       const lastPartLower = parts[parts.length - 1].toLowerCase();
-      if (hasViewerCountryValue && parts.length >= 2) {
-        if (!matchesViewerCountry([lastPartLower])) {
+      if (parts.length >= 2) {
+        if (!hasViewerCountryValue || !matchesViewerCountry([lastPartLower])) {
           continue;
         }
         matchedCountryInMultiLoc = true;
       }
 
-      if (matchesViewerRegionTokens(entryTokens)) {
+      // Exclude the trailing country suffix from region tokens so e.g. "Niger" state
+      // cannot falsely match "Lagos, Nigeria" at Stage 0.
+      const regionParts = parts.length >= 2 ? parts.slice(0, -1) : parts;
+      const entryTokens = regionParts.map(normalizeLocationToken).filter(Boolean);
+      if (entryTokens.length === 0) continue;
+
+      if (hasViewerRegionValue && matchesViewerRegionTokens(entryTokens)) {
         matchedAnyMultiLoc = true;
         break;
       }
     }
 
-    if (!matchedAnyMultiLoc && hasViewerRegionValue) {
-      if (stage >= 1 && (matchedCountryInMultiLoc || stage === 2)) {
-        matchedDimensions.push("country_broadened");
-        relevanceScore += matchedCountryInMultiLoc ? 22 : 10;
+    if (entriesHaveExplicitCountries && !matchedCountryInMultiLoc) {
+      // Country remains strictly locked at Stages 0, 1, and 2 (no silent global spillover).
+      return { matches: false, isStrictMatch: false, relevanceScore: 0, matchedDimensions, reason: "country_mismatch" };
+    }
+
+    if (!matchedAnyMultiLoc) {
+      if (stage >= 1) {
+        if (!matchedDimensions.includes("country") && matchedCountryInMultiLoc) {
+          matchedDimensions.push("country");
+          relevanceScore += 20;
+        }
+        matchedDimensions.push("state_broadened");
+        relevanceScore += matchedCountryInMultiLoc ? 10 : 5;
       } else {
         return { matches: false, isStrictMatch: false, relevanceScore: 0, matchedDimensions, reason: "state_mismatch" };
       }
     } else {
-      matchedDimensions.push("country", "state");
-      relevanceScore += 45;
+      const hadCountry = matchedDimensions.includes("country");
+      if (!hadCountry) matchedDimensions.push("country");
+      matchedDimensions.push("state");
+      relevanceScore += hadCountry ? 25 : 45;
     }
   } else {
     const adCountries = normalizeStringArray(ad.country);
     if (!isUnrestrictedTarget(adCountries)) {
-      if (hasViewerCountryValue) {
-        const countryMatched = matchesViewerCountry(adCountries);
-        if (!countryMatched) {
-          if (stage === 2 && plan.impressionRatio < 0.5) {
-            matchedDimensions.push("global_broadened");
-            relevanceScore += 5;
-          } else {
-            return { matches: false, isStrictMatch: false, relevanceScore: 0, matchedDimensions, reason: "country_mismatch" };
-          }
-        } else {
-          matchedDimensions.push("country");
-          relevanceScore += 20;
-        }
+      if (!hasViewerCountryValue || !matchesViewerCountry(adCountries)) {
+        // Country remains strictly locked at Stages 0, 1, and 2 (no silent global spillover).
+        return { matches: false, isStrictMatch: false, relevanceScore: 0, matchedDimensions, reason: "country_mismatch" };
       }
+      matchedDimensions.push("country");
+      relevanceScore += 20;
     }
 
-    const adStates = [...normalizeStringArray(ad.state), ...normalizeStringArray(ad.province)];
+    const adStates = [
+      ...normalizeStringArray(ad.state),
+      ...normalizeStringArray(ad.province),
+      ...normalizeStringArray(ad.location),
+    ];
     if (!isTargetingAll && !isUnrestrictedTarget(adStates)) {
-      if (hasViewerRegionValue) {
-        const normalizedAdStates = adStates.map(normalizeLocationToken).filter(Boolean);
-        const stateMatched = matchesViewerRegionTokens(normalizedAdStates);
-        if (!stateMatched) {
-          if (stage >= 1) {
-            matchedDimensions.push("state_broadened");
-            relevanceScore += 10;
-          } else {
-            return { matches: false, isStrictMatch: false, relevanceScore: 0, matchedDimensions, reason: "state_mismatch" };
-          }
+      const normalizedAdStates = adStates.map(normalizeLocationToken).filter(Boolean);
+      const stateMatched = hasViewerRegionValue && matchesViewerRegionTokens(normalizedAdStates);
+      if (!stateMatched) {
+        if (stage >= 1) {
+          matchedDimensions.push("state_broadened");
+          relevanceScore += 10;
         } else {
-          matchedDimensions.push("state");
-          relevanceScore += 25;
+          return { matches: false, isStrictMatch: false, relevanceScore: 0, matchedDimensions, reason: "state_mismatch" };
         }
+      } else {
+        matchedDimensions.push("state");
+        relevanceScore += 25;
       }
     }
   }
 
-  // Gender targeting
+  // Gender targeting (strict at Stages 0 & 1; relaxed only at Stage 2)
   const adGenders = normalizeStringArray(ad.gender).map(normalizeGender).filter(Boolean);
   if (!isTargetingAll && !isUnrestrictedTarget(adGenders)) {
     const viewerGender = normalizeGender(viewer.gender);
-    if (viewerGender && viewerGender !== "placeholder") {
-      if (!adGenders.includes(viewerGender)) {
-        if (stage === 2) {
-          matchedDimensions.push("gender_broadened");
-        } else {
-          return { matches: false, isStrictMatch: false, relevanceScore: 0, matchedDimensions, reason: "gender_mismatch" };
-        }
+    const hasKnownViewerGender = Boolean(viewerGender) && !WILDCARD_VALUES.has(viewerGender);
+    if (!hasKnownViewerGender || !adGenders.includes(viewerGender)) {
+      if (stage === 2) {
+        matchedDimensions.push("gender_broadened");
       } else {
-        matchedDimensions.push("gender");
-        relevanceScore += 15;
+        return { matches: false, isStrictMatch: false, relevanceScore: 0, matchedDimensions, reason: "gender_mismatch" };
       }
-    }
-  }
-
-  // Age range targeting
-  const viewerAge = getViewerAge(viewer);
-  if (!isTargetingAll && !matchesAgeRange(viewerAge, ad.age_range)) {
-    if (stage >= 1) {
-      matchedDimensions.push("age_broadened");
-      relevanceScore += 5;
     } else {
-      return { matches: false, isStrictMatch: false, relevanceScore: 0, matchedDimensions, reason: "age_mismatch" };
+      matchedDimensions.push("gender");
+      relevanceScore += 15;
     }
-  } else if (!isUnrestrictedTarget(normalizeStringArray(ad.age_range)) && viewerAge !== null) {
-    matchedDimensions.push("age_range");
-    relevanceScore += 15;
   }
 
-  // Employment status targeting
-  const adEmployment = normalizeStringArray(ad.employment_status);
+  // Age range targeting (strict at Stage 0 including blank dob/age; relaxed at Stages 1 & 2)
+  const viewerAge = getViewerAge(viewer);
+  const adAgeRange = ad.age_range ?? ad.age;
+  if (!isTargetingAll && isAgeTargetRestricted(adAgeRange)) {
+    if (viewerAge === null || !matchesAgeRange(viewerAge, adAgeRange)) {
+      if (stage >= 1) {
+        matchedDimensions.push("age_broadened");
+        relevanceScore += 5;
+      } else {
+        return { matches: false, isStrictMatch: false, relevanceScore: 0, matchedDimensions, reason: "age_mismatch" };
+      }
+    } else {
+      matchedDimensions.push("age_range");
+      relevanceScore += 15;
+    }
+  }
+
+  // Employment status targeting (strict at Stage 0 including blank profile; relaxed at Stages 1 & 2)
+  const adEmployment = normalizeStringArray(ad.employment_status ?? ad.employment);
   if (!isTargetingAll && !isUnrestrictedTarget(adEmployment)) {
     const viewerEmployment = [
       ...normalizeStringArray(viewer.employment),
       ...normalizeStringArray(viewer.employment_status),
-    ];
-    if (viewerEmployment.length > 0) {
-      const empMatched = adEmployment.some((emp) => viewerEmployment.includes(emp));
-      if (!empMatched) {
-        if (stage >= 1) {
-          matchedDimensions.push("employment_broadened");
-          relevanceScore += 5;
-        } else {
-          return {
-            matches: false,
-            isStrictMatch: false,
-            relevanceScore: 0,
-            matchedDimensions,
-            reason: "employment_mismatch",
-          };
-        }
+    ].filter((t) => !WILDCARD_VALUES.has(t));
+    const empMatched = viewerEmployment.length > 0 && adEmployment.some((emp) => viewerEmployment.includes(emp));
+    if (!empMatched) {
+      if (stage >= 1) {
+        matchedDimensions.push("employment_broadened");
+        relevanceScore += 5;
       } else {
-        matchedDimensions.push("employment_status");
-        relevanceScore += 15;
+        return {
+          matches: false,
+          isStrictMatch: false,
+          relevanceScore: 0,
+          matchedDimensions,
+          reason: "employment_mismatch",
+        };
       }
+    } else {
+      matchedDimensions.push("employment_status");
+      relevanceScore += 15;
     }
   }
 
@@ -387,12 +393,13 @@ export function evaluateAdTargeting(
     };
   }
 
-  if (viewerAllPersona.size === 0 || options.allowRolloverPsychographics || stage >= 1) {
+  // Stage 0 requires known psychographic match; zero-persona viewers cannot bypass targeting.
+  if (stage >= 1) {
     return {
       matches: true,
       isStrictMatch: false,
-      relevanceScore: relevanceScore + (stage === 2 ? 12 : stage === 1 ? 8 : 0),
-      matchedDimensions: stage >= 1 ? [...matchedDimensions, `broadened_stage_${stage}`] : matchedDimensions,
+      relevanceScore: relevanceScore + (stage === 2 ? 12 : 8),
+      matchedDimensions: [...matchedDimensions, `broadened_stage_${stage}`],
     };
   }
 

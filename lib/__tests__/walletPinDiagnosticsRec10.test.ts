@@ -669,4 +669,97 @@ describe("Recommendation #10 — Structured non-sensitive PIN failure diagnostic
     const throwLogs = parseDiagnosticWarnings(warnSpy).map((l) => `${l.data.runtime}:${l.data.reason}`);
     expect(throwLogs).toEqual(["edge:legacy_hash_v1_disabled", "edge:config_error"]);
   });
+
+  it("forwards Web wallet_pin_config_error and Edge PIN failure/lockout/config signals into secsig:v1:* with zero leaks", async () => {
+    const email = "watch-user@example.com";
+    const secretA = "watch-secret-A-aaaaaaaaaaaaaaaaaaaa";
+    const secretOld = "watch-secret-OLD-bbbbbbbbbbbbbbbbbb";
+    const unknownKid = deriveWalletPinKeyId(secretOld);
+    const activeKid = deriveWalletPinKeyId(secretA);
+    const unknownHash = `pin:v2:${unknownKid}:${"11".repeat(16)}:${"22".repeat(48)}`;
+
+    process.env.PII_ENCRYPTION_KEY = secretA;
+    process.env.UPSTASH_REDIS_REST_URL = "https://upstash.example.test";
+    process.env.UPSTASH_REDIS_REST_TOKEN = "test-upstash-token";
+    setDenoEnvFromProcess();
+
+    const sigMod = await import("../security/securitySignals");
+    sigMod.resetInMemorySecurityTelemetryForTests();
+
+    const edgeSigPath = "../../supabase/functions/_shared/securitySignals.ts";
+    const edgeSigMod = await import(/* @vite-ignore */ edgeSigPath);
+    edgeSigMod.__resetEdgeSecuritySignalDedupForTests();
+
+    const edgeWalletPinPath = "../../supabase/functions/_shared/walletPin.ts";
+    const edgeWalletPinMod = await import(/* @vite-ignore */ edgeWalletPinPath);
+
+    const pipelineCommands: Array<Array<string | number>> = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      if (String(url).includes("/pipeline") && typeof init?.body === "string") {
+        const cmds = JSON.parse(init.body) as Array<Array<string | number>>;
+        pipelineCommands.push(...cmds);
+        return new Response(JSON.stringify(cmds.map(() => ({ result: 1 }))), { status: 200 });
+      }
+      return new Response(JSON.stringify({ result: null }), { status: 200 });
+    });
+
+    try {
+      // 1) Web unknown_kid forwards to Admin Security Watch (zero email/secret/hash)
+      await verifyWalletPinDetailedAsync("4829", email, unknownHash);
+      await new Promise((r) => setTimeout(r, 20));
+      const snap = await sigMod.getSecuritySignalsSnapshot({ fresh: true });
+      const cfgSig = snap.signals.find((s) => s.type === "wallet_pin_config_error");
+      expect(cfgSig?.lastHour).toBeGreaterThanOrEqual(1);
+      const cfgEvent = snap.recentEvents.find((e) => e.type === "wallet_pin_config_error");
+      expect(cfgEvent?.detail).toContain("runtime=web");
+      expect(cfgEvent?.detail).toContain("reason=unknown_kid");
+      expect(cfgEvent?.detail).toContain(`storedKid=${unknownKid}`);
+      expect(cfgEvent?.detail).toContain(`activePrimaryKid=${activeKid}`);
+      const serializedEvent = JSON.stringify(cfgEvent || {});
+      expect(serializedEvent).not.toContain(email);
+      expect(serializedEvent).not.toContain("4829");
+      expect(serializedEvent).not.toContain(secretA);
+      expect(serializedEvent).not.toContain(secretOld);
+      expect(serializedEvent).not.toContain(unknownHash);
+
+      // 2) Edge unknown_kid writes secsig:v1:* wallet_pin_config_error
+      await verifyWalletPinDetailedEdge("4829", email, unknownHash);
+      const edgeCfgKeys = pipelineCommands.map((c) => `${c[0]}:${c[1]}`);
+      expect(edgeCfgKeys.some((k) => k.startsWith("INCR:secsig:v1:5m:wallet_pin_config_error:"))).toBe(true);
+      expect(edgeCfgKeys.some((k) => k.startsWith("INCR:secsig:v1:1h:wallet_pin_config_error:"))).toBe(true);
+      const edgeCfgPush = pipelineCommands.find(
+        (c) => c[0] === "LPUSH" && c[1] === "secsig:v1:recent" && String(c[2]).includes("wallet_pin_config_error")
+      );
+      expect(edgeCfgPush).toBeDefined();
+      expect(String(edgeCfgPush?.[2])).not.toContain(email);
+      expect(String(edgeCfgPush?.[2])).not.toContain(secretA);
+      expect(String(edgeCfgPush?.[2])).not.toContain(unknownHash);
+
+      // 3) Edge failed PIN attempt + lockout write wallet_pin_failed and wallet_pin_lockout
+      pipelineCommands.length = 0;
+      const mockSupa = {
+        rpc: vi.fn(async () => ({
+          data: { failed_attempts: 5, is_locked: true, remaining_seconds: 2700 },
+          error: null,
+        })),
+      };
+      const lockStatus = await edgeWalletPinMod.recordPinAttemptDb(mockSupa, email, false);
+      expect(lockStatus.locked).toBe(true);
+      const failKeys = pipelineCommands.map((c) => `${c[0]}:${c[1]}`);
+      expect(failKeys.some((k) => k.startsWith("INCR:secsig:v1:5m:wallet_pin_failed:"))).toBe(true);
+      expect(failKeys.some((k) => k.startsWith("INCR:secsig:v1:1h:wallet_pin_failed:"))).toBe(true);
+      expect(failKeys.some((k) => k.startsWith("INCR:secsig:v1:5m:wallet_pin_lockout:"))).toBe(true);
+      expect(failKeys.some((k) => k.startsWith("INCR:secsig:v1:1h:wallet_pin_lockout:"))).toBe(true);
+      const failPush = pipelineCommands.find(
+        (c) => c[0] === "LPUSH" && c[1] === "secsig:v1:recent" && String(c[2]).includes("wallet_pin_failed")
+      );
+      expect(String(failPush?.[2])).toContain("runtime=edge");
+      expect(String(failPush?.[2])).toContain(email);
+    } finally {
+      fetchSpy.mockRestore();
+      delete process.env.UPSTASH_REDIS_REST_URL;
+      delete process.env.UPSTASH_REDIS_REST_TOKEN;
+      setDenoEnvFromProcess();
+    }
+  });
 });

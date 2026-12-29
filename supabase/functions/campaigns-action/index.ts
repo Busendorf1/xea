@@ -68,10 +68,12 @@ import {
   handleListCampaigns,
   handleSubmitAd,
   handleSubmitHighlight,
+  handleUpdateDeliveryControl,
 } from "./manage.ts";
 import {
   handleGetBookmarkSummary,
   handleGetBookmarks,
+  handlePinBookmark,
   handleSendBookmarkMessage,
   handleToggleBookmark,
 } from "./bookmarks.ts";
@@ -80,6 +82,11 @@ import {
   handleRequestPitchEdge,
   handleSendPitchEdge,
 } from "./pitch.ts";
+import {
+  handleSavedAudienceCountEdge,
+  handleClearSavedAudienceEdge,
+  handleSavedAudienceSummaryEdge,
+} from "./savedAudience.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
@@ -103,6 +110,7 @@ const ALLOWED_CAMPAIGN_ACTIONS = new Set([
   "pause_highlight",
   "cancel_ad",
   "delete_highlight",
+  "update_delivery_control",
   "boost_ad",
   "boost_highlight",
   "list_campaigns",
@@ -117,6 +125,10 @@ const ALLOWED_CAMPAIGN_ACTIONS = new Set([
   "get_bookmark_summary",
   "get_bookmarks",
   "toggle_bookmark",
+  "saved_audience_summary",
+  "saved_audience_count",
+  "saved_audience_clear",
+  "pin_bookmark",
   "send_bookmark_message",
   "request_pitch",
   "list_pitch_requests",
@@ -129,6 +141,8 @@ const CAMPAIGN_READ_ACTIONS = new Set([
   "get_bookmark_summary",
   "get_bookmarks",
   "list_pitch_requests",
+  "saved_audience_summary",
+  "saved_audience_count",
 ]);
 
 const CAMPAIGN_FINANCIAL_ACTIONS = new Set([
@@ -336,9 +350,10 @@ serve(async (req: Request) => {
         : CAMPAIGN_FINANCIAL_ACTIONS.has(action)
           ? "financial"
           : "mutation";
+      const actionRlLimit = action === "saved_audience_clear" ? 10 : 90;
       const [blockStatus, actionRl, secGuard] = await Promise.all([
         checkAccountBlockedEdge(supabase, cleanEmail),
-        checkEdgeRateLimit(`campaigns:${rlAction}:${cleanEmail}`, 90, 60, { clientIp }),
+        checkEdgeRateLimit(`campaigns:${rlAction}:${cleanEmail}`, actionRlLimit, 60, { clientIp }),
         checkEdgeSecurityControls(supabase, cleanEmail, {
           kind: secKind,
           ...(secKind === "financial" ? { operation: "wallet_pay" as const } : {}),
@@ -412,6 +427,9 @@ serve(async (req: Request) => {
           : body;
       return withCors(await handleSubmitHighlight(supabase, cleanEmail, submitHlBody), req);
     }
+    if (action === "update_delivery_control") {
+      return withCors(await handleUpdateDeliveryControl(supabase, cleanEmail, body), req);
+    }
     if (
       action === "pause_ad" ||
       action === "pause_highlight" ||
@@ -443,16 +461,16 @@ serve(async (req: Request) => {
       return withCors(await handleListCampaigns(supabaseReadOnly, cleanEmail, req, body), req);
     }
     if (action === "record_seen") {
-      return withCors(await handleRecordSeen(supabase, cleanEmail, body), req);
+      return withCors(await handleRecordSeen(supabase, cleanEmail, body, req), req);
     }
     if (action === "record_highlight_impression") {
       return withCors(await handleRecordHighlightImpression(supabase, cleanEmail, body), req);
     }
     if (action === "record_click") {
-      return withCors(await handleRecordClick(supabase, cleanEmail, body), req);
+      return withCors(await handleRecordClick(supabase, cleanEmail, body, req), req);
     }
     if (action === "vote_poll" || action === "poll_vote") {
-      return withCors(await handleVotePoll(supabase, cleanEmail, body), req);
+      return withCors(await handleVotePoll(supabase, cleanEmail, body, req), req);
     }
     if (action === "rate_listeners") {
       return withCors(await handleRateListeners(supabase, cleanEmail, body), req);
@@ -481,6 +499,12 @@ serve(async (req: Request) => {
         req,
       );
     }
+    if (action === "pin_bookmark") {
+      return withCors(
+        await handlePinBookmark(supabaseAdmin, cleanEmail, body),
+        req,
+      );
+    }
     if (action === "send_bookmark_message") {
       return withCors(
         await handleSendBookmarkMessage(supabaseAdmin, cleanEmail, body, supabaseReadOnly),
@@ -502,6 +526,24 @@ serve(async (req: Request) => {
     if (action === "send_pitch") {
       return withCors(
         await handleSendPitchEdge(supabaseAdmin, cleanEmail, body),
+        req,
+      );
+    }
+    if (action === "saved_audience_summary") {
+      return withCors(
+        await handleSavedAudienceSummaryEdge(supabaseReadOnly, cleanEmail),
+        req,
+      );
+    }
+    if (action === "saved_audience_count") {
+      return withCors(
+        await handleSavedAudienceCountEdge(supabaseReadOnly, cleanEmail, body),
+        req,
+      );
+    }
+    if (action === "saved_audience_clear") {
+      return withCors(
+        await handleClearSavedAudienceEdge(supabaseAdmin, cleanEmail),
         req,
       );
     }

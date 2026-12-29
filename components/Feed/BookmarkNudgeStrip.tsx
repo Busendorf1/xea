@@ -3,6 +3,8 @@
 import React, { useEffect, useRef } from "react";
 import { Bookmark, X } from "lucide-react";
 import Avatar from "@/components/ui/Avatar";
+import { useInlineTranslation } from "@/components/ui/useInlineTranslation";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import type { BookmarkNudgeItem } from "@/lib/bookmarks/bookmarkNudgeScheduler";
 import styles from "./BookmarkNudgeStrip.module.css";
 
@@ -19,8 +21,22 @@ export default function BookmarkNudgeStrip({
   onDismiss,
   onViewed,
 }: BookmarkNudgeStripProps) {
+  const { language, languageMeta, t } = useI18n();
   const stripRef = useRef<HTMLElement | null>(null);
   const viewedIdRef = useRef<string | null>(null);
+  const reminderTranslation = useInlineTranslation({
+    sourceText: item.previewText || "",
+    scope: "bookmark_message",
+  });
+  const displayPreviewText = reminderTranslation.activeTranslation?.text || item.previewText;
+  const previewTextDir = reminderTranslation.activeTranslation?.dir || "auto";
+  const translateLabel = reminderTranslation.isTranslating
+    ? t("translate.translating", "Translating...")
+    : reminderTranslation.activeTranslation
+    ? t("translate.showOriginal", "Show original text")
+    : language !== "en"
+    ? `${t("translate.highlight", "Translate")} (${languageMeta.name})`
+    : t("translate.highlight", "Translate");
 
   useEffect(() => {
     if (!onViewed || !item?.id || viewedIdRef.current === item.id) return;
@@ -91,7 +107,24 @@ export default function BookmarkNudgeStrip({
           <span aria-hidden="true">·</span>
           <span>{item.brandName}</span>
         </div>
-        <p className={styles.previewText}>{item.previewText}</p>
+        <p className={styles.previewText} dir={previewTextDir}>
+          {displayPreviewText}
+        </p>
+        {item.previewText?.trim() && (
+          <div className={styles.translateRow}>
+            <button
+              type="button"
+              className={styles.translateBtn}
+              disabled={reminderTranslation.isTranslating}
+              onClick={() => void reminderTranslation.toggleTranslate()}
+            >
+              {translateLabel}
+            </button>
+            {reminderTranslation.notice && (
+              <span className={styles.translateMeta}>{reminderTranslation.notice}</span>
+            )}
+          </div>
+        )}
       </div>
       <div className={styles.actionsCol}>
         <button type="button" className={styles.openBtn} onClick={handleOpen}>

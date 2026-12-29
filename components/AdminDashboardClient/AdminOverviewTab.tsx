@@ -506,7 +506,7 @@ export default function AdminOverviewTab({
                 <span className={`${styles.edMetricValue} ${styles.edMetricValueMd}`}>
                   {stats.helpTicketsCount.toLocaleString()}
                 </span>
-                <span className={styles.edMetricNote}>Total user tickets filed</span>
+                <span className={styles.edMetricNote}>Open / non-closed tickets</span>
               </div>
 
               <div className={styles.edMetricCell}>

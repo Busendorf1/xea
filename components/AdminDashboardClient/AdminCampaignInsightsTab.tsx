@@ -262,6 +262,7 @@ export default function AdminCampaignInsightsTab({ renderPagination }: AdminCamp
                     Spend: {formatCurrency(getAdTotalSpend(row), row.country, { convertFromNgn: true })} • Advertiser: {row.user_email || "—"} • Archived: {row.archived_at ? new Date(row.archived_at).toLocaleDateString() : "—"}
                   </div>
                   {(report.bookmarkCount > 0 ||
+                    report.pinCount > 0 ||
                     report.pitchRequestCount > 0 ||
                     report.fraudInterceptedCount > 0 ||
                     report.inquiryBoughtCount > 0 ||
@@ -271,7 +272,7 @@ export default function AdminCampaignInsightsTab({ renderPagination }: AdminCamp
                       className={insightStyles.reportMetaRow}
                       title="Replies (B/T/N): Bought or booked / Talking / Not yet"
                     >
-                      Bookmarks: {report.bookmarkCount.toLocaleString()} • Pitches: {report.pitchRequestCount.toLocaleString()} • Blocked: {report.fraudInterceptedCount.toLocaleString()}
+                      Bookmarks: {report.bookmarkCount.toLocaleString()} • Pinned: {report.pinCount.toLocaleString()} • Pitches: {report.pitchRequestCount.toLocaleString()} • Blocked: {report.fraudInterceptedCount.toLocaleString()}
                       {(report.inquiryBoughtCount > 0 ||
                         report.inquiryTalkingCount > 0 ||
                         report.inquiryNotYetCount > 0) &&

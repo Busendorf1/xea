@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { resolveNewEdgeSharedFallback } from "./helpers/edgeNewSharedMocks";
 import fs from "node:fs";
 import path from "node:path";
 import ts from "typescript";
@@ -72,6 +73,17 @@ function loadEdgeModule(
     if (specifier === "../_shared/moderation.ts" || specifier === "./moderation.ts") {
       return loadEdgeModule("supabase/functions/_shared/moderation.ts");
     }
+    if (specifier === "../_shared/savedAudience.ts") {
+      return loadEdgeModule("supabase/functions/_shared/savedAudience.ts");
+    }
+    if (specifier === "./savedAudience.ts") {
+      return {
+        handleSavedAudienceSummaryEdge: async () => new Response(JSON.stringify({ success: true })),
+        handleSavedAudienceCountEdge: async () => new Response(JSON.stringify({ success: true })),
+      };
+    }
+    const sharedFallback = resolveNewEdgeSharedFallback(relPath, specifier, mocks.moduleExports);
+    if (sharedFallback) return sharedFallback;
     throw new Error(`Unexpected import in ${relPath}: ${specifier}`);
   };
 
@@ -1209,6 +1221,13 @@ describe("Recommendation #6: Edge Fail-Closed Security Guards", () => {
             handleRequestLanguageEdge: makeStub("request_language"),
             handleWithdrawLanguageRequestEdge: makeStub("withdraw_language_request"),
           },
+          "./helpCenter.ts": {
+            handleCreateHelpTicketEdge: makeStub("create_help_ticket"),
+            handleGetHelpTicketDetailEdge: makeStub("get_help_ticket_detail"),
+            handleGetHelpTicketsEdge: makeStub("get_help_tickets"),
+            handleReopenHelpTicketEdge: makeStub("reopen_help_ticket"),
+            handleReplyHelpTicketEdge: makeStub("reply_help_ticket"),
+          },
           "./profile.ts": {
             fetchProfileData: vi.fn(async () => ({ ok: true, data: {}, rawUserRow: null })),
             handleCheckUsername: makeStub("check_username"),
@@ -1233,6 +1252,8 @@ describe("Recommendation #6: Edge Fail-Closed Security Guards", () => {
         "get_monetization",
         "get_monetization_analytics",
         "get_language_requests",
+        "get_help_tickets",
+        "get_help_ticket_detail",
         "list_sessions",
         "get_session_history",
         "agent_network",
@@ -1270,6 +1291,9 @@ describe("Recommendation #6: Edge Fail-Closed Security Guards", () => {
         "session_heartbeat",
         "request_language",
         "withdraw_language_request",
+        "create_help_ticket",
+        "reply_help_ticket",
+        "reopen_help_ticket",
       ];
       for (const action of mutatingActions) {
         checkSec.mockClear();
@@ -1329,6 +1353,13 @@ describe("Recommendation #6: Edge Fail-Closed Security Guards", () => {
         }),
       };
 
+      const helpStubs = {
+        handleCreateHelpTicketEdge: makeStub("create_help_ticket"),
+        handleGetHelpTicketDetailEdge: makeStub("get_help_ticket_detail"),
+        handleGetHelpTicketsEdge: makeStub("get_help_tickets"),
+        handleReopenHelpTicketEdge: makeStub("reopen_help_ticket"),
+        handleReplyHelpTicketEdge: makeStub("reply_help_ticket"),
+      };
       let userHandler: ((req: Request) => Promise<Response>) | null = null;
       loadEdgeModule("supabase/functions/user-action/index.ts", {
         serveCapture: (fn) => {
@@ -1399,6 +1430,7 @@ describe("Recommendation #6: Edge Fail-Closed Security Guards", () => {
             handleRequestLanguageEdge: makeStub("request_language"),
             handleWithdrawLanguageRequestEdge: makeStub("withdraw_language_request"),
           },
+          "./helpCenter.ts": helpStubs,
           "./profile.ts": {
             fetchProfileData: vi.fn(async () => ({ ok: true, data: {}, rawUserRow: null })),
             handleCheckUsername: makeStub("check_username"),
@@ -1420,9 +1452,24 @@ describe("Recommendation #6: Edge Fail-Closed Security Guards", () => {
       expect(readRes.status).toBe(200);
       const logoutRes = await userHandler!(post({ action: "logout" }));
       expect(logoutRes.status).toBe(200);
+      const helpListRes = await userHandler!(post({ action: "get_help_tickets" }));
+      expect(helpListRes.status).toBe(200);
+      const helpDetailRes = await userHandler!(post({ action: "get_help_ticket_detail" }));
+      expect(helpDetailRes.status).toBe(200);
+      expect(helpStubs.handleGetHelpTicketsEdge).toHaveBeenCalledTimes(1);
+      expect(helpStubs.handleGetHelpTicketDetailEdge).toHaveBeenCalledTimes(1);
+
       const mutRes = await userHandler!(post({ action: "update_profile" }));
       expect(mutRes.status).toBe(503);
       expect((await mutRes.json()).code).toBe("READONLY_LOCKDOWN");
+      for (const helpMut of ["create_help_ticket", "reply_help_ticket", "reopen_help_ticket"]) {
+        const res = await userHandler!(post({ action: helpMut }));
+        expect(res.status, `lockdown should block ${helpMut}`).toBe(503);
+        expect((await res.json()).code).toBe("READONLY_LOCKDOWN");
+      }
+      expect(helpStubs.handleCreateHelpTicketEdge).not.toHaveBeenCalled();
+      expect(helpStubs.handleReplyHelpTicketEdge).not.toHaveBeenCalled();
+      expect(helpStubs.handleReopenHelpTicketEdge).not.toHaveBeenCalled();
     });
   });
 

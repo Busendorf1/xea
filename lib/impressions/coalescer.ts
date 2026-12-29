@@ -1,4 +1,5 @@
 import redisConnection from "../redis";
+import { deleteRedisKeysClusterSafe } from "../redis/clusterKeys";
 import supabaseAdmin from "../utils/dbAdmin";
 import { invalidateCachedUserCampaigns } from "../utils/cache";
 import {
@@ -6,6 +7,7 @@ import {
   addL1InFlightMutualSeen,
   addL1InFlightSeen,
   CanonicalClickType,
+  CLICK_BUFFER_REDIS_KEYS,
   CLICK_TYPE_TO_COLUMN,
   COALESCE_WINDOW_MS,
   isRedisAvailable,
@@ -35,6 +37,16 @@ import {
   bufferAdMutualImpression,
   bufferUserAdImpression,
 } from "./bufferWrites";
+import {
+  type GeoDeltaPatch,
+  type ViewerGeo,
+  analyzeGeoPipelineTail,
+  getGeoPipelinePlan,
+  normalizeGeoCountryCode,
+  normalizeGeoRegionCode,
+  queueGeoCommandsOnPipe,
+} from "../ads/geoDistribution";
+import { scheduleAdGeoDelta, scheduleAdGeoPatch } from "../ads/adGeoBuffer";
 
 async function drainMutualSeenBufferForAd(adId: string): Promise<number | undefined> {
   const batch = l1PendingMutualSeen.get(adId);
@@ -99,6 +111,7 @@ export async function recordCoalescedAdSeen(
     dbMutualImpressionCount?: number;
     dbMutualTargetCount?: number;
     markSeenAds?: boolean;
+    viewerGeo?: ViewerGeo | null;
   }
 ): Promise<number | undefined> {
   const nowIso = new Date().toISOString();
@@ -149,24 +162,75 @@ export async function recordCoalescedAdSeen(
       const userImpCmdIdx = cmdCount;
       const userImpKey = resolveBufferShardKey(REDIS_KEY_USER_AD_IMPRESSIONS, userImpField);
       pipe.hincrby(userImpKey, userImpField, 1);
+      // Append non-blocking geo distribution commands AFTER userImpCmdIdx so index checks
+      // and paid impression fail-closed guarantees are unaffected (0 extra RTTs!).
+      const geoPlan = meta.viewerGeo
+        ? getGeoPipelinePlan(adId, meta.viewerGeo, "view", 1)
+        : null;
+      let queuedGeo = false;
+      if (meta.viewerGeo && geoPlan) {
+        try {
+          queuedGeo = queueGeoCommandsOnPipe(pipe, adId, meta.viewerGeo, "view", 1);
+        } catch {}
+      }
       const pipeRes = await pipe.exec();
       if (pipeRes === null) {
         throw new Error("Redis impression pipeline returned null (aborted)");
       }
-      if (Array.isArray(pipeRes) && pipeRes.length > 0) {
-        const adImpResult = pipeRes[adImpCmdIdx];
-        if (Array.isArray(adImpResult) && adImpResult[0]) {
-          throw adImpResult[0];
+      if (Array.isArray(pipeRes)) {
+        if (pipeRes.length > 0) {
+          const compensateSucceededGeo = () => {
+            if (!queuedGeo || !geoPlan || !meta.viewerGeo || pipeRes.length <= userImpCmdIdx + 1) {
+              return;
+            }
+            const geoCheck = analyzeGeoPipelineTail(
+              geoPlan,
+              pipeRes.slice(userImpCmdIdx + 1, userImpCmdIdx + 1 + geoPlan.cmdCount)
+            );
+            if (geoCheck.succeeded.country || geoCheck.succeeded.region) {
+              scheduleAdGeoPatch(adId, meta.viewerGeo, "view", {
+                country: geoCheck.succeeded.country,
+                region: geoCheck.succeeded.region,
+                dirty: false,
+                delta: -1,
+              });
+            }
+          };
+          const adImpResult = pipeRes[adImpCmdIdx];
+          if (Array.isArray(adImpResult) && adImpResult[0]) {
+            compensateSucceededGeo();
+            throw adImpResult[0];
+          }
+          const userImpResult = pipeRes[userImpCmdIdx];
+          if (Array.isArray(userImpResult) && userImpResult[0]) {
+            compensateSucceededGeo();
+            throw userImpResult[0];
+          }
+          // Handle shortened/mocked pipeline responses where errors sit at the tail
+          if (pipeRes.length <= userImpCmdIdx) {
+            const tailResult = pipeRes[pipeRes.length - 1];
+            if (Array.isArray(tailResult) && tailResult[0]) {
+              throw tailResult[0];
+            }
+          }
         }
-        const userImpResult = pipeRes[userImpCmdIdx];
-        if (Array.isArray(userImpResult) && userImpResult[0]) {
-          throw userImpResult[0];
-        }
-        // Handle shortened/mocked pipeline responses where errors sit at the tail
-        if (pipeRes.length <= userImpCmdIdx) {
-          const tailResult = pipeRes[pipeRes.length - 1];
-          if (Array.isArray(tailResult) && tailResult[0]) {
-            throw tailResult[0];
+        if (queuedGeo && geoPlan && meta.viewerGeo) {
+          const geoTail =
+            pipeRes.length > userImpCmdIdx + 1
+              ? pipeRes.slice(userImpCmdIdx + 1, userImpCmdIdx + 1 + geoPlan.cmdCount)
+              : [];
+          const geoCheck = analyzeGeoPipelineTail(geoPlan, geoTail);
+          if (!geoCheck.allCommitted) {
+            if (geoCheck.succeeded.country || geoCheck.succeeded.region) {
+              scheduleAdGeoPatch(adId, meta.viewerGeo, "view", {
+                country: geoCheck.missing.country,
+                region: geoCheck.missing.region,
+                dirty: geoCheck.missing.dirty,
+                delta: 1,
+              });
+            } else {
+              scheduleAdGeoDelta(adId, meta.viewerGeo, "view");
+            }
           }
         }
       }
@@ -177,6 +241,9 @@ export async function recordCoalescedAdSeen(
         await bufferAdImpression(adId, 1);
       }
       await bufferUserAdImpression(adId, emailKey, 1);
+      if (meta.viewerGeo) {
+        scheduleAdGeoDelta(adId, meta.viewerGeo, "view");
+      }
     }
 
     // Both Redis frequency counters and durable write-behind buffers are committed synchronously above.
@@ -273,6 +340,9 @@ export async function recordCoalescedAdSeen(
 
     if (l1ActiveMutualSeenFlushers.has(adId)) {
       await userImpPromise;
+      if (meta.viewerGeo) {
+        scheduleAdGeoDelta(adId, meta.viewerGeo, "view");
+      }
       const baseKnown =
         l1LastKnownMutualImpCount.get(adId)?.count ?? meta.dbMutualImpressionCount ?? 0;
       const pendingDelta = l1PendingMutualSeen.get(adId)?.delta ?? 0;
@@ -285,6 +355,9 @@ export async function recordCoalescedAdSeen(
         userImpPromise,
         drainMutualSeenBufferForAd(adId),
       ]);
+      if (meta.viewerGeo) {
+        scheduleAdGeoDelta(adId, meta.viewerGeo, "view");
+      }
       if (process.env.VERCEL === "1") {
         l1ActiveMutualSeenFlushers.delete(adId);
       } else {
@@ -327,6 +400,9 @@ export async function recordCoalescedAdSeen(
   // If another request is already flushing/shielding this hot adId, return optimistic count in 0ms!
   if (l1ActiveSeenFlushers.has(adId)) {
     await userImpPromise;
+    if (meta.viewerGeo) {
+      scheduleAdGeoDelta(adId, meta.viewerGeo, "view");
+    }
     const baseKnown = l1LastKnownImpCount.get(adId)?.count ?? meta.dbImpressionCount ?? 0;
     const pendingDelta = l1PendingSeen.get(adId)?.delta ?? 0;
     return baseKnown + pendingDelta;
@@ -335,6 +411,9 @@ export async function recordCoalescedAdSeen(
   l1ActiveSeenFlushers.add(adId);
   try {
     const [, flushedCount] = await Promise.all([userImpPromise, drainSeenBufferForAd(adId)]);
+    if (meta.viewerGeo) {
+      scheduleAdGeoDelta(adId, meta.viewerGeo, "view");
+    }
     if (process.env.VERCEL === "1") {
       // Serverless lambdas freeze immediately after response; never leave unflushed deltas on a deferred timer
       l1ActiveSeenFlushers.delete(adId);
@@ -451,9 +530,11 @@ async function applyBatchedSeenDeltaToAd(
           evictAdFromL1FeedCaches(adId);
         } catch {}
         if (isRedisAvailable()) {
-          redisConnection
-            .del(`ad:detail:${adId}`, `ad:public:status:${adId}`, "campaigns:shared_pool:v1")
-            .catch(() => {});
+          deleteRedisKeysClusterSafe(redisConnection, [
+            `ad:detail:${adId}`,
+            `ad:public:status:${adId}`,
+            "campaigns:shared_pool:v1",
+          ]).catch(() => {});
           import("@/lib/feed/categoryPoolKeys")
             .then(({ evictAdFromRedisCategoryPools }) =>
               evictAdFromRedisCategoryPools(redisConnection, adId)
@@ -628,15 +709,28 @@ async function applyBatchedSeenDeltaToAd(
         .update({ completed_at: completedIso, impression_count: nextImpCount })
         .eq("id", adId);
 
+      if (
+        updatedAdRow?.user_email &&
+        !updatedAdRow?.is_admin_post &&
+        Number(updatedAdRow?.cost_per_impression ?? 0) > 0 &&
+        Number(updatedAdRow?.impressions ?? 0) > 0
+      ) {
+        await import("@/lib/ads/savedAudienceServer")
+          .then((m) => m.invalidateSavedAudienceCacheByEmail?.(String(updatedAdRow.user_email)))
+          .catch(() => {});
+      }
+
       // Immediately evict exhausted ad from L1 in-memory caches and L2 Redis caches
       try {
         const { evictAdFromL1FeedCaches } = await import("@/lib/utils/cache");
         evictAdFromL1FeedCaches(adId);
       } catch {}
       if (isRedisAvailable()) {
-        redisConnection
-          .del(`ad:detail:${adId}`, `ad:public:status:${adId}`, "campaigns:shared_pool:v1")
-          .catch(() => {});
+        deleteRedisKeysClusterSafe(redisConnection, [
+          `ad:detail:${adId}`,
+          `ad:public:status:${adId}`,
+          "campaigns:shared_pool:v1",
+        ]).catch(() => {});
         import("@/lib/feed/categoryPoolKeys")
           .then(({ evictAdFromRedisCategoryPools }) =>
             evictAdFromRedisCategoryPools(redisConnection, adId)
@@ -662,13 +756,111 @@ async function applyBatchedSeenDeltaToAd(
 export async function recordCoalescedAdClick(
   adId: string,
   clickType: CanonicalClickType,
-  adOwnerEmail?: string | null
+  adOwnerEmail?: string | null,
+  viewerGeo?: ViewerGeo | null
 ): Promise<void> {
   if (isRedisAvailable()) {
+    if (viewerGeo && typeof (redisConnection as any)?.pipeline === "function") {
+      const safeCountry = normalizeGeoCountryCode(viewerGeo.country);
+      const safeRegion = normalizeGeoRegionCode(safeCountry, viewerGeo.region);
+      const normalizedGeo: ViewerGeo = { country: safeCountry, region: safeRegion };
+      let geoAlreadyHandled = false;
+      let pendingClickGeoPatch: GeoDeltaPatch | null = null;
+      let succeededClickGeo: { country: boolean; region: boolean } | null = null;
+      try {
+        const redisKey = CLICK_BUFFER_REDIS_KEYS[clickType];
+        if (redisKey) {
+          const pipe = redisConnection.pipeline();
+          pipe.hincrby(resolveBufferShardKey(redisKey, adId), adId, 1);
+          const geoPlan = getGeoPipelinePlan(adId, normalizedGeo, "click", 1);
+          const queuedGeo = geoPlan
+            ? queueGeoCommandsOnPipe(pipe, adId, normalizedGeo, "click", 1)
+            : false;
+          const pipeRes = await pipe.exec();
+          const clickEntry = Array.isArray(pipeRes) ? pipeRes[0] : null;
+          const clickFailed =
+            !Array.isArray(pipeRes) ||
+            pipeRes.length === 0 ||
+            (Array.isArray(clickEntry) && Boolean(clickEntry[0]));
+          if (!clickFailed) {
+            if (queuedGeo && geoPlan) {
+              const geoTail =
+                Array.isArray(pipeRes) && pipeRes.length > 1
+                  ? pipeRes.slice(1, 1 + geoPlan.cmdCount)
+                  : [];
+              const geoCheck = analyzeGeoPipelineTail(geoPlan, geoTail);
+              if (!geoCheck.allCommitted) {
+                if (geoCheck.succeeded.country || geoCheck.succeeded.region) {
+                  scheduleAdGeoPatch(adId, normalizedGeo, "click", {
+                    country: geoCheck.missing.country,
+                    region: geoCheck.missing.region,
+                    dirty: geoCheck.missing.dirty,
+                    delta: 1,
+                  });
+                } else {
+                  scheduleAdGeoDelta(adId, normalizedGeo, "click");
+                }
+              }
+            }
+            return;
+          }
+          if (queuedGeo && geoPlan && Array.isArray(pipeRes) && pipeRes.length > 1) {
+            const geoCheck = analyzeGeoPipelineTail(
+              geoPlan,
+              pipeRes.slice(1, 1 + geoPlan.cmdCount)
+            );
+            if (geoCheck.succeeded.country || geoCheck.succeeded.region) {
+              succeededClickGeo = {
+                country: geoCheck.succeeded.country,
+                region: geoCheck.succeeded.region,
+              };
+            }
+            if (geoCheck.allCommitted) {
+              geoAlreadyHandled = true;
+            } else if (geoCheck.succeeded.country || geoCheck.succeeded.region) {
+              pendingClickGeoPatch = {
+                country: geoCheck.missing.country,
+                region: geoCheck.missing.region,
+                dirty: geoCheck.missing.dirty,
+                delta: 1,
+              };
+              geoAlreadyHandled = true;
+            }
+          }
+        }
+      } catch {
+        // Fall through to standard bufferAdClick + non-blocking geo delta
+      }
+      try {
+        await bufferAdClick(adId, clickType);
+      } catch (clickErr) {
+        if (succeededClickGeo) {
+          scheduleAdGeoPatch(adId, normalizedGeo, "click", {
+            country: succeededClickGeo.country,
+            region: succeededClickGeo.region,
+            dirty: false,
+            delta: -1,
+          });
+        }
+        throw clickErr;
+      }
+      if (pendingClickGeoPatch) {
+        scheduleAdGeoPatch(adId, normalizedGeo, "click", pendingClickGeoPatch);
+      } else if (!geoAlreadyHandled) {
+        scheduleAdGeoDelta(adId, normalizedGeo, "click");
+      }
+      return;
+    }
     await bufferAdClick(adId, clickType);
+    if (viewerGeo) {
+      scheduleAdGeoDelta(adId, viewerGeo, "click");
+    }
     // Do not invalidate owner's full campaigns cache on ordinary clicks;
     // Redis HITs overlay live unflushed click deltas directly.
     return;
+  }
+  if (viewerGeo) {
+    scheduleAdGeoDelta(adId, viewerGeo, "click");
   }
 
   if (!l1PendingClicks.has(adId) && l1PendingClicks.size >= 5000) {

@@ -323,7 +323,7 @@ describe("Step 6 — Unified Edge auth:status:* cache, quota cooldown & L1 inval
     deactRow = { reason: "voluntary_deactivation", rejoined_at: "2026-12-27T10:00:00Z" };
     authMod.invalidateEdgeAuthCacheForUser("alice@test.com");
     const resRejoined = await blockMod.checkAccountBlockedEdge(sb.client, "alice@test.com");
-    expect(resRejoined).toEqual({ blocked: false });
+    expect(resRejoined).toEqual({ blocked: false, accountState: "active" });
 
     // 3. Perm-ban tombstone remains blocked EVEN if rejoined_at were somehow non-null
     authMod.invalidateEdgeAuthCacheForUser("alice@test.com");
@@ -358,7 +358,7 @@ describe("Step 6 — Unified Edge auth:status:* cache, quota cooldown & L1 inval
       blockedUntil: "2020-01-01T00:00:00Z",
     });
     const resExpiredTemp = await blockMod.checkAccountBlockedEdge(sb.client, "alice@test.com");
-    expect(resExpiredTemp).toEqual({ blocked: false });
+    expect(resExpiredTemp).toEqual({ blocked: false, accountState: "active" });
 
     // 6. HTTP 402 quota error trips shared cooldown and skips Redis on next lookup
     authMod.invalidateEdgeAuthCacheForUser("alice@test.com");
@@ -450,6 +450,13 @@ describe("Step 6 — Edge user-action routing & profileRead.ts rejoin without de
           handleGetLanguageRequestsEdge: stub,
           handleRequestLanguageEdge: stub,
           handleWithdrawLanguageRequestEdge: stub,
+        },
+        "./helpCenter.ts": {
+          handleCreateHelpTicketEdge: stub,
+          handleGetHelpTicketDetailEdge: stub,
+          handleGetHelpTicketsEdge: stub,
+          handleReopenHelpTicketEdge: stub,
+          handleReplyHelpTicketEdge: stub,
         },
         "./profile.ts": {
           fetchProfileData,

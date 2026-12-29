@@ -209,6 +209,7 @@ export async function checkEdgeRateLimit(
         const exactHit = Boolean(fbResults?.[2]?.result);
         const subnetHit = Boolean(subnet24 && fbResults?.[3]?.result);
         if (exactHit || subnetHit) {
+          emitBlockedIpHitEdge(canonIp, key);
           return { allowed: false, blockedIp: true, remaining: 0, retryAfter: 3600 };
         }
       }
@@ -249,6 +250,7 @@ export async function checkEdgeRateLimit(
       const exactHit = Boolean(results?.[1]?.result);
       const subnetHit = Boolean(subnet24 && results?.[2]?.result);
       if (exactHit || subnetHit) {
+        emitBlockedIpHitEdge(canonIp, key);
         return { allowed: false, blockedIp: true, remaining: 0, retryAfter: 3600 };
       }
     }
@@ -295,6 +297,48 @@ export async function checkEdgeRateLimit(
     return { ...checkLocalRateLimit(key, limit, windowSeconds), degraded: true };
   } finally {
     clearTimeout(timeout);
+  }
+}
+
+const blockedIpHitDedup = new Map<string, number>();
+
+function emitBlockedIpHitEdge(canonIp: string, key: string): void {
+  try {
+    const now = Date.now();
+    const prev = blockedIpHitDedup.get(canonIp);
+    if (prev !== undefined && now >= prev && now - prev < 15_000) return;
+    if (blockedIpHitDedup.size >= 2_000) {
+      for (const [k, ts] of blockedIpHitDedup) {
+        if (now < ts || now - ts >= 15_000) blockedIpHitDedup.delete(k);
+      }
+      if (blockedIpHitDedup.size >= 2_000) blockedIpHitDedup.clear();
+    }
+    blockedIpHitDedup.set(canonIp, now);
+    const fiveIdx = Math.floor(now / 300_000);
+    const hourIdx = Math.floor(now / 3_600_000);
+    const fiveKey = `secsig:v1:5m:blocked_ip_hit:${fiveIdx}`;
+    const hourKey = `secsig:v1:1h:blocked_ip_hit:${hourIdx}`;
+    const zkey = `secsig:v1:ips:blocked_ip_hit:${hourIdx}`;
+    const detail = `edge_rate_limiter_drop=${String(key || "edge").split(":")[0].slice(0, 80)}`;
+    void upstashPipeline(
+      [
+        ["INCR", fiveKey],
+        ["EXPIRE", fiveKey, 3900],
+        ["INCR", hourKey],
+        ["EXPIRE", hourKey, 90000],
+        ["ZINCRBY", zkey, 1, canonIp],
+        ["EXPIRE", zkey, 7200],
+        [
+          "LPUSH",
+          "secsig:v1:recent",
+          JSON.stringify({ type: "blocked_ip_hit", at: new Date(now).toISOString(), ip: canonIp, detail }),
+        ],
+        ["LTRIM", "secsig:v1:recent", 0, 99],
+      ],
+      1000,
+    ).catch(() => null);
+  } catch {
+    // Telemetry must never break IP blocking
   }
 }
 

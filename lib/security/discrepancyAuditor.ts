@@ -1,4 +1,5 @@
 import redisConnection, { isRedisReady } from "@/lib/redis";
+import { deleteRedisKeysClusterSafe } from "@/lib/redis/clusterKeys";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
 import { isProtectedAdminAccount } from "@/lib/security/adminRbac";
@@ -109,7 +110,7 @@ export async function recordLiveTransferDelta(amountKobo: number): Promise<void>
 export async function resetLiveTransferDeltas(): Promise<void> {
   if (!isRedisReady()) return;
   try {
-    await redisConnection.del(REDIS_DEBITS_KEY, REDIS_CREDITS_KEY);
+    await deleteRedisKeysClusterSafe(redisConnection, [REDIS_DEBITS_KEY, REDIS_CREDITS_KEY]);
   } catch (err: any) {
     console.warn("⚠️ DiscrepancyAuditor: Failed to reset live deltas:", err?.message || err);
   }

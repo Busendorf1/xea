@@ -25,7 +25,7 @@
 .modalContent {
   background: var(--card-bg);
   border: 1px solid var(--card-border);
-  border-radius: 20px;
+  border-radius: 14px;
   width: 100%;
   max-width: 660px;
   max-height: 88vh;
@@ -34,13 +34,14 @@
   overscroll-behavior: contain;
   scroll-behavior: smooth;
   box-sizing: border-box;
-  padding: 1.5rem 1.65rem;
+  padding: 1.4rem 1.55rem;
   margin: auto;
   display: flex;
   flex-direction: column;
-  gap: 1.15rem;
+  gap: 1.1rem;
   font-family: var(--font-geist-sans), "Geist", sans-serif;
   color: var(--foreground);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.14);
 }
 
 .modalContentCompact {
@@ -50,6 +51,20 @@
 :global([data-theme='dark']) .modalContent {
   background: var(--surface-elevated, #0c0c0e);
   border-color: var(--card-border);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .modalContent {
+    background: var(--surface-elevated, #0c0c0e);
+    border-color: var(--card-border);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  }
+}
+
+.headerIcon {
+  color: var(--foreground);
+  flex-shrink: 0;
 }
 
 .modalHeader {
@@ -511,6 +526,46 @@
 .capacityStatusIcon {
   flex-shrink: 0;
   margin-top: 2px;
+}
+
+.capacityIconMuted {
+  color: var(--text-muted);
+}
+
+.capacityIconDanger {
+  color: #dc2626;
+}
+
+.capacityIconSuccess {
+  color: #059669;
+}
+
+.capacityIconWarning {
+  color: #d97706;
+}
+
+:global([data-theme='dark']) .capacityIconDanger {
+  color: #f87171;
+}
+
+:global([data-theme='dark']) .capacityIconSuccess {
+  color: #34d399;
+}
+
+:global([data-theme='dark']) .capacityIconWarning {
+  color: #fbbf24;
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .capacityIconDanger {
+    color: #f87171;
+  }
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .capacityIconSuccess {
+    color: #34d399;
+  }
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .capacityIconWarning {
+    color: #fbbf24;
+  }
 }
 
 .capacityActionBtn {

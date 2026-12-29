@@ -111,7 +111,7 @@ describe("Seven Bug Fixes Regression Suite", () => {
       /\["SET",\s*paceLockKey,\s*lockOwner,\s*"EX",\s*ATTENTION_PACE_TTL_SEC,\s*"NX"\]/g
     );
     expect(edgePaceSetMatches?.length).toBe(2);
-    expect(edgeClaimSrc).toContain('await upstashPipeline(postEarnCmds).catch(() => {});');
+    expect(edgeClaimSrc).toMatch(/await upstashPipeline\(postEarnCmds\)\.catch\(\(\) => (?:null|\{\})\);/);
     expect(edgeClaimSrc).toContain(
       '["SET", `user:last_earn_at:${cleanEmail}`, String(Date.now()), "EX", 1800],'
     );

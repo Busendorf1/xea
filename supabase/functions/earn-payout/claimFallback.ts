@@ -313,7 +313,126 @@ export async function executeDirectDbEarnFallback(params: {
       ? Math.max(1, existingViews)
       : 0;
   const edgePlan = computeCampaignBroadeningPlanEdge({ ...adRow, id: String(adRow.id ?? adId) });
-  const effCap = Math.max(freqCap, edgePlan.effectiveUserCap);
+  let effCap = Math.max(freqCap, edgePlan.effectiveUserCap);
+  let savedViewerMatched = false;
+  let savedCapBoosted = false;
+  if (adRow?.retarget_spec && typeof adRow.retarget_spec === "object" && !Array.isArray(adRow.retarget_spec)) {
+    const uuidReEdge = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const rSpec = adRow.retarget_spec as Record<string, unknown>;
+    const rAdvId = typeof rSpec.advertiserId === "string" ? rSpec.advertiserId.trim().toLowerCase() : "";
+    const rMode = String(rSpec.mode || "").trim().toLowerCase();
+    const rIncludeNew = rMode === "all_plus_new" ? true : rMode === "all" ? false : (rSpec.includeNew === true || rSpec.include_new === true);
+    const rFreq = Math.max(1, Math.min(5_000_000, Math.floor(Number(rSpec.savedFrequencyCap ?? rSpec.saved_frequency_cap ?? 1) || 1)));
+    const rTargetCount =
+      rMode === "custom"
+        ? Math.max(1, Math.min(5_000_000, Math.floor(Number(rSpec.targetCount ?? rSpec.target_count ?? 1) || 1)))
+        : null;
+    const rStage = Number((edgePlan as { broadeningStage?: number }).broadeningStage || 0);
+    const rAllowAutoBroaden = rSpec.autoBroaden !== false && rSpec.auto_broaden !== false;
+    const rCanBroadenNow = rAllowAutoBroaden && rStage >= 1;
+    const isRetargetOnly =
+      (rMode === "all" || rMode === "all_plus_new" || rMode === "custom") &&
+      !rIncludeNew &&
+      !rCanBroadenNow;
+    const adOwnerUserId =
+      typeof adRow.user_id === "string" && uuidReEdge.test(adRow.user_id.trim())
+        ? adRow.user_id.trim().toLowerCase()
+        : adOwnerLower && uuidReEdge.test(rAdvId)
+          ? await resolveUserIdByEmailEdge(supabase, adOwnerLower).catch(() => null)
+          : null;
+    const validViewerId =
+      earnerUserId && uuidReEdge.test(earnerUserId.trim()) ? earnerUserId.trim().toLowerCase() : null;
+    let savedEligible = !isRetargetOnly;
+    if (
+      (rMode === "all" || rMode === "all_plus_new" || rMode === "custom") &&
+      uuidReEdge.test(rAdvId) &&
+      adOwnerUserId &&
+      adOwnerUserId === rAdvId &&
+      validViewerId &&
+      validViewerId !== rAdvId &&
+      typeof supabase?.rpc === "function"
+    ) {
+      try {
+        const [{ data: matchRows, error: matchErr }, enrolledRes] = await Promise.all([
+          supabase.rpc("match_viewer_saved_audiences", {
+            p_viewer_id: validViewerId,
+            p_advertiser_ids: [rAdvId],
+          }),
+          rMode === "custom" && existingViews === 0
+            ? Promise.resolve(supabase.rpc("get_saved_audience_enrolled_counts", { p_ad_ids: [adId] })).catch(() => ({ data: null, error: null }))
+            : Promise.resolve({ data: null, error: null }),
+        ]);
+        const enrolledRows = Array.isArray((enrolledRes as { data?: unknown })?.data)
+          ? ((enrolledRes as { data: Array<Record<string, unknown>> }).data)
+          : [];
+        const enrolledCount = enrolledRows.length > 0
+          ? Math.max(0, Math.floor(Number(enrolledRows[0]?.enrolled_count || 0) || 0))
+          : 0;
+        const customSlotOk = rTargetCount === null || existingViews > 0 || enrolledCount < rTargetCount;
+        if (!matchErr && Array.isArray(matchRows) && matchRows.length > 0) {
+          const m = matchRows[0] as Record<string, unknown>;
+          const mFlags = Number(m.flags || 0) || 0;
+          const mCta = Number(m.cta_mask || 0) || 0;
+          const mCat = Number(m.category_mask || 0) || 0;
+          const mViews = Number(m.view_count || 0) || 0;
+          const inc = Math.max(0, Math.floor(Number(rSpec.includeMask ?? rSpec.include_mask ?? 0) || 0)) & 2047;
+          const anyM = Math.max(0, Math.floor(Number(rSpec.anyMask ?? rSpec.any_mask ?? 0) || 0)) & 2047;
+          const exc = (Math.max(0, Math.floor(Number(rSpec.excludeMask ?? rSpec.exclude_mask ?? 0) || 0)) & 2047) & ~inc;
+          const ctaM = Math.max(0, Math.floor(Number(rSpec.ctaMask ?? rSpec.cta_mask ?? 0) || 0)) & 2047;
+          const catM = Math.max(0, Math.floor(Number(rSpec.categoryMask ?? rSpec.category_mask ?? 0) || 0)) & 63;
+          const minV = Math.max(1, Math.floor(Number(rSpec.minViews ?? rSpec.min_views ?? 1) || 1));
+          const recD = Number(rSpec.recencyDays ?? rSpec.recency_days ?? 0);
+          const useEng = ((inc & 2046) !== 0) || (anyM > 0 && (anyM & 1) === 0) || ctaM !== 0;
+          const tsRaw = useEng ? (m.last_engaged_at ?? m.last_seen_at) : m.last_seen_at;
+          const recOk = !(Number.isFinite(recD) && recD > 0) || (tsRaw && Date.parse(String(tsRaw)) >= Date.now() - Math.min(365, Math.floor(recD)) * 86_400_000);
+          const hasFirstSeen = Object.prototype.hasOwnProperty.call(m, "first_seen_at");
+          const adCreatedRaw = (adRow as Record<string, unknown>).created_at;
+          const adCutoffMs = adCreatedRaw ? Date.parse(String(adCreatedRaw)) : NaN;
+          const firstSeenOk =
+            !hasFirstSeen || !Number.isFinite(adCutoffMs)
+              ? true
+              : m.first_seen_at
+                ? Date.parse(String(m.first_seen_at)) < adCutoffMs
+                : false;
+          const matched =
+            customSlotOk &&
+            firstSeenOk &&
+            (mFlags & inc) === inc &&
+            (anyM === 0 || (mFlags & anyM) !== 0) &&
+            (exc === 0 || (mFlags & exc) === 0) &&
+            (ctaM === 0 || (mCta & ctaM) !== 0) &&
+            (catM === 0 || (mCat & catM) !== 0) &&
+            (minV <= 1 || mViews >= minV) &&
+            Boolean(recOk);
+          const graceOk =
+            !matched &&
+            firstSeenOk &&
+            existingViews > 0 &&
+            !rIncludeNew &&
+            !rCanBroadenNow &&
+            (exc === 0 || (mFlags & exc) === 0) &&
+            existingViews < rFreq;
+          if (matched || graceOk) {
+            savedEligible = true;
+            savedViewerMatched = true;
+            const nextCap = Math.min(5_000_000, Math.max(effCap, rFreq));
+            if (nextCap > effCap) savedCapBoosted = true;
+            effCap = nextCap;
+          }
+        }
+      } catch {}
+    }
+    if (isRetargetOnly && !savedEligible) {
+      return jsonResponse(
+        {
+          success: false,
+          code: "RETARGET_ONLY",
+          error: "This campaign is restricted to saved audience matches.",
+        },
+        403,
+      );
+    }
+  }
   if (effectiveEarnedCount >= effCap) {
     return jsonResponse(
       {
@@ -328,7 +447,7 @@ export async function executeDirectDbEarnFallback(params: {
   }
 
   // Cohort lock-in: fresh viewers cannot consume slots reserved for enrolled retarget viewers
-  if (existingViews === 0 && effCap > 1) {
+  if (existingViews === 0 && !savedViewerMatched && effCap > 1) {
     const reservedMap = await loadReservedSlotsByAdIdsEdge([adId], supabase);
     const reservedSlots = Number(reservedMap[adId] || 0);
     const cohortCheck = evaluateFreshCohortEnrollmentEdge({
@@ -362,7 +481,10 @@ export async function executeDirectDbEarnFallback(params: {
         ? Number(existingImp?.today_earned_count || 0)
         : Number(existingImp?.today_view_count || 0)
       : 0;
-  const dailyCap = Math.max(1, edgePlan.dailyUserCap);
+  const safeDaysFb = Math.max(1, Math.min(365, Math.floor(Number(adRow.campaign_days ?? 1) || 1)));
+  const dailyCap = savedCapBoosted
+    ? Math.max(1, edgePlan.dailyUserCap, Math.ceil(effCap / safeDaysFb))
+    : Math.max(1, edgePlan.dailyUserCap);
 
   if (hasPriorEarn && todayEarns >= dailyCap) {
     return jsonResponse(
@@ -380,7 +502,10 @@ export async function executeDirectDbEarnFallback(params: {
 
   if (hasPriorEarn && effectiveLastEarnedAt) {
     const lastMs = new Date(String(effectiveLastEarnedAt)).getTime();
-    const spacingMs = edgePlan.minSpacingMs;
+    const rawSpaceFb = Math.floor(86_400_000 / Math.max(1, dailyCap));
+    const spacingMs = savedCapBoosted
+      ? (dailyCap > 12 ? Math.max(5 * 60_000, rawSpaceFb) : Math.max(2 * 3600_000, Math.min(86_400_000, rawSpaceFb)))
+      : edgePlan.minSpacingMs;
     const elapsedMs = Date.now() - lastMs;
     if (Number.isFinite(lastMs) && elapsedMs + 120_000 < spacingMs) {
       const retryAfterSeconds = Math.max(1, Math.ceil((lastMs + spacingMs - Date.now()) / 1000));

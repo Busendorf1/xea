@@ -8,6 +8,82 @@ import {
   publishWithEventBusFallback,
   resolveEventBusMode,
 } from "./analytics/eventBusAdapter";
+import {
+  CLICKHOUSE_ERASED_USERS_ZSET_KEY,
+  CLICKHOUSE_GDPR_ERASURE_ATTEMPTS_KEY,
+  CLICKHOUSE_GDPR_ERASURE_PENDING_KEY,
+  CLICKHOUSE_REDIS_QUEUES,
+  type ClickHouseAdDailySeriesRow,
+  type ClickHouseCtaClickEvent,
+  type ClickHouseErrorKind,
+  type ClickHouseImpressionEvent,
+  type ClickHousePlatformDailyPoint,
+  type ClickHouseQueueTelemetry,
+  type ClickHouseTrafficGeoRow,
+  type ClickHouseTrafficGeoSummary,
+  DEFAULT_MAX_OVERFLOW_DLQ_DEPTH,
+  DEFAULT_MAX_REDIS_QUEUE_DEPTH,
+  extractClickHouseHttpStatus,
+  formatClickHouseDateTime,
+  getClickHouseActiveShardsKey,
+  getClickHouseDatabase,
+  getClickHouseQueueShards,
+  isClickHouseHllStatsEnabled,
+  isMissingClickHouseTableError,
+  isMissingRollupTableError,
+  isUnknownTableError,
+  makeStreamShardSpec,
+  MAX_COUNT_DELTA,
+  MAX_OVERFLOW_DLQ_DEPTH,
+  MAX_REDIS_QUEUE_DEPTH,
+  MAX_REDIS_QUEUE_SHARDS,
+  type NormalizedCtaClickRow,
+  type NormalizedImpressionRow,
+  type NormalizedTrafficGeoRow,
+  normalizeEventTimeAndDate,
+  resolveMaxOverflowDlqDepth,
+  resolveMaxRedisQueueDepth,
+  resolveRedisQueueShards,
+  type StreamQueueSpec,
+  stripRetryMeta,
+} from "./clickhouse/typesAndConfig";
+import {
+  normalizeCtaClickEvent as normalizeCtaClickEventPure,
+  normalizeImpressionEvent as normalizeImpressionEventPure,
+  normalizeTrafficGeoRow,
+} from "./clickhouse/normalizers";
+import {
+  queryAdDailyStatsSeriesFromClickHouse,
+  queryCampaignDeliveryCounts,
+  queryPlatformDailyImpressionSeriesFromClickHouse,
+  queryTrafficGeoRollupsFromClickHouse,
+  resetClickHouseHllCooldownForTest,
+} from "./clickhouse/queries";
+
+export {
+  CLICKHOUSE_ERASED_USERS_ZSET_KEY,
+  CLICKHOUSE_GDPR_ERASURE_ATTEMPTS_KEY,
+  CLICKHOUSE_GDPR_ERASURE_PENDING_KEY,
+  CLICKHOUSE_REDIS_QUEUES,
+  type ClickHouseAdDailySeriesRow,
+  type ClickHouseCtaClickEvent,
+  type ClickHouseImpressionEvent,
+  type ClickHousePlatformDailyPoint,
+  type ClickHouseQueueTelemetry,
+  type ClickHouseTrafficGeoRow,
+  type ClickHouseTrafficGeoSummary,
+  DEFAULT_MAX_OVERFLOW_DLQ_DEPTH,
+  DEFAULT_MAX_REDIS_QUEUE_DEPTH,
+  getClickHouseActiveShardsKey,
+  getClickHouseQueueShards,
+  isClickHouseHllStatsEnabled,
+  MAX_OVERFLOW_DLQ_DEPTH,
+  MAX_REDIS_QUEUE_DEPTH,
+  resetClickHouseHllCooldownForTest,
+  resolveMaxOverflowDlqDepth,
+  resolveMaxRedisQueueDepth,
+  resolveRedisQueueShards,
+};
 
 let clickhouseClientInstance: ClickHouseClient | null = null;
 let clickhouseOfflineUntil = 0;
@@ -67,30 +143,8 @@ const MAX_DLQ_ERROR_MSG_CHARS = 1_024;
 const MAX_OVERFLOW_EVICT_INSPECT = 500;
 const EMAIL_REDACTION_REGEX = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
 
-type ClickHouseErrorKind =
-  | "missing_table"
-  | "auth"
-  | "hard_offline"
-  | "soft_transient"
-  | "http_5xx"
-  | "schema_error"
-  | "deterministic_data"
-  | "unknown";
-
 function resetClickHouseTransientBackoff(): void {
   consecutiveTransientFailures = 0;
-}
-
-function extractClickHouseHttpStatus(err: any, msg: string): number {
-  const direct = Number(err?.status ?? err?.statusCode ?? err?.response?.status ?? 0);
-  if (Number.isInteger(direct) && direct >= 100 && direct <= 599) {
-    return direct;
-  }
-  const httpMatch = msg.match(/\bHTTP\s+([1-5]\d{2})\b/i);
-  if (httpMatch) return Number(httpMatch[1]);
-  const statusMatch = msg.match(/\bstatus(?:\s+code)?[:\s]+([1-5]\d{2})\b/i);
-  if (statusMatch) return Number(statusMatch[1]);
-  return 0;
 }
 
 function classifyClickHouseError(err: any): ClickHouseErrorKind {
@@ -473,190 +527,8 @@ export function getClickHouseClient(): ClickHouseClient | null {
   }
 }
 
-export interface ClickHouseImpressionEvent {
-  event_id?: string;
-  event_ver?: number;
-  event_time?: string;
-  event_date?: string;
-  ad_id: string;
-  user_email: string;
-  user_hash?: string;
-  cost_per_impression: number;
-  interaction_type: string;
-  device_type?: string;
-  country?: string;
-  count_delta?: number;
-  _retryCount?: number;
-}
-
-export interface ClickHouseCtaClickEvent {
-  event_id?: string;
-  event_ver?: number;
-  event_time?: string;
-  event_date?: string;
-  ad_id: string;
-  user_email: string;
-  user_hash?: string;
-  click_type: string;
-  click_delta?: number;
-  _retryCount?: number;
-}
-
-export interface ClickHouseTrafficGeoRow {
-  day_date: string;
-  country_code: string;
-  city: string;
-  visits: number;
-  event_ver?: number;
-  _retryCount?: number;
-}
-
-interface NormalizedTrafficGeoRow {
-  day_date: string;
-  country_code: string;
-  city: string;
-  visits: number;
-  event_ver: number;
-  _retryCount?: number;
-}
-
-interface NormalizedImpressionRow {
-  event_id: string;
-  event_ver: number;
-  event_time: string;
-  event_date: string;
-  ad_id: string;
-  user_hash: string;
-  cost_per_impression: number;
-  interaction_type: string;
-  device_type: string;
-  country: string;
-  count_delta: number;
-  _retryCount?: number;
-}
-
-interface NormalizedCtaClickRow {
-  event_id: string;
-  event_ver: number;
-  event_time: string;
-  event_date: string;
-  ad_id: string;
-  user_hash: string;
-  click_type: string;
-  click_delta: number;
-  _retryCount?: number;
-}
-
-interface StreamQueueSpec {
-  name: "impressions" | "ctaClicks" | "trafficGeo";
-  hashTagBase: string;
-  queue: string;
-  processingPrefix: string;
-  processingIndex: string;
-  droppedCounter: string;
-  overflowQueue: string;
-  shard: number;
-  table: string;
-  optional: boolean;
-}
-
-function makeStreamShardSpec(
-  name: StreamQueueSpec["name"],
-  hashTagBase: string,
-  table: string,
-  optional: boolean,
-  shard: number
-): StreamQueueSpec {
-  const tag = shard === 0 ? hashTagBase : `${hashTagBase}:${shard}`;
-  return {
-    name,
-    hashTagBase,
-    queue: `ch:{${tag}}:queue`,
-    processingPrefix: `ch:{${tag}}:processing:`,
-    processingIndex: `ch:{${tag}}:processing_index`,
-    droppedCounter: `ch:{${tag}}:dropped_count`,
-    overflowQueue: `ch:{${tag}}:overflow_dlq`,
-    shard,
-    table,
-    optional,
-  };
-}
-
-// Hash-tagged keys keep queue + processing keys + active processing SET index + dropped counter + overflow DLQ
-// in the same Redis Cluster slot (CROSSSLOT-safe). Shards >= 1 use distinct hash tags (`{base:1}`, `{base:2}`, ...)
-// to avoid hammering a single hot key/slot at high volume while preserving shard 0 legacy key names.
-export const CLICKHOUSE_REDIS_QUEUES: Record<StreamQueueSpec["name"], StreamQueueSpec> = {
-  impressions: makeStreamShardSpec("impressions", "impressions", "ad_impressions_v2", false, 0),
-  ctaClicks: makeStreamShardSpec("ctaClicks", "cta_clicks", "ad_cta_clicks", true, 0),
-  trafficGeo: makeStreamShardSpec("trafficGeo", "traffic_geo", "traffic_geo_daily", true, 0),
-};
-
-export const DEFAULT_MAX_REDIS_QUEUE_DEPTH = 100_000;
-const MIN_REDIS_QUEUE_DEPTH = 1_000;
-const MAX_REDIS_QUEUE_DEPTH_LIMIT = 1_000_000;
-export const DEFAULT_MAX_OVERFLOW_DLQ_DEPTH = 50_000;
-const DEFAULT_REDIS_QUEUE_SHARDS = 1;
-const MAX_REDIS_QUEUE_SHARDS = 32;
-
-function clampIntEnv(raw: string | undefined, fallback: number, min: number, max: number): number {
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed)) return fallback;
-  return Math.max(min, Math.min(max, Math.floor(parsed)));
-}
-
-export function resolveMaxRedisQueueDepth(env: Record<string, string | undefined> = process.env): number {
-  return clampIntEnv(
-    env.CH_MAX_REDIS_QUEUE_DEPTH,
-    DEFAULT_MAX_REDIS_QUEUE_DEPTH,
-    MIN_REDIS_QUEUE_DEPTH,
-    MAX_REDIS_QUEUE_DEPTH_LIMIT
-  );
-}
-
-export function resolveMaxOverflowDlqDepth(env: Record<string, string | undefined> = process.env): number {
-  return clampIntEnv(
-    env.CH_MAX_OVERFLOW_DLQ_DEPTH,
-    DEFAULT_MAX_OVERFLOW_DLQ_DEPTH,
-    0,
-    MAX_REDIS_QUEUE_DEPTH_LIMIT
-  );
-}
-
-export function resolveRedisQueueShards(env: Record<string, string | undefined> = process.env): number {
-  return clampIntEnv(
-    env.CH_REDIS_QUEUE_SHARDS,
-    DEFAULT_REDIS_QUEUE_SHARDS,
-    1,
-    MAX_REDIS_QUEUE_SHARDS
-  );
-}
-
-export const MAX_REDIS_QUEUE_DEPTH = resolveMaxRedisQueueDepth();
-export const MAX_OVERFLOW_DLQ_DEPTH = resolveMaxOverflowDlqDepth();
-
-export function getClickHouseActiveShardsKey(
-  baseSpec: Pick<StreamQueueSpec, "hashTagBase">
-): string {
-  return `ch:{${baseSpec.hashTagBase}}:active_shards`;
-}
-
-export function getClickHouseQueueShards(
-  baseSpec: StreamQueueSpec,
-  shardCount = resolveRedisQueueShards()
-): StreamQueueSpec[] {
-  const safeCount = Number.isFinite(shardCount)
-    ? Math.max(1, Math.min(MAX_REDIS_QUEUE_SHARDS, Math.floor(shardCount)))
-    : 1;
-  const shards: StreamQueueSpec[] = [baseSpec];
-  for (let i = 1; i < safeCount; i++) {
-    shards.push(makeStreamShardSpec(baseSpec.name, baseSpec.hashTagBase, baseSpec.table, baseSpec.optional, i));
-  }
-  return shards;
-}
-
 const MAX_EVENT_QUEUE_SIZE = 10_000;
 const MAX_RETRY_ATTEMPTS = 5;
-const MAX_COUNT_DELTA = 1_000_000;
 const REDIS_CLAIM_BATCH_SIZE = 500;
 const MAX_DRAIN_BATCHES_PER_CALL = 10;
 const ORPHAN_PROCESSING_AGE_MS = 5 * 60 * 1000;
@@ -664,12 +536,8 @@ const ORPHAN_RECOVERY_INTERVAL_MS = 5 * 60 * 1000;
 const ORPHAN_RECOVERY_IDLE_INTERVAL_MS = 15 * 60 * 1000;
 const FULL_SHARD_RECONCILIATION_INTERVAL_MS = 15 * 60 * 1000;
 const MAX_SCAN_ITERATIONS = 20;
-const ROLLUP_MISSING_COOLDOWN_MS = 10 * 60 * 1000;
 const ROLLUP_VIEW_INTERACTION_TYPES_SQL =
   "lower(interaction_type) IN ('view', 'seen', 'impression', 'earn_view', 'mutual_view', 'mutual_impression')";
-export const CLICKHOUSE_ERASED_USERS_ZSET_KEY = "ch:erased_users";
-export const CLICKHOUSE_GDPR_ERASURE_PENDING_KEY = "ch:gdpr_erasure:pending";
-export const CLICKHOUSE_GDPR_ERASURE_ATTEMPTS_KEY = "ch:gdpr_erasure:attempts";
 const ERASED_USER_TOMBSTONE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const CLICKHOUSE_ERASURE_TIMEOUT_MS = 10_000;
 const MAX_GDPR_ERASURES_PER_SWEEP = 25;
@@ -681,19 +549,6 @@ const gdprErasureAttemptsL1 = new Map<string, number>();
 const localDroppedByKey = new Map<string, number>();
 let totalSpilledLocal = 0;
 let enqueueShardCursor = 0;
-let adDailyStatsDedupCooldownUntil = 0;
-let lastDedupRollupMissingWarnTime = 0;
-let adDailyStatsRollupCooldownUntil = 0;
-let lastRollupMissingWarnTime = 0;
-
-export interface ClickHouseQueueTelemetry {
-  maxRedisQueueDepth: number;
-  maxOverflowDlqDepth: number;
-  shardCount: number;
-  droppedLocalByKey: Record<string, number>;
-  totalDroppedLocal: number;
-  totalSpilledLocal: number;
-}
 
 export function getClickHouseQueueTelemetry(): ClickHouseQueueTelemetry {
   const droppedLocalByKey: Record<string, number> = {};
@@ -990,44 +845,6 @@ async function clearActiveShardIfUnchanged(
   }
 }
 
-function formatClickHouseDateTime(ms: number): string {
-  return new Date(ms).toISOString().replace("T", " ").replace("Z", "");
-}
-
-function normalizeEventTimeAndDate(
-  rawTime: string | undefined,
-  rawDate: string | undefined,
-  fallbackMs: number
-): { event_time: string; event_date: string; event_ms: number } {
-  let eventMs = fallbackMs;
-  let eventTime = "";
-
-  if (typeof rawTime === "string" && rawTime.trim()) {
-    const trimmed = rawTime.trim();
-    const isoCandidate = trimmed.includes("T")
-      ? trimmed.endsWith("Z")
-        ? trimmed
-        : `${trimmed}Z`
-      : `${trimmed.replace(" ", "T")}Z`;
-    const parsed = Date.parse(isoCandidate);
-    if (Number.isFinite(parsed)) {
-      eventMs = parsed;
-      eventTime = formatClickHouseDateTime(parsed);
-    } else {
-      eventTime = trimmed;
-    }
-  } else {
-    eventTime = formatClickHouseDateTime(fallbackMs);
-  }
-
-  const eventDate =
-    typeof rawDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(rawDate.trim())
-      ? rawDate.trim()
-      : eventTime.slice(0, 10);
-
-  return { event_time: eventTime, event_date: eventDate, event_ms: eventMs };
-}
-
 function pseudonymizeClickHouseEmail(email: string): string {
   const normalized = String(email || "").toLowerCase().trim();
   if (!normalized) return "";
@@ -1262,174 +1079,14 @@ async function filterTombstonedRows<T extends { user_hash?: string }>(
 }
 
 function normalizeImpressionEvent(e: ClickHouseImpressionEvent): NormalizedImpressionRow | null {
-  const adId = String(e?.ad_id || "").trim();
-  if (!adId) return null;
-
-  const userHash =
-    typeof e.user_hash === "string" && e.user_hash.trim()
-      ? e.user_hash.trim()
-      : pseudonymizeClickHouseEmail(e.user_email);
-  if (!userHash) return null;
-
-  const nowMs = Date.now();
-  const explicitVer =
-    typeof e.event_ver === "number" && Number.isFinite(e.event_ver) && e.event_ver > 0
-      ? Math.floor(e.event_ver)
-      : 0;
-  const { event_time, event_date, event_ms } = normalizeEventTimeAndDate(
-    e.event_time,
-    e.event_date,
-    explicitVer || nowMs
-  );
-  const eventId =
-    typeof e.event_id === "string" && e.event_id.trim()
-      ? e.event_id.trim()
-      : crypto.randomUUID();
-  const eventVer = explicitVer || event_ms || nowMs;
-
-  const rawCpi = Number(e.cost_per_impression);
-  const row: NormalizedImpressionRow = {
-    event_id: eventId,
-    event_ver: eventVer,
-    event_time,
-    event_date,
-    ad_id: adId,
-    user_hash: userHash,
-    cost_per_impression: Number.isFinite(rawCpi) ? rawCpi : 0,
-    interaction_type: String(e.interaction_type || "view").slice(0, 64),
-    device_type: String(e.device_type || "unknown").slice(0, 64),
-    country: String(e.country || "XX").slice(0, 16),
-    count_delta: Math.max(1, Math.min(MAX_COUNT_DELTA, Math.floor(Number(e.count_delta) || 1))),
-  };
-  if (typeof e._retryCount === "number" && e._retryCount > 0) {
-    row._retryCount = Math.floor(e._retryCount);
-  }
-  return row;
+  return normalizeImpressionEventPure(e, pseudonymizeClickHouseEmail);
 }
 
 function normalizeCtaClickEvent(e: ClickHouseCtaClickEvent): NormalizedCtaClickRow | null {
-  const adId = String(e?.ad_id || "").trim();
-  if (!adId) return null;
-
-  const userHash =
-    typeof e.user_hash === "string" && e.user_hash.trim()
-      ? e.user_hash.trim()
-      : pseudonymizeClickHouseEmail(e.user_email);
-  if (!userHash) return null;
-
-  const nowMs = Date.now();
-  const explicitVer =
-    typeof e.event_ver === "number" && Number.isFinite(e.event_ver) && e.event_ver > 0
-      ? Math.floor(e.event_ver)
-      : 0;
-  const { event_time, event_date, event_ms } = normalizeEventTimeAndDate(
-    e.event_time,
-    e.event_date,
-    explicitVer || nowMs
-  );
-  const eventId =
-    typeof e.event_id === "string" && e.event_id.trim()
-      ? e.event_id.trim()
-      : crypto.randomUUID();
-  const eventVer = explicitVer || event_ms || nowMs;
-
-  const row: NormalizedCtaClickRow = {
-    event_id: eventId,
-    event_ver: eventVer,
-    event_time,
-    event_date,
-    ad_id: adId,
-    user_hash: userHash,
-    click_type: String(e.click_type || "product_cta").slice(0, 64),
-    click_delta: Math.max(1, Math.min(MAX_COUNT_DELTA, Math.floor(Number(e.click_delta) || 1))),
-  };
-  if (typeof e._retryCount === "number" && e._retryCount > 0) {
-    row._retryCount = Math.floor(e._retryCount);
-  }
-  return row;
-}
-
-function normalizeTrafficGeoRow(r: ClickHouseTrafficGeoRow): NormalizedTrafficGeoRow | null {
-  if (!r || !/^\d{4}-\d{2}-\d{2}$/.test(String(r.day_date || ""))) return null;
-  const visits = Math.max(0, Math.floor(Number(r.visits) || 0));
-  if (visits <= 0) return null;
-  const explicitVer =
-    typeof r.event_ver === "number" && Number.isFinite(r.event_ver) && r.event_ver > 0
-      ? Math.floor(r.event_ver)
-      : 0;
-  const row: NormalizedTrafficGeoRow = {
-    day_date: String(r.day_date),
-    country_code: String(r.country_code || "XX").slice(0, 8),
-    city: String(r.city || "").slice(0, 80),
-    visits,
-    event_ver: explicitVer || Date.now(),
-  };
-  if (typeof r._retryCount === "number" && r._retryCount > 0) {
-    row._retryCount = Math.floor(r._retryCount);
-  }
-  return row;
-}
-
-function stripRetryMeta<T extends { _retryCount?: number }>(row: T): Omit<T, "_retryCount"> {
-  const copy = { ...row };
-  delete copy._retryCount;
-  return copy;
+  return normalizeCtaClickEventPure(e, pseudonymizeClickHouseEmail);
 }
 
 const optionalTableCooldownUntil = new Map<string, number>();
-
-function getClickHouseDatabase(): string {
-  const raw = String(process.env.CLICKHOUSE_DATABASE || "default").trim();
-  return /^[A-Za-z0-9_]+$/.test(raw) ? raw : "default";
-}
-
-function isMissingClickHouseTableError(err: any): boolean {
-  const msg = String(err?.message || err || "").toLowerCase();
-  const code = String(err?.type || err?.code || "").toUpperCase();
-  return (
-    code === "UNKNOWN_TABLE" ||
-    code === "UNKNOWN_DATABASE" ||
-    code === "60" ||
-    code === "81" ||
-    msg.includes("unknown table") ||
-    msg.includes("unknown database") ||
-    msg.includes("does not exist")
-  );
-}
-
-function isUnknownTableError(err: any): boolean {
-  const typeUpper = String(err?.type ?? "").trim().toUpperCase();
-  const codeUpper = String(err?.code ?? "").trim().toUpperCase();
-  if (
-    typeUpper === "UNKNOWN_TABLE" ||
-    codeUpper === "UNKNOWN_TABLE" ||
-    codeUpper === "60"
-  ) {
-    return true;
-  }
-  // If ClickHouse returned an explicit non-UNKNOWN_TABLE type/code (e.g. UNKNOWN_DATABASE/81,
-  // ACCESS_DENIED/497, NO_SUCH_COLUMN_IN_TABLE/16, UNKNOWN_IDENTIFIER/47), never swallow it.
-  if (typeUpper || codeUpper) {
-    return false;
-  }
-  const msg = String(err?.message || err || "").toLowerCase();
-  if (
-    msg.includes("unknown database") ||
-    msg.includes("access denied") ||
-    msg.includes("not enough privileges") ||
-    /\b(column|identifier|database|function)\b.*\bdoes not exist\b/.test(msg)
-  ) {
-    return false;
-  }
-  return (
-    msg.includes("unknown table") ||
-    /\btable\b[^.]*(?:\.[^ ]+)?\s+(?:doesn't|does not) exist\b/.test(msg)
-  );
-}
-
-function isMissingRollupTableError(err: any): boolean {
-  return isUnknownTableError(err);
-}
 
 function warnRedisFallback(streamName: string, reason?: unknown) {
   const now = Date.now();
@@ -3409,398 +3066,45 @@ export async function streamImpressionsToClickHouse(
   return true;
 }
 
-function isFinalFallbackAllowed(): boolean {
-  return String(process.env.CLICKHOUSE_ALLOW_FINAL_FALLBACK || "true").trim().toLowerCase() !== "false";
-}
-
-function mapDeliveryCountRows(
-  rows: Array<{ ad_id?: string; total_delivered?: string | number }>
-): Record<string, number> {
-  const result: Record<string, number> = {};
-  for (const r of rows) {
-    if (r?.ad_id) {
-      result[r.ad_id] = Number(r.total_delivered || 0);
-    }
-  }
-  return result;
-}
-
-async function queryCampaignDeliveryCountsFallbackFinal(
-  client: ClickHouseClient,
-  db: string,
-  cleanAdIds?: string[]
-): Promise<Record<string, number>> {
-  const hasFilter = Array.isArray(cleanAdIds) && cleanAdIds.length > 0;
-  const whereClause = hasFilter
-    ? `WHERE ad_id IN ({adIds:Array(String)}) AND ${ROLLUP_VIEW_INTERACTION_TYPES_SQL}`
-    : `WHERE ${ROLLUP_VIEW_INTERACTION_TYPES_SQL}`;
-
-  const resultSet = await client.query({
-    query: `
-      SELECT ad_id, sum(count_delta) AS total_delivered
-      FROM ${db}.ad_impressions_v2 FINAL
-      ${whereClause}
-      GROUP BY ad_id
-    `,
-    query_params: hasFilter ? { adIds: cleanAdIds } : undefined,
-    format: "JSONEachRow",
-  });
-
-  const rows: { ad_id: string; total_delivered: string | number }[] = await resultSet.json();
-  resetClickHouseTransientBackoff();
-  return mapDeliveryCountRows(rows);
-}
-
-async function queryCampaignDeliveryCountsFromLegacyRollup(
-  client: ClickHouseClient,
-  db: string,
-  cleanAdIds?: string[]
-): Promise<Record<string, number>> {
-  const hasFilter = Array.isArray(cleanAdIds) && cleanAdIds.length > 0;
-  const whereClause = hasFilter ? "WHERE ad_id IN ({adIds:Array(String)})" : "";
-  const resultSet = await client.query({
-    query: `
-      SELECT ad_id, sum(views + mutual_views) AS total_delivered
-      FROM ${db}.ad_daily_stats
-      ${whereClause}
-      GROUP BY ad_id
-    `,
-    query_params: hasFilter ? { adIds: cleanAdIds } : undefined,
-    format: "JSONEachRow",
-  });
-
-  const rows: { ad_id: string; total_delivered: string | number }[] = await resultSet.json();
-  resetClickHouseTransientBackoff();
-  return mapDeliveryCountRows(rows);
-}
+const clickHouseQueryDeps = {
+  getClickHouseClient,
+  resetClickHouseTransientBackoff,
+  handleClickHouseOfflineError,
+  rollupViewInteractionTypesSql: ROLLUP_VIEW_INTERACTION_TYPES_SQL,
+};
 
 /**
  * Fast analytical query to retrieve campaign delivery counts from ClickHouse.
- * Primary path reads the retry-proof `AggregatingMergeTree` rollup table
- * (`default.ad_daily_stats_dedup`, ORDER BY `(ad_id, event_date)`) WITHOUT `FINAL`,
- * using `uniqExactMerge(views_state) + uniqExactMerge(mutual_views_state)`.
- * Backward-compatible rollout fallback chain:
- *   1. ONLY when `ad_daily_stats_dedup` returns `UNKNOWN_TABLE` (code `60`), cools down
- *      for 10m and falls back to `default.ad_daily_stats`.
- *   2. ONLY when `ad_daily_stats` also returns `UNKNOWN_TABLE` (code `60`) AND
- *      `CLICKHOUSE_ALLOW_FINAL_FALLBACK` is not `"false"`, cools down for 10m and
- *      falls back to scoped `ad_impressions_v2 FINAL`.
- * Unexpected errors (including `UNKNOWN_DATABASE` or missing columns) never trigger
- * a fallback. Explicit empty `adIds` arrays return `{}` without scanning.
+ * Primary path reads `default.ad_daily_stats_dedup` WITHOUT `FINAL`, falling back to
+ * `ad_daily_stats` and optional scoped `ad_impressions_v2 FINAL` on `UNKNOWN_TABLE`.
  */
 export async function getCampaignDeliveryCounts(adIds?: string[]): Promise<Record<string, number>> {
-  let cleanAdIds: string[] | undefined;
-  if (Array.isArray(adIds)) {
-    cleanAdIds = Array.from(
-      new Set(adIds.map((id) => String(id || "").trim()).filter(Boolean))
-    );
-    if (cleanAdIds.length === 0) return {};
-  }
-
-  const client = getClickHouseClient();
-  if (!client) return {};
-
-  const db = getClickHouseDatabase();
-  const hasFilter = Array.isArray(cleanAdIds) && cleanAdIds.length > 0;
-  const allowFinalFallback = isFinalFallbackAllowed();
-
-  if (Date.now() >= adDailyStatsDedupCooldownUntil) {
-    const whereClause = hasFilter ? "WHERE ad_id IN ({adIds:Array(String)})" : "";
-    try {
-      const resultSet = await client.query({
-        query: `
-          SELECT ad_id, uniqExactMerge(views_state) + uniqExactMerge(mutual_views_state) AS total_delivered
-          FROM ${db}.ad_daily_stats_dedup
-          ${whereClause}
-          GROUP BY ad_id
-        `,
-        query_params: hasFilter ? { adIds: cleanAdIds } : undefined,
-        format: "JSONEachRow",
-      });
-
-      const rows: { ad_id: string; total_delivered: string | number }[] = await resultSet.json();
-      resetClickHouseTransientBackoff();
-      return mapDeliveryCountRows(rows);
-    } catch (err: any) {
-      if (!isMissingRollupTableError(err)) {
-        handleClickHouseOfflineError("delivery counts dedup rollup query", err);
-        return {};
-      }
-      adDailyStatsDedupCooldownUntil = Date.now() + ROLLUP_MISSING_COOLDOWN_MS;
-      const now = Date.now();
-      if (now - lastDedupRollupMissingWarnTime > 60_000) {
-        lastDedupRollupMissingWarnTime = now;
-        console.warn(
-          JSON.stringify({
-            level: "warn",
-            event: "clickhouse_dedup_rollup_table_missing",
-            table: `${db}.ad_daily_stats_dedup`,
-            fallback_table: `${db}.ad_daily_stats`,
-            action: "Apply scripts/clickhouse/005_dedup_ad_daily_stats_views.sql (and historical backfill) for deduplicated view reads.",
-            ts: new Date().toISOString(),
-          })
-        );
-      }
-    }
-  }
-
-  if (Date.now() < adDailyStatsRollupCooldownUntil) {
-    if (!allowFinalFallback) return {};
-    try {
-      return await queryCampaignDeliveryCountsFallbackFinal(client, db, cleanAdIds);
-    } catch (err: any) {
-      handleClickHouseOfflineError("delivery counts FINAL fallback query", err);
-      return {};
-    }
-  }
-
-  try {
-    return await queryCampaignDeliveryCountsFromLegacyRollup(client, db, cleanAdIds);
-  } catch (err: any) {
-    if (isMissingRollupTableError(err)) {
-      adDailyStatsRollupCooldownUntil = Date.now() + ROLLUP_MISSING_COOLDOWN_MS;
-      const now = Date.now();
-      if (now - lastRollupMissingWarnTime > 60_000) {
-        lastRollupMissingWarnTime = now;
-        console.warn(
-          JSON.stringify({
-            level: "warn",
-            event: "clickhouse_rollup_table_missing",
-            table: `${db}.ad_daily_stats`,
-            final_fallback_enabled: allowFinalFallback,
-            action: "Apply scripts/clickhouse/004_ad_daily_stats_mv.sql (and historical backfill) to eliminate FINAL reads.",
-            ts: new Date().toISOString(),
-          })
-        );
-      }
-      if (!allowFinalFallback) return {};
-      try {
-        return await queryCampaignDeliveryCountsFallbackFinal(client, db, cleanAdIds);
-      } catch (fallbackErr: any) {
-        handleClickHouseOfflineError("delivery counts FINAL fallback query", fallbackErr);
-        return {};
-      }
-    }
-    handleClickHouseOfflineError("delivery counts rollup query", err);
-    return {};
-  }
-}
-
-export interface ClickHouseAdDailySeriesRow {
-  ad_id: string;
-  event_date: string;
-  views: number;
-  mutual_views: number;
-  earns: number;
+  return queryCampaignDeliveryCounts(clickHouseQueryDeps, adIds);
 }
 
 /**
  * Reads per-ad daily view counts from ClickHouse `ad_daily_stats_dedup` (or `ad_daily_stats`
- * when dedup table is absent). Returns `null` when ClickHouse is unconfigured or unavailable
- * so callers fall back cleanly to bounded Postgres queries.
+ * when dedup table is absent). Returns `null` when ClickHouse is unconfigured or unavailable.
  */
 export async function getAdDailyStatsSeriesFromClickHouse(
   adIds: string[],
   windowStartDate: string
 ): Promise<ClickHouseAdDailySeriesRow[] | null> {
-  const cleanAdIds = Array.from(
-    new Set((adIds || []).map((id) => String(id || "").trim()).filter(Boolean))
-  ).slice(0, 500);
-  if (cleanAdIds.length === 0) return [];
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(windowStartDate)) return null;
-
-  const client = getClickHouseClient();
-  if (!client) return null;
-  const db = getClickHouseDatabase();
-
-  if (Date.now() >= adDailyStatsDedupCooldownUntil) {
-    try {
-      const resultSet = await client.query({
-        query: `
-          SELECT
-            ad_id,
-            toString(event_date) AS event_date,
-            toUInt64(uniqExactMerge(views_state)) AS views,
-            toUInt64(uniqExactMerge(mutual_views_state)) AS mutual_views,
-            toUInt64(uniqExactMerge(earns_state)) AS earns
-          FROM ${db}.ad_daily_stats_dedup
-          WHERE ad_id IN ({adIds:Array(String)})
-            AND event_date >= toDate({windowStart:String})
-          GROUP BY ad_id, event_date
-          ORDER BY event_date ASC
-        `,
-        query_params: { adIds: cleanAdIds, windowStart: windowStartDate },
-        format: "JSONEachRow",
-      });
-      const rows: Array<Record<string, unknown>> = await resultSet.json();
-      resetClickHouseTransientBackoff();
-      return rows.map((r) => ({
-        ad_id: String(r.ad_id || ""),
-        event_date: String(r.event_date || "").slice(0, 10),
-        views: Math.max(0, Number(r.views || 0)),
-        mutual_views: Math.max(0, Number(r.mutual_views || 0)),
-        earns: Math.max(0, Number(r.earns || 0)),
-      }));
-    } catch (err: any) {
-      if (!isMissingRollupTableError(err)) {
-        handleClickHouseOfflineError("ad daily series dedup query", err);
-        return null;
-      }
-      adDailyStatsDedupCooldownUntil = Date.now() + ROLLUP_MISSING_COOLDOWN_MS;
-    }
-  }
-
-  if (Date.now() >= adDailyStatsRollupCooldownUntil) {
-    try {
-      const resultSet = await client.query({
-        query: `
-          SELECT
-            ad_id,
-            toString(event_date) AS event_date,
-            toUInt64(sum(views)) AS views,
-            toUInt64(sum(mutual_views)) AS mutual_views,
-            toUInt64(0) AS earns
-          FROM ${db}.ad_daily_stats
-          WHERE ad_id IN ({adIds:Array(String)})
-            AND event_date >= toDate({windowStart:String})
-          GROUP BY ad_id, event_date
-          ORDER BY event_date ASC
-        `,
-        query_params: { adIds: cleanAdIds, windowStart: windowStartDate },
-        format: "JSONEachRow",
-      });
-      const rows: Array<Record<string, unknown>> = await resultSet.json();
-      resetClickHouseTransientBackoff();
-      return rows.map((r) => ({
-        ad_id: String(r.ad_id || ""),
-        event_date: String(r.event_date || "").slice(0, 10),
-        views: Math.max(0, Number(r.views || 0)),
-        mutual_views: Math.max(0, Number(r.mutual_views || 0)),
-        earns: 0,
-      }));
-    } catch (err: any) {
-      if (isMissingRollupTableError(err)) {
-        adDailyStatsRollupCooldownUntil = Date.now() + ROLLUP_MISSING_COOLDOWN_MS;
-      } else {
-        handleClickHouseOfflineError("ad daily series rollup query", err);
-      }
-    }
-  }
-
-  return null;
-}
-
-export interface ClickHousePlatformDailyPoint {
-  event_date: string;
-  views: number;
-  mutual_views: number;
-  earns: number;
+  return queryAdDailyStatsSeriesFromClickHouse(clickHouseQueryDeps, adIds, windowStartDate);
 }
 
 /**
  * Reads platform-wide daily view totals from ClickHouse rollup tables without `FINAL`.
- * Returns `null` when ClickHouse is unconfigured or unavailable.
  */
 export async function getPlatformDailyImpressionSeriesFromClickHouse(
   windowStartDate: string
 ): Promise<ClickHousePlatformDailyPoint[] | null> {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(windowStartDate)) return null;
-  const client = getClickHouseClient();
-  if (!client) return null;
-  const db = getClickHouseDatabase();
-
-  if (Date.now() >= adDailyStatsDedupCooldownUntil) {
-    try {
-      const resultSet = await client.query({
-        query: `
-          SELECT
-            toString(event_date) AS event_date,
-            toUInt64(sum(views_cnt)) AS views,
-            toUInt64(sum(mutual_cnt)) AS mutual_views,
-            toUInt64(sum(earns_cnt)) AS earns
-          FROM (
-            SELECT
-              ad_id,
-              event_date,
-              uniqExactMerge(views_state) AS views_cnt,
-              uniqExactMerge(mutual_views_state) AS mutual_cnt,
-              uniqExactMerge(earns_state) AS earns_cnt
-            FROM ${db}.ad_daily_stats_dedup
-            WHERE event_date >= toDate({windowStart:String})
-            GROUP BY ad_id, event_date
-          )
-          GROUP BY event_date
-          ORDER BY event_date ASC
-        `,
-        query_params: { windowStart: windowStartDate },
-        format: "JSONEachRow",
-      });
-      const rows: Array<Record<string, unknown>> = await resultSet.json();
-      resetClickHouseTransientBackoff();
-      return rows.map((r) => ({
-        event_date: String(r.event_date || "").slice(0, 10),
-        views: Math.max(0, Number(r.views || 0)),
-        mutual_views: Math.max(0, Number(r.mutual_views || 0)),
-        earns: Math.max(0, Number(r.earns || 0)),
-      }));
-    } catch (err: any) {
-      if (!isMissingRollupTableError(err)) {
-        handleClickHouseOfflineError("platform daily impressions dedup query", err);
-        return null;
-      }
-      adDailyStatsDedupCooldownUntil = Date.now() + ROLLUP_MISSING_COOLDOWN_MS;
-    }
-  }
-
-  if (Date.now() >= adDailyStatsRollupCooldownUntil) {
-    try {
-      const resultSet = await client.query({
-        query: `
-          SELECT
-            toString(event_date) AS event_date,
-            toUInt64(sum(views)) AS views,
-            toUInt64(sum(mutual_views)) AS mutual_views,
-            toUInt64(0) AS earns
-          FROM ${db}.ad_daily_stats
-          WHERE event_date >= toDate({windowStart:String})
-          GROUP BY event_date
-          ORDER BY event_date ASC
-        `,
-        query_params: { windowStart: windowStartDate },
-        format: "JSONEachRow",
-      });
-      const rows: Array<Record<string, unknown>> = await resultSet.json();
-      resetClickHouseTransientBackoff();
-      return rows.map((r) => ({
-        event_date: String(r.event_date || "").slice(0, 10),
-        views: Math.max(0, Number(r.views || 0)),
-        mutual_views: Math.max(0, Number(r.mutual_views || 0)),
-        earns: 0,
-      }));
-    } catch (err: any) {
-      if (isMissingRollupTableError(err)) {
-        adDailyStatsRollupCooldownUntil = Date.now() + ROLLUP_MISSING_COOLDOWN_MS;
-      } else {
-        handleClickHouseOfflineError("platform daily impressions rollup query", err);
-      }
-    }
-  }
-
-  return null;
-}
-
-export interface ClickHouseTrafficGeoSummary {
-  countries: Array<{ country_code: string; visits: number }>;
-  cities: Array<{ country_code: string; city: string; visits: number }>;
-  totalCountryVisits: number;
-  totalCityVisits: number;
+  return queryPlatformDailyImpressionSeriesFromClickHouse(clickHouseQueryDeps, windowStartDate);
 }
 
 /**
  * Reads aggregated geo traffic rollups and TRUE global denominators from ClickHouse
- * `default.traffic_geo_daily` using deduplicated `max(visits)` per `(day_date, country_code, city)`
- * so unmerged ReplacingMergeTree parts never double-count and `sharePct` uses exact totals.
- * Returns `null` when ClickHouse is unconfigured or unavailable.
+ * `default.traffic_geo_daily`.
  */
 export async function getTrafficGeoRollupsFromClickHouse(
   startDate: string,
@@ -3808,98 +3112,11 @@ export async function getTrafficGeoRollupsFromClickHouse(
   limitCountries = 40,
   limitCities = 30
 ): Promise<ClickHouseTrafficGeoSummary | null> {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
-    return null;
-  }
-  if (startDate > endDate) {
-    return { countries: [], cities: [], totalCountryVisits: 0, totalCityVisits: 0 };
-  }
-  const client = getClickHouseClient();
-  if (!client) return null;
-  const db = getClickHouseDatabase();
-  const safeLimitCountries = Math.max(1, Math.min(200, Math.floor(limitCountries || 40)));
-  const safeLimitCities = Math.max(1, Math.min(200, Math.floor(limitCities || 30)));
-
-  try {
-    const [countryRes, cityRes, totalsRes] = await Promise.all([
-      client.query({
-        query: `
-          SELECT country_code, toUInt64(sum(day_visits)) AS visits
-          FROM (
-            SELECT day_date, country_code, max(visits) AS day_visits
-            FROM ${db}.traffic_geo_daily
-            WHERE day_date >= toDate({startDate:String})
-              AND day_date <= toDate({endDate:String})
-              AND city = ''
-            GROUP BY day_date, country_code
-          )
-          GROUP BY country_code
-          ORDER BY visits DESC
-          LIMIT {lim:UInt32}
-        `,
-        query_params: { startDate, endDate, lim: safeLimitCountries },
-        format: "JSONEachRow",
-      }),
-      client.query({
-        query: `
-          SELECT country_code, city, toUInt64(sum(day_visits)) AS visits
-          FROM (
-            SELECT day_date, country_code, city, max(visits) AS day_visits
-            FROM ${db}.traffic_geo_daily
-            WHERE day_date >= toDate({startDate:String})
-              AND day_date <= toDate({endDate:String})
-              AND city != ''
-            GROUP BY day_date, country_code, city
-          )
-          GROUP BY country_code, city
-          ORDER BY visits DESC
-          LIMIT {lim:UInt32}
-        `,
-        query_params: { startDate, endDate, lim: safeLimitCities },
-        format: "JSONEachRow",
-      }),
-      client.query({
-        query: `
-          SELECT
-            toUInt64(sumIf(day_visits, city = '')) AS total_country_visits,
-            toUInt64(sumIf(day_visits, city != '')) AS total_city_visits
-          FROM (
-            SELECT day_date, country_code, city, max(visits) AS day_visits
-            FROM ${db}.traffic_geo_daily
-            WHERE day_date >= toDate({startDate:String})
-              AND day_date <= toDate({endDate:String})
-            GROUP BY day_date, country_code, city
-          )
-        `,
-        query_params: { startDate, endDate },
-        format: "JSONEachRow",
-      }),
-    ]);
-
-    const [countryRows, cityRows, totalRows] = (await Promise.all([
-      countryRes.json(),
-      cityRes.json(),
-      totalsRes.json(),
-    ])) as [Array<Record<string, unknown>>, Array<Record<string, unknown>>, Array<Record<string, unknown>>];
-
-    resetClickHouseTransientBackoff();
-    return {
-      countries: countryRows.map((r) => ({
-        country_code: String(r.country_code || "XX").toUpperCase(),
-        visits: Math.max(0, Number(r.visits || 0)),
-      })),
-      cities: cityRows.map((r) => ({
-        country_code: String(r.country_code || "XX").toUpperCase(),
-        city: String(r.city || "").trim(),
-        visits: Math.max(0, Number(r.visits || 0)),
-      })),
-      totalCountryVisits: Math.max(0, Number(totalRows?.[0]?.total_country_visits || 0)),
-      totalCityVisits: Math.max(0, Number(totalRows?.[0]?.total_city_visits || 0)),
-    };
-  } catch (err: any) {
-    if (!isUnknownTableError(err)) {
-      handleClickHouseOfflineError("traffic geo rollup query", err);
-    }
-    return null;
-  }
+  return queryTrafficGeoRollupsFromClickHouse(
+    clickHouseQueryDeps,
+    startDate,
+    endDate,
+    limitCountries,
+    limitCities
+  );
 }

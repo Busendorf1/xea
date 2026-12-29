@@ -163,6 +163,7 @@ const ALLOWED_RECOVERY_TABLES = new Set([
   "newsactive",
   "users",
   "help_tickets",
+  "help_ticket_events",
   "notifications",
   "global_announcements",
   "read_announcements",
@@ -276,6 +277,18 @@ async function bustCachesAfterRecovery(params: {
 
   if (tables.has("news") || tables.has("newsactive")) {
     tasks.push(invalidateAllHighlights());
+  }
+
+  if (tables.has("help_tickets") || tables.has("help_ticket_events")) {
+    tasks.push(
+      import("@/lib/helpcenter/cache").then(
+        ({ invalidateAdminHelpTicketCaches, invalidateUserHelpTicketCache }) =>
+          Promise.allSettled([
+            invalidateAdminHelpTicketCaches(),
+            ...emails.map((email) => invalidateUserHelpTicketCache(email)),
+          ])
+      )
+    );
   }
 
   const delSingleKey = (key: string): Promise<unknown> =>
@@ -602,16 +615,20 @@ export async function rollbackRecoveryTrashItem(
 
   for (const rel of relatedList) {
     if (Array.isArray(rel.rows) && rel.rows.length > 0) {
-      const { error: relErr } = await supabaseAdmin.from(rel.table).upsert(rel.rows);
-      if (relErr) {
-        console.error(
-          `❌ Primary row ${sourceTable}:${sourceId} restored, but related table ${rel.table} upsert failed (keeping trash claim closed):`,
-          relErr
-        );
-        return {
-          success: false,
-          error: `Primary record restored, but failed to restore related rows in ${rel.table}: ${relErr.message}`,
-        };
+      const RELATED_UPSERT_CHUNK = 500;
+      for (let i = 0; i < rel.rows.length; i += RELATED_UPSERT_CHUNK) {
+        const chunk = rel.rows.slice(i, i + RELATED_UPSERT_CHUNK);
+        const { error: relErr } = await supabaseAdmin.from(rel.table).upsert(chunk);
+        if (relErr) {
+          console.error(
+            `❌ Primary row ${sourceTable}:${sourceId} restored, but related table ${rel.table} upsert failed (keeping trash claim closed):`,
+            relErr
+          );
+          return {
+            success: false,
+            error: `Primary record restored, but failed to restore related rows in ${rel.table}: ${relErr.message}`,
+          };
+        }
       }
     }
   }

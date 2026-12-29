@@ -1,6 +1,9 @@
 import supabaseAdmin from "../utils/dbAdmin";
 import redisConnection, { isRedisReady, scanDeletePattern } from "../redis";
-import { getAllCategoryBidZsetKeys } from "../feed/categoryPoolKeys";
+import {
+  FEED_POOL_VERSION_KEY,
+  getAllCategoryBidZsetKeys,
+} from "../feed/categoryPoolKeys";
 import { REDIS_BUDGET_PREFIX } from "../impressions/constants";
 import {
   evictAdFromL1FeedCaches,
@@ -57,6 +60,9 @@ export const adminCampaignActionSchema = z.object({
     "save_highlight_edit",
     "direct_post_ad",
     "direct_post_highlight",
+    "update_delivery_control",
+    "bulk_update_delivery_control",
+    "run_rollover_sweep",
   ]),
   id: z.string().optional(),
   payload: z.record(z.string(), z.any()).optional(),
@@ -104,8 +110,11 @@ export const ALLOWED_AD_EDIT_FIELDS = [
   "custom_sponsor_name",
   "custom_sponsor_handle",
   "custom_sponsor_logo",
+  "scheduled_start_at",
+  "scheduled_end_at",
   "target_behavior_segments",
   "target_user_emails",
+  "retarget_spec",
   "admin_statement",
   "is_paused",
 ] as const;
@@ -177,8 +186,11 @@ export const ALLOWED_DIRECT_AD_FIELDS = [
   "custom_sponsor_name",
   "custom_sponsor_handle",
   "custom_sponsor_logo",
+  "scheduled_start_at",
+  "scheduled_end_at",
   "target_behavior_segments",
   "target_user_emails",
+  "retarget_spec",
 ] as const;
 
 export const ALLOWED_DIRECT_HIGHLIGHT_FIELDS = [
@@ -589,14 +601,21 @@ export async function invalidateAdminCampaignCache(
               pipeline.del(`hl:meta:${targetId}`);
             }
           }
-          if (action?.includes("ad")) {
+          let usedFeedVersionBump = false;
+          const affectsAdFeedPool =
+            Boolean(action?.includes("ad")) ||
+            Boolean(action?.includes("delivery_control")) ||
+            action === "run_rollover_sweep";
+          if (affectsAdFeedPool) {
             pipeline.del("campaigns:shared_pool:v1");
-            if (targetId) {
-              pipeline.del(
-                `${REDIS_BUDGET_PREFIX}${targetId}`,
-                `ad:unavailable:${targetId}`,
-                `ad:public:status:${targetId}`
-              );
+            if (typeof (pipeline as any).incr === "function") {
+              (pipeline as any).incr(FEED_POOL_VERSION_KEY);
+              usedFeedVersionBump = true;
+            }
+            if (targetId && action !== "bulk_update_delivery_control") {
+              pipeline.del(`${REDIS_BUDGET_PREFIX}${targetId}`);
+              pipeline.del(`ad:unavailable:${targetId}`);
+              pipeline.del(`ad:public:status:${targetId}`);
               for (const bidKey of getAllCategoryBidZsetKeys()) {
                 pipeline.zrem(bidKey, targetId);
               }
@@ -608,7 +627,7 @@ export async function invalidateAdminCampaignCache(
           if (!usedVersionBump) {
             scanTasks.push(scanDeletePattern(`${ADMIN_CAMPAIGNS_CACHE_PREFIX}*`));
           }
-          if (action?.includes("ad")) {
+          if (affectsAdFeedPool && !usedFeedVersionBump) {
             scanTasks.push(scanDeletePattern("feed:ads:*"));
             scanTasks.push(scanDeletePattern("feed:ad_ids:*"));
             scanTasks.push(scanDeletePattern("pool:cat:zset:*"));

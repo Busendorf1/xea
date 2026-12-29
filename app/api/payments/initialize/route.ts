@@ -732,10 +732,14 @@ export async function POST(req: NextRequest) {
         if (!pricing.ok) {
           return NextResponse.json({ error: pricing.error }, { status: pricing.status });
         }
+        const contExtUsed = Math.max(0, Math.min(30, Math.floor(Number(compRow.extension_days_used || 0))));
+        const contBaseDays = contExtUsed > 0
+          ? Math.max(1, Math.min(90, Math.floor(Number(compRow.campaign_days || 1)) - contExtUsed))
+          : Math.max(1, Math.min(90, Math.floor(Number(compRow.campaign_days || 1))));
         const capacity = await assessAdDeliveryCapacity(supabaseAdmin, {
           requestedImpressions: pricing.impressionsCount,
           userFrequencyCap: compRow.user_frequency_cap ?? 1,
-          campaignDays: compRow.campaign_days ?? 1,
+          campaignDays: contBaseDays,
           targetingAll: Boolean(compRow.targeting_all),
           country: compRow.country ?? null,
           state: compRow.state ?? null,

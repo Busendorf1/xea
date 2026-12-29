@@ -298,13 +298,37 @@ export async function POST(req: NextRequest) {
     }
     const resolvedIsAiContent = !!(highlightData.isAiContent ?? highlightData.is_ai_content);
     const { isAdminEmail } = await import("@/lib/authHelper");
+    const { sanitizeAdminBrandName, sanitizeAdminExternalUrl } = await import(
+      "@/lib/admin/adminCampaignShared"
+    );
     const isAdmin = isAdminEmail(emailLower);
     const resolvedSponsorName = isAdmin
-      ? highlightData.customSponsorName || highlightData.custom_sponsor_name || null
+      ? sanitizeAdminBrandName(
+          highlightData.customBrandName ??
+            highlightData.custom_brand_name ??
+            highlightData.customSponsorName ??
+            highlightData.custom_sponsor_name
+        )
       : null;
     const resolvedSponsorHandle = isAdmin
-      ? highlightData.customSponsorHandle || highlightData.custom_sponsor_handle || null
+      ? sanitizeAdminBrandName(
+          highlightData.customSponsorHandle ?? highlightData.custom_sponsor_handle
+        )
       : null;
+    let resolvedSponsorLogo: string | null = null;
+    if (isAdmin) {
+      const logoRes = sanitizeAdminExternalUrl(
+        highlightData.customLogoUrl ??
+          highlightData.custom_logo_url ??
+          highlightData.customSponsorLogo ??
+          highlightData.custom_sponsor_logo,
+        "Custom Logo URL"
+      );
+      if (!logoRes.ok) {
+        return NextResponse.json({ error: logoRes.error }, { status: 400 });
+      }
+      resolvedSponsorLogo = logoRes.url;
+    }
 
     const rawScheduledStart = highlightData.scheduledStartAt || highlightData.scheduled_start_at || null;
     let parsedScheduledStart: string | null = null;
@@ -515,6 +539,12 @@ export async function POST(req: NextRequest) {
         boosted_amount: preservedBoostedAmount,
         custom_sponsor_name: resolvedSponsorName,
         custom_sponsor_handle: resolvedSponsorHandle,
+        ...(isAdmin
+          ? {
+              custom_brand_name: resolvedSponsorName,
+              custom_logo_url: resolvedSponsorLogo,
+            }
+          : {}),
         admin_statement: "Status: Pending review",
         user_email: ownerEmailForUpdate,
         is_admin_post: isAdmin,
@@ -546,6 +576,8 @@ export async function POST(req: NextRequest) {
         const msg = String(writeErr.message || "").toLowerCase();
         if (msg.includes("editing_id")) delete fallbackPayload.editing_id;
         if (msg.includes("scheduled_start_at")) delete fallbackPayload.scheduled_start_at;
+        if (msg.includes("custom_brand_name")) delete fallbackPayload.custom_brand_name;
+        if (msg.includes("custom_logo_url")) delete fallbackPayload.custom_logo_url;
         if (msg.includes("status") && !msg.includes("payment_status")) delete fallbackPayload.status;
         if (msg.includes("approved_at")) delete fallbackPayload.approved_at;
         if (msg.includes("payment_status")) delete fallbackPayload.payment_status;
@@ -642,6 +674,12 @@ export async function POST(req: NextRequest) {
       total_cost: canonicalTotalCostNgn,
       custom_sponsor_name: resolvedSponsorName,
       custom_sponsor_handle: resolvedSponsorHandle,
+      ...(isAdmin
+        ? {
+            custom_brand_name: resolvedSponsorName,
+            custom_logo_url: resolvedSponsorLogo,
+          }
+        : {}),
       user_email: emailLower,
       is_admin_post: isAdmin,
       is_ai_content: resolvedIsAiContent,
@@ -662,13 +700,25 @@ export async function POST(req: NextRequest) {
 
     if (
       insertErr &&
-      parsedScheduledStart &&
       isMissingColumnErrorWeb(insertErr) &&
-      String(insertErr.message || "").toLowerCase().includes("scheduled_start_at")
+      /(scheduled_start_at|custom_brand_name|custom_logo_url)/i.test(
+        String(insertErr.message || "")
+      )
     ) {
+      const fallbackInsertRow: Record<string, any> = { ...baseInsertRow };
+      const msgLower = String(insertErr.message || "").toLowerCase();
+      if (msgLower.includes("custom_brand_name")) delete fallbackInsertRow.custom_brand_name;
+      if (msgLower.includes("custom_logo_url")) delete fallbackInsertRow.custom_logo_url;
       const fbInsert = await supabaseAdmin
         .from("news")
-        .insert([baseInsertRow])
+        .insert([
+          {
+            ...fallbackInsertRow,
+            ...(parsedScheduledStart && !msgLower.includes("scheduled_start_at")
+              ? { scheduled_start_at: parsedScheduledStart }
+              : {}),
+          },
+        ])
         .select("id")
         .single();
       inserted = fbInsert.data;

@@ -77,6 +77,11 @@ export async function flushRealtimeBuffersAndShards(): Promise<void> {
     flushPendingAffiliateYield(),
     supabaseAdmin.rpc("flush_affiliate_yield_shards_atomic", { p_target_email: null }),
     supabaseAdmin.rpc("flush_agent_commission_shards_atomic", { p_target_email: null, p_limit: 500 }),
+    supabaseAdmin.rpc("flush_ad_pitch_shards_batch", { p_max_ads: 500 }),
+    import("@/lib/bookmarks/pinShardDeltas").then(({ flushAdPinShardsWithLock }) =>
+      flushAdPinShardsWithLock({ maxAds: 500, maxBatches: 4 })
+    ),
+    supabaseAdmin.rpc("flush_advertiser_audience_stats_shards_batch", { p_max_advertisers: 500 }),
   ]);
 }
 
@@ -485,33 +490,168 @@ export async function advanceHighlightBroadeningStagesTask(): Promise<void> {
 }
 
 export async function purgeResolvedHelpTicketsTask(
-  ctx: Pick<DatabaseCleanupContext, "cronBatchId" | "deleteBatch">
+  ctx: Pick<DatabaseCleanupContext, "cronBatchId" | "archiveRows">
 ): Promise<void> {
   try {
-    console.log("🧹 Cron: Purging resolved help tickets older than 24 hours...");
+    console.log("Cron: Archiving closed help tickets older than 365 days...");
     const { error: errTickets } = await supabaseAdmin.rpc("delete_resolved_help_tickets");
-    if (errTickets) {
-      console.warn(
-        "⚠️ Cron: RPC delete_resolved_help_tickets failed, executing direct fallback deletion:",
+    if (!errTickets) {
+      console.log("Cron: Closed help ticket retention check completed.");
+      return;
+    }
+
+    const code = String((errTickets as { code?: unknown })?.code || "").toUpperCase();
+    const msg = String(errTickets.message || "").toLowerCase();
+    const isMissingRpc =
+      code === "42883" ||
+      code === "PGRST202" ||
+      msg.includes("does not exist") ||
+      msg.includes("could not find the function");
+    if (!isMissingRpc) {
+      // Never fall back to a bare parent delete on transient/timeout errors (ON DELETE CASCADE wipes history).
+      console.error(
+        "Cron: RPC delete_resolved_help_tickets failed; aborting archival to preserve ticket history:",
         errTickets.message
       );
-      const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-      await ctx.deleteBatch(
-        "help_tickets",
-        (q) => q.not("resolved_at", "is", null).lt("resolved_at", twentyFourHoursAgo),
-        CRON_DELETE_BATCH_SIZE,
-        CRON_DELETE_MAX_BATCHES,
-        {
-          actionType: "cron_resolved_ticket",
-          reason: "Auto-deleted resolved help ticket (>24h)",
-          batchId: ctx.cronBatchId,
+      return;
+    }
+
+    console.warn(
+      "Cron: RPC delete_resolved_help_tickets missing, executing history-preserving fallback archival:",
+      errTickets.message
+    );
+    const retentionCutoff = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000).toISOString();
+    const FALLBACK_TICKET_BATCH = 50;
+    const MAX_ARCHIVED_EVENTS_PER_TICKET = 5000;
+    const EVENT_CHUNK_SIZE = 1000;
+    let cursor: { resolvedAt: string; id: string } | null = null;
+
+    for (let batch = 0; batch < CRON_DELETE_MAX_BATCHES; batch++) {
+      let selQuery = supabaseAdmin
+        .from("help_tickets")
+        .select("*")
+        .eq("status", "closed")
+        .not("resolved_at", "is", null)
+        .lt("resolved_at", retentionCutoff);
+      if (cursor) {
+        selQuery = selQuery.or(
+          `resolved_at.gt.${cursor.resolvedAt},and(resolved_at.eq.${cursor.resolvedAt},id.gt.${cursor.id})`
+        );
+      }
+      const { data: ticketRows, error: selErr } = await selQuery
+        .order("resolved_at", { ascending: true })
+        .order("id", { ascending: true })
+        .limit(FALLBACK_TICKET_BATCH);
+
+      if (selErr || !Array.isArray(ticketRows) || ticketRows.length === 0) {
+        if (selErr) {
+          console.error("Cron: Failed selecting expired closed help tickets:", selErr.message);
         }
-      );
-    } else {
-      console.log("✅ Cron: Resolved help tickets purged successfully.");
+        break;
+      }
+
+      const lastRow = ticketRows[ticketRows.length - 1] as Record<string, any>;
+      if (lastRow?.resolved_at && lastRow?.id) {
+        cursor = { resolvedAt: String(lastRow.resolved_at), id: String(lastRow.id) };
+      }
+
+      const eligibleTickets: Record<string, any>[] = [];
+      const relatedRowsBySourceId: Record<string, Array<{ table: string; rows: Record<string, any>[] }>> = {};
+      let abortAll = false;
+
+      for (const row of ticketRows as Record<string, any>[]) {
+        const ticketId = String(row?.id || "").trim();
+        if (!ticketId) continue;
+
+        const archivedEvents: Record<string, any>[] = [];
+        let offset = 0;
+        let skipTicket = false;
+        let eventsTableMissing = false;
+
+        while (offset < MAX_ARCHIVED_EVENTS_PER_TICKET + 1) {
+          const evRes = await supabaseAdmin
+            .from("help_ticket_events")
+            .select("*")
+            .eq("ticket_id", ticketId)
+            .order("created_at", { ascending: true })
+            .order("id", { ascending: true })
+            .range(offset, offset + EVENT_CHUNK_SIZE - 1);
+
+          if (evRes?.error) {
+            const evCode = String((evRes.error as { code?: unknown })?.code || "").toUpperCase();
+            const evMsg = String(evRes.error.message || "").toLowerCase();
+            if (evCode === "42P01" || evCode === "PGRST205" || evMsg.includes("does not exist")) {
+              eventsTableMissing = true;
+              break;
+            }
+            console.error(
+              `Cron: Aborting help ticket archival; failed to read events for ${ticketId}:`,
+              evRes.error.message
+            );
+            abortAll = true;
+            skipTicket = true;
+            break;
+          }
+
+          const chunk = Array.isArray(evRes?.data) ? evRes.data : [];
+          archivedEvents.push(...chunk);
+          if (archivedEvents.length > MAX_ARCHIVED_EVENTS_PER_TICKET) {
+            skipTicket = true;
+            break;
+          }
+          if (chunk.length < EVENT_CHUNK_SIZE) break;
+          offset += EVENT_CHUNK_SIZE;
+        }
+
+        if (abortAll) break;
+        if (skipTicket) continue;
+
+        eligibleTickets.push(row);
+        if (!eventsTableMissing && archivedEvents.length > 0) {
+          relatedRowsBySourceId[ticketId] = [
+            { table: "help_ticket_events", rows: archivedEvents },
+          ];
+        }
+      }
+
+      if (abortAll) break;
+      if (eligibleTickets.length === 0) {
+        if (ticketRows.length < FALLBACK_TICKET_BATCH || !cursor) break;
+        continue;
+      }
+
+      const archiveOk = await ctx.archiveRows({
+        actionType: "cron_resolved_ticket",
+        sourceTable: "help_tickets",
+        rows: eligibleTickets,
+        batchId: ctx.cronBatchId,
+        deletedBy: "cron:database-cleanup",
+        reason: "Archived closed help ticket (>365d retention)",
+        relatedRowsBySourceId:
+          Object.keys(relatedRowsBySourceId).length > 0 ? relatedRowsBySourceId : undefined,
+      });
+
+      if (!archiveOk) {
+        console.error("Cron: Aborting help ticket deletion because recovery_trash archival failed.");
+        break;
+      }
+
+      const archivedIds = eligibleTickets.map((r) => r.id).filter(Boolean);
+      const { error: delErr } = await supabaseAdmin
+        .from("help_tickets")
+        .delete()
+        .in("id", archivedIds)
+        .eq("status", "closed")
+        .lt("resolved_at", retentionCutoff);
+      if (delErr) {
+        console.warn("Cron: Bounded delete error on help_tickets:", delErr.message || delErr);
+        break;
+      }
+
+      if (ticketRows.length < FALLBACK_TICKET_BATCH) break;
     }
   } catch (err: any) {
-    console.error("❌ Cron: Unexpected error purging help tickets:", err.message || err);
+    console.error("Cron: Unexpected error archiving help tickets:", err.message || err);
   }
 }
 
@@ -775,6 +915,8 @@ export async function forfeitDormantAccountsTask(
 
         const bal = Number(u.balance || 0);
         let deactivated = false;
+        let rpcSavedAudienceCleaned = false;
+        let rpcHasMoreSavedAudience = false;
         let forfeitPseudonym = emailLower;
         let forfeitedAmount = bal;
 
@@ -804,6 +946,8 @@ export async function forfeitDormantAccountsTask(
           }
           if ((rpcRes as any).success === true) {
             deactivated = true;
+            rpcSavedAudienceCleaned = (rpcRes as any).saved_audience_cleaned === true;
+            rpcHasMoreSavedAudience = (rpcRes as any).has_more_saved_audience === true;
             if ((rpcRes as any).has_more_downlines === true) {
               try {
                 const { error: enqueueErr } = await supabaseAdmin.rpc(
@@ -887,6 +1031,15 @@ export async function forfeitDormantAccountsTask(
             );
           }
           deactivated = true;
+        }
+
+        if (deactivated && !(rpcSavedAudienceCleaned && !rpcHasMoreSavedAudience) && u.id) {
+          try {
+            const { deleteSavedAudienceForUserBounded } = await import("@/lib/ads/savedAudienceServer");
+            await deleteSavedAudienceForUserBounded(String(u.id), supabaseAdmin);
+          } catch (audErr) {
+            console.warn("⚠️ Cron dormancy saved audience GDPR cleanup warning:", audErr);
+          }
         }
 
         if (deactivated && forfeitedAmount > 0) {

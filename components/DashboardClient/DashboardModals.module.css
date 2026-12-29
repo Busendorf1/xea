@@ -105,22 +105,17 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
   touch-action: pan-y;
 }
 
 .modalBodyColumn::-webkit-scrollbar {
-  width: 5px;
-}
-
-.modalBodyColumn::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.modalBodyColumn::-webkit-scrollbar-thumb {
-  background: var(--card-border);
-  border-radius: 99px;
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .modalBody {
@@ -132,22 +127,17 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
   touch-action: pan-y;
 }
 
 .modalBody::-webkit-scrollbar {
-  width: 5px;
-}
-
-.modalBody::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.modalBody::-webkit-scrollbar-thumb {
-  background: var(--card-border);
-  border-radius: 99px;
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .balanceRow {
@@ -654,7 +644,8 @@ select.formInput option {
   overflow-x: auto;
   overflow-y: hidden;
   padding: 0.15rem 0 0.2rem;
-  scrollbar-width: thin;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   -webkit-overflow-scrolling: touch;
   scroll-snap-type: x proximity;
   scroll-behavior: smooth;
@@ -662,12 +653,9 @@ select.formInput option {
 }
 
 .beneficiariesRow::-webkit-scrollbar {
-  height: 4px;
-}
-
-.beneficiariesRow::-webkit-scrollbar-thumb {
-  background: var(--card-border);
-  border-radius: 9999px;
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .beneficiaryChip {

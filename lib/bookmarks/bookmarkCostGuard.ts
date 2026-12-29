@@ -71,6 +71,31 @@ export function isBookmarkDbCircuitOpen(): boolean {
 }
 
 /**
+ * Lightweight half-open probe gate for background write-behind workers.
+ * - When the circuit is closed: returns a no-op release immediately (does NOT cap
+ *   explicitly configured worker concurrency like `BOOKMARK_MSG_FLUSH_CONCURRENCY=16`).
+ * - When the circuit is open: returns `null`.
+ * - When the circuit transitions to half-open: grants exactly ONE probe at a time
+ *   so parallel shard workers never stampede a recovering database.
+ */
+export function tryBeginBookmarkDbHalfOpenProbe(): (() => void) | null {
+  if (circuitOpenUntilMs === 0) {
+    return () => {};
+  }
+  const now = Date.now();
+  if (now < circuitOpenUntilMs || halfOpenProbeInFlight) {
+    return null;
+  }
+  halfOpenProbeInFlight = true;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    halfOpenProbeInFlight = false;
+  };
+}
+
+/**
  * Records a successful bookmark DB call and closes the circuit breaker.
  */
 export function recordBookmarkDbSuccess(): void {

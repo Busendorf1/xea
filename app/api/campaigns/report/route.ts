@@ -429,17 +429,27 @@ export async function POST(req: NextRequest) {
     } catch {}
 
     if (redisAvailable) {
+      let feedKeysToDelete = [
+        `feed:ad_ids:${reporterEmail}`,
+        `feed:ads:${reporterEmail}`,
+        `feed:profiles:${reporterEmail}`,
+      ];
+      try {
+        const { resolveUserFeedCacheKeys } = await import("@/lib/feed/categoryPoolKeys");
+        feedKeysToDelete = await resolveUserFeedCacheKeys(redisConnection as any, reporterEmail);
+      } catch {}
+      const { deleteRedisKeysClusterSafe } = await import("@/lib/redis/clusterKeys");
       if (reportType === "ad" || reportType === "dont_show") {
         await Promise.all([
           redisConnection.sadd(`blocked:ads:${reporterEmail}`, cleanAdId).catch(() => {}),
           redisConnection.expire(`blocked:ads:${reporterEmail}`, 86400 * 90).catch(() => {}),
-          redisConnection.del(`feed:ad_ids:${reporterEmail}`, `feed:profiles:${reporterEmail}`).catch(() => {}),
+          deleteRedisKeysClusterSafe(redisConnection, feedKeysToDelete),
         ]);
       } else if (reportType === "advertiser" && targetAdvertiser) {
         await Promise.all([
           redisConnection.sadd(`blocked:advertisers:${reporterEmail}`, targetAdvertiser).catch(() => {}),
           redisConnection.expire(`blocked:advertisers:${reporterEmail}`, 86400 * 90).catch(() => {}),
-          redisConnection.del(`feed:ad_ids:${reporterEmail}`, `feed:profiles:${reporterEmail}`).catch(() => {}),
+          deleteRedisKeysClusterSafe(redisConnection, feedKeysToDelete),
         ]);
       }
     }

@@ -1,3 +1,4 @@
+import { resolveNewEdgeSharedFallback } from "./helpers/edgeNewSharedMocks";
 import fs from "node:fs";
 import path from "node:path";
 import ts from "typescript";
@@ -28,9 +29,20 @@ function loadEdgeModule(
     if (mocks.moduleExports && specifier in mocks.moduleExports) {
       return mocks.moduleExports[specifier];
     }
-    if (specifier === "../_shared/bufferShards.ts") {
+    if (specifier === "../_shared/bufferShards.ts" || specifier === "./bufferShards.ts") {
       return loadEdgeModule("supabase/functions/_shared/bufferShards.ts", { env: mocks.env });
     }
+    if (specifier === "../_shared/geoDistribution.ts") {
+      return loadEdgeModule("supabase/functions/_shared/geoDistribution.ts", {
+        env: mocks.env,
+        moduleExports: {
+          "./bufferShards.ts": loadEdgeModule("supabase/functions/_shared/bufferShards.ts", { env: mocks.env }),
+          "./rateLimit.ts": mocks.moduleExports?.["../_shared/rateLimit.ts"] || { upstashPipeline: async () => [] },
+        },
+      });
+    }
+    const sharedFallback = resolveNewEdgeSharedFallback(relPath, specifier);
+    if (sharedFallback) return sharedFallback;
     throw new Error(`Unexpected import in ${relPath}: ${specifier}`);
   };
 

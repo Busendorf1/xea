@@ -12,6 +12,78 @@ import {
 } from "./DirectAdBrandedSections";
 import type { DirectAdFormState } from "./types";
 
+const MAX_VIDEO_BYTES = 50 * 1024 * 1024; // 50MB per video (matches Supabase Storage bucket limit)
+const MAX_VIDEO_DURATION_SECONDS = 180; // 3 minutes
+
+const isImageFile = (f: File) =>
+  f.type.startsWith("image/") || /\.(jpg|jpeg|png|webp|gif|svg)$/i.test(f.name);
+
+const isVideoFile = (f: File) =>
+  f.type.startsWith("video/") || /\.(mp4|webm|mov|avi|mkv|3gp)$/i.test(f.name);
+
+async function checkVideoDuration(file: File): Promise<{ ok: boolean; reason?: string }> {
+  try {
+    return await new Promise<{ ok: boolean; reason?: string }>((resolve) => {
+      const videoEl = document.createElement("video");
+      videoEl.preload = "metadata";
+      const objectUrl = URL.createObjectURL(file);
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        videoEl.onloadedmetadata = null;
+        videoEl.onerror = null;
+        videoEl.removeAttribute("src");
+        try {
+          videoEl.load();
+        } catch {}
+        URL.revokeObjectURL(objectUrl);
+      };
+      const finish = (result: { ok: boolean; reason?: string }) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(result);
+      };
+      const timer = setTimeout(() => {
+        finish({
+          ok: false,
+          reason: `Could not verify duration for ${file.name}. Please upload a valid video of 3 minutes (180s) or less.`,
+        });
+      }, 8000);
+
+      videoEl.onloadedmetadata = () => {
+        if (!Number.isFinite(videoEl.duration) || videoEl.duration <= 0) {
+          finish({
+            ok: false,
+            reason: `Could not verify duration for ${file.name}. Please select a valid video file.`,
+          });
+          return;
+        }
+        if (videoEl.duration > MAX_VIDEO_DURATION_SECONDS) {
+          finish({
+            ok: false,
+            reason: `Video ${file.name} exceeds the 3-minute (180 seconds) maximum duration.`,
+          });
+          return;
+        }
+        finish({ ok: true });
+      };
+      videoEl.onerror = () => {
+        finish({
+          ok: false,
+          reason: `Unable to read video metadata for ${file.name}. Please use MP4 or MOV up to 180 seconds.`,
+        });
+      };
+      videoEl.src = objectUrl;
+    });
+  } catch {
+    return {
+      ok: false,
+      reason: `Could not verify duration for ${file.name}.`,
+    };
+  }
+}
+
 interface DirectAdFormProps {
   adForm: DirectAdFormState;
   setAdForm: React.Dispatch<React.SetStateAction<DirectAdFormState>>;
@@ -42,6 +114,7 @@ export function DirectAdForm({
   uploading,
 }: DirectAdFormProps) {
   const isPlainAd = adForm.postStyle === "plain";
+  const fileValidationSeqRef = React.useRef(0);
 
   const adLogoPreviewUrl = React.useMemo(() => {
     if (adLogoFile) return URL.createObjectURL(adLogoFile);
@@ -79,10 +152,10 @@ export function DirectAdForm({
           >
             <div className={styles.postStyleCardTitleRow}>
               <Megaphone size={15} />
-              <strong>Plain Announcement</strong>
+              <strong>Notice / Broadcast (Plain)</strong>
             </div>
             <span className={styles.postStyleCardDesc}>
-              Zero CTAs, no logo, no username, no &ldquo;Ad&rdquo; badge, no 3-dots menu, no earn bar.
+              No brand name, logo, username, CTA, poll, &ldquo;Ad&rdquo; badge, 3-dots menu, or earn/seen/mutual button.
             </span>
           </button>
 
@@ -95,10 +168,10 @@ export function DirectAdForm({
           >
             <div className={styles.postStyleCardTitleRow}>
               
-              <strong>Branded Platform Ad</strong>
+              <strong>Branded Platform Advert</strong>
             </div>
             <span className={styles.postStyleCardDesc}>
-              Custom Brand Name &amp; Logo, full CTAs, links &amp; interactive Poll (2–5 options), no earn bar.
+              Custom brand name (fallback: Paayh) &amp; logo, full CTAs, links &amp; Poll — no earn, seen, or mutual button.
             </span>
           </button>
         </div>
@@ -107,11 +180,11 @@ export function DirectAdForm({
       <div className={styles.directStyleNoticeBanner}>
         {isPlainAd ? (
           <span>
-            <strong>Plain Announcement active:</strong> CTA links, poll options, custom brand name, and custom logo are stripped automatically so viewers see a clean announcement card.
+            <strong>Notice / Broadcast active:</strong> Brand name, logo, CTA links, poll options, and earn/seen/mutual buttons are stripped automatically so viewers see a clean notice card.
           </span>
         ) : (
           <span>
-            <strong>Branded Platform Ad active:</strong> Renders like a standard Feed ad card using your custom brand &amp; logo with all CTAs/links/polls enabled and ₦0 verification payout.
+            <strong>Branded Platform Advert active:</strong> Uses your custom brand name (falls back to <strong>Paayh</strong> if blank) &amp; logo with all CTAs/links/polls enabled and no earn, seen, or mutual button.
           </span>
         )}
       </div>
@@ -160,6 +233,7 @@ export function DirectAdForm({
           <select
             value={adForm.adMediaType}
             onChange={(e) => {
+              fileValidationSeqRef.current += 1;
               setAdForm({ ...adForm, adMediaType: e.target.value });
               setAdFormFiles([]);
             }}
@@ -187,54 +261,69 @@ export function DirectAdForm({
                 ? "image/*"
                 : "image/*,video/*"
             }
-            onChange={(e) => {
-              const files = e.target.files;
+            onChange={async (e) => {
+              const inputEl = e.target;
+              const files = inputEl.files;
               if (!files) return;
+              const seq = ++fileValidationSeqRef.current;
               const fileArray = Array.from(files);
 
-              const images = fileArray.filter((f) => f.type.startsWith("image/"));
-              const videos = fileArray.filter((f) => f.type.startsWith("video/"));
+              const images = fileArray.filter(isImageFile);
+              const videos = fileArray.filter(isVideoFile);
+
+              const rejectSelection = (msg: string) => {
+                showAppleAlert(msg, "warning");
+                inputEl.value = "";
+                setAdFormFiles([]);
+              };
 
               if (adForm.adMediaType === "image") {
                 if (videos.length > 0) {
-                  showAppleAlert("Only images are allowed for this type.", "warning");
-                  e.target.value = "";
+                  rejectSelection("Only images are allowed for this type.");
                   return;
                 }
                 if (images.length > 4) {
-                  showAppleAlert("You can select up to 4 images only.", "warning");
-                  e.target.value = "";
+                  rejectSelection("You can select up to 4 images only.");
                   return;
                 }
               } else if (adForm.adMediaType === "video") {
                 if (images.length > 0) {
-                  showAppleAlert("Only videos are allowed for this type.", "warning");
-                  e.target.value = "";
+                  rejectSelection("Only videos are allowed for this type.");
                   return;
                 }
                 if (videos.length > 1) {
-                  showAppleAlert("You can select only 1 video.", "warning");
-                  e.target.value = "";
+                  rejectSelection("You can select only 1 video.");
                   return;
                 }
               } else if (adForm.adMediaType === "mixed") {
                 if (videos.length > 1) {
-                  showAppleAlert("You can select at most 1 video.", "warning");
-                  e.target.value = "";
+                  rejectSelection("You can select at most 1 video.");
                   return;
                 }
                 if (images.length > 3) {
-                  showAppleAlert("You can select at most 3 images.", "warning");
-                  e.target.value = "";
+                  rejectSelection("You can select at most 3 images.");
                   return;
                 }
                 if (images.length + videos.length > 4) {
-                  showAppleAlert("Total number of files cannot exceed 4.", "warning");
-                  e.target.value = "";
+                  rejectSelection("Total number of files cannot exceed 4.");
                   return;
                 }
               }
 
+              for (const vid of videos) {
+                if (vid.size > MAX_VIDEO_BYTES) {
+                  rejectSelection(`Video ${vid.name} exceeds the 50 MB maximum file size.`);
+                  return;
+                }
+                const durationCheck = await checkVideoDuration(vid);
+                if (fileValidationSeqRef.current !== seq) return;
+                if (!durationCheck.ok) {
+                  rejectSelection(durationCheck.reason || `Invalid video file: ${vid.name}.`);
+                  return;
+                }
+              }
+
+              if (fileValidationSeqRef.current !== seq) return;
               setAdFormFiles(fileArray);
             }}
             className={styles.adminCls_58}
@@ -308,6 +397,33 @@ export function DirectAdForm({
             value={adForm.campaignDays}
             onChange={(e) =>
               setAdForm({ ...adForm, campaignDays: parseInt(e.target.value, 10) || 1 })
+            }
+            className={styles.inputField}
+          />
+        </div>
+      </div>
+
+      <div className={styles.gridTwoCol}>
+        <div className={styles.formGroup}>
+          <label className={styles.formLabel}>Scheduled Start (Optional)</label>
+          <input
+            type="datetime-local"
+            value={adForm.scheduledStartAt || ""}
+            onChange={(e) =>
+              setAdForm({ ...adForm, scheduledStartAt: e.target.value })
+            }
+            className={styles.inputField}
+          />
+        </div>
+
+        <div className={styles.formGroup}>
+          <label className={styles.formLabel}>Scheduled End (Optional)</label>
+          <input
+            type="datetime-local"
+            min={adForm.scheduledStartAt || undefined}
+            value={adForm.scheduledEndAt || ""}
+            onChange={(e) =>
+              setAdForm({ ...adForm, scheduledEndAt: e.target.value })
             }
             className={styles.inputField}
           />

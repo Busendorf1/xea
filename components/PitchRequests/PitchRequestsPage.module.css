@@ -91,7 +91,8 @@
 }
 
 .statNumberPending {
-  color: var(--warning, #d97706);
+  color: var(--foreground);
+  border-color: var(--card-border-hover);
 }
 
 :global(.dark) .statNumberPending,

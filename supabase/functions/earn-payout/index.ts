@@ -248,14 +248,14 @@ serve(async (req: Request) => {
 
     if (actionType === "mutual") {
       return withCors(
-        await handleMutualAction(supabase, adId, cleanEmail, requestedEmail, body),
+        await handleMutualAction(supabase, adId, cleanEmail, requestedEmail, body, req),
         req,
       );
     }
 
     if (actionType === "seen") {
       return withCors(
-        await handleSeenAction(supabase, adId, cleanEmail, requestedEmail, body),
+        await handleSeenAction(supabase, adId, cleanEmail, requestedEmail, body, req),
         req,
       );
     }
@@ -269,7 +269,7 @@ serve(async (req: Request) => {
 
     if (actionType === "earn") {
       return withCors(
-        await handleEarnClaim(supabase, adId, cleanEmail, requestedEmail, body, supabaseReadOnly),
+        await handleEarnClaim(supabase, adId, cleanEmail, requestedEmail, body, supabaseReadOnly, req),
         req,
       );
     }

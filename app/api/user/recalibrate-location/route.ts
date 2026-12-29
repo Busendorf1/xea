@@ -328,10 +328,18 @@ export async function POST(req: NextRequest) {
       const nextTierIso = new Date(verifiedAt + CURRENCY_TIER_COOLDOWN_MS).toISOString();
       const tierTtlSec = Math.floor(CURRENCY_TIER_COOLDOWN_MS / 1000);
       try {
+        let feedKeys = [
+          `feed:ad_ids:${emailLower}`,
+          `feed:ads:${emailLower}`,
+          `feed:profiles:${emailLower}`,
+        ];
+        try {
+          const { resolveUserFeedCacheKeys } = await import("@/lib/feed/categoryPoolKeys");
+          feedKeys = await resolveUserFeedCacheKeys(redisConnection as any, emailLower);
+        } catch {}
         await Promise.all([
           redisConnection.del(`profile:${emailLower}`),
-          redisConnection.del(`feed:ad_ids:${emailLower}`),
-          redisConnection.del(`feed:profiles:${emailLower}`),
+          ...feedKeys.map((k) => redisConnection.del(k)),
           ...(isCurrencyTierSwitch
             ? [
                 redisConnection.set(`cooldown:country_tier:${emailLower}`, nextTierIso, "EX", tierTtlSec),

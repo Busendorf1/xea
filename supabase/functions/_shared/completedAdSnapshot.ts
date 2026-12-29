@@ -49,6 +49,10 @@ export function buildCompletedAdSnapshot(
     employment_status: row.employment_status,
     target_behavior_segments: row.target_behavior_segments ?? null,
     target_user_emails: row.target_user_emails ?? null,
+    ...("retarget_spec" in row ? { retarget_spec: row.retarget_spec ?? null } : {}),
+    ...("saved_audience_enrolled" in row
+      ? { saved_audience_enrolled: Math.max(0, Number(row.saved_audience_enrolled ?? 0)) }
+      : {}),
     ad_media_type: row.ad_media_type,
     ad_content: row.ad_content,
     ad_media_url: pickNonEmptyString(row.ad_media) ?? pickNonEmptyString(row.ad_media_url) ?? null,
@@ -87,8 +91,21 @@ export function buildCompletedAdSnapshot(
     broadening_stage: Number(row.broadening_stage ?? 0),
     rollover_tier: row.rollover_tier ?? null,
     expires_at: row.expires_at ?? null,
+    ...("extension_days_used" in row
+      ? { extension_days_used: Math.max(0, Math.min(30, Number(row.extension_days_used ?? 0))) }
+      : {}),
+    ...("allow_new_signups" in row
+      ? { allow_new_signups: Boolean(row.allow_new_signups) }
+      : {}),
+    ...("allow_smart_broadening" in row
+      ? { allow_smart_broadening: row.allow_smart_broadening !== false }
+      : {}),
+    ...("broadening_control_updated_at" in row
+      ? { broadening_control_updated_at: row.broadening_control_updated_at ?? null }
+      : {}),
     allow_bookmark: row.allow_bookmark !== false,
     bookmark_count: Number(row.bookmark_count ?? 0),
+    ...("pin_count" in row ? { pin_count: Math.max(0, Number(row.pin_count ?? 0)) } : {}),
     last_bookmark_message: row.last_bookmark_message ?? null,
     last_bookmark_message_at: row.last_bookmark_message_at ?? null,
     bookmark_moderation_notice: row.bookmark_moderation_notice ?? null,

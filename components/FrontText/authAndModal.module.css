@@ -277,22 +277,17 @@
 .modalBody {
   padding: 1.5rem 1.75rem;
   overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
 }
 
 .modalBody::-webkit-scrollbar {
-  width: 4px;
-}
-
-.modalBody::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.modalBody::-webkit-scrollbar-thumb {
-  background: var(--card-border);
-  border-radius: 4px;
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .stepItem {

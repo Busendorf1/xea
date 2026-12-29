@@ -237,12 +237,23 @@ export function getPoolCountryKeyEdge(viewerCountryRaw?: string | null): string 
     : "__global__";
 }
 
-export function getCategoryPoolZsetKeyEdge(countryPoolKey: string, category: string): string {
+export const FEED_POOL_VERSION_KEY_EDGE = "feed:pool:version";
+
+export function formatVersionedCacheKeyEdge(baseKey: string, version?: string | null): string {
+  const cleanVer = version && /^\d+$/.test(String(version)) ? String(version) : "0";
+  return cleanVer === "0" ? baseKey : `${baseKey}:v${cleanVer}`;
+}
+
+export function getCategoryPoolZsetKeyEdge(
+  countryPoolKey: string,
+  category: string,
+  poolVersion?: string | null,
+): string {
   const safeCountry = (countryPoolKey || "__global__").trim().toLowerCase() || "__global__";
   const safeCategory = ALL_POOL_SET_EDGE.has(category)
     ? category
     : normalizeAdPoolCategoryEdge(category);
-  return `pool:cat:zset:${safeCountry}:${safeCategory}`;
+  return formatVersionedCacheKeyEdge(`pool:cat:zset:${safeCountry}:${safeCategory}`, poolVersion);
 }
 
 export function getCategoryBidZsetKeyEdge(category: string): string {
@@ -362,24 +373,40 @@ export async function evictAdFromRedisCategoryPoolsEdge(
     }
   }
 
+  let version = "0";
+  try {
+    const verRes = await upstashPipeline([["GET", FEED_POOL_VERSION_KEY_EDGE]], 400).catch(() => null);
+    const rawVer = verRes?.[0]?.result;
+    if (rawVer && /^\d+$/.test(String(rawVer))) version = String(rawVer);
+  } catch {}
+  const versions = version !== "0" ? ["0", version] : ["0"];
+
   const commands: Array<Array<string | number>> = [
-    ["DEL", `ad:detail:${idStr}`, `ad:public:status:${idStr}`],
+    ["DEL", `ad:detail:${idStr}`],
+    ["DEL", `ad:public:status:${idStr}`],
     ["INCR", "admin:campaigns:version"],
   ];
   for (const cat of categories) {
     commands.push(["ZREM", getCategoryBidZsetKeyEdge(cat), idStr]);
     for (const ck of countryKeys) {
-      commands.push(["ZREM", getCategoryPoolZsetKeyEdge(ck, cat), idStr]);
+      for (const ver of versions) {
+        commands.push(["ZREM", getCategoryPoolZsetKeyEdge(ck, cat, ver), idStr]);
+      }
     }
     commands.push(["ZREM", `pool:cat:zset:${cat}`, idStr]);
   }
-  commands.push(["ZREM", "pool:cat:zset:__global__:targeting_all", idStr]);
-  for (const ck of countryKeys) {
-    commands.push(["ZREM", `pool:cat:zset:${ck}:targeting_all`, idStr]);
+  for (const ver of versions) {
+    commands.push(["ZREM", formatVersionedCacheKeyEdge("pool:cat:zset:__global__:targeting_all", ver), idStr]);
+    for (const ck of countryKeys) {
+      commands.push(["ZREM", formatVersionedCacheKeyEdge(`pool:cat:zset:${ck}:targeting_all`, ver), idStr]);
+    }
   }
 
   try {
-    await upstashPipeline(commands).catch(() => null);
+    const CHUNK_SIZE = 200;
+    for (let offset = 0; offset < commands.length; offset += CHUNK_SIZE) {
+      await upstashPipeline(commands.slice(offset, offset + CHUNK_SIZE)).catch(() => null);
+    }
   } catch {
     // Non-blocking best-effort Redis pool eviction
   }
@@ -428,7 +455,12 @@ export async function invalidateHighlightsPoolCacheEdge(highlightId?: string): P
         ? tuple[1].map((k) => String(k || "")).filter(Boolean)
         : [];
       if (batch.length > 0) {
-        await upstashPipeline([["DEL", ...batch]]).catch(() => null);
+        const uniqueBatch = Array.from(new Set(batch));
+        const CHUNK_SIZE = 200;
+        for (let offset = 0; offset < uniqueBatch.length; offset += CHUNK_SIZE) {
+          const chunk = uniqueBatch.slice(offset, offset + CHUNK_SIZE);
+          await upstashPipeline(chunk.map((k) => ["DEL", k])).catch(() => null);
+        }
       }
       if (cursor === "0") break;
     }
@@ -584,7 +616,8 @@ export async function invalidateAdBudgetCacheEdge(adId: string): Promise<void> {
   if (!idStr) return;
   try {
     await upstashPipeline([
-      ["DEL", `ad:budget_rem:${idStr}`, `ad:unavailable:${idStr}`],
+      ["DEL", `ad:budget_rem:${idStr}`],
+      ["DEL", `ad:unavailable:${idStr}`],
     ]).catch(() => null);
   } catch {
     // Non-blocking best-effort Redis budget cache invalidation
@@ -601,12 +634,9 @@ export async function invalidateUserCampaignsCacheEdge(ownerEmail: string): Prom
   if (!emailLower) return;
   try {
     await upstashPipeline([
-      [
-        "DEL",
-        `user:campaigns:${emailLower}`,
-        `edge:campaigns:v1:${emailLower}`,
-        `user:campaign_analytics:${emailLower}`,
-      ],
+      ["DEL", `user:campaigns:${emailLower}`],
+      ["DEL", `edge:campaigns:v1:${emailLower}`],
+      ["DEL", `user:campaign_analytics:${emailLower}`],
     ]).catch(() => null);
   } catch {
     // Non-blocking best-effort Redis cache invalidation

@@ -53,7 +53,9 @@ export const AdTextReaderModal = React.memo(function AdTextReaderModal(
 
   const isPlainPost = String(ad.post_style || "").toLowerCase() === "plain";
   const effectiveLogo =
-    ad.custom_logo_url || ad.custom_sponsor_logo || advertiserProfile?.profileImage;
+    ad.custom_logo_url ||
+    ad.custom_sponsor_logo ||
+    (isPlatformPost ? undefined : advertiserProfile?.profileImage);
 
   return createPortal(
     <div
@@ -110,7 +112,7 @@ export const AdTextReaderModal = React.memo(function AdTextReaderModal(
                 name={brandName}
                 size={42}
                 alt={brandName}
-                gender={advertiserProfile?.gender || (ad as any).gender || null}
+                gender={isPlatformPost ? null : advertiserProfile?.gender || (ad as any).gender || null}
               />
               <div className={styles.textReaderAuthorMeta}>
                 <div className={styles.textReaderAuthorNameRow}>

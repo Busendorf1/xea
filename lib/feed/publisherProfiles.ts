@@ -113,6 +113,7 @@ export const PUBLIC_FEED_STRIPPED_FIELDS = [
   "impression_count",
   "clicks_poll",
   "bookmark_count",
+  "pin_count",
   "mutual_adds_count",
   "views",
   "is_highest_bidder",
@@ -146,10 +147,6 @@ export function sanitizePublicFeedItems<T extends Record<string, any>>(
       (pubKey && profilesByKeyOrEmail[pubKey]) ||
       null;
 
-    if (pubKey && matchedProfile && !publicProfiles[pubKey]) {
-      publicProfiles[pubKey] = sanitizePublicPublisherProfile(matchedProfile, pubKey);
-    }
-
     const isOwnAd =
       item?.is_own_ad === true ||
       Boolean(viewerLower && rawEmail && rawEmail === viewerLower);
@@ -177,60 +174,127 @@ export function sanitizePublicFeedItems<T extends Record<string, any>>(
           isUnpaidByBudget
       );
 
+    if (pubKey && matchedProfile && !isPlatformPost && !publicProfiles[pubKey]) {
+      publicProfiles[pubKey] = sanitizePublicPublisherProfile(matchedProfile, pubKey);
+    }
+
     const isMutualTarget =
-      item?.is_mutual_target === true ||
-      Boolean(viewerLower && isEmailInMutualTargets(item?.mutual_targets, viewerLower));
+      !isPlatformPost &&
+      (item?.is_mutual_target === true ||
+        Boolean(viewerLower && isEmailInMutualTargets(item?.mutual_targets, viewerLower)));
 
     const isMutual =
-      item?.is_mutual === true ||
-      isMutualTarget ||
-      Boolean(rawEmail && mutualSet.has(rawEmail));
+      !isPlatformPost &&
+      (item?.is_mutual === true ||
+        isMutualTarget ||
+        Boolean(rawEmail && mutualSet.has(rawEmail)));
 
     const cloned: Record<string, any> = { ...item };
     for (const field of PUBLIC_FEED_STRIPPED_FIELDS) {
       delete cloned[field];
     }
+    delete cloned.retarget_spec;
+    delete cloned.saved_audience_enrolled;
     if (pubKey) cloned.publisher_key = pubKey;
 
     const cleanProfile = matchedProfile
       ? sanitizePublicPublisherProfile(matchedProfile, pubKey || undefined)
       : null;
-    const neutralLabel = isPlatformPost ? "Sponsor" : "Member";
-    const resolvedName =
-      cleanProfile?.business_name ||
-      cleanProfile?.firstName ||
-      cleanProfile?.username ||
-      (typeof item?.author_name === "string" &&
-      !isEmailLikeString(item.author_name) &&
-      !/^enc:v[12]:/.test(item.author_name)
-        ? item.author_name.trim()
-        : "") ||
-      neutralLabel;
-    const resolvedHandle =
-      cleanProfile?.username ||
-      (typeof item?.author_handle === "string" &&
-      !isEmailLikeString(item.author_handle) &&
-      !/^enc:v[12]:/.test(item.author_handle)
-        ? item.author_handle.trim().replace(/^@+/, "")
-        : "");
+    const neutralLabel = isPlatformPost ? "Paayh" : "Member";
+    const cleanBrandCandidate = (val: unknown): string => {
+      if (typeof val !== "string") return "";
+      const cleaned = val.trim().replace(/^@+/, "").trim();
+      if (!cleaned || isEmailLikeString(cleaned) || /^enc:v[12]:/.test(cleaned)) {
+        return "";
+      }
+      return cleaned;
+    };
+    const cleanCustomBrand =
+      cleanBrandCandidate(item?.custom_brand_name) ||
+      cleanBrandCandidate(item?.custom_sponsor_name);
+    const resolvedName = isPlatformPost
+      ? cleanCustomBrand || neutralLabel
+      : cleanProfile?.business_name ||
+        cleanProfile?.firstName ||
+        cleanProfile?.username ||
+        (typeof item?.author_name === "string" &&
+        !isEmailLikeString(item.author_name) &&
+        !/^enc:v[12]:/.test(item.author_name)
+          ? item.author_name.trim()
+          : "") ||
+        neutralLabel;
+    const cleanCustomLogo =
+      typeof item?.custom_logo_url === "string" && item.custom_logo_url.trim()
+        ? item.custom_logo_url.trim()
+        : typeof item?.custom_sponsor_logo === "string" && item.custom_sponsor_logo.trim()
+        ? item.custom_sponsor_logo.trim()
+        : "";
+    const resolvedHandle = isPlatformPost
+      ? cleanBrandCandidate(item?.custom_sponsor_handle)
+      : cleanProfile?.username ||
+        (typeof item?.author_handle === "string" &&
+        !isEmailLikeString(item.author_handle) &&
+        !/^enc:v[12]:/.test(item.author_handle)
+          ? item.author_handle.trim().replace(/^@+/, "")
+          : "");
 
-    if (resolvedName && !cloned.author_name) cloned.author_name = resolvedName;
-    if (resolvedHandle && !cloned.author_handle) cloned.author_handle = resolvedHandle;
-    if (cleanProfile?.profileImage && !cloned.author_avatar) {
-      cloned.author_avatar = cleanProfile.profileImage;
-    }
-    if (typeof cleanProfile?.monetized === "boolean" && cloned.author_verified === undefined) {
-      cloned.author_verified = cleanProfile.monetized;
-    }
-    if (cleanProfile?.gender && !cloned.author_gender) {
-      cloned.author_gender = cleanProfile.gender;
+    if (isPlatformPost && normalizedStyle === "plain") {
+      delete cloned.author_name;
+      delete cloned.author_handle;
+      delete cloned.author_avatar;
+      delete cloned.author_gender;
+      delete cloned.author_verified;
+      delete cloned.custom_brand_name;
+      delete cloned.custom_sponsor_name;
+      delete cloned.custom_sponsor_handle;
+      delete cloned.custom_logo_url;
+      delete cloned.custom_sponsor_logo;
+    } else if (isPlatformPost) {
+      cloned.author_name = resolvedName;
+      if (cleanCustomBrand) {
+        cloned.custom_brand_name = cleanCustomBrand;
+        cloned.custom_sponsor_name = cleanCustomBrand;
+      } else {
+        delete cloned.custom_brand_name;
+        delete cloned.custom_sponsor_name;
+      }
+      if (resolvedHandle) {
+        cloned.author_handle = resolvedHandle;
+        cloned.custom_sponsor_handle = resolvedHandle;
+      } else {
+        delete cloned.author_handle;
+        delete cloned.custom_sponsor_handle;
+      }
+      if (cleanCustomLogo) {
+        cloned.author_avatar = cleanCustomLogo;
+      } else {
+        delete cloned.author_avatar;
+        delete cloned.custom_logo_url;
+        delete cloned.custom_sponsor_logo;
+      }
+      delete cloned.author_gender;
+      if (cloned.author_verified === undefined) {
+        cloned.author_verified = true;
+      }
+    } else {
+      if (resolvedName && !cloned.author_name) cloned.author_name = resolvedName;
+      if (resolvedHandle && !cloned.author_handle) cloned.author_handle = resolvedHandle;
+      if (cleanProfile?.profileImage && !cloned.author_avatar) {
+        cloned.author_avatar = cleanProfile.profileImage;
+      }
+      if (typeof cleanProfile?.monetized === "boolean" && cloned.author_verified === undefined) {
+        cloned.author_verified = cleanProfile.monetized;
+      }
+      if (cleanProfile?.gender && !cloned.author_gender) {
+        cloned.author_gender = cleanProfile.gender;
+      }
     }
 
     cloned.is_own_ad = isOwnAd;
     cloned.is_platform_post = isPlatformPost;
     cloned.is_mutual = isMutual;
     cloned.is_mutual_target = isMutualTarget;
-    if (isMutual) {
+    if (isMutual || isPlatformPost) {
       cloned.display_mutual_button = false;
     }
     if (isPlatformPost) {

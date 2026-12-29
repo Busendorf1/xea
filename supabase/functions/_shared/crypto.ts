@@ -13,6 +13,7 @@ import {
   WALLET_PIN_PREFIX_V2,
 } from "./cnsa2Crypto.ts";
 import { maskPhoneNumberUnifiedEdge } from "./phoneFormat.ts";
+import { recordSecuritySignalEdge } from "./securitySignals.ts";
 
 const PBKDF2_V1_ITERATIONS = 100_000;
 const PBKDF2_V1_KEYLEN_BYTES = 32;
@@ -147,6 +148,18 @@ async function logWalletPinVerifyDiagnosticEdge(params: {
     if (primaryKidMatches !== undefined) payload.primaryKidMatches = primaryKidMatches;
 
     console.warn("[crypto] wallet_pin_verify_diagnostic", JSON.stringify(payload));
+
+    const detailParts = [
+      "runtime=edge",
+      `reason=${params.reason}`,
+      `format=${params.hashFormat}`,
+      `candidates=${candidateCount}`,
+    ];
+    if (safeStoredKid) detailParts.push(`storedKid=${safeStoredKid}`);
+    if (activePrimaryKid) detailParts.push(`activePrimaryKid=${activePrimaryKid}`);
+    await recordSecuritySignalEdge("wallet_pin_config_error", {
+      detail: detailParts.join(" "),
+    });
   } catch {
     // Diagnostics must never break PIN verification flow
   }

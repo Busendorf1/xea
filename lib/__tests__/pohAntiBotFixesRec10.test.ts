@@ -1,3 +1,4 @@
+import { resolveNewEdgeSharedFallback } from "./helpers/edgeNewSharedMocks";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -124,6 +125,8 @@ function loadEdgeModule(
     if (specifier === "../_shared/telemetryReplay.ts") {
       return loadRealSharedTelemetryReplay();
     }
+    const sharedFallback = resolveNewEdgeSharedFallback(relPath, specifier, mocks.moduleExports);
+    if (sharedFallback) return sharedFallback;
     throw new Error(`Unexpected import in ${relPath}: ${specifier}`);
   };
 

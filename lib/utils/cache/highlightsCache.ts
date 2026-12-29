@@ -1,4 +1,5 @@
 import redisConnection, { isRedisReady } from "../../redis";
+import { deleteRedisKeysClusterSafe } from "../../redis/clusterKeys";
 import { ALL_INTERESTS } from "@/lib/categoryTargetingMap";
 import {
   HIGHLIGHTS_POOL_VERSION_KEY,
@@ -162,9 +163,8 @@ async function scanDeleteHighestBidKeysSafe(): Promise<void> {
   try {
     const conn = redisConnection as unknown as {
       scan?: (cursor: string, ...args: unknown[]) => Promise<[string, string[]]>;
-      del?: (...keys: string[]) => Promise<number>;
     };
-    if (typeof conn.scan !== "function" || typeof conn.del !== "function") return;
+    if (typeof conn.scan !== "function") return;
     let cursor = "0";
     for (let i = 0; i < 10; i++) {
       const tuple = await conn.scan(cursor, "MATCH", "hl:highest_bid:*", "COUNT", 100);
@@ -172,7 +172,7 @@ async function scanDeleteHighestBidKeysSafe(): Promise<void> {
       cursor = String(tuple[0] ?? "0");
       const batch = Array.isArray(tuple[1]) ? tuple[1].filter(Boolean) : [];
       if (batch.length > 0) {
-        await conn.del(...batch);
+        await deleteRedisKeysClusterSafe(redisConnection, batch, 200);
       }
       if (cursor === "0") break;
     }

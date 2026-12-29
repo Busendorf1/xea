@@ -2,6 +2,7 @@
 import crypto from "crypto";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
+import { deleteRedisKeysClusterSafe } from "../redis/clusterKeys";
 import { clampFrequencyCap } from "../ads/frequencyCap";
 import { syncBiddedAdActivation } from "../ads/biddedAdsSync";
 import {
@@ -187,6 +188,7 @@ export async function processSuccessfulPayment(
         effectiveAdId = String(alreadyActiveAd.id || retryTargetId);
       } else {
         let preservedBookmarkCount = Math.max(0, Number(adToPublish.bookmark_count || 0));
+        let preservedPinCount = Math.max(0, Number(adToPublish.pin_count || 0));
         if (isContinue) {
           try {
             const { count: liveBmCount } = await supabaseAdmin
@@ -197,12 +199,32 @@ export async function processSuccessfulPayment(
               preservedBookmarkCount = Math.max(preservedBookmarkCount, liveBmCount);
             }
           } catch {}
+          try {
+            if (typeof (supabaseAdmin as any)?.rpc === "function") {
+              const { data: drainedPin, error: pinDrainErr } = await (supabaseAdmin as any).rpc(
+                "drain_ad_pin_shards_for_ad",
+                { p_ad_id: adId }
+              );
+              if (
+                !pinDrainErr &&
+                drainedPin &&
+                typeof drainedPin === "object" &&
+                (drainedPin as any).success !== false &&
+                (drainedPin as any).found !== false &&
+                typeof (drainedPin as any).pinCount === "number" &&
+                Number.isFinite((drainedPin as any).pinCount)
+              ) {
+                preservedPinCount = Math.max(0, Number((drainedPin as any).pinCount));
+              }
+            }
+          } catch {}
         }
 
         const activeAd = verifyModerationWindowAndBuildActiveAd(
           adToPublish,
           isContinue,
-          preservedBookmarkCount
+          preservedBookmarkCount,
+          preservedPinCount
         );
         if (activeAd.display_mutual_button !== false) {
           let targets = normalizeMutualTargets(activeAd.mutual_targets, user_email);
@@ -344,7 +366,7 @@ export async function processSuccessfulPayment(
                 .filter(Boolean)
                 .flatMap((em: string) => [`bookmark:summary:${em}`, `bookmark:ids:${em}`]);
               if (bmKeys.length > 0) {
-                await redisConnection.del(...bmKeys).catch(() => {});
+                await deleteRedisKeysClusterSafe(redisConnection, bmKeys, 200);
               }
             }
           } catch {}
@@ -504,10 +526,43 @@ export async function processSuccessfulPayment(
               updatePayload.impressions = Number(ad.impressions || 100) + addImpsNum;
             }
             if (addDaysNum > 0) {
-              updatePayload.campaign_days = Math.min(
-                90,
-                Number(ad.campaign_days || 1) + addDaysNum
-              );
+              const { computeExtendedSchedule } = await import("@/lib/ads/deliveryControl");
+              const nextTargetImps = Number(updatePayload.impressions ?? ad.impressions ?? 100);
+              const deliveredImps = Math.max(0, Number(ad.impression_count || 0));
+              const impRatio = nextTargetImps > 0 ? Math.min(1, deliveredImps / nextTargetImps) : 1;
+              const sched = computeExtendedSchedule(ad, addDaysNum, Date.now());
+              const prevStage =
+                Number(ad.broadening_stage || 0) >= 2
+                  ? 2
+                  : Number(ad.broadening_stage || 0) === 1
+                  ? 1
+                  : 0;
+              const prevRollover = Boolean(ad.is_rollover);
+              const allowNew = Boolean(ad.allow_new_signups);
+              const allowSmart = ad.allow_smart_broadening !== false;
+              let nextStage = prevStage;
+              let nextRollover = prevRollover;
+              if (sched.durationRatioAfter < 0.8) {
+                nextStage = 0;
+                nextRollover = false;
+              } else if (sched.durationRatioAfter < 1.0) {
+                nextRollover = false;
+                if ((!allowSmart && !allowNew) || impRatio >= 0.8) {
+                  nextStage = 0;
+                } else if (nextStage >= 2) {
+                  nextStage = 1;
+                }
+              }
+              updatePayload.campaign_days = Math.min(365, sched.nextCampaignDays);
+              updatePayload.scheduled_end_at = new Date(sched.nextEndMs).toISOString();
+              updatePayload.is_rollover = nextRollover;
+              updatePayload.broadening_stage = nextStage;
+              if (!nextRollover) {
+                updatePayload.rollover_started_at = null;
+                if (prevRollover) {
+                  updatePayload.rollover_notified_at = null;
+                }
+              }
             }
             if (
               user_frequency_cap !== undefined &&

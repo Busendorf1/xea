@@ -20,9 +20,17 @@ import {
   sanitizeBehavioralSegments,
 } from "../targeting/behavioralSegments";
 import { validatePhoneNumberInput } from "../utils/phoneFormat";
+import {
+  AUTO_BROADEN_REQUIRED_MESSAGE,
+  isAutoBroadenDeclined,
+  normalizeSavedAudienceSpec,
+} from "../ads/savedAudience";
+import { invalidateActiveRetargetAdvertisersCache } from "../ads/savedAudienceServer";
+import { resolveUserIdByEmail } from "../auth/userIdResolver";
 
 const MIGRATION_NEW_AD_COLUMNS = [
   "allow_bookmark",
+  "retarget_spec",
   "post_style",
   "custom_brand_name",
   "custom_logo_url",
@@ -115,6 +123,42 @@ export async function syncActiveAdBiddedState(adId: string, activeAd: any | null
     return;
   }
   await supabaseAdmin.from("bidded_ads").delete().eq("ad_id", adId).then(() => {}, () => {});
+}
+
+function validateScheduledDateRange(
+  rawStart: unknown,
+  rawEnd: unknown
+):
+  | {
+      ok: true;
+      hasStart: boolean;
+      hasEnd: boolean;
+      startIso: string | null;
+      endIso: string | null;
+    }
+  | { ok: false; error: string } {
+  const hasStart = rawStart !== undefined;
+  const hasEnd = rawEnd !== undefined;
+  let startIso: string | null = null;
+  if (hasStart && rawStart !== null && String(rawStart).trim() !== "") {
+    const startMs = Date.parse(String(rawStart));
+    if (!Number.isFinite(startMs)) {
+      return { ok: false, error: "scheduled_start_at must be a valid date/time." };
+    }
+    startIso = new Date(startMs).toISOString();
+  }
+  let endIso: string | null = null;
+  if (hasEnd && rawEnd !== null && String(rawEnd).trim() !== "") {
+    const endMs = Date.parse(String(rawEnd));
+    if (!Number.isFinite(endMs)) {
+      return { ok: false, error: "scheduled_end_at must be a valid date/time." };
+    }
+    endIso = new Date(endMs).toISOString();
+  }
+  if (startIso && endIso && endIso <= startIso) {
+    return { ok: false, error: "scheduled_end_at must be after scheduled_start_at." };
+  }
+  return { ok: true, hasStart, hasEnd, startIso, endIso };
 }
 
 export async function handleSaveAdEdit(
@@ -231,9 +275,11 @@ export async function handleSaveAdEdit(
   }
 
   if (normalizedEditPayload.custom_sponsor_name !== undefined && normalizedEditPayload.custom_brand_name === undefined) {
-    normalizedEditPayload.custom_sponsor_name = sanitizeAdminBrandName(
+    const sponsorBrand = sanitizeAdminBrandName(
       normalizedEditPayload.custom_sponsor_name
     );
+    normalizedEditPayload.custom_sponsor_name = sponsorBrand;
+    normalizedEditPayload.custom_brand_name = sponsorBrand;
   }
 
   if (normalizedEditPayload.custom_sponsor_handle !== undefined) {
@@ -263,6 +309,7 @@ export async function handleSaveAdEdit(
       return NextResponse.json({ error: sponsorLogoRes.error }, { status: 400 });
     }
     normalizedEditPayload.custom_sponsor_logo = sponsorLogoRes.url;
+    normalizedEditPayload.custom_logo_url = sponsorLogoRes.url;
   }
 
   if (normalizedEditPayload.target_behavior_segments !== undefined) {
@@ -273,6 +320,34 @@ export async function handleSaveAdEdit(
   if (normalizedEditPayload.target_user_emails !== undefined) {
     const emails = parseTargetEmailsInput(normalizedEditPayload.target_user_emails);
     normalizedEditPayload.target_user_emails = emails.length > 0 ? emails : null;
+  }
+
+  if (normalizedEditPayload.retarget_spec !== undefined) {
+    if (normalizedEditPayload.retarget_spec === null) {
+      normalizedEditPayload.retarget_spec = null;
+    } else if (isAutoBroadenDeclined(normalizedEditPayload.retarget_spec)) {
+      return NextResponse.json(
+        { error: AUTO_BROADEN_REQUIRED_MESSAGE },
+        { status: 400 }
+      );
+    } else {
+      const [{ data: actOwner }, { data: pendOwner }] = await Promise.all([
+        supabaseAdmin.from("addsactive").select("user_email").eq("id", id).maybeSingle(),
+        supabaseAdmin.from("adds").select("user_email").eq("id", id).maybeSingle(),
+      ]);
+      const ownerEmail = String(actOwner?.user_email || pendOwner?.user_email || "").toLowerCase().trim();
+      const ownerUuid = ownerEmail ? await resolveUserIdByEmail(ownerEmail).catch(() => null) : null;
+      const normalizedSpec = normalizeSavedAudienceSpec(normalizedEditPayload.retarget_spec, {
+        serverAdvertiserId: ownerUuid,
+      });
+      if (normalizedSpec && !normalizedSpec.advertiserId) {
+        return NextResponse.json(
+          { error: "Unable to resolve campaign owner for saved audience." },
+          { status: 400 }
+        );
+      }
+      normalizedEditPayload.retarget_spec = normalizedSpec;
+    }
   }
 
   if (normalizedEditPayload.product_price !== undefined) {
@@ -351,9 +426,27 @@ export async function handleSaveAdEdit(
     normalizedEditPayload.custom_sponsor_logo = null;
   }
 
+  if (
+    normalizedEditPayload.scheduled_start_at !== undefined ||
+    normalizedEditPayload.scheduled_end_at !== undefined
+  ) {
+    const schedCheck = validateScheduledDateRange(
+      normalizedEditPayload.scheduled_start_at,
+      normalizedEditPayload.scheduled_end_at
+    );
+    if (!schedCheck.ok) {
+      return NextResponse.json({ error: schedCheck.error }, { status: 400 });
+    }
+    if (schedCheck.hasStart) normalizedEditPayload.scheduled_start_at = schedCheck.startIso;
+    if (schedCheck.hasEnd) normalizedEditPayload.scheduled_end_at = schedCheck.endIso;
+  }
+
   const fieldsToUpdate = pickAllowedFields(normalizedEditPayload, ALLOWED_AD_EDIT_FIELDS);
   if (Object.keys(fieldsToUpdate).length === 0) {
     return NextResponse.json({ error: "No valid editable ad fields provided" }, { status: 400 });
+  }
+  if (normalizedEditPayload.post_style === "plain" || normalizedEditPayload.post_style === "branded") {
+    fieldsToUpdate.display_mutual_button = false;
   }
 
   let [activeRes, pendingRes] = await Promise.all([
@@ -400,6 +493,22 @@ export async function handleSaveAdEdit(
   }
 
   if (activeRes?.data) {
+    if (activeRes.data.is_admin_post === true && activeRes.data.display_mutual_button === true) {
+      await supabaseAdmin
+        .from("addsactive")
+        .update({ display_mutual_button: false })
+        .eq("id", id)
+        .then(() => {}, () => {});
+    }
+    if (
+      fieldsToUpdate.retarget_spec !== undefined ||
+      (activeRes.data.retarget_spec &&
+        (fieldsToUpdate.is_paused !== undefined ||
+          fieldsToUpdate.completed_at !== undefined ||
+          fieldsToUpdate.admin_statement !== undefined))
+    ) {
+      invalidateActiveRetargetAdvertisersCache();
+    }
     await syncActiveAdBiddedState(id, activeRes.data);
   }
 
@@ -480,6 +589,41 @@ export async function handleDirectPostAd(
   const cleanTargetSegs = sanitizeBehavioralSegments(rawTargetSegs);
   const cleanTargetEmails = parseTargetEmailsInput(rawTargetEmails);
 
+  const directSchedCheck = validateScheduledDateRange(
+    payload.scheduled_start_at,
+    payload.scheduled_end_at
+  );
+  if (!directSchedCheck.ok) {
+    return NextResponse.json({ error: directSchedCheck.error }, { status: 400 });
+  }
+  const normalizedScheduledStart = directSchedCheck.startIso;
+  const normalizedScheduledEnd = directSchedCheck.endIso;
+
+  const rawDirectRetarget = payload.retarget_spec ?? payload.retargetSpec;
+  let resolvedDirectRetarget = null;
+  if (rawDirectRetarget !== undefined && rawDirectRetarget !== null) {
+    if (isAutoBroadenDeclined(rawDirectRetarget)) {
+      return NextResponse.json(
+        { error: AUTO_BROADEN_REQUIRED_MESSAGE },
+        { status: 400 }
+      );
+    }
+    const directOwnerEmail = String(payload.user_email ?? payload.userEmail ?? "").toLowerCase().trim();
+    const directOwnerUuid = directOwnerEmail
+      ? await resolveUserIdByEmail(directOwnerEmail).catch(() => null)
+      : null;
+    const norm = normalizeSavedAudienceSpec(rawDirectRetarget, {
+      serverAdvertiserId: directOwnerUuid,
+    });
+    if (norm && !norm.advertiserId) {
+      return NextResponse.json(
+        { error: "Unable to resolve campaign owner for saved audience." },
+        { status: 400 }
+      );
+    }
+    resolvedDirectRetarget = norm;
+  }
+
   const normalizedInput: Record<string, any> = {
     ...payload,
     ad_content: adContent,
@@ -493,8 +637,11 @@ export async function handleDirectPostAd(
     daily_impression_count: 0,
     user_frequency_cap: safeFreqCap,
     post_style: postStyle,
+    scheduled_start_at: normalizedScheduledStart,
+    scheduled_end_at: normalizedScheduledEnd,
     target_behavior_segments: cleanTargetSegs.length > 0 ? cleanTargetSegs : null,
     target_user_emails: cleanTargetEmails.length > 0 ? cleanTargetEmails : null,
+    ...(resolvedDirectRetarget ? { retarget_spec: resolvedDirectRetarget } : {}),
   };
 
   if (postStyle === "plain") {
@@ -649,9 +796,9 @@ export async function handleDirectPostAd(
     normalizedInput.custom_brand_name = customBrandName;
     normalizedInput.custom_logo_url = logoRes.url;
     normalizedInput.custom_sponsor_name = customBrandName;
-    normalizedInput.custom_sponsor_handle = payload.custom_sponsor_handle
-      ? String(payload.custom_sponsor_handle).trim().replace(/^@+/, "") || null
-      : null;
+    normalizedInput.custom_sponsor_handle = sanitizeAdminBrandName(
+      payload.custom_sponsor_handle
+    );
     normalizedInput.custom_sponsor_logo = logoRes.url;
   }
 
@@ -665,6 +812,7 @@ export async function handleDirectPostAd(
     total_cost: 0,
     impression_count: 0,
     seen_users: [],
+    display_mutual_button: false,
     is_paused: false,
     is_admin_post: true,
     created_at: now,
@@ -698,6 +846,9 @@ export async function handleDirectPostAd(
   }
 
   if (directAdErr) throw directAdErr;
+  if (cleanAd.retarget_spec) {
+    invalidateActiveRetargetAdvertisersCache();
+  }
 
   const publishedAd = normalizeAdminAdRecord({
     ...adRecord,

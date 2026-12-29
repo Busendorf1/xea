@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady, scanDeletePattern } from "@/lib/redis";
+import { deleteRedisKeysClusterSafe } from "@/lib/redis/clusterKeys";
 import { KoraService } from "@/lib/payment/kora";
 import { settleWithdrawalByReference } from "@/lib/services/payoutSettlementService";
 import { isWithdrawalExpiredForAutoRestore } from "@/lib/security/withdrawalSecurityGate";
@@ -101,11 +102,15 @@ async function invalidatePayoutAndUserCaches(userEmail?: string): Promise<void> 
       if (typeof (redisConnection as any).incr === "function") {
         tasks.push(redisConnection.incr(`statement:ver:${cleanEmail}`).catch(() => {}));
       }
-      if (typeof (redisConnection as any).del === "function") {
+      if (
+        typeof (redisConnection as any).del === "function" ||
+        typeof (redisConnection as any).pipeline === "function"
+      ) {
         tasks.push(
-          redisConnection
-            .del(`statement:withdrawals:${cleanEmail}`, `statement:all:${cleanEmail}`)
-            .catch(() => {})
+          deleteRedisKeysClusterSafe(redisConnection, [
+            `statement:withdrawals:${cleanEmail}`,
+            `statement:all:${cleanEmail}`,
+          ])
         );
       }
     }
@@ -568,7 +573,7 @@ export async function restoreSingleExpiredWithdrawal(
   // ALWAYS verify Kora before refunding (checks last_dispatch_reference || reference)
   const koraCheck = await verifyRemoteStatus(verifyRef);
   if (koraCheck.state === "success") {
-    await settleWithdrawalByReference(
+    const settlement = await settleWithdrawalByReference(
       reference,
       "success",
       `${source}_kora_verified_success`,
@@ -580,6 +585,33 @@ export async function restoreSingleExpiredWithdrawal(
         needs_reconciliation: false,
       }
     );
+    if (settlement && !settlement.success) {
+      return {
+        reference,
+        outcome: "error",
+        reason: settlement.error || "Failed to atomically settle verified successful withdrawal.",
+      };
+    }
+    if (settlement?.outOfOrderSuccessAfterRefund) {
+      console.error(
+        JSON.stringify({
+          level: "critical",
+          event: "auto_restore_out_of_order_success_after_refund",
+          reference,
+          source,
+          priorStatus: settlement.status,
+          needsReconciliation: true,
+          timestamp: new Date().toISOString(),
+        })
+      );
+      await invalidatePayoutAndUserCaches(userEmail);
+      return {
+        reference,
+        outcome: "kept_processing",
+        reason:
+          "OUT_OF_ORDER_SUCCESS_AFTER_REFUND: Kora reported success on a previously refunded withdrawal; flagged for reconciliation.",
+      };
+    }
     await invalidatePayoutAndUserCaches(userEmail);
     return {
       reference,

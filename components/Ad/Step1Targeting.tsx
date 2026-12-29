@@ -5,6 +5,8 @@ import { AlertCircle, CheckCircle2, Info } from "lucide-react";
 import { useI18n } from "@/lib/i18n/I18nProvider";
 import { formatUiTemplate } from "@/lib/i18n/dictionaries";
 import type { AdCapacityAssessment } from "@/lib/hooks/useAdCapacityCheck";
+import type { SavedAudienceSpec } from "@/lib/ads/savedAudience";
+import SavedAudienceSection from "./SavedAudienceSection";
 import { Category, AdFormSelections, normalizePrivacySafeCapacity } from "./types";
 import baseStyles from "./page.module.css";
 import step01Styles from "./AdSteps0And1AndBanners.module.css";
@@ -21,6 +23,9 @@ interface Step1TargetingProps {
   capacity?: AdCapacityAssessment | null;
   checkingCapacity?: boolean;
   hasSetAttentions?: boolean;
+  onRetargetSpecChange?: (next: SavedAudienceSpec | null) => void;
+  isEditingActive?: boolean;
+  onSavedAudienceVisibilityChange?: (visible: boolean) => void;
 }
 
 export default function Step1Targeting({
@@ -33,6 +38,9 @@ export default function Step1Targeting({
   capacity,
   checkingCapacity,
   hasSetAttentions = true,
+  onRetargetSpecChange,
+  isEditingActive = false,
+  onSavedAudienceVisibilityChange,
 }: Step1TargetingProps) {
   const { t } = useI18n();
   const safeCapacity = hasSetAttentions ? normalizePrivacySafeCapacity(capacity) : null;
@@ -92,6 +100,14 @@ export default function Step1Targeting({
           </div>
           <span>{safeCapacity.message}</span>
         </div>
+      )}
+      {onRetargetSpecChange && (
+        <SavedAudienceSection
+          value={formSelections.retargetSpec ?? null}
+          onChange={onRetargetSpecChange}
+          isEditingActive={isEditingActive}
+          onVisibilityChange={onSavedAudienceVisibilityChange}
+        />
       )}
       {activeCategories.map((cat) => {
         const items = optionsMap[cat] || [];

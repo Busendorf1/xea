@@ -281,12 +281,33 @@ export function getViewerAge(profile: ViewerTargetingProfile): number | null {
   if (isNaN(birthDate.getTime())) return null;
 
   const now = new Date();
-  let age = now.getFullYear() - birthDate.getFullYear();
-  const monthDiff = now.getMonth() - birthDate.getMonth();
-  if (monthDiff < 0 || (monthDiff === 0 && now.getDate() < birthDate.getDate())) {
+  let age = now.getUTCFullYear() - birthDate.getUTCFullYear();
+  const monthDiff = now.getUTCMonth() - birthDate.getUTCMonth();
+  if (monthDiff < 0 || (monthDiff === 0 && now.getUTCDate() < birthDate.getUTCDate())) {
     age--;
   }
   return age > 0 && age < 120 ? age : null;
+}
+
+export function isAgeTargetRestricted(adAgeRangeRaw: unknown): boolean {
+  if (adAgeRangeRaw === null || adAgeRangeRaw === undefined) return false;
+  if (Array.isArray(adAgeRangeRaw) && adAgeRangeRaw.length === 2) {
+    const n0 = Number(adAgeRangeRaw[0]);
+    const n1 = Number(adAgeRangeRaw[1]);
+    if (
+      !isNaN(n0) &&
+      !isNaN(n1) &&
+      !String(adAgeRangeRaw[0]).includes("-") &&
+      !String(adAgeRangeRaw[1]).includes("-")
+    ) {
+      return n0 > 0 || n1 > 0;
+    }
+  }
+  const ranges = normalizeStringArray(adAgeRangeRaw);
+  if (ranges.length === 2 && /^\d{1,3}$/.test(ranges[0]) && /^\d{1,3}$/.test(ranges[1])) {
+    return Number(ranges[0]) > 0 || Number(ranges[1]) > 0;
+  }
+  return !isUnrestrictedTarget(ranges);
 }
 
 export function matchesAgeRange(viewerAge: number | null, adAgeRangeRaw: unknown): boolean {
@@ -302,6 +323,7 @@ export function matchesAgeRange(viewerAge: number | null, adAgeRangeRaw: unknown
       !String(adAgeRangeRaw[0]).includes("-") &&
       !String(adAgeRangeRaw[1]).includes("-")
     ) {
+      if (n0 <= 0 && n1 <= 0) return true;
       const minAge = Math.min(n0, n1);
       const maxAge = Math.max(n0, n1);
       return viewerAge >= minAge && viewerAge <= maxAge;
@@ -314,6 +336,7 @@ export function matchesAgeRange(viewerAge: number | null, adAgeRangeRaw: unknown
   if (ranges.length === 2 && /^\d{1,3}$/.test(ranges[0]) && /^\d{1,3}$/.test(ranges[1])) {
     const n0 = parseInt(ranges[0], 10);
     const n1 = parseInt(ranges[1], 10);
+    if (n0 <= 0 && n1 <= 0) return true;
     const minAge = Math.min(n0, n1);
     const maxAge = Math.max(n0, n1);
     return viewerAge >= minAge && viewerAge <= maxAge;

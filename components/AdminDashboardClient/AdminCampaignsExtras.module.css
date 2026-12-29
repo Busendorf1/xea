@@ -136,6 +136,188 @@
   color: var(--foreground);
 }
 
+.filterToolbarRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  align-items: center;
+}
+
+.filterChipBtn {
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--card-border);
+  background-color: var(--card-bg);
+  color: var(--text-muted);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.filterChipBtn:hover {
+  color: var(--foreground);
+  background-color: var(--primary-glow);
+  border-color: rgba(3, 105, 161, 0.45);
+}
+
+.filterChipBtn:focus-visible,
+.sweepActionBtn:focus-visible,
+.bulkActionBtn:focus-visible,
+.bulkActionBtnPrimary:focus-visible {
+  outline: 2px solid #0369a1;
+  outline-offset: 2px;
+}
+
+.filterChipBtnActive {
+  color: var(--foreground);
+  background-color: var(--primary-glow);
+  border-color: #0369a1;
+  font-weight: 700;
+}
+
+.sweepActionBtn {
+  margin-left: auto;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--card-border);
+  background-color: var(--card-bg);
+  color: var(--foreground);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.sweepActionBtn:hover:not(:disabled) {
+  background-color: var(--primary-glow);
+  border-color: rgba(3, 105, 161, 0.45);
+}
+
+.sweepActionBtn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.bulkToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--card-border);
+  background-color: var(--card-bg);
+  color: var(--foreground);
+  align-items: center;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.bulkSelectedCount {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--foreground);
+  padding: 0 2px;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.bulkActionBtn {
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--card-border);
+  background-color: var(--card-bg);
+  color: var(--foreground);
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.bulkActionBtn:hover:not(:disabled) {
+  background-color: var(--primary-glow);
+  border-color: rgba(3, 105, 161, 0.45);
+}
+
+.bulkActionBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.bulkActionBtnPrimary {
+  padding: 4px 11px;
+  border-radius: 7px;
+  border: 1px solid #0369a1;
+  background-color: #0369a1;
+  color: #ffffff;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: opacity 0.15s ease, background-color 0.15s ease;
+}
+
+.bulkActionBtnPrimary:hover:not(:disabled) {
+  background-color: #075985;
+}
+
+.bulkActionBtnPrimary:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.adSelectCheckboxLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-right: 4px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--card-border);
+  background-color: var(--card-bg);
+  color: var(--foreground);
+  cursor: pointer;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+  user-select: none;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.adSelectCheckboxLabel:focus-within {
+  outline: 2px solid #0369a1;
+  outline-offset: 2px;
+}
+
+.adSelectCheckboxLabelActive {
+  border-color: #0369a1;
+  background-color: var(--primary-glow);
+}
+
+.adSelectCheckboxInput {
+  margin: 0;
+  accent-color: #0369a1;
+  cursor: pointer;
+}
+
 .pollFillSvg {
   position: absolute;
   inset: 0;
@@ -168,8 +350,47 @@
   border-color: rgba(239, 68, 68, 0.35);
 }
 
-:global([data-theme="dark"]) .attentionPolicyBanner {
+:global([data-theme="dark"]) .attentionPolicyBanner,
+:global([data-theme="dark"]) .bulkToolbar,
+:global([data-theme="dark"]) .filterChipBtn,
+:global([data-theme="dark"]) .sweepActionBtn,
+:global([data-theme="dark"]) .bulkActionBtn,
+:global([data-theme="dark"]) .adSelectCheckboxLabel {
   background-color: var(--surface-elevated);
+}
+
+:global([data-theme="dark"]) .filterChipBtnActive,
+:global([data-theme="dark"]) .adSelectCheckboxLabelActive {
+  border-color: #38bdf8;
+  background-color: rgba(56, 189, 248, 0.16);
+}
+
+:global([data-theme="dark"]) .filterChipBtn:hover,
+:global([data-theme="dark"]) .sweepActionBtn:hover:not(:disabled),
+:global([data-theme="dark"]) .bulkActionBtn:hover:not(:disabled) {
+  border-color: rgba(56, 189, 248, 0.6);
+}
+
+:global([data-theme="dark"]) .filterChipBtn:focus-visible,
+:global([data-theme="dark"]) .sweepActionBtn:focus-visible,
+:global([data-theme="dark"]) .bulkActionBtn:focus-visible,
+:global([data-theme="dark"]) .bulkActionBtnPrimary:focus-visible,
+:global([data-theme="dark"]) .adSelectCheckboxLabel:focus-within {
+  outline-color: #38bdf8;
+}
+
+:global([data-theme="dark"]) .bulkActionBtnPrimary {
+  border-color: #38bdf8;
+  background-color: #38bdf8;
+  color: #082f49;
+}
+
+:global([data-theme="dark"]) .bulkActionBtnPrimary:hover:not(:disabled) {
+  background-color: #7dd3fc;
+}
+
+:global([data-theme="dark"]) .adSelectCheckboxInput {
+  accent-color: #38bdf8;
 }
 
 :global([data-theme="dark"]) .pollFillRect {
@@ -195,8 +416,47 @@
     border-color: rgba(239, 68, 68, 0.35);
   }
 
-  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .attentionPolicyBanner {
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .attentionPolicyBanner,
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .bulkToolbar,
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .filterChipBtn,
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .sweepActionBtn,
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .bulkActionBtn,
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .adSelectCheckboxLabel {
     background-color: var(--surface-elevated);
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .filterChipBtnActive,
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .adSelectCheckboxLabelActive {
+    border-color: #38bdf8;
+    background-color: rgba(56, 189, 248, 0.16);
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .filterChipBtn:hover,
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .sweepActionBtn:hover:not(:disabled),
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .bulkActionBtn:hover:not(:disabled) {
+    border-color: rgba(56, 189, 248, 0.6);
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .filterChipBtn:focus-visible,
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .sweepActionBtn:focus-visible,
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .bulkActionBtn:focus-visible,
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .bulkActionBtnPrimary:focus-visible,
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .adSelectCheckboxLabel:focus-within {
+    outline-color: #38bdf8;
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .bulkActionBtnPrimary {
+    border-color: #38bdf8;
+    background-color: #38bdf8;
+    color: #082f49;
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .bulkActionBtnPrimary:hover:not(:disabled) {
+    background-color: #7dd3fc;
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .adSelectCheckboxInput {
+    accent-color: #38bdf8;
   }
 
   :global(:root:not([data-theme="white"]):not([data-theme="light"])) .pollFillRect {

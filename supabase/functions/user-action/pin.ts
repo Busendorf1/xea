@@ -1,6 +1,10 @@
 import { errorResponse, jsonResponse } from "../_shared/cors.ts";
 import { verifyHmacCnsa2OrLegacyEdge } from "../_shared/cnsa2Crypto.ts";
-import { hasMasterSecretConfiguredEdge, verifyWalletPinDetailedEdge } from "../_shared/crypto.ts";
+import {
+  emitWalletPinDiagnosticEdge,
+  hasMasterSecretConfiguredEdge,
+  verifyWalletPinDetailedEdge,
+} from "../_shared/crypto.ts";
 import { checkEdgeRateLimit, upstashPipeline } from "../_shared/rateLimit.ts";
 import {
   getPinLockoutStatusDb,
@@ -253,14 +257,32 @@ end
 return { current, ttl }
 `;
 
+function extractPinClientIpEdge(req?: Request): string | null {
+  if (!req) return null;
+  const cfIp = (req.headers.get("cf-connecting-ip") || "").trim();
+  if (cfIp) return cfIp.slice(0, 64);
+  const realIp = (req.headers.get("x-real-ip") || "").trim();
+  if (realIp) return realIp.slice(0, 64);
+  const xff = (req.headers.get("x-forwarded-for") || "").trim();
+  if (xff) {
+    const parts = xff.split(",").map((p) => p.trim()).filter(Boolean);
+    if (parts.length > 0) return parts[parts.length - 1].slice(0, 64);
+  }
+  return null;
+}
+
 async function persistResetFailLockout(
   // deno-lint-ignore no-explicit-any
   supabase: any,
   cleanEmail: string,
+  req?: Request,
 ) {
   // Persist lockout in Postgres via recordPinAttemptDb (users.wallet_pin_failed_attempts / locked_until)
   // and mirror wallet_pin_reset_fail bucket atomically to Upstash REST if configured.
-  const nextLock = await recordPinAttemptDb(supabase, cleanEmail, false);
+  const nextLock = await recordPinAttemptDb(supabase, cleanEmail, false, "wallet_pin_reset_fail", {
+    ip: extractPinClientIpEdge(req),
+    path: "user-action:wallet_pin_reset",
+  });
   const bucketKey = `wallet_pin_reset_fail:${cleanEmail}`;
   await upstashPipeline(
     [
@@ -654,23 +676,33 @@ export async function handleWalletPinAction(
       !hasMasterSecretConfiguredEdge()
     ) {
       console.error("CRITICAL: Missing PII_ENCRYPTION_KEY / AUTH0_SECRET secret on Edge Function during PIN verify.");
-      return errorResponse("Something went wrong, please try again.", 503);
-    }
-    const verifyRes = await verifyWalletPinDetailedEdge(pin, cleanEmail, existingPinHash);
-    if (verifyRes.configError || verifyRes.matchedKid === false) {
-      return errorResponse("Something went wrong, please try again.", 503, {
+      await emitWalletPinDiagnosticEdge("config_error", existingPinHash);
+      return errorResponse("Can't check your PIN right now. Please try again.", 503, {
         code: "PIN_CONFIG_ERROR",
       });
     }
+    const verifyRes = await verifyWalletPinDetailedEdge(pin, cleanEmail, existingPinHash);
+    if (verifyRes.configError || verifyRes.matchedKid === false) {
+      return errorResponse(
+        verifyRes.matchedKid === false
+          ? "Can't verify your PIN. Try again or use Forgot PIN?"
+          : "Can't check your PIN right now. Please try again.",
+        503,
+        { code: "PIN_CONFIG_ERROR" },
+      );
+    }
     if (!verifyRes.valid && verifyRes.legacyFormat === "hash:v1") {
       return errorResponse(
-        "For your security, your legacy Wallet PIN format is no longer supported. Please reset your Wallet PIN to continue.",
+        "Please reset your old PIN to continue.",
         403,
         { code: "PIN_RESET_REQUIRED" },
       );
     }
     if (!verifyRes.valid) {
-      const nextLock = await recordPinAttemptDb(supabase, cleanEmail, false);
+      const nextLock = await recordPinAttemptDb(supabase, cleanEmail, false, "wallet_pin_fail", {
+        ip: extractPinClientIpEdge(req),
+        path: "user-action:wallet_pin_verify",
+      });
       if (nextLock.serviceUnavailable) {
         return errorResponse(
           "Wallet PIN verification is temporarily unavailable. Please try again in a moment.",
@@ -753,23 +785,33 @@ export async function handleWalletPinAction(
     }
     if (!hasMasterSecretConfiguredEdge()) {
       console.error("CRITICAL: Missing PII_ENCRYPTION_KEY / AUTH0_SECRET secret on Edge Function during PIN change.");
-      return errorResponse("Something went wrong, please try again.", 503);
-    }
-    const currentVerify = await verifyWalletPinDetailedEdge(currentPin, cleanEmail, existingPinHash);
-    if (currentVerify.configError || currentVerify.matchedKid === false) {
-      return errorResponse("Something went wrong, please try again.", 503, {
+      await emitWalletPinDiagnosticEdge("config_error", existingPinHash);
+      return errorResponse("Can't check your PIN right now. Please try again.", 503, {
         code: "PIN_CONFIG_ERROR",
       });
     }
+    const currentVerify = await verifyWalletPinDetailedEdge(currentPin, cleanEmail, existingPinHash);
+    if (currentVerify.configError || currentVerify.matchedKid === false) {
+      return errorResponse(
+        currentVerify.matchedKid === false
+          ? "Can't verify your PIN. Try again or use Forgot PIN?"
+          : "Can't check your PIN right now. Please try again.",
+        503,
+        { code: "PIN_CONFIG_ERROR" },
+      );
+    }
     if (!currentVerify.valid && currentVerify.legacyFormat === "hash:v1") {
       return errorResponse(
-        "For your security, your legacy Wallet PIN format is no longer supported. Please reset your Wallet PIN to continue.",
+        "Please reset your old PIN to continue.",
         403,
         { code: "PIN_RESET_REQUIRED" },
       );
     }
     if (!currentVerify.valid) {
-      const nextLock = await recordPinAttemptDb(supabase, cleanEmail, false);
+      const nextLock = await recordPinAttemptDb(supabase, cleanEmail, false, "wallet_pin_fail", {
+        ip: extractPinClientIpEdge(req),
+        path: "user-action:wallet_pin_change",
+      });
       if (nextLock.serviceUnavailable) {
         return errorResponse(
           "Wallet PIN verification is temporarily unavailable. Please try again in a moment.",
@@ -891,7 +933,7 @@ export async function handleWalletPinAction(
 
     const confirmEmail = String(body?.confirmEmail || "").toLowerCase().trim();
     if (!confirmEmail || confirmEmail !== cleanEmail) {
-      const nextLock = await persistResetFailLockout(supabase, cleanEmail);
+      const nextLock = await persistResetFailLockout(supabase, cleanEmail, req);
       if (nextLock.serviceUnavailable) {
         return errorResponse(
           "Wallet PIN verification is temporarily unavailable. Please try again in a moment.",
@@ -917,7 +959,10 @@ export async function handleWalletPinAction(
 
     if (!hasMasterSecretConfiguredEdge()) {
       console.error("CRITICAL: Missing PII_ENCRYPTION_KEY / AUTH0_SECRET secret on Edge Function during PIN reset.");
-      return errorResponse("Something went wrong, please try again.", 503);
+      await emitWalletPinDiagnosticEdge("config_error", existingPinHash);
+      return errorResponse("Can't check your PIN right now. Please try again.", 503, {
+        code: "PIN_CONFIG_ERROR",
+      });
     }
     const hashed = await hashAndFormatPin(newPin, cleanEmail);
     const securityHoldUntil = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
@@ -966,7 +1011,7 @@ export async function handleWalletPinAction(
       verified: true,
       securityHoldUntil,
       message:
-        "Wallet PIN reset successfully. A 24-hour security hold applies to transfers, payments, and withdrawals.",
+        "Wallet PIN reset. 24-hour hold on transfers, payments, and withdrawals.",
     });
   }
 

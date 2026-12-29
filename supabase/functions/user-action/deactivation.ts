@@ -9,6 +9,75 @@ import {
   resolveUserIdByEmailEdge,
 } from "../_shared/userIdResolver.ts";
 
+const SAVED_AUDIENCE_UUID_RE_EDGE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const GDPR_SAVED_AUDIENCE_BATCH_LIMIT_EDGE = 5_000;
+const GDPR_SAVED_AUDIENCE_MAX_BATCHES_EDGE = 5;
+
+function isMissingSavedAudienceRpcOrTableEdge(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = String((err as { code?: unknown }).code || "");
+  const msg = String((err as { message?: unknown }).message || "").toLowerCase();
+  return (
+    code === "42P01" ||
+    code === "42883" ||
+    code === "42703" ||
+    code === "PGRST202" ||
+    code === "PGRST204" ||
+    code === "PGRST205" ||
+    msg.includes("does not exist") ||
+    msg.includes("could not find")
+  );
+}
+
+// Inline helper matches deactivation.ts's self-contained Edge module pattern
+// so strict transpiler test harnesses need no extra import stubs.
+async function deleteSavedAudienceForUserBoundedEdge(
+  userId: string | null | undefined,
+  // deno-lint-ignore no-explicit-any
+  dbClient: any,
+): Promise<{ deletedViewer: number; deletedAdvertiser: number; hasMore: boolean; available: boolean }> {
+  const cleanUserId = String(userId || "").trim().toLowerCase();
+  if (!SAVED_AUDIENCE_UUID_RE_EDGE.test(cleanUserId) || typeof dbClient?.rpc !== "function") {
+    return { deletedViewer: 0, deletedAdvertiser: 0, hasMore: false, available: false };
+  }
+
+  let deletedViewer = 0;
+  let deletedAdvertiser = 0;
+  let hasMore = false;
+
+  for (let i = 0; i < GDPR_SAVED_AUDIENCE_MAX_BATCHES_EDGE; i++) {
+    try {
+      const { data, error } = await dbClient.rpc("delete_advertiser_audience_for_user", {
+        p_user_id: cleanUserId,
+        p_batch_limit: GDPR_SAVED_AUDIENCE_BATCH_LIMIT_EDGE,
+      });
+      if (error) {
+        if (isMissingSavedAudienceRpcOrTableEdge(error)) {
+          return { deletedViewer, deletedAdvertiser, hasMore: false, available: false };
+        }
+        console.warn(
+          "delete_advertiser_audience_for_user RPC warning:",
+          (error as { message?: unknown })?.message || error,
+        );
+        return { deletedViewer, deletedAdvertiser, hasMore: true, available: true };
+      }
+      const obj = data && typeof data === "object" ? (data as Record<string, unknown>) : {};
+      deletedViewer += Math.max(0, Math.floor(Number(obj.deletedViewer ?? obj.deleted_viewer ?? 0) || 0));
+      deletedAdvertiser += Math.max(
+        0,
+        Math.floor(Number(obj.deletedAdvertiser ?? obj.deleted_advertiser ?? 0) || 0),
+      );
+      hasMore = Boolean(obj.hasMore ?? obj.has_more);
+      if (!hasMore) break;
+    } catch {
+      return { deletedViewer, deletedAdvertiser, hasMore: true, available: false };
+    }
+  }
+
+  return { deletedViewer, deletedAdvertiser, hasMore, available: true };
+}
+
 const CLICKHOUSE_ERASED_USERS_ZSET_KEY = "ch:erased_users";
 const CLICKHOUSE_GDPR_ERASURE_PENDING_KEY = "ch:gdpr_erasure:pending";
 const CLICKHOUSE_TOMBSTONE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -1228,6 +1297,8 @@ export async function handleDeactivateAccount(
       ...(deactUserId ? [supabase.from("notifications").delete().eq("user_id", deactUserId)] : []),
       supabase.from("ad_impressions").delete().eq("user_email", cleanEmail),
       ...(deactUserId ? [supabase.from("ad_impressions").delete().eq("user_id", deactUserId)] : []),
+      supabase.from("read_announcements").delete().eq("user_email", cleanEmail),
+      supabase.from("help_tickets").delete().eq("user_email", cleanEmail),
       supabase.from("user_sessions").delete().eq("user_email", cleanEmail),
       supabase.from("user_security_events").delete().eq("user_email", cleanEmail),
       supabase.from("user_monetization_daily").delete().eq("user_email", cleanEmail),
@@ -1475,9 +1546,31 @@ export async function handleDeactivateAccount(
     }
   }
 
+  const rpcSavedAudienceCleaned = Boolean(rpcRes?.saved_audience_cleaned === true);
+  const rpcHasMoreSavedAudience = Boolean(rpcRes?.has_more_saved_audience === true);
+
+  const hadActiveAds = Array.isArray(userActiveAdsRes.data) && userActiveAdsRes.data.length > 0;
   await Promise.allSettled([
     supabase.rpc("delete_auth_user_by_email", { p_email: cleanEmail }),
     deleteAuth0IdentitiesByEmailEdge(cleanEmail),
+    ...(hadActiveAds
+      ? [
+          upstashPipeline(
+            [
+              ["DEL", "retarget:active_advs:meta:v1"],
+              ["DEL", "retarget:active_advs:v1"],
+              ["DEL", "retarget:active_advs:set:ready:v1"],
+              ["INCR", "retarget:active_advs:gen:v1"],
+            ],
+            500,
+          ).catch(() => {}),
+        ]
+      : []),
+    ...(!rpcFailed && rpcSavedAudienceCleaned && !rpcHasMoreSavedAudience
+      ? []
+      : deactUserId
+      ? [deleteSavedAudienceForUserBoundedEdge(deactUserId, supabase)]
+      : []),
   ]);
 
   // Immediately revoke active mobile & web tokens, mark deactivated (30d TTL matching Web),
@@ -1487,6 +1580,18 @@ export async function handleDeactivateAccount(
     : "";
   invalidateEdgeAuthCacheForUser(cleanEmail);
   const nowMs = Date.now();
+  let versionedFeedCmds: Array<Array<string | number>> = [];
+  try {
+    const verRes = await upstashPipeline([["GET", "feed:pool:version"]], 400).catch(() => null);
+    const rawVer = verRes?.[0]?.result;
+    if (rawVer && /^\d+$/.test(String(rawVer)) && String(rawVer) !== "0") {
+      const v = String(rawVer);
+      versionedFeedCmds = [
+        ["DEL", `feed:ad_ids:${cleanEmail}:v${v}`],
+        ["DEL", `feed:profiles:${cleanEmail}:v${v}`],
+      ];
+    }
+  } catch {}
   const redisCleanupCmds: Array<Array<string | number>> = [
     ["SET", `revoked_before:${cleanEmail}`, String(nowMs), "EX", 2592000],
     ["SET", `deactivated:${cleanEmail}`, "1", "EX", 2592000],
@@ -1501,6 +1606,7 @@ export async function handleDeactivateAccount(
     ["DEL", `feed:ad_ids:${cleanEmail}`],
     ["DEL", `feed:ads:${cleanEmail}`],
     ["DEL", `feed:profiles:${cleanEmail}`],
+    ...versionedFeedCmds,
     ["DEL", `feed:impressions:${cleanEmail}`],
     ["DEL", `seen:ads:${cleanEmail}`],
     ["DEL", `statement:payments:${cleanEmail}`],

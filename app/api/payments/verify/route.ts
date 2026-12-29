@@ -8,6 +8,7 @@ import { processSuccessfulPayment } from "@/lib/payment/processPayment";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
 import redisConnection from "@/lib/redis";
+import { deleteRedisKeysClusterSafe } from "@/lib/redis/clusterKeys";
 import { captureApiException } from "@/lib/logger";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { settleWithdrawalByReference } from "@/lib/services/payoutSettlementService";
@@ -306,7 +307,10 @@ export async function GET(req: NextRequest) {
     await Promise.all([
       invalidateCachedProfile(emailLower),
       redisConnection.incr(`statement:ver:${emailLower}`).catch(() => {}),
-      redisConnection.del(`statement:payments:${emailLower}`, `statement:all:${emailLower}`).catch(() => {}),
+      deleteRedisKeysClusterSafe(redisConnection, [
+        `statement:payments:${emailLower}`,
+        `statement:all:${emailLower}`,
+      ]),
     ]);
 
     return NextResponse.json({

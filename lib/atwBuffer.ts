@@ -41,6 +41,108 @@ function isRedisAvailable(): boolean {
 
 const l1InFlightAtw = new Map<string, number>();
 
+export const REDIS_KEY_ATW_ACTIVE_SHARDS = "buffer:{atw_score_deltas}:active_shards";
+const ATW_FULL_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
+const ATW_ORPHAN_SWEEP_INTERVAL_MS = 60_000;
+let lastAtwFullSweepAt = 0;
+const lastAtwOrphanSweepByKey = new Map<string, number>();
+
+export function resetAtwActiveShardSweepForTest(): void {
+  lastAtwFullSweepAt = 0;
+  lastAtwOrphanSweepByKey.clear();
+}
+
+const LUA_CLEAR_ACTIVE_SHARD_IF_GEN = `
+  if redis.call('HGET', KEYS[1], ARGV[1]) == ARGV[2] then
+    return redis.call('HDEL', KEYS[1], ARGV[1])
+  end
+  return 0
+`;
+
+async function clearAtwActiveShardIfClean(
+  shardKey: string,
+  indexKey: string,
+  expectedGen: string | undefined
+): Promise<void> {
+  if (expectedGen === undefined) return;
+  const client = redisConnection as any;
+  if (!client || typeof client.eval !== "function") return;
+  // Never untrack a shard while :processing_index still holds pending/orphan batch keys,
+  // otherwise orphan recovery waits for the 15-minute full sweep instead of 5 minutes.
+  if (typeof client.scard === "function") {
+    try {
+      const pendingCount = Number(await client.scard(indexKey));
+      if (Number.isFinite(pendingCount) && pendingCount > 0) {
+        return;
+      }
+    } catch {
+      return;
+    }
+  }
+  await client
+    .eval(
+      LUA_CLEAR_ACTIVE_SHARD_IF_GEN,
+      1,
+      REDIS_KEY_ATW_ACTIVE_SHARDS,
+      shardKey,
+      expectedGen
+    )
+    .catch(() => {});
+}
+
+function supportsAtwActiveShardTracking(): boolean {
+  const client = redisConnection as any;
+  return Boolean(
+    client &&
+      typeof client.hgetall === "function" &&
+      typeof client.hincrby === "function" &&
+      typeof client.eval === "function"
+  );
+}
+
+function isAtwAmbiguousRpcError(err: unknown): boolean {
+  const errMsg = String((err as any)?.message || err || "").toLowerCase();
+  const code = String((err as any)?.code || "").toLowerCase();
+  return (
+    code === "etimedout" ||
+    code === "econnreset" ||
+    code === "econnaborted" ||
+    code === "57014" ||
+    errMsg.includes("timeout") ||
+    errMsg.includes("timed out") ||
+    errMsg.includes("fetch failed") ||
+    errMsg.includes("connection") ||
+    errMsg.includes("network") ||
+    errMsg.includes("aborted")
+  );
+}
+
+async function hdelAtwCommittedFields(processingKey: string, emails: string[]): Promise<boolean> {
+  if (emails.length === 0) return true;
+  const client = redisConnection as any;
+  if (!client || typeof client.hdel !== "function") return true;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      await client.hdel(processingKey, ...emails);
+      return true;
+    } catch {
+      if (attempt < 3) {
+        await new Promise((r) => setTimeout(r, 20 * attempt));
+      }
+    }
+  }
+  console.error(
+    JSON.stringify({
+      level: "critical",
+      event: "atw_flush_hdel_failed",
+      processingKey,
+      fieldCount: emails.length,
+      timestamp: new Date().toISOString(),
+    })
+  );
+  return false;
+}
+
 /**
  * Returns any un-flushed ATW score delta buffered in Redis or currently in-flight to Postgres
  * for a single user so `/api/monetize` reflects advertiser star ratings immediately without lag.
@@ -165,6 +267,29 @@ const LUA_RESTORE_BUFFER = `
   return true
 `;
 
+const LUA_RESTORE_ATW_EXCEPT_FIELDS = `
+  local skip = {}
+  for i = 1, #ARGV do
+    skip[ARGV[i]] = true
+  end
+  local inFlight = redis.call('HGETALL', KEYS[1])
+  local restored = 0
+  if #inFlight > 0 then
+    for i = 1, #inFlight, 2 do
+      local field = inFlight[i]
+      if not skip[field] then
+        redis.call('HINCRBYFLOAT', KEYS[2], field, tonumber(inFlight[i+1]))
+        restored = restored + 1
+      end
+    end
+    redis.call('DEL', KEYS[1])
+  end
+  if KEYS[3] and KEYS[3] ~= '' then
+    redis.call('SREM', KEYS[3], KEYS[1])
+  end
+  return restored
+`;
+
 /**
  * Increment a user's pending ATW score in Redis in < 0.5ms.
  */
@@ -175,7 +300,23 @@ export async function bufferUserAtwIncrement(userEmail: string, delta: number): 
   try {
     if (isRedisAvailable()) {
       const targetKey = resolveBufferShardKey(REDIS_KEY_ATW_BUFFER, normalizedEmail);
-      await redisConnection.hincrbyfloat(targetKey, normalizedEmail, delta);
+      const client = redisConnection as any;
+      if (typeof client.pipeline === "function" && typeof client.hincrby === "function") {
+        const pipe = client.pipeline();
+        pipe.hincrbyfloat(targetKey, normalizedEmail, delta);
+        pipe.hincrby(REDIS_KEY_ATW_ACTIVE_SHARDS, targetKey, 1);
+        const pipeRes = await pipe.exec();
+        if (!Array.isArray(pipeRes) || pipeRes.length === 0) {
+          throw new Error("Incomplete ATW buffer pipeline response");
+        }
+        const incEntry = pipeRes[0];
+        const incErr = Array.isArray(incEntry) ? incEntry[0] : (incEntry as any)?.error;
+        if (incErr) {
+          throw incErr;
+        }
+      } else {
+        await redisConnection.hincrbyfloat(targetKey, normalizedEmail, delta);
+      }
       return;
     }
   } catch (err: unknown) {
@@ -216,15 +357,36 @@ export async function bufferBulkUserAtwIncrements(entries: Array<{ email: string
 
   try {
     const pipeline = redisConnection.pipeline();
+    const touchedShards = new Set<string>();
+    let incCount = 0;
     for (const { email, delta } of entries) {
       if (email && delta > 0) {
         const normalizedEmail = email.toLowerCase().trim();
         if (!normalizedEmail) continue;
         const targetKey = resolveBufferShardKey(REDIS_KEY_ATW_BUFFER, normalizedEmail);
         pipeline.hincrbyfloat(targetKey, normalizedEmail, delta);
+        touchedShards.add(targetKey);
+        incCount++;
       }
     }
-    await pipeline.exec();
+    if (incCount === 0) return true;
+    if (typeof (pipeline as any).hincrby === "function") {
+      for (const shardKey of touchedShards) {
+        (pipeline as any).hincrby(REDIS_KEY_ATW_ACTIVE_SHARDS, shardKey, 1);
+      }
+    }
+    const pipeRes = await pipeline.exec();
+    if (!Array.isArray(pipeRes) || pipeRes.length < incCount) {
+      return false;
+    }
+    for (let i = 0; i < incCount; i++) {
+      const entry = pipeRes[i];
+      const err = Array.isArray(entry) ? entry[0] : (entry as any)?.error;
+      if (err) {
+        console.warn("⚠️ Redis bulk ATW buffer command error:", (err as Error)?.message || err);
+        return false;
+      }
+    }
     return true;
   } catch (err: unknown) {
     console.warn("⚠️ Redis bulk ATW buffer error:", (err as Error)?.message || err);
@@ -237,23 +399,78 @@ export async function bufferBulkUserAtwIncrements(entries: Array<{ email: string
  * Drains the legacy unsharded key plus every shard (`s0..s{N-1}`) when `REDIS_BUFFER_SHARDS > 1`.
  * Guarantees zero data loss via single-slot two-phase rename and rollback per shard.
  */
-export async function flushAtwScoreBufferToDB(): Promise<{ flushedUsers: number; totalScoreFlushed: number }> {
+export async function flushAtwScoreBufferToDB(options?: {
+  shouldAbort?: () => boolean;
+}): Promise<{ flushedUsers: number; totalScoreFlushed: number; aborted?: boolean }> {
   if (!isRedisAvailable()) {
     return { flushedUsers: 0, totalScoreFlushed: 0 };
   }
+  const checkAbort = () => Boolean(options?.shouldAbort && options.shouldAbort());
+  if (checkAbort()) {
+    return { flushedUsers: 0, totalScoreFlushed: 0, aborted: true };
+  }
 
-  const shardKeys = getBufferReadKeys(REDIS_KEY_ATW_BUFFER);
+  const allShardKeys = getBufferReadKeys(REDIS_KEY_ATW_BUFFER);
+  const canTrackActive = supportsAtwActiveShardTracking();
+  const now = Date.now();
+  const isFullSweepDue =
+    !canTrackActive ||
+    lastAtwFullSweepAt === 0 ||
+    now < lastAtwFullSweepAt ||
+    now - lastAtwFullSweepAt >= ATW_FULL_SWEEP_INTERVAL_MS;
+
+  let activeGens: Map<string, string> | null = null;
+  if (canTrackActive) {
+    try {
+      const rawMap = await (redisConnection as any).hgetall(REDIS_KEY_ATW_ACTIVE_SHARDS);
+      if (rawMap && typeof rawMap === "object" && !Array.isArray(rawMap)) {
+        activeGens = new Map<string, string>();
+        for (const [k, v] of Object.entries(rawMap)) {
+          if (k) activeGens.set(k, String(v ?? ""));
+        }
+      }
+    } catch {
+      activeGens = null;
+    }
+  }
+
+  let shardKeys: string[];
+  if (isFullSweepDue || activeGens === null) {
+    shardKeys = Array.from(new Set([...allShardKeys, ...(activeGens ? activeGens.keys() : [])]));
+  } else {
+    if (activeGens.size === 0) {
+      return { flushedUsers: 0, totalScoreFlushed: 0 };
+    }
+    shardKeys = Array.from(activeGens.keys());
+  }
+
   const flushedEmails = new Set<string>();
   let totalScoreFlushed = 0;
+  let aborted = false;
+  let hadShardError = false;
 
   for (let shardIdx = 0; shardIdx < shardKeys.length; shardIdx++) {
+    if (checkAbort()) {
+      aborted = true;
+      break;
+    }
     const shardKey = shardKeys[shardIdx];
     const batchId = `${Date.now()}_${shardIdx}_${Math.random().toString(36).substring(2, 7)}`;
     const indexKey = getProcessingIndexKey(shardKey);
     const processingKey = getProcessingBatchKey(shardKey, batchId);
+    let shardDrainedCleanly = false;
 
     try {
-      await recoverOrphanedProcessingKeys(shardKey, LUA_RESTORE_BUFFER);
+      const lastOrphanAt = lastAtwOrphanSweepByKey.get(shardKey);
+      if (
+        isFullSweepDue ||
+        lastOrphanAt === undefined ||
+        now < lastOrphanAt ||
+        now - lastOrphanAt >= ATW_ORPHAN_SWEEP_INTERVAL_MS
+      ) {
+        lastAtwOrphanSweepByKey.set(shardKey, now);
+        await recoverOrphanedProcessingKeys(shardKey, LUA_RESTORE_BUFFER);
+      }
 
       const rawPairs = (await redisConnection.eval(
         LUA_RENAME_BUFFER,
@@ -264,6 +481,10 @@ export async function flushAtwScoreBufferToDB(): Promise<{ flushedUsers: number;
       )) as string[];
 
       if (!rawPairs || rawPairs.length === 0) {
+        shardDrainedCleanly = true;
+        if (canTrackActive && activeGens?.has(shardKey)) {
+          await clearAtwActiveShardIfClean(shardKey, indexKey, activeGens.get(shardKey));
+        }
         continue;
       }
 
@@ -284,6 +505,10 @@ export async function flushAtwScoreBufferToDB(): Promise<{ flushedUsers: number;
         if (typeof (redisConnection as any).srem === "function") {
           await (redisConnection as any).srem(indexKey, processingKey).catch(() => {});
         }
+        shardDrainedCleanly = true;
+        if (canTrackActive && activeGens?.has(shardKey)) {
+          await clearAtwActiveShardIfClean(shardKey, indexKey, activeGens.get(shardKey));
+        }
         continue;
       }
 
@@ -293,13 +518,24 @@ export async function flushAtwScoreBufferToDB(): Promise<{ flushedUsers: number;
         l1InFlightAtw.set(u.email, (l1InFlightAtw.get(u.email) || 0) + u.delta);
       }
 
+      const unackedCommittedEmails: string[] = [];
+      let hdelFailed = false;
+      let ambiguousErrorHit = false;
+      let hasUncommittedChunks = false;
+
       try {
         // Flush in chunks of 500 to keep SQL transactions fast and lock-free
         const BATCH_SIZE = 500;
         for (let i = 0; i < updates.length; i += BATCH_SIZE) {
+          if (checkAbort()) {
+            aborted = true;
+            hasUncommittedChunks = true;
+            break;
+          }
           const batch = updates.slice(i, i + BATCH_SIZE);
           const emails = batch.map((u) => u.email);
           const deltas = batch.map((u) => u.delta);
+          hasUncommittedChunks = i + BATCH_SIZE < updates.length;
 
           const { data: rpcData, error: rpcErr } = await supabaseAdmin.rpc("bulk_apply_atw_deltas", {
             p_emails: emails,
@@ -307,18 +543,75 @@ export async function flushAtwScoreBufferToDB(): Promise<{ flushedUsers: number;
           });
 
           if (rpcErr) {
+            hadShardError = true;
             console.error(`❌ DB flush error for batch ${i}-${i + batch.length} (${shardKey}):`, rpcErr);
-            // Rollback uncommitted items back into the SAME shard key
-            await redisConnection.eval(LUA_RESTORE_BUFFER, 3, processingKey, shardKey, indexKey);
+            if (isAtwAmbiguousRpcError(rpcErr)) {
+              // Never restore on ambiguous timeout (avoids double-counting if DB committed).
+              ambiguousErrorHit = true;
+              console.error(
+                JSON.stringify({
+                  level: "error",
+                  event: "atw_flush_ambiguous_rpc_error_skipping_restore",
+                  shardKey,
+                  processingKey,
+                  error: (rpcErr as any)?.message || String(rpcErr),
+                  timestamp: new Date().toISOString(),
+                })
+              );
+              throw rpcErr;
+            }
+            // Non-ambiguous DB error: restore remaining uncommitted fields (already-committed chunks were HDEL'd).
+            if (unackedCommittedEmails.length > 0) {
+              await redisConnection.eval(
+                LUA_RESTORE_ATW_EXCEPT_FIELDS,
+                3,
+                processingKey,
+                shardKey,
+                indexKey,
+                ...unackedCommittedEmails
+              );
+            } else {
+              await redisConnection.eval(LUA_RESTORE_BUFFER, 3, processingKey, shardKey, indexKey);
+            }
             if (typeof (redisConnection as any).srem === "function") {
               await (redisConnection as any).srem(indexKey, processingKey).catch(() => {});
             }
             throw rpcErr;
           }
 
-          if (typeof (redisConnection as any).hdel === "function") {
-            await (redisConnection as any).hdel(processingKey, ...emails).catch(() => {});
+          const ackOk = await hdelAtwCommittedFields(processingKey, emails);
+          if (!ackOk) {
+            hdelFailed = true;
+            unackedCommittedEmails.push(...emails);
+            if (!hasUncommittedChunks) {
+              // All batches committed: delete processing key so orphan recovery cannot double-count.
+              await redisConnection.del(processingKey).catch(() => {});
+              if (typeof (redisConnection as any).srem === "function") {
+                await (redisConnection as any).srem(indexKey, processingKey).catch(() => {});
+              }
+            } else {
+              // Restore ONLY later uncommitted batches while discarding committed unacked fields.
+              await redisConnection
+                .eval(
+                  LUA_RESTORE_ATW_EXCEPT_FIELDS,
+                  3,
+                  processingKey,
+                  shardKey,
+                  indexKey,
+                  ...unackedCommittedEmails
+                )
+                .catch(() => {});
+              if (typeof (redisConnection as any).srem === "function") {
+                await (redisConnection as any).srem(indexKey, processingKey).catch(() => {});
+              }
+            }
+            for (const u of batch) flushedEmails.add(u.email);
+            totalScoreFlushed += batch.reduce((s, u) => s + u.delta, 0);
+            break;
           }
+
+          for (const u of batch) flushedEmails.add(u.email);
+          totalScoreFlushed += batch.reduce((s, u) => s + u.delta, 0);
 
           const payloadObj = Array.isArray(rpcData) ? rpcData[0] : rpcData;
           const upgradedUsers =
@@ -335,15 +628,37 @@ export async function flushAtwScoreBufferToDB(): Promise<{ flushedUsers: number;
           }
         }
 
-        // Successfully applied to DB: cleanup processing key & active SET index
-        await redisConnection.del(processingKey);
-        if (typeof (redisConnection as any).srem === "function") {
-          await (redisConnection as any).srem(indexKey, processingKey).catch(() => {});
+        if (aborted && !hdelFailed && !ambiguousErrorHit) {
+          if (unackedCommittedEmails.length > 0) {
+            await redisConnection
+              .eval(
+                LUA_RESTORE_ATW_EXCEPT_FIELDS,
+                3,
+                processingKey,
+                shardKey,
+                indexKey,
+                ...unackedCommittedEmails
+              )
+              .catch(() => {});
+          } else {
+            await redisConnection
+              .eval(LUA_RESTORE_BUFFER, 3, processingKey, shardKey, indexKey)
+              .catch(() => {});
+          }
+          if (typeof (redisConnection as any).srem === "function") {
+            await (redisConnection as any).srem(indexKey, processingKey).catch(() => {});
+          }
+        } else if (!hdelFailed && !ambiguousErrorHit) {
+          // Successfully applied to DB: cleanup processing key & active SET index
+          await redisConnection.del(processingKey);
+          if (typeof (redisConnection as any).srem === "function") {
+            await (redisConnection as any).srem(indexKey, processingKey).catch(() => {});
+          }
+          shardDrainedCleanly = true;
+          if (canTrackActive && activeGens?.has(shardKey)) {
+            await clearAtwActiveShardIfClean(shardKey, indexKey, activeGens.get(shardKey));
+          }
         }
-        for (const u of updates) {
-          flushedEmails.add(u.email);
-        }
-        totalScoreFlushed += shardTotalScore;
       } finally {
         for (const u of updates) {
           const rem = (l1InFlightAtw.get(u.email) || 0) - u.delta;
@@ -351,9 +666,16 @@ export async function flushAtwScoreBufferToDB(): Promise<{ flushedUsers: number;
           else l1InFlightAtw.set(u.email, rem);
         }
       }
+      void shardDrainedCleanly;
+      void shardTotalScore;
     } catch (err: unknown) {
+      hadShardError = true;
       console.error(`❌ Error in flushAtwScoreBufferToDB (${shardKey}):`, (err as Error)?.message || err);
     }
+  }
+
+  if (isFullSweepDue && canTrackActive && !aborted && !hadShardError) {
+    lastAtwFullSweepAt = Date.now();
   }
 
   if (flushedEmails.size > 0) {
@@ -362,5 +684,7 @@ export async function flushAtwScoreBufferToDB(): Promise<{ flushedUsers: number;
     );
   }
 
-  return { flushedUsers: flushedEmails.size, totalScoreFlushed };
+  return aborted
+    ? { flushedUsers: flushedEmails.size, totalScoreFlushed, aborted: true }
+    : { flushedUsers: flushedEmails.size, totalScoreFlushed };
 }

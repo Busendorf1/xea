@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { resolveNewEdgeSharedFallback } from "./helpers/edgeNewSharedMocks";
 import fs from "node:fs";
 import path from "node:path";
 import ts from "typescript";
@@ -708,6 +709,16 @@ describe("Step 4: Seen/Monetize replay window, lock cleanup, post-validation bur
             reserveEdgeAdBudgetSlot: async () => ({ reserved: true, exhausted: false }),
           };
         }
+        if (specifier === "../_shared/geoDistribution.ts") {
+          return {
+            extractViewerGeoFromHeadersEdge: () => ({ country: "NG", region: null }),
+            buildGeoPipelineCommandsEdge: () => [],
+            recordAdGeoFallbackEdge: async () => {},
+            compensateGeoPipelineEdge: () => {},
+            reconcileGeoTailEdge: () => {},
+            scheduleGeoDeltaEdge: () => {},
+          };
+        }
         if (specifier === "./tokenAndArchive.ts") {
           return {
             acquireEdgeMutualLockAndPace: async () => ({ ok: true }),
@@ -729,6 +740,8 @@ describe("Step 4: Seen/Monetize replay window, lock cleanup, post-validation bur
             verifyHmacToken: async () => true,
           };
         }
+        const sharedFallback = resolveNewEdgeSharedFallback("engagementActions.ts", specifier);
+        if (sharedFallback) return sharedFallback;
         throw new Error(`Unexpected import in engagementActions.ts: ${specifier}`);
       };
 
@@ -888,6 +901,16 @@ describe("Step 4: Seen/Monetize replay window, lock cleanup, post-validation bur
             resolveDailyRetargetMultiplierEdge: () => 1,
           };
         }
+        if (specifier === "../_shared/geoDistribution.ts") {
+          return {
+            extractViewerGeoFromHeadersEdge: () => ({ country: "NG", region: null }),
+            buildGeoPipelineCommandsEdge: () => [],
+            recordAdGeoFallbackEdge: async () => {},
+            compensateGeoPipelineEdge: () => {},
+            reconcileGeoTailEdge: () => {},
+            scheduleGeoDeltaEdge: () => {},
+          };
+        }
         if (specifier === "./engagementHelpers.ts") {
           return {
             applySeenFallbackWrites: async () => 1,
@@ -901,6 +924,8 @@ describe("Step 4: Seen/Monetize replay window, lock cleanup, post-validation bur
             verifySignedFeedTokenEdge: async () => ({ ok: true, token: "ca-tok-burned", nowMs: Date.now(), tokenScope: "feed" }),
           };
         }
+        const sharedFallback = resolveNewEdgeSharedFallback("engagementSeenClick.ts", specifier);
+        if (sharedFallback) return sharedFallback;
         throw new Error(`Unexpected import in engagementSeenClick.ts: ${specifier}`);
       };
 

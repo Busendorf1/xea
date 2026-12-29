@@ -2,6 +2,7 @@
 import crypto from "crypto";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady, scanDeletePattern } from "@/lib/redis";
+import { deleteRedisKeysClusterSafe } from "../redis/clusterKeys";
 import { resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
 import {
   ACTIVE_HIGHLIGHT_PRESERVED_SELECT_COLS,
@@ -270,7 +271,7 @@ export async function processPublishHighlightPayment(
     );
     await Promise.allSettled([
       redisConnection.incr("highlights:v4:ver"),
-      redisConnection.del("highlights:active_pool:v3", ...metaKeys),
+      deleteRedisKeysClusterSafe(redisConnection, ["highlights:active_pool:v3", ...metaKeys]),
       !usedInvalidateAll && typeof scanDeletePattern === "function"
         ? scanDeletePattern("hl:highest_bid:*").catch(() => 0)
         : Promise.resolve(),

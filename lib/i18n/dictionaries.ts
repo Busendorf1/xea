@@ -38,6 +38,12 @@ import {
   type DeepPagesDictionary,
 } from "./deepPagesDict";
 import { DEEP_PG_EXTRA_DICTIONARIES } from "./deepPagesExtra";
+import {
+  HELP_CENTER_BETA_DICTIONARIES,
+  HELP_CENTER_ENGLISH,
+  type HelpCenterUiDictionary,
+} from "./helpCenterDict";
+import { HELP_CENTER_EXTRA_DICTIONARIES } from "./helpCenterExtra";
 
 export interface UiDictionary
   extends SecondaryUiDictionary,
@@ -45,7 +51,8 @@ export interface UiDictionary
     CommerceUiDictionary,
     DeepMonetizeAnalyticsDictionary,
     DeepFormsReviewDictionary,
-    DeepPagesDictionary {
+    DeepPagesDictionary,
+    HelpCenterUiDictionary {
   "nav.home": string;
   "nav.feed": string;
   "nav.bookmark": string;
@@ -104,6 +111,18 @@ export interface UiDictionary
   "bookmarks.pitched": string;
   "bookmarks.requesting": string;
   "bookmarks.pinned": string;
+  "bookmarks.pin": string;
+  "bookmarks.pinning": string;
+  "bookmarks.unpin": string;
+  "bookmarks.unpinning": string;
+  "bookmarks.pinNewestHint": string;
+  "bookmarks.pinUnavailable": string;
+  "bookmarks.pinClearing": string;
+  "bookmarks.pinUpdating": string;
+  "bookmarks.pinLimitError": string;
+  "bookmarks.pinTitle": string;
+  "bookmarks.unpinTitle": string;
+  "bookmarks.unpinnedSpaceCleared": string;
   "bookmarks.pitchTag": string;
   "bookmarks.pitchHint": string;
   "bookmarks.bookmarkHint": string;
@@ -146,6 +165,7 @@ export const ENGLISH_DICTIONARY: UiDictionary = {
   ...DEEP_MA_ENGLISH,
   ...DEEP_FR_ENGLISH,
   ...DEEP_PG_ENGLISH,
+  ...HELP_CENTER_ENGLISH,
   "nav.home": "Home",
   "nav.feed": "Feed",
   "nav.bookmark": "Bookmark",
@@ -205,6 +225,20 @@ export const ENGLISH_DICTIONARY: UiDictionary = {
   "bookmarks.pitched": "Pitched",
   "bookmarks.requesting": "Requesting...",
   "bookmarks.pinned": "Pinned",
+  "bookmarks.pin": "Pin",
+  "bookmarks.pinning": "Pinning...",
+  "bookmarks.unpin": "Unpin",
+  "bookmarks.unpinning": "Unpinning...",
+  "bookmarks.pinNewestHint": "Newest pin appears at the top",
+  "bookmarks.pinUnavailable": "Pinned bookmark (unavailable)",
+  "bookmarks.pinClearing": "Clearing...",
+  "bookmarks.pinUpdating": "Updating...",
+  "bookmarks.pinLimitError":
+    "You can pin up to 3 bookmarks. Unpin one below to clear space for your next pin.",
+  "bookmarks.pinTitle": "Pin this bookmark to the top (up to 3)",
+  "bookmarks.unpinTitle": "Unpin this bookmark from the top",
+  "bookmarks.unpinnedSpaceCleared":
+    "Unpinned bookmark. Space cleared for your next pin.",
   "bookmarks.pitchTag": "Pitch",
   "bookmarks.pitchHint": "Ready? Send a WhatsApp message, call, or use any action button above.",
   "bookmarks.bookmarkHint": "Use the ad action buttons above to connect with this advertiser.",
@@ -987,11 +1021,13 @@ export function translateUiKey(
     (DEEP_MA_BETA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key] ??
     (DEEP_FR_BETA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key] ??
     (DEEP_PG_BETA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key] ??
+    (HELP_CENTER_BETA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key] ??
     EXTRA_BETA_DICTIONARIES[lang]?.[key] ??
     COMMERCE_EXTRA_DICTIONARIES[lang]?.[key] ??
     (DEEP_MA_EXTRA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key] ??
     (DEEP_FR_EXTRA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key] ??
-    (DEEP_PG_EXTRA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key];
+    (DEEP_PG_EXTRA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key] ??
+    (HELP_CENTER_EXTRA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key];
   if (localized && localized.trim()) return localized;
   return ENGLISH_DICTIONARY[key] ?? fallback ?? key;
 }

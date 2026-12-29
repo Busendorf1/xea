@@ -31,8 +31,8 @@ export function AdCardAvatarCol({
   return (
     <div className={styles.avatarCol}>
       <AdvertiserHoverCard
-        profile={advertiserProfile}
-        customName={effectiveCustomBrandName}
+        profile={isPlatformPost ? null : advertiserProfile}
+        customName={effectiveCustomBrandName || (isPlatformPost ? brandName : undefined)}
         customHandle={
           isBrandedAdminPost && !ad.custom_sponsor_handle ? undefined : ad.custom_sponsor_handle
         }
@@ -42,12 +42,12 @@ export function AdCardAvatarCol({
       >
         <div className={styles.avatar}>
           <Avatar
-            src={effectiveCustomLogo || advertiserProfile?.profileImage}
+            src={effectiveCustomLogo || (isPlatformPost ? undefined : advertiserProfile?.profileImage)}
             name={brandName}
-            email={ad.user_email}
+            email={isPlatformPost ? undefined : ad.user_email}
             size={40}
             alt={brandName}
-            gender={advertiserProfile?.gender || (ad as any).gender || null}
+            gender={isPlatformPost ? null : advertiserProfile?.gender || (ad as any).gender || null}
           />
         </div>
       </AdvertiserHoverCard>
@@ -95,7 +95,7 @@ export function AdCardHeaderRow({
   translateLanguageLabel?: string;
 }) {
   const sponsorBadgeText = (() => {
-    if (isMutualTarget || isAlreadyMutual) return "Mutual Ad";
+    if (!isPlatformPost && (isMutualTarget || isAlreadyMutual)) return "Mutual Ad";
     const category = (
       ad.ad_type ||
       (Array.isArray(ad.industry) ? ad.industry[0] : ad.industry) ||
@@ -122,8 +122,8 @@ export function AdCardHeaderRow({
     <div className={styles.tweetHeader}>
       <div className={styles.headerLeft}>
         <AdvertiserHoverCard
-          profile={advertiserProfile}
-          customName={effectiveCustomBrandName}
+          profile={isPlatformPost ? null : advertiserProfile}
+          customName={effectiveCustomBrandName || (isPlatformPost ? brandName : undefined)}
           customHandle={
             isBrandedAdminPost && !ad.custom_sponsor_handle ? undefined : ad.custom_sponsor_handle
           }

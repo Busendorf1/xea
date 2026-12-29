@@ -57,11 +57,25 @@ export function useAdCardDerivedMeta({
   const effectiveCustomBrandName = useMemo(() => {
     const raw = ad.custom_brand_name || ad.custom_sponsor_name || "";
     const cleaned = raw.replace(/^@+/, "").trim();
-    return cleaned && !isEmailLikeString(cleaned) ? cleaned : undefined;
+    return cleaned && !isEmailLikeString(cleaned) && !/^enc:v[12]:/.test(cleaned)
+      ? cleaned
+      : undefined;
   }, [ad.custom_brand_name, ad.custom_sponsor_name]);
 
   const brandName = useMemo(() => {
     if (effectiveCustomBrandName) return effectiveCustomBrandName;
+    if (isPlatformPost) {
+      const authorName = (ad as any).author_name;
+      if (
+        typeof authorName === "string" &&
+        authorName.trim() &&
+        !isEmailLikeString(authorName) &&
+        !/^enc:v[12]:/.test(authorName)
+      ) {
+        return authorName.replace(/^@+/, "").trim() || "Paayh";
+      }
+      return "Paayh";
+    }
     const resolved = resolvePublisherDisplayName({
       customName: effectiveCustomBrandName,
       profile: advertiserProfile,
@@ -77,7 +91,7 @@ export function useAdCardDerivedMeta({
           : null) ||
         (ad.product_name && !isEmailLikeString(ad.product_name) ? ad.product_name : null) ||
         (ad.title && !isEmailLikeString(ad.title) ? ad.title : null) ||
-        (isPlatformPost || ad.ad_type === "admin_broadcast" ? "Paayh" : "Advertiser"),
+        "Advertiser",
     });
     return resolved.replace(/^@+/, "").trim() || resolved;
   }, [ad, advertiserProfile, isPlatformPost, effectiveCustomBrandName]);

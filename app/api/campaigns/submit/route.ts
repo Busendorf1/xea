@@ -4,6 +4,7 @@ import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { getAuthenticatedEmail, isAdminEmail } from "@/lib/authHelper";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { evictAdFromL1FeedCaches, invalidateCachedUserCampaigns } from "@/lib/utils/cache";
+import { sanitizeAdminBrandName, sanitizeAdminExternalUrl } from "@/lib/admin/adminCampaignShared";
 import { validateAndComputeAdPricing } from "../../../../lib/ads/pricingEnforcement";
 import { validateAdCtasForCategory, validatePollPayload } from "../../../../lib/ads/ctaRestrictions";
 import {
@@ -11,6 +12,12 @@ import {
   toPublicAdCapacityResponse,
 } from "../../../../lib/ads/capacityEstimator";
 import { normalizeMutualTargets } from "../../../../lib/ads/mutualTargets";
+import {
+  AUTO_BROADEN_REQUIRED_MESSAGE,
+  isAutoBroadenDeclined,
+  normalizeSavedAudienceSpec,
+} from "../../../../lib/ads/savedAudience";
+import { invalidateActiveRetargetAdvertisersCache } from "@/lib/ads/savedAudienceServer";
 import { primeUserIdCache, resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
 import { normalizePhoneToE164 } from "@/lib/utils/phoneFormat";
 
@@ -254,12 +261,22 @@ export async function POST(req: NextRequest) {
     let preloadedCompletedAd: any = null;
     let prevCountryForEvict: string | null = null;
     if (editingId) {
-      const [{ data: activeAd }, { data: draftAd }, { data: completedAd }] = await Promise.all([
-        supabaseAdmin
+      let activeLookup = await supabaseAdmin
+        .from("addsactive")
+        .select("id, user_email, country, total_cost, boosted_amount, is_boosted, boosted_at, impressions, cost_per_impression, campaign_days, scheduled_end_at, extension_days_used, allow_new_signups, allow_smart_broadening, broadening_control_updated_at")
+        .eq("id", editingId)
+        .maybeSingle();
+      if (
+        activeLookup.error &&
+        (activeLookup.error.code === "42703" || /column .* does not exist/i.test(String(activeLookup.error.message || "")))
+      ) {
+        activeLookup = await supabaseAdmin
           .from("addsactive")
           .select("id, user_email, country, total_cost, boosted_amount, is_boosted, boosted_at, impressions, cost_per_impression, campaign_days")
           .eq("id", editingId)
-          .maybeSingle(),
+          .maybeSingle();
+      }
+      const [{ data: draftAd }, { data: completedAd }] = await Promise.all([
         supabaseAdmin
           .from("adds")
           .select("id, user_email, country")
@@ -271,6 +288,7 @@ export async function POST(req: NextRequest) {
           .eq("id", editingId)
           .maybeSingle(),
       ]);
+      const activeAd = activeLookup.data;
       preloadedActiveAd = activeAd;
       preloadedDraftAd = draftAd;
       preloadedCompletedAd = completedAd;
@@ -367,10 +385,23 @@ export async function POST(req: NextRequest) {
       )
     );
 
+    const activeExtUsedForValidation = preloadedActiveAd
+      ? Math.max(0, Math.min(30, Math.floor(Number(preloadedActiveAd.extension_days_used || 0))))
+      : 0;
+    const maxAllowedCampaignDays = preloadedActiveAd ? 90 + activeExtUsedForValidation : 90;
     const campaignDaysNum = Number(adData.campaignDays ?? adData.campaign_days ?? 1);
-    if (!Number.isFinite(campaignDaysNum) || campaignDaysNum < 1 || campaignDaysNum > 90) {
+    if (
+      !Number.isFinite(campaignDaysNum) ||
+      campaignDaysNum < 1 ||
+      campaignDaysNum > maxAllowedCampaignDays
+    ) {
       return NextResponse.json(
-        { error: "Campaign duration must be between 1 and 90 days." },
+        {
+          error:
+            activeExtUsedForValidation > 0
+              ? `Campaign duration must be between 1 and ${maxAllowedCampaignDays} days (90 base + ${activeExtUsedForValidation} extended days).`
+              : "Campaign duration must be between 1 and 90 days.",
+        },
         { status: 400 }
       );
     }
@@ -468,6 +499,77 @@ export async function POST(req: NextRequest) {
       ? normalizeMutualTargets(ownerMutualsRaw, resolvedOwnerEmail)
       : [];
 
+    let resolvedAdminBrandName: string | null = null;
+    let resolvedAdminHandle: string | null = null;
+    let resolvedAdminLogoUrl: string | null = null;
+    if (isAdmin) {
+      resolvedAdminBrandName = sanitizeAdminBrandName(
+        adData.customBrandName ??
+          adData.custom_brand_name ??
+          adData.customSponsorName ??
+          adData.custom_sponsor_name
+      );
+      resolvedAdminHandle = sanitizeAdminBrandName(
+        adData.customSponsorHandle ?? adData.custom_sponsor_handle
+      );
+      const rawLogo =
+        adData.customLogoUrl ??
+        adData.custom_logo_url ??
+        adData.customSponsorLogo ??
+        adData.custom_sponsor_logo;
+      const logoRes = sanitizeAdminExternalUrl(rawLogo, "Custom Logo URL");
+      if (!logoRes.ok) {
+        return NextResponse.json({ error: logoRes.error }, { status: 400 });
+      }
+      resolvedAdminLogoUrl = logoRes.url;
+    }
+
+    const rawRetargetInput = adData.retargetSpec ?? adData.retarget_spec;
+    const retargetDeclined = isAutoBroadenDeclined(rawRetargetInput);
+    const preNormalizedRetarget = normalizeSavedAudienceSpec(rawRetargetInput);
+    const ownerUserIdForRetarget =
+      preNormalizedRetarget || retargetDeclined
+        ? resolvedOwnerEmail === emailLower && userProfile?.id
+          ? String(userProfile.id)
+          : await resolveUserIdByEmail(resolvedOwnerEmail)
+        : null;
+    let strippedStaleRetarget = false;
+    let resolvedRetargetSpec = preNormalizedRetarget && ownerUserIdForRetarget
+      ? normalizeSavedAudienceSpec(rawRetargetInput, { serverAdvertiserId: ownerUserIdForRetarget })
+      : null;
+    if ((resolvedRetargetSpec || retargetDeclined) && ownerUserIdForRetarget && !isDeliveringActive) {
+      try {
+        const { getSavedAudienceSummary } = await import("@/lib/ads/savedAudienceServer");
+        const audCheck = await getSavedAudienceSummary(ownerUserIdForRetarget);
+        if (
+          !audCheck.available ||
+          audCheck.summary.hidden === true ||
+          audCheck.summary.totalCount <= 0
+        ) {
+          resolvedRetargetSpec = null;
+          strippedStaleRetarget = true;
+        }
+      } catch {
+        // Fail safe when migration/cache is unavailable
+      }
+    }
+    if (!strippedStaleRetarget && retargetDeclined) {
+      return NextResponse.json(
+        { error: AUTO_BROADEN_REQUIRED_MESSAGE },
+        { status: 400 }
+      );
+    }
+    if (preNormalizedRetarget && !ownerUserIdForRetarget) {
+      return NextResponse.json(
+        { error: "Unable to resolve account for saved audience. Please try again." },
+        { status: 503 }
+      );
+    }
+    const effectiveSubmitFreqCap =
+      resolvedRetargetSpec && !resolvedRetargetSpec.includeNew
+        ? Math.max(resolvedFreqCap, resolvedRetargetSpec.savedFrequencyCap)
+        : resolvedFreqCap;
+
     // 4. Submit directly to 'adds' table (Pending Moderation Queue) — never auto-insert into addsactive!
     const baseAdRow: Record<string, any> = {
       id: adId,
@@ -481,7 +583,7 @@ export async function POST(req: NextRequest) {
       targeting_all: resolvedTargetingAll,
       impressions: impressionsCount,
       campaign_days: normalizedCampaignDays,
-      user_frequency_cap: resolvedFreqCap,
+      user_frequency_cap: effectiveSubmitFreqCap,
       country: resolvedCountry,
       state: resolvedState,
       province: resolvedProvince,
@@ -541,6 +643,15 @@ export async function POST(req: NextRequest) {
       admin_statement: "Status: Pending review",
       is_paused: false,
       is_admin_post: pricing.isAdminFreePost,
+      ...(isAdmin
+        ? {
+            custom_brand_name: resolvedAdminBrandName,
+            custom_sponsor_name: resolvedAdminBrandName,
+            custom_sponsor_handle: resolvedAdminHandle,
+            custom_logo_url: resolvedAdminLogoUrl,
+            custom_sponsor_logo: resolvedAdminLogoUrl,
+          }
+        : {}),
     };
 
     const rawScheduledStart = adData.scheduledStartAt || adData.scheduled_start_at || null;
@@ -569,6 +680,13 @@ export async function POST(req: NextRequest) {
     const completedResetFields = wasCompleted
       ? {
           completed_at: null,
+          scheduled_start_at: null,
+          scheduled_end_at: null,
+          extension_days_used: 0,
+          allow_new_signups: false,
+          allow_smart_broadening: true,
+          broadening_control_updated_at: null,
+          rollover_balance: 0,
           impression_count: 0,
           mutual_impression_count: 0,
           daily_impression_count: 0,
@@ -593,10 +711,40 @@ export async function POST(req: NextRequest) {
         }
       : {};
 
+    const preservedActiveDeliveryFields =
+      isDeliveringActive && activeAdForPreserve
+        ? {
+            ...(activeAdForPreserve.scheduled_end_at
+              ? { scheduled_end_at: activeAdForPreserve.scheduled_end_at }
+              : {}),
+            ...(activeAdForPreserve.extension_days_used !== undefined &&
+            activeAdForPreserve.extension_days_used !== null
+              ? {
+                  extension_days_used: Math.max(
+                    0,
+                    Math.min(30, Math.floor(Number(activeAdForPreserve.extension_days_used) || 0))
+                  ),
+                }
+              : {}),
+            ...(Number(activeAdForPreserve.campaign_days || 0) > Number(baseAdRow.campaign_days || 0)
+              ? { campaign_days: Math.floor(Number(activeAdForPreserve.campaign_days)) }
+              : {}),
+            ...(activeAdForPreserve.broadening_control_updated_at
+              ? {
+                  broadening_control_updated_at: activeAdForPreserve.broadening_control_updated_at,
+                  allow_new_signups: Boolean(activeAdForPreserve.allow_new_signups),
+                  allow_smart_broadening: activeAdForPreserve.allow_smart_broadening !== false,
+                }
+              : {}),
+          }
+        : {};
+
     const fullUpsertPayload: Record<string, any> = {
       ...baseAdRow,
       ...pollDbFields,
       ...completedResetFields,
+      ...preservedActiveDeliveryFields,
+      retarget_spec: resolvedRetargetSpec,
       status: "pending_review",
       approved_at: null,
       // Security: Never tag active-campaign creative edits as "paid" so completing the live campaign
@@ -622,11 +770,20 @@ export async function POST(req: NextRequest) {
       const errMsg = String(upsertErr.message || "").toLowerCase();
       const fallbackPayload: Record<string, any> = { ...fullUpsertPayload };
       if (errMsg.includes("editing_id")) delete fallbackPayload.editing_id;
+      if (errMsg.includes("retarget_spec")) delete fallbackPayload.retarget_spec;
       if (errMsg.includes("allow_bookmark")) delete fallbackPayload.allow_bookmark;
       if (errMsg.includes("scheduled_start_at")) delete fallbackPayload.scheduled_start_at;
+      if (errMsg.includes("custom_brand_name")) delete fallbackPayload.custom_brand_name;
+      if (errMsg.includes("custom_logo_url")) delete fallbackPayload.custom_logo_url;
+      if (errMsg.includes("custom_sponsor_logo")) delete fallbackPayload.custom_sponsor_logo;
       if (errMsg.includes("status") && !errMsg.includes("payment_status")) delete fallbackPayload.status;
       if (errMsg.includes("approved_at")) delete fallbackPayload.approved_at;
       if (errMsg.includes("payment_status")) delete fallbackPayload.payment_status;
+      if (errMsg.includes("extension_days_used")) delete fallbackPayload.extension_days_used;
+      if (errMsg.includes("allow_new_signups")) delete fallbackPayload.allow_new_signups;
+      if (errMsg.includes("allow_smart_broadening")) delete fallbackPayload.allow_smart_broadening;
+      if (errMsg.includes("broadening_control_updated_at")) delete fallbackPayload.broadening_control_updated_at;
+      if (errMsg.includes("rollover_balance")) delete fallbackPayload.rollover_balance;
       const { error: fallbackErr } = await supabaseAdmin.from("adds").upsert(fallbackPayload);
       if (fallbackErr) {
         console.error("❌ Direct insert to adds failed:", fallbackErr);
@@ -643,6 +800,7 @@ export async function POST(req: NextRequest) {
       let delActive = supabaseAdmin.from("addsactive").delete().eq("id", adId);
       if (!isAdmin) delActive = delActive.eq("user_email", emailLower);
       await delActive;
+      invalidateActiveRetargetAdvertisersCache();
     }
 
     // Remove stale completed_ads row once adjusted submission succeeds in adds
@@ -674,16 +832,18 @@ export async function POST(req: NextRequest) {
         try {
           const { default: redisConnection, isRedisReady } = await import("@/lib/redis");
           if (isRedisReady()) {
+            const { deleteRedisKeysClusterSafe } = await import("@/lib/redis/clusterKeys");
+            const delKeys = ["admin:overview:stats", "admin:overview:stats:v2"];
+            if (editingId) {
+              delKeys.push(`ad:detail:${adId}`, `ad:public:status:${adId}`);
+            }
             const cacheTasks: Promise<unknown>[] = [
               typeof (redisConnection as any).incr === "function"
                 ? redisConnection.incr("admin:campaigns:version")
                 : redisConnection.del("admin:campaigns:ad-approvals:0:10:"),
-              redisConnection.del("admin:overview:stats", "admin:overview:stats:v2"),
+              deleteRedisKeysClusterSafe(redisConnection, delKeys),
             ];
             if (editingId) {
-              cacheTasks.push(
-                redisConnection.del(`ad:detail:${adId}`, `ad:public:status:${adId}`)
-              );
               const { evictAdFromRedisCategoryPools } = await import("@/lib/feed/categoryPoolKeys");
               const countriesToEvict = [prevCountryForEvict, resolvedCountry]
                 .filter((c): c is string => Boolean(c && c.trim()))

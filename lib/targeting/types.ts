@@ -1,5 +1,6 @@
 export interface ViewerTargetingProfile {
   email?: string | null;
+  created_at?: string | null;
   country?: string | null;
   state?: string | null;
   location?: string | null;
@@ -38,6 +39,7 @@ export interface TargetableAd {
   country?: string | string[] | null;
   state?: string | string[] | null;
   province?: string | string[] | null;
+  location?: string | string[] | null;
   gender?: string | string[] | null;
   age_range?: string | number[] | string[] | null;
   employment_status?: string | string[] | null;
@@ -63,6 +65,10 @@ export interface TargetableAd {
   daily_impression_count?: number | null;
   last_reset_date?: string | null;
   broadening_stage?: number | null;
+  extension_days_used?: number | null;
+  allow_new_signups?: boolean | null;
+  allow_smart_broadening?: boolean | null;
+  broadening_control_updated_at?: string | null;
   [key: string]: any;
 }
 
@@ -87,6 +93,14 @@ export interface CampaignBroadeningPlan {
   dailyUserCap: number;
   minSpacingMs: number;
   urgencyMultiplier: number;
+  allowNewSignups?: boolean;
+  allowSmartBroadening?: boolean;
+  deliveryControlConfigured?: boolean;
+  extensionDaysUsed?: number;
+  remainingExtensionDays?: number;
+  holdStrictTargeting?: boolean;
+  prioritizeNewSignups?: boolean;
+  remainingImpressions?: number;
 }
 
 export interface TargetingMatchResult {

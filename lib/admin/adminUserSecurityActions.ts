@@ -371,6 +371,7 @@ export async function handleDeleteUser(adminEmail: string, userId: string, req?:
 
   const adFilesToRemove: string[] = [];
   const newsFilesToRemove: string[] = [];
+  let hadActiveAds = false;
   try {
     const [userAds, userActiveAds, userNews, userActiveNews] = await Promise.all([
       supabaseAdmin.from("adds").select("ad_media, custom_sponsor_logo").eq("user_email", emailLower),
@@ -378,6 +379,7 @@ export async function handleDeleteUser(adminEmail: string, userId: string, req?:
       supabaseAdmin.from("news").select("image_url").eq("user_email", emailLower),
       supabaseAdmin.from("newsactive").select("image_url").eq("user_email", emailLower),
     ]);
+    hadActiveAds = Array.isArray(userActiveAds.data) && userActiveAds.data.length > 0;
 
     const { extractStoragePaths } = await import("@/lib/utils/storageCleaner");
     const rawAdUrls: string[] = [];
@@ -397,6 +399,8 @@ export async function handleDeleteUser(adminEmail: string, userId: string, req?:
   } catch {}
 
   let rpcSucceeded = false;
+  let rpcSavedAudienceCleaned = false;
+  let rpcHasMoreSavedAudience = false;
   let notificationsSentByRpc = false;
   let graph: { referrerEmail: string | null; refereeEmails: string[]; mutualHolderEmails: string[] } = {
     referrerEmail: null,
@@ -433,6 +437,8 @@ export async function handleDeleteUser(adminEmail: string, userId: string, req?:
     if (!rpcErr && rpcResult && (rpcResult as any).success === true) {
       rpcSucceeded = true;
       const r = rpcResult as any;
+      rpcSavedAudienceCleaned = r.saved_audience_cleaned === true;
+      rpcHasMoreSavedAudience = r.has_more_saved_audience === true;
       notificationsSentByRpc = Boolean(r.notifications_sent);
       graph = {
         referrerEmail: r.referrer_email || null,
@@ -604,6 +610,11 @@ export async function handleDeleteUser(adminEmail: string, userId: string, req?:
 
   const ownerUserId = String(previousUser.id || userId || "").trim() || undefined;
   evictAdFromL1FeedCaches();
+  if (hadActiveAds) {
+    await import("@/lib/ads/savedAudienceServer")
+      .then((m) => m.invalidateActiveRetargetAdvertisersCache?.())
+      .catch(() => {});
+  }
   await Promise.allSettled([
     previousUser.profileImage
       ? purgeStorageMedia(String(previousUser.profileImage), "dp", emailLower, ownerUserId)
@@ -628,6 +639,16 @@ export async function handleDeleteUser(adminEmail: string, userId: string, req?:
         )
       : Promise.resolve(),
     purgeDeletedUserFromAgentCaches({ email: emailLower, ...graph }),
+    !(rpcSucceeded && rpcSavedAudienceCleaned && !rpcHasMoreSavedAudience) && ownerUserId
+      ? (async () => {
+          try {
+            const { deleteSavedAudienceForUserBounded } = await import("@/lib/ads/savedAudienceServer");
+            await deleteSavedAudienceForUserBounded(ownerUserId, supabaseAdmin);
+          } catch (audErr) {
+            console.warn("⚠️ Saved audience GDPR cleanup warning:", audErr);
+          }
+        })()
+      : Promise.resolve(),
     deleteAuth0IdentitiesByEmail(emailLower),
     (async () => {
       let ch: Record<string, any> | null = null;

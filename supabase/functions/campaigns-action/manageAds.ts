@@ -16,6 +16,14 @@ import {
 import { errorResponse, isAdminEmail, jsonResponse, sanitizeCsvArray } from "../_shared/cors.ts";
 import { validateSafeMediaUrl, validateSafeUrl } from "../_shared/urlValidation.ts";
 import { normalizePhoneToE164Edge } from "../_shared/phoneFormat.ts";
+import {
+  AUTO_BROADEN_REQUIRED_MESSAGE_EDGE,
+  getSavedAudienceSummaryCachedEdge,
+  invalidateActiveRetargetAdvertisersEdge,
+  isAutoBroadenDeclinedEdge,
+  normalizeSavedAudienceSpecEdge,
+} from "../_shared/savedAudience.ts";
+import { resolveUserIdByEmailEdge } from "../_shared/userIdResolver.ts";
 import { evictAdFromEdgeL1FeedCaches } from "./feedAds.ts";
 import { ensureActiveAdvertiser, checkCampaignQueueLimitEdge } from "./manageShared.ts";
 
@@ -88,15 +96,23 @@ export async function handleSubmitAd(
   let prevCountry: string | null = null;
 
   if (editingId) {
-    const [{ data: activeRow }, { data: draftRow }, { data: completedRow }] = await Promise.all([
-      supabase
+    let activeLookup = await supabase
+      .from("addsactive")
+      .select("id, user_email, country, total_cost, boosted_amount, is_boosted, boosted_at, impressions, cost_per_impression, campaign_days, scheduled_end_at, extension_days_used, allow_new_signups, allow_smart_broadening, broadening_control_updated_at")
+      .eq("id", editingId)
+      .maybeSingle();
+    if (activeLookup.error && /column .* does not exist/i.test(String(activeLookup.error.message || ""))) {
+      activeLookup = await supabase
         .from("addsactive")
         .select("id, user_email, country, total_cost, boosted_amount, is_boosted, boosted_at, impressions, cost_per_impression, campaign_days")
         .eq("id", editingId)
-        .maybeSingle(),
+        .maybeSingle();
+    }
+    const [{ data: draftRow }, { data: completedRow }] = await Promise.all([
       supabase.from("adds").select("id, user_email, country").eq("id", editingId).maybeSingle(),
       supabase.from("completed_ads").select("id, user_email, country").eq("id", editingId).maybeSingle(),
     ]);
+    const activeRow = activeLookup.data;
     const ownerRow = activeRow || draftRow || completedRow;
     if (!ownerRow) {
       return errorResponse("Referenced campaign for editing was not found.", 404);
@@ -180,9 +196,18 @@ export async function handleSubmitAd(
     ),
   );
 
+  const activeExtUsedEdge = isActiveEdit && activeAdForPreserve
+    ? Math.max(0, Math.min(30, Math.floor(Number(activeAdForPreserve.extension_days_used || 0))))
+    : 0;
+  const maxAllowedDaysEdge = isActiveEdit ? MAX_AD_DURATION_DAYS + activeExtUsedEdge : MAX_AD_DURATION_DAYS;
   const rawDays = Number(src?.campaign_days ?? src?.campaignDays ?? 5);
-  if (!Number.isFinite(rawDays) || rawDays < 1 || rawDays > MAX_AD_DURATION_DAYS) {
-    return errorResponse(`Campaign duration must be between 1 and ${MAX_AD_DURATION_DAYS} days.`, 400);
+  if (!Number.isFinite(rawDays) || rawDays < 1 || rawDays > maxAllowedDaysEdge) {
+    return errorResponse(
+      activeExtUsedEdge > 0
+        ? `Campaign duration must be between 1 and ${maxAllowedDaysEdge} days (${MAX_AD_DURATION_DAYS} base + ${activeExtUsedEdge} extended days).`
+        : `Campaign duration must be between 1 and ${MAX_AD_DURATION_DAYS} days.`,
+      400,
+    );
   }
   const campaignDays = Math.floor(rawDays);
 
@@ -305,6 +330,47 @@ export async function handleSubmitAd(
     }
   }
 
+  const rawRetarget = src?.retarget_spec ?? src?.retargetSpec;
+  const retargetDeclined = isAutoBroadenDeclinedEdge(rawRetarget);
+  const preNormalizedRetarget = normalizeSavedAudienceSpecEdge(rawRetarget);
+  const ownerUuidForRetarget =
+    preNormalizedRetarget || retargetDeclined
+      ? await resolveUserIdByEmailEdge(supabase, resolvedOwnerEmail).catch(() => null)
+      : null;
+  let strippedStaleRetarget = false;
+  let resolvedRetargetSpec = preNormalizedRetarget && ownerUuidForRetarget
+    ? normalizeSavedAudienceSpecEdge(rawRetarget, { serverAdvertiserId: ownerUuidForRetarget })
+    : null;
+  if ((resolvedRetargetSpec || retargetDeclined) && ownerUuidForRetarget && !isActiveEdit) {
+    try {
+      const audCheck = await getSavedAudienceSummaryCachedEdge(supabase, ownerUuidForRetarget);
+      if (
+        !audCheck.available ||
+        audCheck.summary.hidden === true ||
+        audCheck.summary.totalCount <= 0
+      ) {
+        resolvedRetargetSpec = null;
+        strippedStaleRetarget = true;
+      }
+    } catch {
+      // Fail safe when migration/cache is unavailable
+    }
+  }
+  if (!strippedStaleRetarget && retargetDeclined) {
+    return errorResponse(AUTO_BROADEN_REQUIRED_MESSAGE_EDGE, 400);
+  }
+  if (preNormalizedRetarget && !ownerUuidForRetarget) {
+    return errorResponse("Unable to resolve account for saved audience. Please try again.", 503);
+  }
+  const baseEdgeFreqCap = Math.max(
+    1,
+    Math.min(5_000_000, Math.floor(Number(src?.user_frequency_cap ?? src?.userFrequencyCap ?? src?.frequency_cap ?? 1))),
+  );
+  const effectiveEdgeFreqCap =
+    resolvedRetargetSpec && !resolvedRetargetSpec.includeNew
+      ? Math.max(baseEdgeFreqCap, resolvedRetargetSpec.savedFrequencyCap)
+      : baseEdgeFreqCap;
+
   const payload: Record<string, unknown> = {
     ...(editingId ? { id: editingId } : {}),
     user_email: resolvedOwnerEmail,
@@ -381,6 +447,7 @@ export async function handleSubmitAd(
     mutual_targets: resolvedMutualTargets,
     allow_bookmark: (src?.allow_bookmark ?? src?.allowBookmark) !== false,
     targeting_all: Boolean(src?.targeting_all ?? src?.targetingAll),
+    retarget_spec: resolvedRetargetSpec,
     is_ai_content: Boolean(src?.is_ai_content ?? src?.isAiContent),
     gender: cleanGender,
     age_range: normalizedAgeRange ?? [18, 65],
@@ -393,10 +460,7 @@ export async function handleSubmitAd(
     lifestyle: sanitizeCsvArray(src?.lifestyle),
     personality: sanitizeCsvArray(src?.personality),
     employment_status: cleanEmployment,
-    user_frequency_cap: Math.max(
-      1,
-      Math.min(5_000_000, Math.floor(Number(src?.user_frequency_cap ?? src?.userFrequencyCap ?? src?.frequency_cap ?? 1))),
-    ),
+    user_frequency_cap: effectiveEdgeFreqCap,
     impressions,
     campaign_days: campaignDays,
     cost_per_impression: cpi,
@@ -421,9 +485,42 @@ export async function handleSubmitAd(
     is_admin_post: isAdmin,
     admin_statement: "Status: Pending review",
     is_paused: false,
+    ...(isActiveEdit && activeAdForPreserve
+      ? {
+          ...(activeAdForPreserve.scheduled_end_at
+            ? { scheduled_end_at: activeAdForPreserve.scheduled_end_at }
+            : {}),
+          ...(activeAdForPreserve.extension_days_used !== undefined &&
+          activeAdForPreserve.extension_days_used !== null
+            ? {
+                extension_days_used: Math.max(
+                  0,
+                  Math.min(30, Math.floor(Number(activeAdForPreserve.extension_days_used) || 0)),
+                ),
+              }
+            : {}),
+          ...(Number(activeAdForPreserve.campaign_days || 0) > campaignDays
+            ? { campaign_days: Math.floor(Number(activeAdForPreserve.campaign_days)) }
+            : {}),
+          ...(activeAdForPreserve.broadening_control_updated_at
+            ? {
+                broadening_control_updated_at: activeAdForPreserve.broadening_control_updated_at,
+                allow_new_signups: Boolean(activeAdForPreserve.allow_new_signups),
+                allow_smart_broadening: activeAdForPreserve.allow_smart_broadening !== false,
+              }
+            : {}),
+        }
+      : {}),
     ...(wasCompleted
       ? {
           completed_at: null,
+          scheduled_start_at: null,
+          scheduled_end_at: null,
+          extension_days_used: 0,
+          allow_new_signups: false,
+          allow_smart_broadening: true,
+          broadening_control_updated_at: null,
+          rollover_balance: 0,
           impression_count: 0,
           mutual_impression_count: 0,
           daily_impression_count: 0,
@@ -448,10 +545,10 @@ export async function handleSubmitAd(
             is_rollover: false,
           }
         : {}),
-    ...(src?.scheduled_start_at || src?.scheduledStartAt
+    ...(!isActiveEdit && (src?.scheduled_start_at || src?.scheduledStartAt)
       ? { scheduled_start_at: String(src?.scheduled_start_at ?? src?.scheduledStartAt) }
       : {}),
-    ...(src?.scheduled_end_at || src?.scheduledEndAt
+    ...(!isActiveEdit && (src?.scheduled_end_at || src?.scheduledEndAt)
       ? { scheduled_end_at: String(src?.scheduled_end_at ?? src?.scheduledEndAt) }
       : {}),
     ...(isActiveEdit && editingId ? { editing_id: editingId } : {}),
@@ -495,6 +592,12 @@ export async function handleSubmitAd(
       if (errMsg.includes("custom_logo_url")) delete fallbackPayload.custom_logo_url;
     }
     if (errMsg.includes("allow_bookmark")) delete fallbackPayload.allow_bookmark;
+    if (errMsg.includes("retarget_spec")) delete fallbackPayload.retarget_spec;
+    if (errMsg.includes("extension_days_used")) delete fallbackPayload.extension_days_used;
+    if (errMsg.includes("allow_new_signups")) delete fallbackPayload.allow_new_signups;
+    if (errMsg.includes("allow_smart_broadening")) delete fallbackPayload.allow_smart_broadening;
+    if (errMsg.includes("broadening_control_updated_at")) delete fallbackPayload.broadening_control_updated_at;
+    if (errMsg.includes("rollover_balance")) delete fallbackPayload.rollover_balance;
     const retry = await writeAd(fallbackPayload);
     inserted = retry.data;
     error = retry.error;
@@ -509,6 +612,7 @@ export async function handleSubmitAd(
     let delActive = supabase.from("addsactive").delete().eq("id", editingId);
     if (!isAdmin) delActive = delActive.eq("user_email", cleanEmail);
     await delActive;
+    invalidateActiveRetargetAdvertisersEdge();
   }
 
   if (wasCompleted && editingId) {

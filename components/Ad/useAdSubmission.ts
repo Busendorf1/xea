@@ -7,6 +7,11 @@ import { clearUserCampaignsCache } from "@/lib/campaignsClient";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
 import { NoticeModalData } from "@/components/MyAds/NoticeModal";
 import { sanitizeAdCtasForCategory } from "@/lib/ads/ctaRestrictions";
+import {
+  AUTO_BROADEN_REQUIRED_MESSAGE,
+  isAutoBroadenDeclined,
+  normalizeSavedAudienceSpec,
+} from "@/lib/ads/savedAudience";
 import { normalizePhoneToE164 } from "@/lib/utils/phoneFormat";
 import { AdFormSelections, Session } from "./types";
 import {
@@ -22,6 +27,7 @@ export interface UseAdSubmissionProps {
   isAdmin: boolean;
   editingId: string | null;
   isDeliveringActive: boolean;
+  savedAudienceVisible?: boolean;
   originalTotalCost: number;
   formSelections: AdFormSelections;
   adType: string;
@@ -137,6 +143,7 @@ export function computeAdSubmissionIntentSig(params: {
     allowBookmark: f.allowBookmark !== false,
     customSponsorName: f.customSponsorName || null,
     customSponsorHandle: f.customSponsorHandle || null,
+    retargetSpec: f.retargetSpec || null,
   });
   return `ad_${stableHashString(canonical)}`;
 }
@@ -146,6 +153,7 @@ export function useAdSubmission({
   isAdmin,
   editingId,
   isDeliveringActive,
+  savedAudienceVisible = true,
   originalTotalCost,
   formSelections,
   adType,
@@ -184,6 +192,11 @@ export function useAdSubmission({
     setStepError("");
     if (!session || !session.user?.email) {
       setStepError("User not authenticated. Please log in.");
+      return;
+    }
+
+    if ((isDeliveringActive || savedAudienceVisible) && isAutoBroadenDeclined(formSelections.retargetSpec)) {
+      setStepError(AUTO_BROADEN_REQUIRED_MESSAGE);
       return;
     }
 
@@ -228,6 +241,11 @@ export function useAdSubmission({
       return;
     }
 
+    if ((isDeliveringActive || savedAudienceVisible) && isAutoBroadenDeclined(formSelections.retargetSpec)) {
+      setStepError(AUTO_BROADEN_REQUIRED_MESSAGE);
+      return;
+    }
+
     if (!isAdmin && checkingCapacity) {
       setStepError("Checking audience availability. Please wait a moment.");
       return;
@@ -249,6 +267,10 @@ export function useAdSubmission({
 
     inFlightRef.current = true;
     setIsSubmitting(true);
+    const effectiveRetargetSpec =
+      isDeliveringActive || savedAudienceVisible
+        ? normalizeSavedAudienceSpec(formSelections.retargetSpec)
+        : null;
     const intentSig = computeAdSubmissionIntentSig({
       editingId,
       adType,
@@ -258,7 +280,10 @@ export function useAdSubmission({
       bidPrice,
       isAiContent,
       paymentMethod,
-      formSelections,
+      formSelections:
+        effectiveRetargetSpec === (formSelections.retargetSpec ?? null)
+          ? formSelections
+          : { ...formSelections, retargetSpec: effectiveRetargetSpec },
     });
     if (!idempotencyRef.current || idempotencyRef.current.sig !== intentSig) {
       idempotencyRef.current = { sig: intentSig, key: `ad_sub_${crypto.randomUUID()}` };
@@ -516,8 +541,11 @@ export function useAdSubmission({
             isBidded: isBiddingEnabled,
             bidPrice: isBiddingEnabled ? bidPrice : null,
             isAdminPost: isAdmin,
-            customSponsorName: formSelections.customSponsorName || null,
-            customSponsorHandle: formSelections.customSponsorHandle || null,
+            customSponsorName: isAdmin ? formSelections.customSponsorName?.trim() || null : null,
+            customBrandName: isAdmin ? formSelections.customSponsorName?.trim() || null : null,
+            customSponsorHandle: isAdmin ? formSelections.customSponsorHandle?.trim() || null : null,
+            customSponsorLogo: isAdmin ? formSelections.customSponsorLogo?.trim() || null : null,
+            customLogoUrl: isAdmin ? formSelections.customSponsorLogo?.trim() || null : null,
             productName: adType === "product_sales" ? formSelections.productName : null,
             productPrice:
               adType === "product_sales"
@@ -527,6 +555,8 @@ export function useAdSubmission({
             productCtaLink: sanitizedCtas.productCtaLink || null,
             isAiContent: isAiContent,
             is_ai_content: isAiContent,
+            retargetSpec: effectiveRetargetSpec,
+            retarget_spec: effectiveRetargetSpec,
           },
         }),
       });

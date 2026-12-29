@@ -441,6 +441,222 @@
   width: 100%;
 }
 
+/* Pinned Bookmarks Manager & Card Actions */
+.pinnedManagerBar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 16px 12px;
+  border-bottom: 1px solid var(--card-border);
+  background-color: var(--surface-elevated);
+}
+
+.pinnedManagerBarAlert {
+  border-bottom-color: var(--danger);
+}
+
+.pinnedManagerHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pinnedManagerTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold, 700);
+  color: var(--foreground);
+  letter-spacing: -0.01em;
+}
+
+.pinnedManagerHint {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+}
+
+.pinLimitAlertRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-inner, 10px);
+  border: 1px solid var(--danger);
+  background-color: rgba(220, 38, 38, 0.08);
+  color: var(--danger);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium, 500);
+}
+
+.pinnedSlotList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pinnedSlotRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-inner, 10px);
+  border: 1px solid var(--card-border);
+  background-color: var(--background);
+  min-width: 0;
+}
+
+.pinnedSlotRank {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill, 9999px);
+  background-color: var(--primary);
+  color: var(--background);
+  font-size: 0.6875rem;
+  font-weight: var(--font-weight-bold, 700);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.pinnedSlotLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium, 500);
+  color: var(--foreground);
+}
+
+.pinnedSlotClearBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill, 9999px);
+  border: 1px solid var(--card-border);
+  background-color: var(--surface-elevated);
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 0.6875rem;
+  font-weight: var(--font-weight-semibold, 600);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.16s ease, border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.pinnedSlotClearBtn:hover:not(:disabled) {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.pinnedSlotClearBtn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.pinnedSlotClearBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.pinnedCardBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 16px 4px;
+  background-color: var(--primary-glow);
+  border-bottom: 1px solid var(--divider-hairline, var(--card-border));
+}
+
+.pinnedCardLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold, 700);
+  color: var(--foreground);
+  letter-spacing: -0.01em;
+}
+
+.pinnedCardUnpinBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill, 9999px);
+  border: 1px solid var(--card-border);
+  background-color: var(--background);
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 0.6875rem;
+  font-weight: var(--font-weight-semibold, 600);
+  cursor: pointer;
+  transition: color 0.16s ease, border-color 0.16s ease;
+}
+
+.pinnedCardUnpinBtn:hover:not(:disabled) {
+  color: var(--foreground);
+  border-color: var(--foreground);
+}
+
+.pinnedCardUnpinBtn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.pinnedCardUnpinBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.pinBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: var(--radius-pill, 9999px);
+  border: 1px solid var(--card-border);
+  background-color: var(--surface-elevated);
+  color: var(--foreground);
+  font-family: inherit;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold, 600);
+  cursor: pointer;
+  transition: color 0.16s ease, border-color 0.16s ease, background-color 0.16s ease, opacity 0.16s ease;
+}
+
+.pinBtn:hover:not(:disabled) {
+  border-color: var(--primary);
+  background-color: var(--primary-glow);
+}
+
+.pinBtnActive {
+  border-color: var(--primary);
+  background-color: var(--primary-glow);
+  color: var(--foreground);
+}
+
+.pinBtn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.pinBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .removeBtn {
   display: inline-flex;
   align-items: center;
@@ -474,14 +690,39 @@
   cursor: not-allowed;
 }
 
+.loadMoreFooter {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 20px 16px 8px;
+}
+
+.loadMoreError {
+  margin: 0;
+}
+
 /* Explicit Dark Mode Refinements */
 :global([data-theme="dark"]) .headerIconBadge,
 :global([data-theme="dark"]) .refreshBtn,
 :global([data-theme="dark"]) .errorCard,
 :global([data-theme="dark"]) .emptyState,
-:global([data-theme="dark"]) .removeBtn {
+:global([data-theme="dark"]) .removeBtn,
+:global([data-theme="dark"]) .pinBtn,
+:global([data-theme="dark"]) .pinnedManagerBar,
+:global([data-theme="dark"]) .pinnedSlotClearBtn {
   background-color: var(--surface-elevated);
   border-color: var(--card-border);
+}
+
+:global([data-theme="dark"]) .pinnedSlotRow,
+:global([data-theme="dark"]) .pinnedCardUnpinBtn {
+  background-color: var(--background);
+  border-color: var(--card-border);
+}
+
+:global([data-theme="dark"]) .pinLimitAlertRow {
+  background-color: rgba(239, 68, 68, 0.14);
 }
 
 :global([data-theme="dark"]) .emptyIconBadge {
@@ -500,9 +741,22 @@
   :global(:root:not([data-theme="white"]):not([data-theme="light"])) .refreshBtn,
   :global(:root:not([data-theme="white"]):not([data-theme="light"])) .errorCard,
   :global(:root:not([data-theme="white"]):not([data-theme="light"])) .emptyState,
-  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .removeBtn {
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .removeBtn,
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .pinBtn,
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .pinnedManagerBar,
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .pinnedSlotClearBtn {
     background-color: var(--surface-elevated);
     border-color: var(--card-border);
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .pinnedSlotRow,
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .pinnedCardUnpinBtn {
+    background-color: var(--background);
+    border-color: var(--card-border);
+  }
+
+  :global(:root:not([data-theme="white"]):not([data-theme="light"])) .pinLimitAlertRow {
+    background-color: rgba(239, 68, 68, 0.14);
   }
 
   :global(:root:not([data-theme="white"]):not([data-theme="light"])) .emptyIconBadge {

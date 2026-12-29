@@ -15,12 +15,12 @@ const INSIGHT_ROLLUP_MAX_ROWS = 500;
 const LEGACY_INSIGHT_LIST_COLS =
   "id, source_ad_id, user_email, ad_type, ad_content, ad_media_url, ad_media_type, outcome_bucket, archive_reason, success_percentage, performance_rating, report_summary, country, impressions, impression_count, total_cost, product_cta_type, product_cta_link, ad_action_buttons, action_website, action_whatsapp, action_phone, action_email, action_ios, action_android, action_watch_now, action_read_more, clicks_website, clicks_whatsapp, clicks_phone, clicks_email, clicks_ios, clicks_android, clicks_watch_now, clicks_read_more, clicks_product_cta, clicks_poll, poll_question, poll_options, poll_total_votes, archived_at, created_at";
 
-const EXTENDED_INSIGHT_LIST_COLS = `${LEGACY_INSIGHT_LIST_COLS}, boosted_amount, clicks_share, bookmark_count, pitch_request_count, fraud_intercepted_count, inquiry_bought_count, inquiry_talking_count, inquiry_not_yet_count`;
+const EXTENDED_INSIGHT_LIST_COLS = `${LEGACY_INSIGHT_LIST_COLS}, boosted_amount, clicks_share, bookmark_count, pin_count, pitch_request_count, fraud_intercepted_count, inquiry_bought_count, inquiry_talking_count, inquiry_not_yet_count`;
 
 const LEGACY_ROLLUP_COLS =
   "ad_type, country, impressions, impression_count, success_percentage, performance_rating, product_cta_type, product_cta_link, ad_action_buttons, action_website, action_whatsapp, action_phone, action_email, action_ios, action_android, action_watch_now, action_read_more, clicks_website, clicks_whatsapp, clicks_phone, clicks_email, clicks_ios, clicks_android, clicks_watch_now, clicks_read_more, clicks_product_cta, clicks_poll, poll_question, poll_options, poll_total_votes";
 
-const EXTENDED_ROLLUP_COLS = `${LEGACY_ROLLUP_COLS}, clicks_share, bookmark_count, pitch_request_count, fraud_intercepted_count, inquiry_bought_count, inquiry_talking_count, inquiry_not_yet_count`;
+const EXTENDED_ROLLUP_COLS = `${LEGACY_ROLLUP_COLS}, clicks_share, bookmark_count, pin_count, pitch_request_count, fraud_intercepted_count, inquiry_bought_count, inquiry_talking_count, inquiry_not_yet_count`;
 
 function isMissingColumnError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;

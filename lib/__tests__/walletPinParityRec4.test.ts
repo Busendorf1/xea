@@ -146,7 +146,7 @@ describe("Recommendation #4 — DISABLE_LEGACY_PIN_HASH_V1 parity & reset/change
     expect(webRes.valid).toBe(false);
     expect(webRes.statusCode).toBe(403);
     expect(webRes.code).toBe("PIN_RESET_REQUIRED");
-    expect(webRes.error).toMatch(/reset your Wallet PIN/i);
+    expect(webRes.error).toMatch(/reset your old PIN/i);
     expect(webRes.attemptsRemaining).toBeUndefined();
 
     const rpcSpy = vi.fn();
@@ -176,7 +176,7 @@ describe("Recommendation #4 — DISABLE_LEGACY_PIN_HASH_V1 parity & reset/change
     expect(edgeRes.valid).toBe(false);
     expect(edgeRes.statusCode).toBe(403);
     expect(edgeRes.code).toBe("PIN_RESET_REQUIRED");
-    expect(edgeRes.error).toMatch(/reset your Wallet PIN/i);
+    expect(edgeRes.error).toMatch(/reset your old PIN/i);
     expect(rpcSpy).not.toHaveBeenCalled();
     expect(updateSpy).not.toHaveBeenCalled();
   });
@@ -243,7 +243,7 @@ describe("Recommendation #4 — DISABLE_LEGACY_PIN_HASH_V1 parity & reset/change
     const verifyJson = await verifyResp.json();
     expect(verifyResp.status).toBe(403);
     expect(verifyJson.code).toBe("PIN_RESET_REQUIRED");
-    expect(verifyJson.error).toMatch(/reset your Wallet PIN/i);
+    expect(verifyJson.error).toMatch(/reset your old PIN/i);
 
     const changeResp = await handleWalletPinAction(mockSupabase, email, "change", {
       currentPin: "6284",
@@ -254,7 +254,7 @@ describe("Recommendation #4 — DISABLE_LEGACY_PIN_HASH_V1 parity & reset/change
     const changeJson = await changeResp.json();
     expect(changeResp.status).toBe(403);
     expect(changeJson.code).toBe("PIN_RESET_REQUIRED");
-    expect(changeJson.error).toMatch(/reset your Wallet PIN/i);
+    expect(changeJson.error).toMatch(/reset your old PIN/i);
 
     expect(rpcSpy).not.toHaveBeenCalled();
     expect(updateSpy).not.toHaveBeenCalled();
@@ -319,7 +319,7 @@ describe("Recommendation #4 — DISABLE_LEGACY_PIN_HASH_V1 parity & reset/change
     const verifyJson = await verifyResp.json();
     expect(verifyResp.status).toBe(403);
     expect(verifyJson.code).toBe("PIN_RESET_REQUIRED");
-    expect(verifyJson.error).toMatch(/reset your Wallet PIN/i);
+    expect(verifyJson.error).toMatch(/reset your old PIN/i);
 
     const changeReq = new NextRequest("https://paayh.com/api/wallet/pin", {
       method: "POST",
@@ -335,7 +335,7 @@ describe("Recommendation #4 — DISABLE_LEGACY_PIN_HASH_V1 parity & reset/change
     const changeJson = await changeResp.json();
     expect(changeResp.status).toBe(403);
     expect(changeJson.code).toBe("PIN_RESET_REQUIRED");
-    expect(changeJson.error).toMatch(/reset your Wallet PIN/i);
+    expect(changeJson.error).toMatch(/reset your old PIN/i);
 
     expect(recordFailedSpy).not.toHaveBeenCalled();
   });

@@ -19,6 +19,7 @@ export interface CampaignPerformanceReport {
   ctaBreakdown: CtaBreakdownItem[];
   totalChosenClicks: number;
   bookmarkCount: number;
+  pinCount: number;
   pitchRequestCount: number;
   fraudInterceptedCount: number;
   inquiryBoughtCount: number;
@@ -140,6 +141,7 @@ export function hydrateInsightRowWithRawFallback<T extends Record<string, any>>(
     action_watch_now: row.action_watch_now ?? raw.action_watch_now ?? null,
     action_read_more: row.action_read_more ?? raw.action_read_more ?? null,
     bookmark_count: row.bookmark_count ?? raw.bookmark_count ?? 0,
+    pin_count: row.pin_count ?? raw.pin_count ?? 0,
     pitch_request_count: row.pitch_request_count ?? raw.pitch_request_count ?? 0,
     pending_pitch_count: row.pending_pitch_count ?? raw.pending_pitch_count ?? 0,
     fraud_intercepted_count: row.fraud_intercepted_count ?? raw.fraud_intercepted_count ?? 0,
@@ -263,6 +265,7 @@ export function buildCampaignPerformanceReport(ad: Record<string, any>): Campaig
   const raw = src.raw_payload && typeof src.raw_payload === "object" ? src.raw_payload : {};
   const toNonNegInt = (val: unknown) => Math.max(0, Math.floor(Number(val ?? 0) || 0));
   const bookmarkCount = toNonNegInt(src.bookmark_count ?? raw.bookmark_count);
+  const pinCount = toNonNegInt(src.pin_count ?? raw.pin_count);
   const pitchRequestCount = toNonNegInt(src.pitch_request_count ?? raw.pitch_request_count);
   const fraudInterceptedCount = toNonNegInt(
     src.fraud_intercepted_count ?? raw.fraud_intercepted_count
@@ -278,6 +281,11 @@ export function buildCampaignPerformanceReport(ad: Record<string, any>): Campaig
   if (bookmarkCount > 0) {
     conversionParts.push(
       `${bookmarkCount.toLocaleString()} ${bookmarkCount === 1 ? "bookmark" : "bookmarks"}`
+    );
+  }
+  if (pinCount > 0) {
+    conversionParts.push(
+      `${pinCount.toLocaleString()} pinned`
     );
   }
   if (pitchRequestCount > 0) {
@@ -313,6 +321,7 @@ export function buildCampaignPerformanceReport(ad: Record<string, any>): Campaig
     ctaBreakdown,
     totalChosenClicks,
     bookmarkCount,
+    pinCount,
     pitchRequestCount,
     fraudInterceptedCount,
     inquiryBoughtCount,
@@ -366,6 +375,7 @@ export function buildInsightArchivalRecord(
     clicks_read_more: Math.max(0, Number(src.clicks_read_more ?? raw.clicks_read_more ?? 0)),
     clicks_poll: Math.max(0, Number(src.clicks_poll ?? raw.clicks_poll ?? 0)),
     bookmark_count: Math.max(0, Math.floor(Number(src.bookmark_count ?? raw.bookmark_count ?? 0) || 0)),
+    pin_count: Math.max(0, Math.floor(Number(src.pin_count ?? raw.pin_count ?? 0) || 0)),
     pitch_request_count: Math.max(0, Math.floor(Number(src.pitch_request_count ?? raw.pitch_request_count ?? 0) || 0)),
     fraud_intercepted_count: Math.max(0, Math.floor(Number(src.fraud_intercepted_count ?? raw.fraud_intercepted_count ?? 0) || 0)),
     inquiry_bought_count: Math.max(0, Math.floor(Number(src.inquiry_bought_count ?? raw.inquiry_bought_count ?? 0) || 0)),

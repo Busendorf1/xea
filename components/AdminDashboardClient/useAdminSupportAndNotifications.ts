@@ -1,10 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef } from "react";
-import {
-  adminNotificationSchema,
-  adminTicketReplySchema,
-} from "@/lib/validationSchemas";
+import { adminNotificationSchema } from "@/lib/validationSchemas";
 import { useAdminDialog } from "@/components/ui/AdminDialog";
 import {
   ADMIN_BEHAVIORAL_SEGMENTS,
@@ -18,10 +15,7 @@ interface UseAdminSupportAndNotificationsParams {
   helpTicketsPage: number;
   helpTicketSearch: string;
   setHelpTicketsCount: (c: number) => void;
-  replyText: string;
-  setReplyText: (s: string) => void;
-  setReplyingTicket: (t: any) => void;
-  setReplyLoading: (l: boolean) => void;
+  setHelpTicketsHasMore?: (hasMore: boolean | undefined) => void;
   notificationTarget: AdminNotificationTarget;
   notificationTargetEmail: string;
   setNotificationTargetEmail: (s: string) => void;
@@ -41,10 +35,7 @@ export function useAdminSupportAndNotifications({
   helpTicketsPage,
   helpTicketSearch,
   setHelpTicketsCount,
-  replyText,
-  setReplyText,
-  setReplyingTicket,
-  setReplyLoading,
+  setHelpTicketsHasMore,
   notificationTarget,
   notificationTargetEmail,
   setNotificationTargetEmail,
@@ -86,90 +77,122 @@ export function useAdminSupportAndNotifications({
       if (seq !== ticketsSeqRef.current) return;
       setHelpTickets(json.tickets || []);
       setHelpTicketsCount(json.count || 0);
+      setHelpTicketsHasMore?.(typeof json.hasMore === "boolean" ? json.hasMore : undefined);
     } catch (e: any) {
       if (e?.name === "AbortError" || seq !== ticketsSeqRef.current) return;
       console.error("Error fetching help tickets:", e);
       if (helpTickets.length === 0) {
         setHelpTickets([]);
         setHelpTicketsCount(0);
+        setHelpTicketsHasMore?.(false);
       }
     } finally {
       if (seq === ticketsSeqRef.current && !silent) setLoading(false);
     }
   };
 
-  const handleReplyTicket = async (ticketId: string) => {
-    const validation = adminTicketReplySchema.safeParse({ ticketId, replyText });
-    if (!validation.success) {
-      await alertDialog(
-        validation.error.issues[0]?.message || "Invalid ticket reply text.",
-        "Validation Error"
-      );
-      return;
+  const handleCloseTicket = async (
+    ticket: any,
+    options?: {
+      skipRefresh?: boolean;
+      resolutionNote?: string;
+      onResolutionNoteNotSaved?: () => void;
     }
-    setReplyLoading(true);
-    try {
-      const res = await fetch("/api/admin/help-tickets", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "reply", ticketId, replyText: replyText.trim() }),
-      });
-      const data = await res.json();
-      if (!res.ok || data.error) throw new Error(data.error || "Failed to send reply");
-
-      await alertDialog("Reply sent successfully!", "Support Reply Sent");
-      setReplyingTicket(null);
-      setReplyText("");
-      fetchHelpTickets(helpTicketsPage, helpTicketSearch, true);
-    } catch (e: any) {
-      await alertDialog("Failed to send reply: " + e.message, "Error");
-    } finally {
-      setReplyLoading(false);
-    }
-  };
-
-  const handleCloseTicket = async (ticket: any) => {
+  ): Promise<boolean> => {
     const ticketId = typeof ticket === "string" ? ticket : ticket.id;
     const confirmed = await confirmDialog(
-      "Are you sure you want to mark this support ticket as CLOSED? The user will be notified and the ticket will auto-delete in 24 hours.",
+      "Are you sure you want to mark this support ticket as CLOSED? The user will be notified and the full ticket history will remain preserved.",
       "Close Support Ticket",
       false
     );
-    if (!confirmed) return;
+    if (!confirmed) return false;
 
     const now = new Date().toISOString();
+    const previousTicketSnapshot = helpTickets.find((t) => t.id === ticketId) ?? null;
 
     setHelpTickets((prev) =>
-      prev.map((t) => (t.id === ticketId ? { ...t, status: "closed", resolved_at: now } : t))
+      prev.map((t) =>
+        t.id === ticketId
+          ? {
+              ...t,
+              status: "closed",
+              resolved_at: now,
+              ...(options?.resolutionNote !== undefined
+                ? { resolution_note: options.resolutionNote || null }
+                : {}),
+            }
+          : t
+      )
     );
 
     try {
       const res = await fetch("/api/admin/help-tickets", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "close", ticketId }),
+        body: JSON.stringify({
+          action: "close",
+          ticketId,
+          ...(options?.resolutionNote !== undefined
+            ? { resolutionNote: options.resolutionNote }
+            : {}),
+        }),
       });
       const data = await res.json();
       if (!res.ok || data.error) throw new Error(data.error || "Failed to close ticket");
 
-      await alertDialog(
-        "Ticket marked as CLOSED! Notification sent to user. Ticket will auto-delete in 24 hours.",
-        "Ticket Closed"
-      );
-      fetchHelpTickets(helpTicketsPage, helpTicketSearch, true);
+      if (data.resolutionNoteSaved === false) {
+        options?.onResolutionNoteNotSaved?.();
+        if (previousTicketSnapshot) {
+          setHelpTickets((prev) =>
+            prev.map((t) =>
+              t.id === ticketId
+                ? {
+                    ...t,
+                    resolution_note: previousTicketSnapshot.resolution_note ?? null,
+                  }
+                : t
+            )
+          );
+        }
+        await alertDialog(
+          "Ticket marked as CLOSED and notification sent, but the resolution note could not be saved because the latest help center migration is not applied.",
+          "Ticket Closed (Note Not Saved)"
+        );
+      } else {
+        await alertDialog(
+          "Ticket marked as CLOSED. Notification sent to user and full history remains preserved.",
+          "Ticket Closed"
+        );
+      }
+      if (!options?.skipRefresh) {
+        await fetchHelpTickets(helpTicketsPage, helpTicketSearch, true);
+      }
+      return true;
     } catch (e: any) {
+      if (options?.skipRefresh) {
+        if (previousTicketSnapshot) {
+          setHelpTickets((prev) =>
+            prev.map((t) => (t.id === ticketId ? previousTicketSnapshot : t))
+          );
+        }
+      } else {
+        await fetchHelpTickets(helpTicketsPage, helpTicketSearch, true);
+      }
       await alertDialog("Failed to close ticket: " + e.message, "Error");
-      fetchHelpTickets(helpTicketsPage, helpTicketSearch, true);
+      return false;
     }
   };
 
-  const handleDeleteTicket = async (ticketId: string) => {
+  const handleDeleteTicket = async (
+    ticketId: string,
+    options?: { skipRefresh?: boolean }
+  ): Promise<boolean> => {
     const confirmed = await confirmDialog(
       "Are you sure you want to PERMANENTLY delete this support ticket?",
       "Delete Support Ticket",
       true
     );
-    if (!confirmed) return;
+    if (!confirmed) return false;
 
     try {
       const res = await fetch("/api/admin/help-tickets", {
@@ -182,9 +205,13 @@ export function useAdminSupportAndNotifications({
 
       setHelpTickets((prev) => prev.filter((t) => t.id !== ticketId));
       await alertDialog("Ticket deleted successfully.", "Ticket Deleted");
-      fetchHelpTickets(helpTicketsPage, helpTicketSearch, true);
+      if (!options?.skipRefresh) {
+        await fetchHelpTickets(helpTicketsPage, helpTicketSearch, true);
+      }
+      return true;
     } catch (e: any) {
       await alertDialog("Failed to delete ticket: " + e.message, "Error");
+      return false;
     }
   };
 
@@ -282,7 +309,6 @@ export function useAdminSupportAndNotifications({
 
   return {
     fetchHelpTickets,
-    handleReplyTicket,
     handleCloseTicket,
     handleDeleteTicket,
     handleSendNotification,

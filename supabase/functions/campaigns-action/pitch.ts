@@ -258,7 +258,16 @@ function isMissingErr(err: unknown): boolean {
   const e = err as Record<string, unknown> | null;
   const code = String(e?.code || "");
   const msg = String(e?.message || "").toLowerCase();
-  return code === "42P01" || code === "42883" || code === "PGRST202" || msg.includes("does not exist");
+  return (
+    code === "42P01" ||
+    code === "42883" ||
+    code === "42703" ||
+    code === "PGRST202" ||
+    code === "PGRST204" ||
+    code === "PGRST205" ||
+    msg.includes("does not exist") ||
+    msg.includes("could not find")
+  );
 }
 
 function mapBuyerSummary(row: Record<string, unknown>) {
@@ -311,7 +320,9 @@ export async function handleRequestPitchEdge(
   if (res.success === false) {
     const code = String(res.code || "");
     const status =
-      code === "AD_NOT_FOUND"
+      code === "BUSY"
+        ? 503
+        : code === "AD_NOT_FOUND"
         ? 404
         : code === "BOOKMARKS_DISABLED" || code === "SELF_PITCH" || code === "NOT_BOOKMARKED"
         ? 403
@@ -393,15 +404,34 @@ export async function handleListPitchRequestsEdge(
       : query.lt("requested_at", cursor.requestedAt);
   }
 
-  const { data: rawRows, error } = await query
-    .order("requested_at", { ascending: false })
-    .order("id", { ascending: false })
-    .limit(limit + 1);
+  const [{ data: rawRows, error }, shardDeltaRes] = await Promise.all([
+    query
+      .order("requested_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(limit + 1),
+    typeof supabaseRead?.rpc === "function"
+      ? Promise.resolve(
+          supabaseRead.rpc("get_ad_pitch_shard_deltas", { p_ad_ids: [adId] }),
+        ).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+
+  let reqDelta = 0;
+  let pendingDelta = 0;
+  if (shardDeltaRes && !shardDeltaRes.error && Array.isArray(shardDeltaRes.data)) {
+    const match = (shardDeltaRes.data as Array<Record<string, unknown>>).find(
+      (r) => String(r?.ad_id || "").trim() === adId,
+    );
+    if (match) {
+      reqDelta = Number(match.request_delta ?? 0) || 0;
+      pendingDelta = Number(match.pending_delta ?? 0) || 0;
+    }
+  }
 
   const adTitle = String(adRow.product_name || adRow.ad_content || "Campaign").replace(/\s+/g, " ").trim().slice(0, 80) || "Campaign";
   const bookmarkCount = Math.max(0, Number(adRow.bookmark_count || 0));
-  const pitchRequestCount = Math.max(0, Number(adRow.pitch_request_count || 0));
-  const pendingPitchCount = Math.max(0, Number(adRow.pending_pitch_count || 0));
+  const pitchRequestCount = Math.max(0, Number(adRow.pitch_request_count || 0) + reqDelta);
+  const pendingPitchCount = Math.max(0, Number(adRow.pending_pitch_count || 0) + pendingDelta);
 
   if (error) {
     if (isMissingErr(error)) {
@@ -529,7 +559,16 @@ export async function handleSendPitchEdge(
   const res = (data || {}) as Record<string, unknown>;
   if (res.success === false) {
     const code = String(res.code || "");
-    const status = code === "NOT_FOUND" ? 404 : code === "FORBIDDEN" ? 403 : code === "PITCH_LIMIT_REACHED" ? 409 : 400;
+    const status =
+      code === "BUSY"
+        ? 503
+        : code === "NOT_FOUND"
+        ? 404
+        : code === "FORBIDDEN"
+        ? 403
+        : code === "PITCH_LIMIT_REACHED"
+        ? 409
+        : 400;
     return errorResponse(String(res.error || "Could not send pitch."), status);
   }
   const mappedReq = res.request ? mapBuyerSummary(res.request as Record<string, unknown>) : undefined;

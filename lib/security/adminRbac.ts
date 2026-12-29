@@ -383,7 +383,10 @@ export async function invalidateAdminRbacCache(
   if (!cleanEmail) return;
   if (isRedisReady() && typeof (redisConnection as any).del === "function") {
     try {
-      await redisConnection.del(`admin:rbac:${cleanEmail}`);
+      await Promise.allSettled([
+        redisConnection.del(`admin:rbac:${cleanEmail}`),
+        redisConnection.del("admin:tickets:assignable_admins:v1"),
+      ]);
     } catch {}
   }
 }

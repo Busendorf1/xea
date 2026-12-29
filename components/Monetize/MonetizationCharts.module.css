@@ -83,9 +83,9 @@
 
 /* Open, decontainerized chart section separated only by a crisp top hairline */
 .card {
-  --mc-accent: #059669;
-  --mc-accent-soft: rgba(5, 150, 105, 0.12);
-  --mc-secondary: #6e6e73;
+  --mc-accent: var(--foreground);
+  --mc-accent-soft: rgba(0, 0, 0, 0.08);
+  --mc-secondary: var(--text-muted);
   border: none;
   border-top: 1px solid var(--divider-hairline);
   border-radius: 0;
@@ -102,16 +102,16 @@
 }
 
 :global([data-theme='dark']) .card {
-  --mc-accent: #34d399;
-  --mc-accent-soft: rgba(52, 211, 153, 0.14);
-  --mc-secondary: #a1a1aa;
+  --mc-accent: var(--foreground);
+  --mc-accent-soft: rgba(255, 255, 255, 0.12);
+  --mc-secondary: var(--text-muted);
 }
 
 @media (prefers-color-scheme: dark) {
   :global(:root:not([data-theme='white']):not([data-theme='light'])) .card {
-    --mc-accent: #34d399;
-    --mc-accent-soft: rgba(52, 211, 153, 0.14);
-    --mc-secondary: #a1a1aa;
+    --mc-accent: var(--foreground);
+    --mc-accent-soft: rgba(255, 255, 255, 0.12);
+    --mc-secondary: var(--text-muted);
   }
 }
 
@@ -144,7 +144,7 @@
   border-radius: 9999px;
   background: var(--sidebar-bg);
   color: var(--foreground);
-  font-size: 10px;
+  font-size: var(--font-size-2xs, 0.6875rem);
   font-weight: 600;
   letter-spacing: 0.02em;
   text-transform: none;

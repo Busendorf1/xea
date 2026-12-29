@@ -1,0 +1,389 @@
+/* GeoDistributionCard — Stripe × Vercel Table-Style Location Showcase */
+
+.geoCard {
+  --geo-surface: var(--card-bg, #ffffff);
+  --geo-surface-subtle: var(--sidebar-bg, #f4f4f2);
+  --geo-tab-track: var(--sidebar-bg, #f4f4f2);
+  --geo-tab-active: #ffffff;
+  --geo-tab-active-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  --geo-border: var(--card-border, #e6e5e1);
+  --geo-border-strong: var(--card-border-hover, #d6d5cf);
+  --geo-ink: var(--foreground, #000000);
+  --geo-muted: var(--text-muted, #6e6e73);
+  --geo-blue: var(--foreground);
+  --geo-green: var(--text-muted);
+  --geo-track: rgba(0, 0, 0, 0.08);
+
+  background: var(--geo-surface);
+  border: 1px solid var(--geo-border);
+  border-radius: 12px;
+  padding: 1rem 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+:global([data-theme='dark']) .geoCard {
+  --geo-surface: var(--surface-elevated, #0c0c0e);
+  --geo-surface-subtle: #141418;
+  --geo-tab-track: #060607;
+  --geo-tab-active: #1a1a20;
+  --geo-tab-active-shadow: none;
+  --geo-border: var(--card-border, #1f1f22);
+  --geo-border-strong: var(--card-border-hover, #2e2e32);
+  --geo-ink: var(--foreground, #ffffff);
+  --geo-muted: var(--text-muted, #98989d);
+  --geo-blue: var(--foreground);
+  --geo-green: var(--text-muted);
+  --geo-track: rgba(255, 255, 255, 0.1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .geoCard {
+    --geo-surface: var(--surface-elevated, #0c0c0e);
+    --geo-surface-subtle: #141418;
+    --geo-tab-track: #060607;
+    --geo-tab-active: #1a1a20;
+    --geo-tab-active-shadow: none;
+    --geo-border: var(--card-border, #1f1f22);
+    --geo-border-strong: var(--card-border-hover, #2e2e32);
+    --geo-ink: var(--foreground, #ffffff);
+    --geo-muted: var(--text-muted, #98989d);
+    --geo-blue: var(--foreground);
+    --geo-green: var(--text-muted);
+    --geo-track: rgba(255, 255, 255, 0.1);
+  }
+}
+
+.geoCardCompact {
+  border-radius: 10px;
+  padding: 0.95rem 1rem 1rem;
+  gap: 0.7rem;
+}
+
+.headerRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.65rem;
+}
+
+.titleGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.titleRow {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.titleIcon {
+  color: var(--geo-muted);
+  flex-shrink: 0;
+}
+
+.title {
+  margin: 0;
+  font-size: var(--font-size-sm, 0.8125rem);
+  font-weight: var(--font-weight-semibold, 600);
+  letter-spacing: -0.01em;
+  color: var(--geo-ink);
+}
+
+.titleCompact {
+  font-size: 0.6875rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--geo-ink);
+}
+
+.subtitle {
+  margin: 0;
+  font-size: 0.6875rem;
+  color: var(--geo-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.controlsRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--geo-tab-track);
+  border: 1px solid var(--geo-border);
+}
+
+.segBtn {
+  background: transparent;
+  border: none;
+  color: var(--geo-muted);
+  font-size: 0.6875rem;
+  font-weight: var(--font-weight-medium, 500);
+  padding: 0.24rem 0.6rem;
+  border-radius: 5px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background-color 0.14s ease, color 0.14s ease;
+  white-space: nowrap;
+}
+
+.segBtn:hover {
+  color: var(--geo-ink);
+}
+
+.segBtn:focus-visible,
+.expandBtn:focus-visible {
+  outline: 2px solid var(--geo-ink);
+  outline-offset: 2px;
+}
+
+.segBtnActive {
+  background: var(--geo-tab-active);
+  color: var(--geo-ink);
+  font-weight: var(--font-weight-semibold, 600);
+  box-shadow: var(--geo-tab-active-shadow);
+}
+
+.summaryStrip {
+  display: grid;
+  grid-template-columns: 1fr;
+  background: var(--geo-surface-subtle);
+  border: 1px solid var(--geo-border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+@media (min-width: 600px) {
+  .summaryStrip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.summaryCell {
+  background: var(--geo-surface-subtle);
+  padding: 0.55rem 0.78rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.14rem;
+  min-width: 0;
+  box-shadow: inset -1px 0 0 var(--geo-border), inset 0 -1px 0 var(--geo-border);
+}
+
+.summaryLabel {
+  font-size: 0.625rem;
+  font-weight: var(--font-weight-medium, 500);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--geo-muted);
+}
+
+.summaryValue {
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: var(--font-weight-semibold, 600);
+  color: var(--geo-ink);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.legendRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.9rem;
+  font-size: 0.6875rem;
+  color: var(--geo-muted);
+}
+
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.legendDotViews {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--geo-ink);
+  display: inline-block;
+}
+
+.legendDotClicks {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--geo-muted);
+  display: inline-block;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--geo-border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.row {
+  background: var(--geo-surface);
+  border-bottom: 1px solid var(--geo-border);
+  padding: 0.58rem 0.8rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.34rem;
+  transition: background-color 0.14s ease;
+}
+
+.row:last-child {
+  border-bottom: none;
+}
+
+.row:hover {
+  background: var(--geo-surface-subtle);
+}
+
+.rowTop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+}
+
+.rowNameGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.rankBadge {
+  font-family: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.65rem;
+  font-weight: var(--font-weight-medium, 500);
+  color: var(--geo-muted);
+  font-variant-numeric: tabular-nums;
+  min-width: 1.3rem;
+}
+
+.locationLabel {
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: var(--font-weight-semibold, 600);
+  color: var(--geo-ink);
+}
+
+.codeChip {
+  font-family: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.625rem;
+  font-weight: var(--font-weight-medium, 500);
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--geo-surface-subtle);
+  border: 1px solid var(--geo-border);
+  color: var(--geo-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.rowStats {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+  font-size: 0.6875rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--geo-muted);
+}
+
+.statViews strong {
+  color: var(--geo-blue);
+  font-weight: var(--font-weight-semibold, 600);
+}
+
+.statClicks strong {
+  color: var(--geo-green);
+  font-weight: var(--font-weight-semibold, 600);
+}
+
+.statCtr {
+  color: var(--geo-ink);
+  font-weight: var(--font-weight-semibold, 600);
+}
+
+.barsStack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+}
+
+.barSvg {
+  width: 100%;
+  height: 4px;
+  display: block;
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.barTrack {
+  fill: var(--geo-track);
+}
+
+.barFillViews {
+  fill: var(--geo-ink);
+}
+
+.barFillClicks {
+  fill: var(--geo-muted);
+}
+
+.emptyState {
+  background: var(--geo-surface-subtle);
+  border: 1px dashed var(--geo-border-strong);
+  border-radius: 8px;
+  padding: 1rem;
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--geo-muted);
+  text-align: center;
+}
+
+.expandBtn {
+  align-self: flex-start;
+  background: transparent;
+  border: 1px solid var(--geo-border);
+  color: var(--geo-ink);
+  font-size: 0.6875rem;
+  font-weight: var(--font-weight-medium, 500);
+  padding: 0.28rem 0.65rem;
+  border-radius: 6px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.expandBtn:hover {
+  background: var(--geo-surface-subtle);
+  border-color: var(--geo-border-strong);
+}
+
+.gapNote {
+  margin: 0;
+  font-size: 0.6875rem;
+  color: var(--geo-muted);
+  line-height: var(--line-height-normal, 1.45);
+  font-variant-numeric: tabular-nums;
+}

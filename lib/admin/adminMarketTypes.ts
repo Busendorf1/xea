@@ -28,6 +28,7 @@ export interface AdFinancialSummary {
   fraudIntercepted: number;
   mutualAddsCount: number;
   bookmarkCount?: number;
+  pinCount?: number;
   createdAt: string | null;
   completedAt: string | null;
   country: string | null;

@@ -1,5 +1,6 @@
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
+import { deleteRedisKeysClusterSafe } from "@/lib/redis/clusterKeys";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
 import { invalidateUserNotificationCaches } from "@/lib/notifications/notificationCache";
 
@@ -16,11 +17,15 @@ async function invalidateWalletAndNotificationCaches(userEmail: string): Promise
     if (typeof (redisConnection as any).incr === "function") {
       ops.push(redisConnection.incr(`statement:ver:${cleanEmail}`).catch(() => {}));
     }
-    if (typeof (redisConnection as any).del === "function") {
+    if (
+      typeof (redisConnection as any).del === "function" ||
+      typeof (redisConnection as any).pipeline === "function"
+    ) {
       ops.push(
-        redisConnection
-          .del(`statement:withdrawals:${cleanEmail}`, `statement:all:${cleanEmail}`)
-          .catch(() => {})
+        deleteRedisKeysClusterSafe(redisConnection, [
+          `statement:withdrawals:${cleanEmail}`,
+          `statement:all:${cleanEmail}`,
+        ])
       );
     }
   }

@@ -9,6 +9,11 @@ import {
 import { assessAdDeliveryCapacity } from "../../../lib/ads/capacityEstimator";
 import { validateAndComputeAdPricing } from "../../../lib/ads/pricingEnforcement";
 import { validateAdCtasForCategory } from "../../../lib/ads/ctaRestrictions";
+import {
+  AUTO_BROADEN_REQUIRED_MESSAGE,
+  isAutoBroadenDeclined,
+  normalizeSavedAudienceSpec,
+} from "../../../lib/ads/savedAudience";
 
 export async function POST(request: NextRequest) {
   // Generous pre-auth IP DDoS shield (CGNAT-safe; per-user 15/min limit enforces below)
@@ -91,7 +96,7 @@ export async function POST(request: NextRequest) {
     // Verify advertiser account status and pricing country before allowing ad creation
     const { data: userProfile } = await supabaseAdmin
       .from("users")
-      .select("ad_account_status, ad_ban_until, ad_ban_reason, country")
+      .select("id, ad_account_status, ad_ban_until, ad_ban_reason, country")
       .eq("email", emailLower)
       .maybeSingle();
  
@@ -218,42 +223,103 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const { data, error } = await supabaseAdmin.from("adds").insert([
-      {
-        user_email: emailLower,
-        ad_type: pricing.adCategory,
-        industry,
-        interest,
-        lifestyle,
-        behavior,
-        personality,
-        age_range: ageRange,
-        impressions: pricing.impressionsCount,
-        user_frequency_cap: legacyFreqCap,
-        campaign_days: legacyCampaignDays,
-        targeting_all: legacyTargetingAll,
-        country,
-        state,
-        province,
-        gender,
-        employment_status: employmentStatus,
-        cost_per_impression: pricing.canonicalRateNgn,
-        total_cost: pricing.canonicalTotalCostNgn,
-        is_bidded: pricing.isBidded,
-        bid_price: pricing.isBidded ? pricing.canonicalRateNgn : null,
-        ad_content: adContent || "",
-        ad_media: mediaCheck.sanitized,
-        hls_url: hlsCheck.sanitized,
-        title: title || null,
-        admin_statement: "Status: Pending review",
-        status: "pending_review",
-        payment_status: "unpaid",
-        is_paused: false,
-        is_admin_post: Boolean(pricing.isAdminFreePost),
-        allow_bookmark: (body?.allow_bookmark ?? body?.allowBookmark) !== false,
-        created_at: new Date().toISOString()
-      },
-    ]).select();
+    const rawRetargetInput = body?.retargetSpec ?? body?.retarget_spec;
+    const retargetDeclined = isAutoBroadenDeclined(rawRetargetInput);
+    const preNormalizedRetarget = normalizeSavedAudienceSpec(rawRetargetInput);
+    const ownerIdForRetarget =
+      preNormalizedRetarget || retargetDeclined
+        ? userProfile?.id
+          ? String(userProfile.id)
+          : null
+        : null;
+    let strippedStaleRetarget = false;
+    let resolvedRetargetSpec = preNormalizedRetarget
+      ? ownerIdForRetarget
+        ? normalizeSavedAudienceSpec(rawRetargetInput, { serverAdvertiserId: ownerIdForRetarget })
+        : null
+      : null;
+
+    if ((resolvedRetargetSpec || retargetDeclined) && ownerIdForRetarget) {
+      try {
+        const { getSavedAudienceSummary } = await import("@/lib/ads/savedAudienceServer");
+        const audCheck = await getSavedAudienceSummary(ownerIdForRetarget);
+        if (
+          !audCheck.available ||
+          audCheck.summary.hidden === true ||
+          audCheck.summary.totalCount <= 0
+        ) {
+          resolvedRetargetSpec = null;
+          strippedStaleRetarget = true;
+        }
+      } catch {
+        // Fail safe when migration/cache is unavailable
+      }
+    }
+    if (!strippedStaleRetarget && retargetDeclined) {
+      return NextResponse.json(
+        { error: AUTO_BROADEN_REQUIRED_MESSAGE },
+        { status: 400 }
+      );
+    }
+    if (preNormalizedRetarget && !ownerIdForRetarget) {
+      return NextResponse.json(
+        { error: "Unable to resolve account for saved audience. Please try again." },
+        { status: 503 }
+      );
+    }
+    const effectiveLegacyFreqCap =
+      resolvedRetargetSpec && !resolvedRetargetSpec.includeNew
+        ? Math.max(legacyFreqCap, resolvedRetargetSpec.savedFrequencyCap)
+        : legacyFreqCap;
+
+    const adInsertRow: Record<string, any> = {
+      user_email: emailLower,
+      ad_type: pricing.adCategory,
+      industry,
+      interest,
+      lifestyle,
+      behavior,
+      personality,
+      age_range: ageRange,
+      impressions: pricing.impressionsCount,
+      user_frequency_cap: effectiveLegacyFreqCap,
+      campaign_days: legacyCampaignDays,
+      targeting_all: legacyTargetingAll,
+      ...(resolvedRetargetSpec ? { retarget_spec: resolvedRetargetSpec } : {}),
+      country,
+      state,
+      province,
+      gender,
+      employment_status: employmentStatus,
+      cost_per_impression: pricing.canonicalRateNgn,
+      total_cost: pricing.canonicalTotalCostNgn,
+      is_bidded: pricing.isBidded,
+      bid_price: pricing.isBidded ? pricing.canonicalRateNgn : null,
+      ad_content: adContent || "",
+      ad_media: mediaCheck.sanitized,
+      hls_url: hlsCheck.sanitized,
+      title: title || null,
+      admin_statement: "Status: Pending review",
+      status: "pending_review",
+      payment_status: "unpaid",
+      is_paused: false,
+      is_admin_post: Boolean(pricing.isAdminFreePost),
+      allow_bookmark: (body?.allow_bookmark ?? body?.allowBookmark) !== false,
+      created_at: new Date().toISOString()
+    };
+
+    let { data, error } = await supabaseAdmin.from("adds").insert([adInsertRow]).select();
+    if (
+      error &&
+      "retarget_spec" in adInsertRow &&
+      (error.code === "42703" || /retarget_spec/i.test(String(error.message || "")))
+    ) {
+      const fallbackRow = { ...adInsertRow };
+      delete fallbackRow.retarget_spec;
+      const retryRes = await supabaseAdmin.from("adds").insert([fallbackRow]).select();
+      data = retryRes.data;
+      error = retryRes.error;
+    }
 
     if (error) {
       console.error("❌ Supabase insert error:", JSON.stringify(error, null, 2));

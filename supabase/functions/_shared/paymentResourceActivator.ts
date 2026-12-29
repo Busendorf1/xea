@@ -14,6 +14,8 @@ import {
   resolveUserPricingCountryEdge,
 } from "./adPricing.ts";
 import { resolveUserIdByEmailEdge } from "./userIdResolver.ts";
+import { invalidateActiveRetargetAdvertisersEdge } from "./savedAudience.ts";
+import { computeExtendedScheduleEdge } from "./deliveryControl.ts";
 
 // deno-lint-ignore no-explicit-any
 async function syncBiddedAdEdge(
@@ -205,12 +207,14 @@ async function scanAndDeleteEdgePattern(
 
   if (keysToDelete.length === 0) return;
 
-  const delCommands: Array<Array<string | number>> = [];
-  const chunkSize = 100;
-  for (let i = 0; i < keysToDelete.length; i += chunkSize) {
-    delCommands.push(["DEL", ...keysToDelete.slice(i, i + chunkSize)]);
+  const uniqueKeys = Array.from(new Set(keysToDelete));
+  const chunkSize = 200;
+  for (let i = 0; i < uniqueKeys.length; i += chunkSize) {
+    const delCommands: Array<Array<string | number>> = uniqueKeys
+      .slice(i, i + chunkSize)
+      .map((k) => ["DEL", k]);
+    await runUpstashPipelineEdge(cfg, delCommands);
   }
-  await runUpstashPipelineEdge(cfg, delCommands);
 }
 
 async function invalidateActivatedAdCacheEdge(
@@ -219,6 +223,7 @@ async function invalidateActivatedAdCacheEdge(
   isAdminPost?: boolean,
   ownerEmail?: string,
 ): Promise<void> {
+  invalidateActiveRetargetAdvertisersEdge();
   const cfg = getUpstashRestConfigEdge();
   if (!cfg) return;
   try {
@@ -241,11 +246,11 @@ async function invalidateActivatedAdCacheEdge(
       ? `pool:cat:zset:*:${normalizeAdPoolCategoryEdge(adType, isAdminPost)}`
       : "pool:cat:zset:*";
     const commands: Array<Array<string | number>> = [
-      ["DEL", ...directKeys],
+      ...Array.from(new Set(directKeys)).map((k): Array<string | number> => ["DEL", k]),
       ["INCR", "admin:campaigns:version"],
     ];
     if (adId) {
-      commands.push(["DEL", `ad:budget_rem:${adId}`, `ad:unavailable:${adId}`]);
+      commands.push(["DEL", `ad:budget_rem:${adId}`], ["DEL", `ad:unavailable:${adId}`]);
     }
     await Promise.allSettled([
       runUpstashPipelineEdge(cfg, commands),
@@ -290,12 +295,11 @@ async function invalidateActivatedHighlightCacheEdge(
       commands.push(["DEL", `hl:meta:${cleanHlId}`]);
     }
     if (cleanOwner) {
-      commands.push([
-        "DEL",
-        `user:campaigns:${cleanOwner}`,
-        `edge:campaigns:v1:${cleanOwner}`,
-        `user:campaign_analytics:${cleanOwner}`,
-      ]);
+      commands.push(
+        ["DEL", `user:campaigns:${cleanOwner}`],
+        ["DEL", `edge:campaigns:v1:${cleanOwner}`],
+        ["DEL", `user:campaign_analytics:${cleanOwner}`],
+      );
     }
     await Promise.allSettled([
       runUpstashPipelineEdge(cfg, commands),
@@ -346,6 +350,7 @@ export async function activatePaidResource(
       ...restAd
     } = compAd;
     let preservedBookmarkCount = Math.max(0, Number(compAd.bookmark_count || 0));
+    let preservedPinCount = Math.max(0, Number(compAd.pin_count || 0));
     try {
       const { count: liveBmCount } = await supabaseAdmin
         .from("ad_bookmarks")
@@ -353,6 +358,25 @@ export async function activatePaidResource(
         .eq("ad_id", adId);
       if (typeof liveBmCount === "number") {
         preservedBookmarkCount = Math.max(preservedBookmarkCount, liveBmCount);
+      }
+    } catch {}
+    try {
+      if (typeof supabaseAdmin?.rpc === "function") {
+        const { data: drainedPin, error: pinDrainErr } = await supabaseAdmin.rpc(
+          "drain_ad_pin_shards_for_ad",
+          { p_ad_id: adId }
+        );
+        if (
+          !pinDrainErr &&
+          drainedPin &&
+          typeof drainedPin === "object" &&
+          (drainedPin as Record<string, unknown>).success !== false &&
+          (drainedPin as Record<string, unknown>).found !== false &&
+          typeof (drainedPin as Record<string, unknown>).pinCount === "number" &&
+          Number.isFinite((drainedPin as Record<string, unknown>).pinCount as number)
+        ) {
+          preservedPinCount = Math.max(0, Number((drainedPin as Record<string, unknown>).pinCount));
+        }
       }
     } catch {}
     let resolvedMutualTargets: string[] = Array.isArray(compAd.mutual_targets)
@@ -378,11 +402,27 @@ export async function activatePaidResource(
     } else {
       resolvedMutualTargets = [];
     }
+    const freshContinueIso = new Date().toISOString();
+    const prevExtUsed = Math.max(0, Math.min(30, Math.floor(Number(compAd.extension_days_used || 0))));
+    const baseContinueDays = prevExtUsed > 0
+      ? Math.max(1, Math.min(90, Math.floor(Number(compAd.campaign_days || 1)) - prevExtUsed))
+      : Math.max(1, Number(compAd.campaign_days || 1));
     const activePayload: Record<string, unknown> = {
       ...restAd,
+      campaign_days: baseContinueDays,
       mutual_targets: resolvedMutualTargets,
       bookmark_count: preservedBookmarkCount,
-      approved_at: compAd.approved_at || new Date().toISOString(),
+      ...("pin_count" in compAd ? { pin_count: preservedPinCount } : {}),
+      approved_at: freshContinueIso,
+      scheduled_start_at: null,
+      scheduled_end_at: null,
+      extension_days_used: 0,
+      allow_new_signups: false,
+      allow_smart_broadening: true,
+      broadening_control_updated_at: null,
+      rollover_balance: 0,
+      daily_impression_count: 0,
+      last_reset_date: null,
       admin_statement: null,
       is_paused: false,
       is_rollover: false,
@@ -390,7 +430,7 @@ export async function activatePaidResource(
       rollover_started_at: null,
       rollover_notified_at: null,
       completed_at: null,
-      created_at: new Date().toISOString(),
+      created_at: freshContinueIso,
       impression_count: 0,
       mutual_impression_count: 0,
       clicks_phone: 0,
@@ -449,6 +489,10 @@ export async function activatePaidResource(
     await invalidateActivatedAdCacheEdge(continuedAdId, compAd.ad_type, isAdAdmin, cleanEmail);
     const bmCfg = getUpstashRestConfigEdge();
     if (bmCfg) {
+      await runUpstashPipelineEdge(bmCfg, [
+        ["DEL", `rollover:notified:${continuedAdId}`],
+        ["INCR", "feed:pool:version"],
+      ]).catch(() => null);
       try {
         const { data: bmRecipients } = await supabaseAdmin
           .from("ad_bookmarks")
@@ -460,8 +504,12 @@ export async function activatePaidResource(
             .map((r: Record<string, unknown>) => String(r?.user_email || "").toLowerCase().trim())
             .filter(Boolean)
             .flatMap((em: string) => [`bookmark:summary:${em}`, `bookmark:ids:${em}`]);
-          if (bmKeys.length > 0) {
-            await runUpstashPipelineEdge(bmCfg, [["DEL", ...bmKeys]]).catch(() => null);
+          const uniqueBmKeys = Array.from(new Set(bmKeys));
+          for (let i = 0; i < uniqueBmKeys.length; i += 200) {
+            await runUpstashPipelineEdge(
+              bmCfg,
+              uniqueBmKeys.slice(i, i + 200).map((k) => ["DEL", k]),
+            ).catch(() => null);
           }
         }
       } catch {}
@@ -1026,6 +1074,38 @@ export async function activatePaidResource(
       ...(metadata.interest ? { interest: Array.isArray(metadata.interest) ? metadata.interest : [metadata.interest] } : {}),
     };
 
+    const boostSchedulePatch: Record<string, unknown> = (() => {
+      if (addDays <= 0) return {};
+      const sched = computeExtendedScheduleEdge(ad, addDays, Date.now());
+      const prevStage = Number(ad.broadening_stage || 0) >= 2 ? 2 : Number(ad.broadening_stage || 0) === 1 ? 1 : 0;
+      const prevRollover = Boolean(ad.is_rollover);
+      const impRatio = nextImps > 0 ? Math.min(1, Math.max(0, Number(ad.impression_count || 0)) / nextImps) : 1;
+      const allowNew = Boolean(ad.allow_new_signups);
+      const allowSmart = ad.allow_smart_broadening !== false;
+      let nextStage = prevStage;
+      let nextRollover = prevRollover;
+      if (sched.durationRatioAfter < 0.8) {
+        nextStage = 0;
+        nextRollover = false;
+      } else if (sched.durationRatioAfter < 1.0) {
+        nextRollover = false;
+        if ((!allowSmart && !allowNew) || impRatio >= 0.8) nextStage = 0;
+        else if (nextStage >= 2) nextStage = 1;
+      }
+      return {
+        campaign_days: Math.min(365, sched.nextCampaignDays),
+        scheduled_end_at: new Date(sched.nextEndMs).toISOString(),
+        is_rollover: nextRollover,
+        broadening_stage: nextStage,
+        ...(!nextRollover
+          ? {
+              rollover_started_at: null,
+              ...(prevRollover ? { rollover_notified_at: null } : {}),
+            }
+          : {}),
+      };
+    })();
+
     const updatePayload: Record<string, unknown> = {
       impressions: nextImps,
       ...(isAdAdminPost
@@ -1043,7 +1123,7 @@ export async function activatePaidResource(
       is_admin_post: isAdAdminPost,
       completed_at: null,
       is_paused: false,
-      ...(addDays > 0 ? { campaign_days: Math.min(90, Number(ad.campaign_days || 1) + addDays) } : {}),
+      ...boostSchedulePatch,
       ...targetingPatch,
     };
 
@@ -1052,6 +1132,7 @@ export async function activatePaidResource(
     let authoritativeBid = Math.max(Number(ad.bid_price || 0), newCpi);
     let authoritativeIsBidded = isBidded;
     let authoritativeIsAdmin = isAdAdminPost;
+    let exitedRollover = Boolean(ad.is_rollover) && updatePayload.is_rollover === false;
     let usedAtomicRpc = false;
 
     if (typeof supabaseAdmin?.rpc === "function") {
@@ -1079,6 +1160,7 @@ export async function activatePaidResource(
           if (rpcRes.data.bid_price !== undefined) authoritativeBid = Number(rpcRes.data.bid_price);
           if (rpcRes.data.is_bidded !== undefined) authoritativeIsBidded = Boolean(rpcRes.data.is_bidded);
           if (rpcRes.data.is_admin_post !== undefined) authoritativeIsAdmin = Boolean(rpcRes.data.is_admin_post);
+          if (rpcRes.data.exited_rollover === true) exitedRollover = true;
         }
       } else if (!isMissingRpcFunctionErrorEdge(rpcRes.error, "apply_ad_boost_atomic")) {
         return { success: false, error: rpcRes.error.message || "Campaign boost RPC failed." };
@@ -1088,11 +1170,29 @@ export async function activatePaidResource(
     if (!usedAtomicRpc) {
       if (adSourceTable === "completed_ads") {
         const nowIso = new Date().toISOString();
+        const prevExtUsed = Math.max(0, Math.min(30, Math.floor(Number(ad.extension_days_used || 0))));
+        const rawBaseDays = Math.max(1, Math.floor(Number(ad.campaign_days || 1)));
+        const baseReactivateDays =
+          prevExtUsed > 0
+            ? Math.max(1, Math.min(90, rawBaseDays - prevExtUsed))
+            : Math.min(365, rawBaseDays);
+        const reactivateAddDays = Math.max(0, Math.floor(Number(addDays || 0)));
+        const reactivateDays =
+          reactivateAddDays > 0
+            ? Math.min(prevExtUsed > 0 ? 90 : 365, baseReactivateDays + reactivateAddDays)
+            : baseReactivateDays;
         const ownerUserId = await resolveUserIdByEmailEdge(supabaseAdmin, adOwnerEmail).catch(() => null);
-        const reactivated = {
-          ...ad,
-          ...updatePayload,
-          ...(ownerUserId ? { user_id: ownerUserId } : {}),
+        const resetFields = {
+          campaign_days: reactivateDays,
+          scheduled_start_at: null,
+          scheduled_end_at: new Date(Date.now() + reactivateDays * 86_400_000).toISOString(),
+          extension_days_used: 0,
+          allow_new_signups: false,
+          allow_smart_broadening: true,
+          broadening_control_updated_at: null,
+          rollover_balance: 0,
+          daily_impression_count: 0,
+          last_reset_date: null,
           approved_at: nowIso,
           created_at: nowIso,
           is_rollover: false,
@@ -1102,10 +1202,16 @@ export async function activatePaidResource(
           completed_at: null,
           is_paused: false,
         };
+        const reactivated = {
+          ...ad,
+          ...updatePayload,
+          ...(ownerUserId ? { user_id: ownerUserId } : {}),
+          ...resetFields,
+        };
         const { error: upErr } = await supabaseAdmin.from("addsactive").upsert([reactivated]);
         if (upErr) return { success: false, error: upErr.message };
         const [addsSettled, delCompSettled, delLegacyCompSettled] = await Promise.allSettled([
-          Promise.resolve().then(() => supabaseAdmin.from("adds").update(updatePayload).eq("id", adId)),
+          Promise.resolve().then(() => supabaseAdmin.from("adds").update({ ...updatePayload, ...resetFields }).eq("id", adId)),
           Promise.resolve().then(() => supabaseAdmin.from("completed_ads").delete().eq("id", adId)),
           Promise.resolve().then(() => supabaseAdmin.from("addscompleted").delete().eq("id", adId)),
         ]);
@@ -1166,6 +1272,17 @@ export async function activatePaidResource(
       isAdminPost: authoritativeIsAdmin,
     });
     await invalidateActivatedAdCacheEdge(adId, ad.ad_type, authoritativeIsAdmin, adOwnerEmail);
+    const boostCfg = getUpstashRestConfigEdge();
+    if (boostCfg) {
+      const cmds: Array<Array<string | number>> = [
+        ["INCR", "feed:pool:version"],
+        ["INCR", "admin:campaigns:version"],
+      ];
+      if (exitedRollover) {
+        cmds.unshift(["DEL", `rollover:notified:${adId}`]);
+      }
+      await runUpstashPipelineEdge(boostCfg, cmds).catch(() => null);
+    }
     return { success: true, activatedId: adId, message: "Campaign boosted successfully." };
   }
 

@@ -1,3 +1,4 @@
+import { resolveNewEdgeSharedFallback } from "./helpers/edgeNewSharedMocks";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -46,6 +47,14 @@ function loadEdgeModule(
     if (specifier === "../_shared/telemetryReplay.ts") {
       return loadEdgeModule("supabase/functions/_shared/telemetryReplay.ts", {});
     }
+    if (specifier === "../_shared/geoDistribution.ts") {
+      return loadEdgeModule("supabase/functions/_shared/geoDistribution.ts", {
+        "./bufferShards.ts": loadEdgeModule("supabase/functions/_shared/bufferShards.ts", {}),
+        "./rateLimit.ts": moduleExports["../_shared/rateLimit.ts"] || { upstashPipeline: async () => [] },
+      });
+    }
+    const sharedFallback = resolveNewEdgeSharedFallback(relPath, specifier, moduleExports);
+    if (sharedFallback) return sharedFallback;
     throw new Error(`Unexpected import in ${relPath}: ${specifier}`);
   };
 

@@ -8,37 +8,234 @@ import {
 } from "@/lib/redis/clusterKeys";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { recoverOrphanedProcessingKeys } from "@/lib/ads/impressionFlushWorker";
-import { recordBookmarkDbFailure, recordBookmarkDbSuccess } from "./bookmarkCostGuard";
+import {
+  isBookmarkDbCircuitOpen,
+  recordBookmarkDbFailure,
+  recordBookmarkDbSuccess,
+  tryBeginBookmarkDbHalfOpenProbe,
+} from "./bookmarkCostGuard";
 
-// Hash-tagged keys keep each buffer/shard, its `:processing:*` batch key, and `:processing_index` SET co-located.
-export const REDIS_KEY_BOOKMARK_DELTAS = "buffer:{ad_bookmark_deltas}";
-export const REDIS_KEY_BOOKMARK_LAST_VIEWED = "buffer:{bookmark_last_viewed}";
-export const REDIS_KEY_BOOKMARK_MSG_QUEUE = "queue:{bm_legacy}:bookmark_messages";
-export const REDIS_KEY_DELETED_BOOKMARK_ADS = "cleanup:deleted_bookmark_ads";
+import {
+  ALL_BOOKMARK_MSG_SHARDS,
+  BACKPRESSURE_LOG_THROTTLE_MS,
+  BOOKMARK_LAST_VIEWED_CACHE_PREFIX,
+  BOOKMARK_LAST_VIEWED_CACHE_TTL_SEC,
+  BOOKMARK_MSG_BACKPRESSURE_CRITICAL_RATIO,
+  BOOKMARK_MSG_BACKPRESSURE_WARN_RATIO,
+  BOOKMARK_MSG_BUCKET_MS,
+  BOOKMARK_MSG_DELETE_PIPELINE_CHUNK,
+  BOOKMARK_MSG_FLUSH_BATCH_SIZE,
+  BOOKMARK_MSG_FLUSH_CONCURRENCY_DEFAULT,
+  BOOKMARK_MSG_FLUSH_LOCK_RENEW_MS,
+  BOOKMARK_MSG_FLUSH_LOCK_TTL_MS,
+  BOOKMARK_MSG_FLUSH_TIME_BUDGET_MS_DEFAULT,
+  BOOKMARK_MSG_MAX_BATCHES_PER_TICK,
+  BOOKMARK_MSG_PENDING_BUCKET_COUNT,
+  BOOKMARK_MSG_PENDING_PREFIX,
+  BOOKMARK_MSG_PENDING_TTL_SEC,
+  BOOKMARK_MSG_SHARD_CAP,
+  BOOKMARK_MSG_SHARD_COUNT,
+  BOOKMARK_MSG_FULL_SWEEP_INTERVAL_MS,
+  BOOKMARK_STATE_ORPHAN_SWEEP_INTERVAL_MS,
+  DELETED_AD_CLEANUP_BATCH_LIMIT,
+  DELETED_AD_CLEANUP_MAX_CHUNKS_PER_RUN,
+  LUA_ATOMIC_ENQUEUE_BOOKMARK_MSG,
+  LUA_CLEAR_BM_ACTIVE_SHARD_IF_GEN,
+  LUA_POP_MSG_BATCH_TO_PROCESSING,
+  LUA_RENAME_HASH_TO_PROCESSING,
+  LUA_RESTORE_DELTAS_HASH,
+  LUA_RESTORE_LAST_VIEWED_HASH,
+  LUA_RESTORE_MSG_PROCESSING_LIST,
+  MAX_BOOKMARK_MSG_QUEUE_DEPTH,
+  REDIS_KEY_BOOKMARK_DELTAS,
+  REDIS_KEY_BOOKMARK_LAST_VIEWED,
+  REDIS_KEY_BOOKMARK_MSG_ACTIVE_SHARDS,
+  REDIS_KEY_BOOKMARK_MSG_QUEUE,
+  REDIS_KEY_DELETED_BOOKMARK_ADS,
+  RELEASE_SHARD_LOCK_LUA,
+  RENEW_SHARD_LOCK_LUA,
+  type BookmarkMsgQueueMetrics,
+  type BookmarkMsgShardFlushResult,
+  type BookmarkMsgShardMetrics,
+  type BookmarkMsgShardTarget,
+  type QueuedBookmarkMessage,
+  generateLockOwnerToken,
+  getBookmarkMsgCooldownKey,
+  getBookmarkMsgFlushConcurrency,
+  getBookmarkMsgFlushLockKey,
+  getBookmarkMsgFlushLockTTLMs,
+  getBookmarkMsgFlushTimeBudgetMs,
+  getBookmarkMsgMaxBatchesPerTick,
+  getBookmarkMsgShard,
+  getBookmarkMsgShardKey,
+  getBookmarkMsgTargetListKey,
+  getPendingBookmarkMsgBucketKey,
+  packBookmarkQueueEntry,
+  parseEpochOrNowMs,
+  sanitizeMessageField,
+  unpackBookmarkQueueEntry,
+} from "./bookmarkBufferConfigAndCodec";
 
-export const BOOKMARK_MSG_SHARD_COUNT = 16;
-export const BOOKMARK_MSG_SHARD_CAP = 100_000;
-export const MAX_BOOKMARK_MSG_QUEUE_DEPTH = 1_600_000;
-export const BOOKMARK_MSG_FLUSH_BATCH_SIZE = 1000;
-export const BOOKMARK_MSG_MAX_BATCHES_PER_TICK = 10;
-export const BOOKMARK_MSG_BUCKET_MS = 10_000;
-export const BOOKMARK_MSG_PENDING_BUCKET_COUNT = 18; // 3m read-your-writes overlay across worker stalls
+export {
+  ALL_BOOKMARK_MSG_SHARDS,
+  BOOKMARK_MSG_BACKPRESSURE_CRITICAL_RATIO,
+  BOOKMARK_MSG_BACKPRESSURE_WARN_RATIO,
+  BOOKMARK_MSG_BUCKET_MS,
+  BOOKMARK_MSG_FLUSH_BATCH_SIZE,
+  BOOKMARK_MSG_FLUSH_CONCURRENCY_DEFAULT,
+  BOOKMARK_MSG_FLUSH_LOCK_RENEW_MS,
+  BOOKMARK_MSG_FLUSH_LOCK_TTL_MS,
+  BOOKMARK_MSG_FLUSH_TIME_BUDGET_MS_DEFAULT,
+  BOOKMARK_MSG_MAX_BATCHES_PER_TICK,
+  BOOKMARK_MSG_PENDING_BUCKET_COUNT,
+  BOOKMARK_MSG_SHARD_CAP,
+  BOOKMARK_MSG_SHARD_COUNT,
+  LUA_ATOMIC_ENQUEUE_BOOKMARK_MSG,
+  MAX_BOOKMARK_MSG_QUEUE_DEPTH,
+  REDIS_KEY_BOOKMARK_DELTAS,
+  REDIS_KEY_BOOKMARK_LAST_VIEWED,
+  REDIS_KEY_BOOKMARK_MSG_ACTIVE_SHARDS,
+  REDIS_KEY_BOOKMARK_MSG_QUEUE,
+  REDIS_KEY_DELETED_BOOKMARK_ADS,
+  type BookmarkMsgQueueMetrics,
+  type BookmarkMsgShardFlushResult,
+  type BookmarkMsgShardMetrics,
+  type BookmarkMsgShardTarget,
+  type QueuedBookmarkMessage,
+  getBookmarkMsgCooldownKey,
+  getBookmarkMsgFlushConcurrency,
+  getBookmarkMsgFlushLockKey,
+  getBookmarkMsgFlushLockTTLMs,
+  getBookmarkMsgFlushTimeBudgetMs,
+  getBookmarkMsgMaxBatchesPerTick,
+  getBookmarkMsgShard,
+  getBookmarkMsgShardKey,
+  getBookmarkMsgTargetListKey,
+  getPendingBookmarkMsgBucketKey,
+  packBookmarkQueueEntry,
+  unpackBookmarkQueueEntry,
+};
 
-const BOOKMARK_LAST_VIEWED_CACHE_PREFIX = "bookmark:last_viewed:";
-const BOOKMARK_MSG_PENDING_PREFIX = "bookmark:msg_pending:";
-const BOOKMARK_MSG_COOLDOWN_PREFIX = "bookmark:msg_cd:";
-const BOOKMARK_LAST_VIEWED_CACHE_TTL_SEC = 300;
-const BOOKMARK_MSG_PENDING_TTL_SEC =
-  (BOOKMARK_MSG_BUCKET_MS / 1000) * BOOKMARK_MSG_PENDING_BUCKET_COUNT + 10; // 190s
-const BOOKMARK_MSG_FLUSH_TIME_BUDGET_MS = 4500;
-const DELETED_AD_CLEANUP_BATCH_LIMIT = 5000;
-const DELETED_AD_CLEANUP_MAX_CHUNKS_PER_RUN = 5;
+let lastBookmarkMsgFullSweepAt = 0;
+const lastBookmarkStateOrphanSweepByKey = new Map<string, number>();
 
-export interface QueuedBookmarkMessage {
-  adId: string;
-  advertiserEmail: string;
-  message: string;
-  sentAt: string;
+export function resetBookmarkMsgActiveShardSweepForTest(): void {
+  lastBookmarkMsgFullSweepAt = 0;
+}
+
+export function resetBookmarkStateOrphanSweepStateForTest(): void {
+  lastBookmarkStateOrphanSweepByKey.clear();
+}
+
+async function maybeRecoverBookmarkStateOrphans(
+  baseKey: string,
+  restoreScript: string
+): Promise<number> {
+  const now = Date.now();
+  const lastAt = lastBookmarkStateOrphanSweepByKey.get(baseKey);
+  if (
+    lastAt !== undefined &&
+    now >= lastAt &&
+    now - lastAt < BOOKMARK_STATE_ORPHAN_SWEEP_INTERVAL_MS
+  ) {
+    return 0;
+  }
+  lastBookmarkStateOrphanSweepByKey.set(baseKey, now);
+  return recoverOrphanedProcessingKeys(baseKey, restoreScript).catch(() => 0);
+}
+
+async function probeExistingBookmarkStateKeys(keys: string[]): Promise<Set<string> | null> {
+  if (keys.length === 0) return new Set();
+  const client = redisConnection as any;
+  if (!client || typeof client.pipeline !== "function" || typeof client.exists !== "function") {
+    return null;
+  }
+  try {
+    const pipe = client.pipeline();
+    if (!pipe || typeof pipe.exists !== "function" || typeof pipe.exec !== "function") {
+      return null;
+    }
+    for (const k of keys) pipe.exists(k);
+    const res = await pipe.exec();
+    if (!Array.isArray(res) || res.length !== keys.length) return null;
+    const existing = new Set<string>();
+    for (let i = 0; i < keys.length; i++) {
+      const entry = res[i];
+      if (!Array.isArray(entry) || entry[0]) {
+        existing.add(keys[i]);
+      } else if (Number(entry[1]) > 0) {
+        existing.add(keys[i]);
+      }
+    }
+    return existing;
+  } catch {
+    return null;
+  }
+}
+
+function supportsBookmarkActiveShardTracking(): boolean {
+  const client = redisConnection as any;
+  return Boolean(
+    client &&
+      typeof client.hgetall === "function" &&
+      typeof client.hincrby === "function" &&
+      typeof client.eval === "function"
+  );
+}
+
+const lastBackpressureLogAt = new Map<string, number>();
+const inFlightBookmarkShardLocks = new Set<string>();
+
+/**
+ * Emits rate-limited structured backpressure / overflow logs when a shard approaches or hits
+ * `BOOKMARK_MSG_SHARD_CAP` so saturation is never silent.
+ */
+export function reportBookmarkMsgShardBackpressure(
+  shard: BookmarkMsgShardTarget,
+  depth: number,
+  source: "enqueue" | "flush" | "metrics",
+  cap = BOOKMARK_MSG_SHARD_CAP
+): boolean {
+  const safeDepth = Math.max(0, Number(depth || 0));
+  const safeCap = Math.max(1, Number(cap || BOOKMARK_MSG_SHARD_CAP));
+  const ratio = safeDepth / safeCap;
+  if (ratio < BOOKMARK_MSG_BACKPRESSURE_WARN_RATIO) {
+    return false;
+  }
+
+  const shardKey = getBookmarkMsgTargetListKey(shard);
+  const now = Date.now();
+  const lastAt = lastBackpressureLogAt.get(shardKey) || 0;
+  // Always log hard overflow immediately when not recently logged; throttle warnings per shard.
+  const throttleMs = ratio >= 1 ? 5_000 : BACKPRESSURE_LOG_THROTTLE_MS;
+  if (now - lastAt < throttleMs) {
+    return true;
+  }
+  lastBackpressureLogAt.set(shardKey, now);
+
+  const payload = {
+    level: ratio >= BOOKMARK_MSG_BACKPRESSURE_CRITICAL_RATIO ? "error" : "warn",
+    event: ratio >= 1 ? "bookmark_msg_shard_overflow" : "bookmark_msg_shard_backpressure",
+    shard,
+    shardKey,
+    depth: safeDepth,
+    cap: safeCap,
+    utilizationPct: Math.round(ratio * 1000) / 10,
+    source,
+    timestamp: new Date(now).toISOString(),
+  };
+
+  if (payload.level === "error") {
+    console.error(JSON.stringify(payload));
+  } else {
+    console.warn(JSON.stringify(payload));
+  }
+  return true;
+}
+
+export function resetBookmarkBackpressureLogStateForTest(): void {
+  lastBackpressureLogAt.clear();
+  inFlightBookmarkShardLocks.clear();
 }
 
 const l1InFlightDeltas = new Map<string, number>();
@@ -60,200 +257,6 @@ function isRedisAvailable(): boolean {
   } catch {}
   return Boolean(redisConnection && (redisConnection as any).status === "ready");
 }
-
-/**
- * Deterministic 32-bit FNV-1a shard index (0..15) for a campaign ad ID.
- */
-export function getBookmarkMsgShard(adId: string): number {
-  const input = String(adId || "").trim().toLowerCase();
-  let h = 2166136261;
-  for (let i = 0; i < input.length; i++) {
-    h ^= input.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0) % BOOKMARK_MSG_SHARD_COUNT;
-}
-
-export function getBookmarkMsgShardKey(shard: number): string {
-  return `queue:{bm_s${shard}}:bookmark_messages:${shard}`;
-}
-
-export function getBookmarkMsgCooldownKey(adId: string): string {
-  const cleanAdId = String(adId || "").trim();
-  const shard = getBookmarkMsgShard(cleanAdId);
-  return `bookmark:{bm_s${shard}}:msg_cd:${cleanAdId}`;
-}
-
-export function getPendingBookmarkMsgBucketKey(nowMs = Date.now()): string {
-  return `pending:bm_msg:${Math.floor(nowMs / BOOKMARK_MSG_BUCKET_MS)}`;
-}
-
-function sanitizeMessageField(message: string): string {
-  return String(message || "")
-    .replace(/[\r\n|]+/g, " ")
-    .replace(/\s{2,}/g, " ")
-    .trim();
-}
-
-function parseEpochOrNowMs(sentAt?: string): number {
-  const parsed = sentAt ? Date.parse(sentAt) : NaN;
-  return Number.isFinite(parsed) ? parsed : Date.now();
-}
-
-/**
- * Packs a queued bookmark message into compact pipe-delimited `v1` format.
- */
-export function packBookmarkQueueEntry(payload: QueuedBookmarkMessage): string {
-  const adId = String(payload?.adId || "")
-    .trim()
-    .replace(/[\r\n|]+/g, "");
-  const emailLower = String(payload?.advertiserEmail || "")
-    .toLowerCase()
-    .trim()
-    .replace(/[\r\n|]+/g, "");
-  const epochSec = Math.floor(parseEpochOrNowMs(payload?.sentAt) / 1000);
-  const sanitizedMsg = sanitizeMessageField(payload?.message || "");
-  return `v1|${adId}|${emailLower}|${epochSec}|${sanitizedMsg}`;
-}
-
-/**
- * Unpacks both compact `v1|...` queue entries and legacy JSON objects seamlessly.
- */
-export function unpackBookmarkQueueEntry(raw: string): QueuedBookmarkMessage | null {
-  const trimmed = String(raw || "").trim();
-  if (!trimmed) return null;
-
-  if (trimmed.startsWith("v1|")) {
-    const parts = trimmed.split("|");
-    if (parts.length < 5) return null;
-    const adId = parts[1].trim();
-    const advertiserEmail = parts[2].toLowerCase().trim();
-    const epochSec = Number(parts[3]);
-    const message = parts.slice(4).join("|").trim();
-    if (!adId || !advertiserEmail || !message || !Number.isFinite(epochSec) || epochSec <= 0) {
-      return null;
-    }
-    return {
-      adId,
-      advertiserEmail,
-      message,
-      sentAt: new Date(epochSec * 1000).toISOString(),
-    };
-  }
-
-  try {
-    const obj = JSON.parse(trimmed);
-    const adId = String(obj?.adId || "").trim();
-    const advertiserEmail = String(obj?.advertiserEmail || "").toLowerCase().trim();
-    const message = String(obj?.message || "").trim();
-    const sentAtRaw = obj?.sentAt ? Date.parse(String(obj.sentAt)) : NaN;
-    const sentAt = Number.isFinite(sentAtRaw)
-      ? new Date(sentAtRaw).toISOString()
-      : new Date().toISOString();
-
-    if (!adId || !advertiserEmail || !message) {
-      return null;
-    }
-    return { adId, advertiserEmail, message, sentAt };
-  } catch {
-    return null;
-  }
-}
-
-// Single-slot atomic cooldown + shard cap check + enqueue (`KEYS[1]` = cooldown, `KEYS[2]` = shard list;
-// both carry `{bm_s<shard>}` for Redis Cluster CROSSSLOT safety). Pending bucket overlay & cache invalidations
-// run in a follow-up pipeline right after `OK` so `pending:bm_msg:<bucket>` readers remain unchanged.
-export const LUA_ATOMIC_ENQUEUE_BOOKMARK_MSG = `
-  local existingCd = redis.call('GET', KEYS[1])
-  if existingCd then
-    return {'COOLDOWN', existingCd}
-  end
-  local depth = redis.call('LLEN', KEYS[2])
-  local cap = tonumber(ARGV[3]) or 100000
-  if depth >= cap then
-    return {'QUEUE_FULL', tostring(depth)}
-  end
-  redis.call('SET', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[2]) or 86400)
-  local newDepth = redis.call('RPUSH', KEYS[2], ARGV[4])
-  return {'OK', tostring(newDepth)}
-`;
-
-// Two-Phase Lua Scripts (single-slot via `{hash_tag}`, maintaining `:processing_index` SET via optional KEYS[3])
-const LUA_RENAME_HASH_TO_PROCESSING = `
-  local exists = redis.call('EXISTS', KEYS[1])
-  if exists == 1 then
-    redis.call('RENAME', KEYS[1], KEYS[2])
-    if KEYS[3] and KEYS[3] ~= '' then
-      redis.call('SADD', KEYS[3], KEYS[2])
-    end
-    return redis.call('HGETALL', KEYS[2])
-  end
-  return {}
-`;
-
-const LUA_RESTORE_DELTAS_HASH = `
-  local inFlight = redis.call('HGETALL', KEYS[1])
-  if #inFlight > 0 then
-    for i = 1, #inFlight, 2 do
-      redis.call('HINCRBY', KEYS[2], inFlight[i], tonumber(inFlight[i+1]))
-    end
-    redis.call('DEL', KEYS[1])
-  end
-  if KEYS[3] and KEYS[3] ~= '' then
-    redis.call('SREM', KEYS[3], KEYS[1])
-  end
-  return true
-`;
-
-const LUA_RESTORE_LAST_VIEWED_HASH = `
-  local inFlight = redis.call('HGETALL', KEYS[1])
-  if #inFlight > 0 then
-    for i = 1, #inFlight, 2 do
-      local field = inFlight[i]
-      local oldTs = inFlight[i+1]
-      local curTs = redis.call('HGET', KEYS[2], field)
-      if (not curTs) or (oldTs > curTs) then
-        redis.call('HSET', KEYS[2], field, oldTs)
-      end
-    end
-    redis.call('DEL', KEYS[1])
-  end
-  if KEYS[3] and KEYS[3] ~= '' then
-    redis.call('SREM', KEYS[3], KEYS[1])
-  end
-  return true
-`;
-
-const LUA_POP_MSG_BATCH_TO_PROCESSING = `
-  local n = tonumber(ARGV[1]) or 1000
-  if n <= 0 then return {} end
-  local items = redis.call('LRANGE', KEYS[1], 0, n - 1)
-  if #items == 0 then
-    return {}
-  end
-  for i = 1, #items do
-    redis.call('RPUSH', KEYS[2], items[i])
-  end
-  redis.call('LTRIM', KEYS[1], #items, -1)
-  if KEYS[3] and KEYS[3] ~= '' then
-    redis.call('SADD', KEYS[3], KEYS[2])
-  end
-  return items
-`;
-
-const LUA_RESTORE_MSG_PROCESSING_LIST = `
-  local items = redis.call('LRANGE', KEYS[1], 0, -1)
-  if #items > 0 then
-    for i = #items, 1, -1 do
-      redis.call('LPUSH', KEYS[2], items[i])
-    end
-    redis.call('DEL', KEYS[1])
-  end
-  if KEYS[3] and KEYS[3] ~= '' then
-    redis.call('SREM', KEYS[3], KEYS[1])
-  end
-  return true
-`;
 
 async function hdelCommittedFields(processingKey: string, fields: string[]): Promise<void> {
   if (
@@ -465,6 +468,78 @@ export async function getBufferedBookmarkLastViewed(emailLower: string): Promise
   return best;
 }
 
+async function deleteKeysClusterSafe(keys: string[]): Promise<void> {
+  if (keys.length === 0 || !isRedisAvailable()) return;
+  if (typeof (redisConnection as any).pipeline === "function") {
+    for (let i = 0; i < keys.length; i += BOOKMARK_MSG_DELETE_PIPELINE_CHUNK) {
+      const chunk = keys.slice(i, i + BOOKMARK_MSG_DELETE_PIPELINE_CHUNK);
+      const pipe = (redisConnection as any).pipeline();
+      if (pipe && typeof pipe.del === "function" && typeof pipe.exec === "function") {
+        for (const k of chunk) {
+          pipe.del(k);
+        }
+        await pipe.exec().catch(() => {});
+      } else {
+        await Promise.allSettled(chunk.map((k) => redisConnection.del(k)));
+      }
+    }
+    return;
+  }
+  await Promise.allSettled(keys.map((k) => redisConnection.del(k)));
+}
+
+async function writeEnqueueSideEffects(params: {
+  delKeys: string[];
+  bucketKey: string;
+  adId: string;
+  pendingVal: string;
+  shard?: BookmarkMsgShardTarget;
+}): Promise<void> {
+  const { delKeys, bucketKey, adId, pendingVal, shard } = params;
+  if (typeof (redisConnection as any).pipeline === "function") {
+    const pipe = (redisConnection as any).pipeline();
+    if (
+      pipe &&
+      typeof pipe.del === "function" &&
+      typeof pipe.hset === "function" &&
+      typeof pipe.expire === "function" &&
+      typeof pipe.exec === "function"
+    ) {
+      for (const k of delKeys) {
+        pipe.del(k);
+      }
+      pipe.hset(bucketKey, adId, pendingVal);
+      pipe.expire(bucketKey, BOOKMARK_MSG_PENDING_TTL_SEC);
+      if (shard !== undefined && typeof pipe.hincrby === "function") {
+        pipe.hincrby(REDIS_KEY_BOOKMARK_MSG_ACTIVE_SHARDS, String(shard), 1);
+      }
+      const pipeRes = await pipe.exec().catch(() => null);
+      if (Array.isArray(pipeRes)) {
+        return;
+      }
+    }
+  }
+
+  const sideEffects: Promise<unknown>[] = delKeys.map((k) => redisConnection.del(k));
+  if (typeof (redisConnection as any).hset === "function") {
+    const setPendingAndTtl = (async () => {
+      await (redisConnection as any).hset(bucketKey, adId, pendingVal);
+      if (typeof (redisConnection as any).expire === "function") {
+        await (redisConnection as any).expire(bucketKey, BOOKMARK_MSG_PENDING_TTL_SEC);
+      }
+    })();
+    sideEffects.push(setPendingAndTtl);
+  }
+  if (shard !== undefined && typeof (redisConnection as any).hincrby === "function") {
+    sideEffects.push(
+      Promise.resolve(
+        (redisConnection as any).hincrby(REDIS_KEY_BOOKMARK_MSG_ACTIVE_SHARDS, String(shard), 1)
+      ).catch(() => {})
+    );
+  }
+  await Promise.allSettled(sideEffects);
+}
+
 /**
  * Single-call atomic enqueue of a bookmark sales message into its FNV-1a shard,
  * including 24h cooldown check/set, shard backpressure cap, 10s pending bucket, and cache invalidation.
@@ -488,8 +563,9 @@ export async function atomicEnqueueBookmarkSalesMessage(
   const nextAllowedAt =
     String(params?.nextAllowedAt || "").trim() || new Date(sentAtMs + 86_400_000).toISOString();
 
+  const shard = getBookmarkMsgShard(adId);
   const cdKey = getBookmarkMsgCooldownKey(adId);
-  const shardKey = getBookmarkMsgShardKey(getBookmarkMsgShard(adId));
+  const shardKey = getBookmarkMsgShardKey(shard);
   const bucketKey = getPendingBookmarkMsgBucketKey(sentAtMs);
   const detailKey = `ad:detail:${adId}`;
   const campaignsKey = `user:campaigns:${advertiserEmail}`;
@@ -519,25 +595,23 @@ export async function atomicEnqueueBookmarkSalesMessage(
           };
         }
         if (evalRes[0] === "QUEUE_FULL") {
+          reportBookmarkMsgShardBackpressure(
+            shard,
+            Number(evalRes[1] || BOOKMARK_MSG_SHARD_CAP),
+            "enqueue"
+          );
           return { ok: false, reason: "queue_full" };
         }
         if (evalRes[0] === "OK") {
-          const sideEffects: Promise<unknown>[] = [
-            redisConnection.del(detailKey),
-            redisConnection.del(campaignsKey),
-            redisConnection.del(edgeCampaignsKey),
-          ];
-          if (typeof (redisConnection as any).hset === "function") {
-            const setPendingAndTtl = (async () => {
-              await (redisConnection as any).hset(bucketKey, adId, pendingVal);
-              if (typeof (redisConnection as any).expire === "function") {
-                await (redisConnection as any).expire(bucketKey, BOOKMARK_MSG_PENDING_TTL_SEC);
-              }
-            })();
-            sideEffects.push(setPendingAndTtl);
-          }
-          await Promise.allSettled(sideEffects);
+          await writeEnqueueSideEffects({
+            delKeys: [detailKey, campaignsKey, edgeCampaignsKey],
+            bucketKey,
+            adId,
+            pendingVal,
+            shard,
+          });
           const queueDepth = Math.max(1, Number(evalRes[1] || 1));
+          reportBookmarkMsgShardBackpressure(shard, queueDepth, "enqueue");
           return { ok: true, queueDepth };
         }
       }
@@ -557,6 +631,7 @@ export async function atomicEnqueueBookmarkSalesMessage(
 
     const depth = Number((await redisConnection.llen(shardKey)) || 0);
     if (depth >= BOOKMARK_MSG_SHARD_CAP) {
+      reportBookmarkMsgShardBackpressure(shard, depth, "enqueue");
       return { ok: false, reason: "queue_full" };
     }
 
@@ -577,16 +652,14 @@ export async function atomicEnqueueBookmarkSalesMessage(
       return { ok: false, reason: "redis_offline" };
     }
 
-    const sideEffects: Promise<unknown>[] = [
-      redisConnection.del(detailKey, campaignsKey, edgeCampaignsKey),
-    ];
-    if (typeof (redisConnection as any).hset === "function") {
-      sideEffects.push((redisConnection as any).hset(bucketKey, adId, pendingVal));
-    }
-    if (typeof (redisConnection as any).expire === "function") {
-      sideEffects.push((redisConnection as any).expire(bucketKey, BOOKMARK_MSG_PENDING_TTL_SEC));
-    }
-    await Promise.allSettled(sideEffects);
+    await writeEnqueueSideEffects({
+      delKeys: [detailKey, campaignsKey, edgeCampaignsKey],
+      bucketKey,
+      adId,
+      pendingVal,
+      shard,
+    });
+    reportBookmarkMsgShardBackpressure(shard, newDepth, "enqueue");
 
     return { ok: true, queueDepth: newDepth };
   } catch {
@@ -613,7 +686,8 @@ export async function enqueueBookmarkSalesMessage(
     sentAt: new Date(sentAtMs).toISOString(),
   };
 
-  const shardKey = getBookmarkMsgShardKey(getBookmarkMsgShard(normalized.adId));
+  const shard = getBookmarkMsgShard(normalized.adId);
+  const shardKey = getBookmarkMsgShardKey(shard);
   const bucketKey = getPendingBookmarkMsgBucketKey(sentAtMs);
   const packed = packBookmarkQueueEntry(normalized);
   const epochSec = Math.floor(sentAtMs / 1000);
@@ -622,21 +696,20 @@ export async function enqueueBookmarkSalesMessage(
   try {
     const depth = Number((await redisConnection.llen(shardKey)) || 0);
     if (depth >= BOOKMARK_MSG_SHARD_CAP) {
+      reportBookmarkMsgShardBackpressure(shard, depth, "enqueue");
       return { ok: false, reason: "queue_full" };
     }
 
-    await redisConnection.rpush(shardKey, packed);
+    const newDepth = Number((await redisConnection.rpush(shardKey, packed)) || depth + 1);
+    reportBookmarkMsgShardBackpressure(shard, newDepth, "enqueue");
 
-    const sideEffects: Promise<unknown>[] = [
-      redisConnection.del(`ad:detail:${normalized.adId}`),
-    ];
-    if (typeof (redisConnection as any).hset === "function") {
-      sideEffects.push((redisConnection as any).hset(bucketKey, normalized.adId, pendingVal));
-    }
-    if (typeof (redisConnection as any).expire === "function") {
-      sideEffects.push((redisConnection as any).expire(bucketKey, BOOKMARK_MSG_PENDING_TTL_SEC));
-    }
-    await Promise.allSettled(sideEffects);
+    await writeEnqueueSideEffects({
+      delKeys: [`ad:detail:${normalized.adId}`],
+      bucketKey,
+      adId: normalized.adId,
+      pendingVal,
+      shard,
+    });
 
     return { ok: true };
   } catch {
@@ -649,7 +722,8 @@ export async function enqueueBookmarkSalesMessage(
  * across L1 in-flight memory, 10s Redis bucket hashes (`pending:bm_msg:<bucket>`), and legacy keys.
  */
 export async function getPendingBookmarkMessagesByAdIds(
-  adIds: string[]
+  adIds: string[],
+  options?: { skipLegacyMget?: boolean }
 ): Promise<Map<string, { message: string; sentAt: string }>> {
   const result = new Map<string, { message: string; sentAt: string }>();
   const cleanIds = Array.from(
@@ -708,6 +782,10 @@ export async function getPendingBookmarkMessagesByAdIds(
     }
   } catch {}
 
+  if (options?.skipLegacyMget) {
+    return result;
+  }
+
   const missingIds = cleanIds.filter((id) => !result.has(id));
   if (missingIds.length > 0 && typeof (redisConnection as any).mget === "function") {
     try {
@@ -740,52 +818,445 @@ export async function enqueueDeletedAdBookmarkCleanup(adId: string): Promise<boo
 }
 
 /**
- * Two-phase continuous shard flusher for `queue:bookmark_messages:<shard>` (or `"legacy"`)
- * -> `flush_bookmark_messages_batch`. Drains up to `maxBatches` or `4500ms` per tick.
+ * Acquires the Redis Cluster hash-tagged per-shard distributed flush lock
+ * (`lock:{bm_s<shard>}:bm_msg_flush:s<shard>` or `lock:{bm_legacy}:bm_msg_flush:legacy`)
+ * with owner-token Lua release and periodic TTL renewal.
  */
-export async function flushBookmarkMessageShardToDB(
-  shard: number | "legacy",
-  maxBatchSize = BOOKMARK_MSG_FLUSH_BATCH_SIZE,
-  maxBatches = BOOKMARK_MSG_MAX_BATCHES_PER_TICK
-): Promise<{ flushed: number; skipped: number; batches: number }> {
-  if (!isRedisAvailable()) {
-    return { flushed: 0, skipped: 0, batches: 0 };
+export async function runWithBookmarkMsgShardLock<T>(
+  shard: BookmarkMsgShardTarget,
+  fn: (ctx: { isLockLost: () => boolean }) => Promise<T>,
+  lockTtlMs?: number
+): Promise<{ acquired: boolean; value?: T; lockLost?: boolean }> {
+  const lockKey = getBookmarkMsgFlushLockKey(shard);
+  if (inFlightBookmarkShardLocks.has(lockKey)) {
+    return { acquired: false };
   }
 
-  const listKey = shard === "legacy" ? REDIS_KEY_BOOKMARK_MSG_QUEUE : getBookmarkMsgShardKey(shard);
+  const effectiveTtlMs = Math.max(
+    BOOKMARK_MSG_FLUSH_LOCK_TTL_MS,
+    Number(lockTtlMs ?? getBookmarkMsgFlushLockTTLMs())
+  );
+  const lockOwner = generateLockOwnerToken();
+  const isProdRuntime = process.env.NODE_ENV === "production" && !process.env.VITEST;
+  let acquired = !isProdRuntime;
+
+  if (isRedisAvailable() && typeof (redisConnection as any).set === "function") {
+    try {
+      const res = await redisConnection.set(lockKey, lockOwner, "PX", effectiveTtlMs, "NX");
+      acquired = Boolean(res);
+    } catch {
+      acquired = !isProdRuntime;
+    }
+  }
+
+  if (!acquired) {
+    return { acquired: false };
+  }
+
+  inFlightBookmarkShardLocks.add(lockKey);
+
+  let lockLost = false;
+  let renewing = false;
+  const renewIntervalMs = Math.max(
+    1_000,
+    Math.min(BOOKMARK_MSG_FLUSH_LOCK_RENEW_MS, Math.floor(effectiveTtlMs / 3))
+  );
+  const renewTimer =
+    isRedisAvailable() && typeof (redisConnection as any).eval === "function"
+      ? setInterval(() => {
+          if (lockLost || renewing || !isRedisAvailable()) return;
+          renewing = true;
+          Promise.resolve(
+            (redisConnection as any).eval(
+              RENEW_SHARD_LOCK_LUA,
+              1,
+              lockKey,
+              lockOwner,
+              effectiveTtlMs
+            )
+          )
+            .then((res) => {
+              if (res !== undefined && res !== null && Number(res) === 0) {
+                lockLost = true;
+                console.warn(
+                  JSON.stringify({
+                    level: "warn",
+                    event: "bookmark_msg_shard_lock_lost",
+                    shard,
+                    lockKey,
+                    timestamp: new Date().toISOString(),
+                  })
+                );
+              }
+            })
+            .catch(() => {})
+            .finally(() => {
+              renewing = false;
+            });
+        }, renewIntervalMs)
+      : null;
+  if (renewTimer && typeof renewTimer.unref === "function") {
+    renewTimer.unref();
+  }
+
+  try {
+    const value = await fn({ isLockLost: () => lockLost });
+    return { acquired: true, value, lockLost };
+  } finally {
+    if (renewTimer) clearInterval(renewTimer);
+    inFlightBookmarkShardLocks.delete(lockKey);
+    if (isRedisAvailable()) {
+      if (typeof (redisConnection as any).eval === "function") {
+        await (redisConnection as any)
+          .eval(RELEASE_SHARD_LOCK_LUA, 1, lockKey, lockOwner)
+          .catch(() => {});
+      } else if (
+        typeof (redisConnection as any).get === "function" &&
+        typeof (redisConnection as any).del === "function"
+      ) {
+        const current = await redisConnection.get(lockKey).catch(() => null);
+        if (current === lockOwner) {
+          await redisConnection.del(lockKey).catch(() => {});
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Single-pipeline queue depth & orphan-index probe across all 16 shards + legacy queue.
+ * Avoids acquiring locks or running Lua pops/SSCAN on empty shards during idle periods.
+ */
+export async function getBookmarkMsgQueueMetrics(
+  targets: ReadonlyArray<BookmarkMsgShardTarget> = ALL_BOOKMARK_MSG_SHARDS
+): Promise<BookmarkMsgQueueMetrics> {
+  if (!isRedisAvailable()) {
+    return {
+      shards: [],
+      activeShards: [],
+      totalDepth: 0,
+      maxUtilizationPct: 0,
+      anyBackpressure: false,
+      usedFallback: true,
+      redisOffline: true,
+    };
+  }
+
+  const canTrackActive = supportsBookmarkActiveShardTracking();
+  const now = Date.now();
+  const isFullSweepDue =
+    !canTrackActive ||
+    lastBookmarkMsgFullSweepAt === 0 ||
+    now < lastBookmarkMsgFullSweepAt ||
+    now - lastBookmarkMsgFullSweepAt >= BOOKMARK_MSG_FULL_SWEEP_INTERVAL_MS;
+
+  let trackedShardGens: Map<string, string> | null = null;
+  let effectiveTargets: ReadonlyArray<BookmarkMsgShardTarget> = targets;
+
+  if (canTrackActive) {
+    try {
+      const rawMap = await (redisConnection as any).hgetall(REDIS_KEY_BOOKMARK_MSG_ACTIVE_SHARDS);
+      if (rawMap && typeof rawMap === "object" && !Array.isArray(rawMap)) {
+        trackedShardGens = new Map<string, string>();
+        for (const [k, v] of Object.entries(rawMap)) {
+          if (k) trackedShardGens.set(k, String(v ?? ""));
+        }
+      }
+    } catch {
+      trackedShardGens = null;
+    }
+  }
+
+  if (!isFullSweepDue && trackedShardGens !== null) {
+    if (trackedShardGens.size === 0) {
+      return {
+        shards: [],
+        activeShards: [],
+        totalDepth: 0,
+        maxUtilizationPct: 0,
+        anyBackpressure: false,
+        usedFallback: false,
+      };
+    }
+    const filtered = targets.filter((s) => trackedShardGens!.has(String(s)));
+    if (filtered.length === 0) {
+      return {
+        shards: [],
+        activeShards: [],
+        totalDepth: 0,
+        maxUtilizationPct: 0,
+        anyBackpressure: false,
+        usedFallback: false,
+      };
+    }
+    effectiveTargets = filtered;
+  }
+
+  const hasPipeline = typeof (redisConnection as any).pipeline === "function";
+  if (!hasPipeline) {
+    return {
+      shards: effectiveTargets.map((shard) => ({
+        shard,
+        shardKey: getBookmarkMsgTargetListKey(shard),
+        depth: 0,
+        orphanIndexCount: 0,
+      })),
+      activeShards: [...effectiveTargets],
+      totalDepth: 0,
+      maxUtilizationPct: 0,
+      anyBackpressure: false,
+      usedFallback: true,
+    };
+  }
+
+  try {
+    const pipe = (redisConnection as any).pipeline();
+    if (
+      !pipe ||
+      typeof pipe.llen !== "function" ||
+      typeof pipe.scard !== "function" ||
+      typeof pipe.exec !== "function"
+    ) {
+      return {
+        shards: effectiveTargets.map((shard) => ({
+          shard,
+          shardKey: getBookmarkMsgTargetListKey(shard),
+          depth: 0,
+          orphanIndexCount: 0,
+        })),
+        activeShards: [...effectiveTargets],
+        totalDepth: 0,
+        maxUtilizationPct: 0,
+        anyBackpressure: false,
+        usedFallback: true,
+      };
+    }
+
+    for (const shard of effectiveTargets) {
+      const listKey = getBookmarkMsgTargetListKey(shard);
+      const indexKey = getProcessingIndexKey(listKey);
+      pipe.llen(listKey);
+      pipe.scard(indexKey);
+    }
+
+    const res = await pipe.exec();
+    if (!Array.isArray(res) || res.length !== effectiveTargets.length * 2) {
+      return {
+        shards: effectiveTargets.map((shard) => ({
+          shard,
+          shardKey: getBookmarkMsgTargetListKey(shard),
+          depth: 0,
+          orphanIndexCount: 0,
+        })),
+        activeShards: [...effectiveTargets],
+        totalDepth: 0,
+        maxUtilizationPct: 0,
+        anyBackpressure: false,
+        usedFallback: true,
+      };
+    }
+
+    const shards: BookmarkMsgShardMetrics[] = [];
+    const activeShards: BookmarkMsgShardTarget[] = [];
+    const clearOps: Promise<unknown>[] = [];
+    let totalDepth = 0;
+    let maxDepth = 0;
+    let anyBackpressure = false;
+    let anyError = false;
+
+    for (let i = 0; i < effectiveTargets.length; i++) {
+      const shard = effectiveTargets[i];
+      const shardKey = getBookmarkMsgTargetListKey(shard);
+      const llenEntry = res[i * 2];
+      const scardEntry = res[i * 2 + 1];
+      const llenErr = Array.isArray(llenEntry) ? llenEntry[0] : null;
+      const scardErr = Array.isArray(scardEntry) ? scardEntry[0] : null;
+      if (llenErr || scardErr) anyError = true;
+      const depth = !llenErr && Array.isArray(llenEntry) ? Math.max(0, Number(llenEntry[1] || 0)) : 0;
+      const orphanIndexCount =
+        !scardErr && Array.isArray(scardEntry) ? Math.max(0, Number(scardEntry[1] || 0)) : 0;
+
+      shards.push({ shard, shardKey, depth, orphanIndexCount });
+      totalDepth += depth;
+      if (depth > maxDepth) maxDepth = depth;
+      if (depth > 0 || orphanIndexCount > 0 || llenErr || scardErr) {
+        activeShards.push(shard);
+      } else if (canTrackActive && trackedShardGens?.has(String(shard))) {
+        clearOps.push(
+          Promise.resolve(
+            (redisConnection as any).eval(
+              LUA_CLEAR_BM_ACTIVE_SHARD_IF_GEN,
+              1,
+              REDIS_KEY_BOOKMARK_MSG_ACTIVE_SHARDS,
+              String(shard),
+              trackedShardGens.get(String(shard))!
+            )
+          ).catch(() => {})
+        );
+      }
+      if (reportBookmarkMsgShardBackpressure(shard, depth, "metrics")) {
+        anyBackpressure = true;
+      }
+    }
+
+    if (clearOps.length > 0) {
+      await Promise.allSettled(clearOps);
+    }
+
+    if (isFullSweepDue && canTrackActive && !anyError && targets.length === ALL_BOOKMARK_MSG_SHARDS.length) {
+      lastBookmarkMsgFullSweepAt = Date.now();
+    }
+
+    return {
+      shards,
+      activeShards,
+      totalDepth,
+      maxUtilizationPct: Math.round((maxDepth / BOOKMARK_MSG_SHARD_CAP) * 1000) / 10,
+      anyBackpressure,
+      usedFallback: false,
+    };
+  } catch {
+    return {
+      shards: effectiveTargets.map((shard) => ({
+        shard,
+        shardKey: getBookmarkMsgTargetListKey(shard),
+        depth: 0,
+        orphanIndexCount: 0,
+      })),
+      activeShards: [...effectiveTargets],
+      totalDepth: 0,
+      maxUtilizationPct: 0,
+      anyBackpressure: false,
+      usedFallback: true,
+    };
+  }
+}
+
+const STRICT_UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isInvalidInputSyntaxError(err: unknown): boolean {
+  const code = String((err as any)?.code || "").toUpperCase();
+  if (code === "22P02") return true;
+  const msg = String((err as any)?.message || "").toLowerCase();
+  return msg.includes("invalid input syntax for type uuid") || msg.includes("invalid input syntax for type timestamp");
+}
+
+/**
+ * Rich two-phase continuous shard flusher for `queue:{bm_s<shard>}:bookmark_messages:<shard>`
+ * (or `"legacy"`) -> `flush_bookmark_messages_batch`.
+ * Respects bookmark DB circuit breaker (single half-open probe), configurable batch/time budget,
+ * lock-loss fencing, deterministic row lock order, `22P02` poison-pill isolation, pipelined
+ * `ad:detail:*` invalidation, and backpressure reporting.
+ */
+export async function flushBookmarkMessageShardDetailed(
+  shard: BookmarkMsgShardTarget,
+  options: {
+    maxBatchSize?: number;
+    maxBatches?: number;
+    timeBudgetMs?: number;
+    shouldContinue?: () => boolean;
+  } = {}
+): Promise<BookmarkMsgShardFlushResult> {
+  if (!isRedisAvailable()) {
+    return {
+      flushed: 0,
+      skipped: 0,
+      batches: 0,
+      remainingDepth: 0,
+      hasMore: false,
+      dbError: false,
+      circuitOpen: false,
+      skippedLock: false,
+      lockLost: false,
+    };
+  }
+
+  const releaseInitialProbe = tryBeginBookmarkDbHalfOpenProbe();
+  if (!releaseInitialProbe) {
+    return {
+      flushed: 0,
+      skipped: 0,
+      batches: 0,
+      remainingDepth: 0,
+      hasMore: false,
+      dbError: false,
+      circuitOpen: true,
+      skippedLock: false,
+      lockLost: false,
+    };
+  }
+  releaseInitialProbe();
+
+  const listKey = getBookmarkMsgTargetListKey(shard);
   const listIndexKey = getProcessingIndexKey(listKey);
   const batchSize = Math.max(
     1,
-    Math.min(5000, Math.floor(maxBatchSize || BOOKMARK_MSG_FLUSH_BATCH_SIZE))
+    Math.min(5000, Math.floor(options.maxBatchSize || BOOKMARK_MSG_FLUSH_BATCH_SIZE))
   );
-  const maxLoops = Math.max(1, Math.floor(maxBatches || BOOKMARK_MSG_MAX_BATCHES_PER_TICK));
+  const maxLoops = Math.max(
+    1,
+    Math.floor(options.maxBatches || getBookmarkMsgMaxBatchesPerTick())
+  );
+  const timeBudgetMs = Math.max(
+    1_000,
+    Math.floor(options.timeBudgetMs || getBookmarkMsgFlushTimeBudgetMs())
+  );
   const startedAtMs = Date.now();
 
   let totalFlushed = 0;
   let totalSkipped = 0;
   let batches = 0;
+  let remainingDepth = 0;
+  let hasMore = false;
+  let dbError = false;
+  let circuitOpen = false;
+  let lockLost = false;
 
   try {
     await recoverOrphanedProcessingKeys(listKey, LUA_RESTORE_MSG_PROCESSING_LIST);
 
     for (let loop = 0; loop < maxLoops; loop++) {
-      if (loop > 0 && Date.now() - startedAtMs >= BOOKMARK_MSG_FLUSH_TIME_BUDGET_MS) {
+      if (options.shouldContinue && !options.shouldContinue()) {
+        lockLost = true;
+        hasMore = true;
+        break;
+      }
+
+      const releaseProbe = tryBeginBookmarkDbHalfOpenProbe();
+      if (!releaseProbe) {
+        circuitOpen = true;
+        hasMore = true;
+        break;
+      }
+
+      if (loop > 0 && Date.now() - startedAtMs >= timeBudgetMs) {
+        releaseProbe();
+        hasMore = true;
         break;
       }
 
       const batchId = `${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
       const processingKey = getProcessingBatchKey(listKey, batchId);
 
-      const rawItems = (await redisConnection.eval(
-        LUA_POP_MSG_BATCH_TO_PROCESSING,
-        3,
-        listKey,
-        processingKey,
-        listIndexKey,
-        batchSize
-      )) as string[];
+      let rawItems: string[];
+      try {
+        rawItems = (await redisConnection.eval(
+          LUA_POP_MSG_BATCH_TO_PROCESSING,
+          3,
+          listKey,
+          processingKey,
+          listIndexKey,
+          batchSize
+        )) as string[];
+      } catch (popErr) {
+        releaseProbe();
+        throw popErr;
+      }
 
       if (!Array.isArray(rawItems) || rawItems.length === 0) {
+        releaseProbe();
+        hasMore = false;
         break;
       }
 
@@ -803,6 +1274,7 @@ export async function flushBookmarkMessageShardToDB(
       }
 
       if (parsedMessages.length === 0) {
+        releaseProbe();
         let deleted = false;
         await redisConnection
           .del(processingKey)
@@ -814,25 +1286,85 @@ export async function flushBookmarkMessageShardToDB(
           await (redisConnection as any).srem?.(listIndexKey, processingKey)?.catch?.(() => {});
         }
         totalSkipped += parseSkipped;
-        if (rawItems.length < batchSize) break;
+        if (rawItems.length < batchSize) {
+          hasMore = false;
+          break;
+        }
+        if (loop === maxLoops - 1) {
+          hasMore = true;
+        }
         continue;
       }
 
+      // Deterministic row-lock order by adId ASC (preserving chronological order within each ad)
+      parsedMessages.sort((a, b) => {
+        const cmp = a.adId.localeCompare(b.adId);
+        if (cmp !== 0) return cmp;
+        return a.sentAt.localeCompare(b.sentAt);
+      });
+
+      // Safe L1 read-your-writes overlay: only overwrite with newer/equal sentAt, and clean up by ref
+      const placedOverlayEntries: Array<[string, { message: string; sentAt: string }]> = [];
       for (const msg of parsedMessages) {
-        l1InFlightMessages.set(msg.adId, { message: msg.message, sentAt: msg.sentAt });
+        const existing = l1InFlightMessages.get(msg.adId);
+        const newer = pickNewerIso(existing?.sentAt, msg.sentAt);
+        if (!existing || newer === msg.sentAt) {
+          const entry = { message: msg.message, sentAt: msg.sentAt };
+          l1InFlightMessages.set(msg.adId, entry);
+          placedOverlayEntries.push([msg.adId, entry]);
+        }
       }
 
       let dbFailed = false;
       try {
-        const { data, error } = await supabaseAdmin.rpc("flush_bookmark_messages_batch", {
-          p_ad_ids: parsedMessages.map((m) => m.adId),
-          p_advertiser_emails: parsedMessages.map((m) => m.advertiserEmail),
-          p_messages: parsedMessages.map((m) => m.message),
-          p_sent_ats: parsedMessages.map((m) => m.sentAt),
+        let batchToSend = parsedMessages;
+        let { data, error } = await supabaseAdmin.rpc("flush_bookmark_messages_batch", {
+          p_ad_ids: batchToSend.map((m) => m.adId),
+          p_advertiser_emails: batchToSend.map((m) => m.advertiserEmail),
+          p_messages: batchToSend.map((m) => m.message),
+          p_sent_ats: batchToSend.map((m) => m.sentAt),
         });
+
+        // Isolate `22P02` poison-pill entries (e.g. corrupt non-UUID adId or invalid timestamp)
+        // so one bad record can never permanently wedge the entire shard behind it.
+        if (error && isInvalidInputSyntaxError(error)) {
+          const validOnly = batchToSend.filter(
+            (m) => STRICT_UUID_REGEX.test(m.adId) && Number.isFinite(Date.parse(m.sentAt))
+          );
+          const droppedCount = batchToSend.length - validOnly.length;
+          if (droppedCount > 0) {
+            parseSkipped += droppedCount;
+            console.error(
+              JSON.stringify({
+                level: "error",
+                event: "bookmark_msg_poison_entries_skipped",
+                shard,
+                droppedCount,
+                remainingValid: validOnly.length,
+                errorCode: String((error as any)?.code || "22P02"),
+                timestamp: new Date().toISOString(),
+              })
+            );
+            if (validOnly.length === 0) {
+              data = { inserted: 0, skipped: 0 };
+              error = null;
+            } else {
+              batchToSend = validOnly;
+              const retryRes = await supabaseAdmin.rpc("flush_bookmark_messages_batch", {
+                p_ad_ids: batchToSend.map((m) => m.adId),
+                p_advertiser_emails: batchToSend.map((m) => m.advertiserEmail),
+                p_messages: batchToSend.map((m) => m.message),
+                p_sent_ats: batchToSend.map((m) => m.sentAt),
+              });
+              data = retryRes.data;
+              error = retryRes.error;
+            }
+          }
+        }
 
         if (error) {
           dbFailed = true;
+          dbError = true;
           recordBookmarkDbFailure(error);
           console.error(
             `❌ DB error during bookmark message shard ${shard} flush, restoring batch:`,
@@ -861,11 +1393,11 @@ export async function flushBookmarkMessageShardToDB(
             await (redisConnection as any).srem?.(listIndexKey, processingKey)?.catch?.(() => {});
           }
 
-          const uniqueAdIds = Array.from(new Set(parsedMessages.map((m) => m.adId)));
-          if (uniqueAdIds.length > 0 && isRedisAvailable()) {
-            await Promise.allSettled(
-              uniqueAdIds.map((id) => redisConnection.del(`ad:detail:${id}`))
-            );
+          const uniqueAdDetailKeys = Array.from(
+            new Set(batchToSend.map((m) => `ad:detail:${m.adId}`))
+          );
+          if (uniqueAdDetailKeys.length > 0 && isRedisAvailable()) {
+            await deleteKeysClusterSafe(uniqueAdDetailKeys);
           }
 
           const inserted = Math.max(0, Number((data as any)?.inserted ?? 0));
@@ -875,6 +1407,7 @@ export async function flushBookmarkMessageShardToDB(
         }
       } catch (transportErr) {
         dbFailed = true;
+        dbError = true;
         recordBookmarkDbFailure(transportErr);
         console.error(
           `❌ Transport error during bookmark message shard ${shard} flush, restoring batch:`,
@@ -891,53 +1424,168 @@ export async function flushBookmarkMessageShardToDB(
           await (redisConnection as any).srem?.(listIndexKey, processingKey)?.catch?.(() => {});
         }
       } finally {
-        for (const msg of parsedMessages) {
-          l1InFlightMessages.delete(msg.adId);
+        releaseProbe();
+        for (const [adId, entry] of placedOverlayEntries) {
+          if (l1InFlightMessages.get(adId) === entry) {
+            l1InFlightMessages.delete(adId);
+          }
         }
       }
 
-      if (dbFailed || rawItems.length < batchSize) {
+      if (dbFailed) {
+        hasMore = true;
         break;
+      }
+      if (rawItems.length < batchSize) {
+        hasMore = false;
+        break;
+      }
+      if (loop === maxLoops - 1) {
+        hasMore = true;
+      }
+    }
+
+    if (
+      hasMore &&
+      !dbError &&
+      !circuitOpen &&
+      !lockLost &&
+      isRedisAvailable() &&
+      typeof (redisConnection as any).llen === "function"
+    ) {
+      try {
+        const rawDepth = await redisConnection.llen(listKey);
+        if (rawDepth !== null && rawDepth !== undefined) {
+          remainingDepth = Math.max(0, Number(rawDepth) || 0);
+          hasMore = remainingDepth > 0;
+          if (remainingDepth > 0) {
+            reportBookmarkMsgShardBackpressure(shard, remainingDepth, "flush");
+          }
+        }
+      } catch {
+        // Preserve hasMore = true on transient LLEN failure so backlog keeps draining promptly.
       }
     }
   } catch (err) {
+    dbError = true;
+    hasMore = true;
     console.error(`❌ Error in flushBookmarkMessageShardToDB(${shard}):`, err);
   }
 
-  return { flushed: totalFlushed, skipped: totalSkipped, batches };
+  return {
+    flushed: totalFlushed,
+    skipped: totalSkipped,
+    batches,
+    remainingDepth,
+    hasMore,
+    dbError,
+    circuitOpen,
+    skippedLock: false,
+    lockLost,
+  };
 }
 
 /**
- * Drains all 16 bookmark message shards (`0..15`) plus the legacy unsharded list.
+ * Two-phase continuous shard flusher for `queue:{bm_s<shard>}:bookmark_messages:<shard>` (or `"legacy"`)
+ * -> `flush_bookmark_messages_batch`. Preserves the compact `{ flushed, skipped, batches }` contract.
+ */
+export async function flushBookmarkMessageShardToDB(
+  shard: BookmarkMsgShardTarget,
+  maxBatchSize = BOOKMARK_MSG_FLUSH_BATCH_SIZE,
+  maxBatches?: number
+): Promise<{ flushed: number; skipped: number; batches: number }> {
+  const res = await flushBookmarkMessageShardDetailed(shard, {
+    maxBatchSize,
+    maxBatches,
+  });
+  return {
+    flushed: res.flushed,
+    skipped: res.skipped,
+    batches: res.batches,
+  };
+}
+
+/**
+ * Drains active bookmark message shards (`0..15` + `"legacy"`) with bounded parallel concurrency,
+ * 1-pipeline idle-shard skipping, and per-shard hash-tagged distributed locks so cron, worker,
+ * and shutdown paths never double-drain the same shard.
  */
 export async function flushBookmarkMessageQueueToDB(
-  maxBatchSize = BOOKMARK_MSG_FLUSH_BATCH_SIZE
+  maxBatchSize = BOOKMARK_MSG_FLUSH_BATCH_SIZE,
+  options: {
+    concurrency?: number;
+    maxBatches?: number;
+    timeBudgetMs?: number;
+    useShardLocks?: boolean;
+    shouldAbort?: () => boolean;
+  } = {}
 ): Promise<{ flushed: number; skipped: number }> {
-  if (!isRedisAvailable()) {
+  if (!isRedisAvailable() || isBookmarkDbCircuitOpen() || options.shouldAbort?.()) {
     return { flushed: 0, skipped: 0 };
   }
 
-  const targets: Array<number | "legacy"> = [
-    ...Array.from({ length: BOOKMARK_MSG_SHARD_COUNT }, (_, i) => i),
-    "legacy",
-  ];
+  const metrics = await getBookmarkMsgQueueMetrics(ALL_BOOKMARK_MSG_SHARDS);
+  if (metrics.redisOffline) {
+    return { flushed: 0, skipped: 0 };
+  }
+  const targets = metrics.usedFallback ? ALL_BOOKMARK_MSG_SHARDS : metrics.activeShards;
+  if (targets.length === 0) {
+    return { flushed: 0, skipped: 0 };
+  }
 
   let flushed = 0;
   let skipped = 0;
   let cursor = 0;
-  const concurrency = 4;
+  const requestedConcurrency =
+    options.concurrency !== undefined
+      ? Math.max(1, Math.min(BOOKMARK_MSG_SHARD_COUNT, Math.floor(options.concurrency)))
+      : getBookmarkMsgFlushConcurrency();
+  const workerCount = Math.min(requestedConcurrency, targets.length);
+  const timeBudgetMs = options.timeBudgetMs ?? getBookmarkMsgFlushTimeBudgetMs();
+  const lockTtlMs = getBookmarkMsgFlushLockTTLMs(timeBudgetMs);
+  const useLocks = options.useShardLocks !== false;
 
   await Promise.all(
-    Array.from({ length: concurrency }, async () => {
+    Array.from({ length: workerCount }, async () => {
       while (cursor < targets.length) {
+        if (isBookmarkDbCircuitOpen() || options.shouldAbort?.()) break;
         const target = targets[cursor++];
-        const res = await flushBookmarkMessageShardToDB(target, maxBatchSize).catch(() => ({
-          flushed: 0,
-          skipped: 0,
-          batches: 0,
-        }));
-        flushed += res.flushed;
-        skipped += res.skipped;
+        const runFlush = (ctx?: { isLockLost: () => boolean }) =>
+          flushBookmarkMessageShardDetailed(target, {
+            maxBatchSize,
+            maxBatches: options.maxBatches,
+            timeBudgetMs,
+            shouldContinue:
+              ctx || options.shouldAbort
+                ? () => !ctx?.isLockLost() && !options.shouldAbort?.()
+                : undefined,
+          }).catch(() => ({
+            flushed: 0,
+            skipped: 0,
+            batches: 0,
+            remainingDepth: 0,
+            hasMore: false,
+            dbError: true,
+            circuitOpen: false,
+            skippedLock: false,
+            lockLost: false,
+          }));
+
+        if (useLocks) {
+          const locked = await runWithBookmarkMsgShardLock(
+            target,
+            (ctx) => runFlush(ctx),
+            lockTtlMs
+          );
+          if (locked.acquired && locked.value) {
+            flushed += locked.value.flushed;
+            skipped += locked.value.skipped;
+          }
+        } else {
+          const res = await runFlush();
+          flushed += res.flushed;
+          skipped += res.skipped;
+        }
       }
     })
   );
@@ -948,12 +1596,15 @@ export async function flushBookmarkMessageQueueToDB(
 /**
  * Two-phase flusher for bookmark count deltas, last_viewed timestamps, and async deleted-ad cleanup.
  */
-export async function flushBookmarkStateBuffersToDB(): Promise<{
+export async function flushBookmarkStateBuffersToDB(options?: {
+  shouldAbort?: () => boolean;
+}): Promise<{
   flushedCounts: number;
   flushedViews: number;
   cleanedBookmarkRows: number;
 }> {
-  if (!isRedisAvailable()) {
+  const checkAbort = () => Boolean(options?.shouldAbort && options.shouldAbort());
+  if (!isRedisAvailable() || checkAbort()) {
     return { flushedCounts: 0, flushedViews: 0, cleanedBookmarkRows: 0 };
   }
 
@@ -962,11 +1613,33 @@ export async function flushBookmarkStateBuffersToDB(): Promise<{
   let cleanedBookmarkRows = 0;
   const batchId = `${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
+  const deltaKeys = getBufferReadKeys(REDIS_KEY_BOOKMARK_DELTAS);
+  const viewsKeys = getBufferReadKeys(REDIS_KEY_BOOKMARK_LAST_VIEWED);
+
+  // Run 60s-gated orphan recovery BEFORE the single-pipeline EXISTS probe so newly
+  // recovered keys are immediately visible and idle ticks skip all Lua EVALs.
+  await Promise.all([
+    ...deltaKeys.map((k) => maybeRecoverBookmarkStateOrphans(k, LUA_RESTORE_DELTAS_HASH)),
+    ...viewsKeys.map((k) => maybeRecoverBookmarkStateOrphans(k, LUA_RESTORE_LAST_VIEWED_HASH)),
+  ]);
+
+  if (checkAbort()) {
+    return { flushedCounts, flushedViews, cleanedBookmarkRows };
+  }
+
+  const existingStateKeys = await probeExistingBookmarkStateKeys([
+    ...deltaKeys,
+    ...viewsKeys,
+    REDIS_KEY_DELETED_BOOKMARK_ADS,
+  ]);
+  const stateKeyMayExist = (k: string) => existingStateKeys === null || existingStateKeys.has(k);
+
   // 1. Flush bookmark count deltas across legacy key + all REDIS_BUFFER_SHARDS shards
-  for (const deltaKey of getBufferReadKeys(REDIS_KEY_BOOKMARK_DELTAS)) {
+  for (const deltaKey of deltaKeys) {
+    if (checkAbort()) break;
+    if (!stateKeyMayExist(deltaKey)) continue;
     try {
       const deltasIndexKey = getProcessingIndexKey(deltaKey);
-      await recoverOrphanedProcessingKeys(deltaKey, LUA_RESTORE_DELTAS_HASH);
       const processingDeltasKey = getProcessingBatchKey(deltaKey, batchId);
       const rawDeltaPairs = (await redisConnection.eval(
         LUA_RENAME_HASH_TO_PROCESSING,
@@ -1057,10 +1730,11 @@ export async function flushBookmarkStateBuffersToDB(): Promise<{
   }
 
   // 2. Flush user `bookmarks_last_viewed_at` across legacy key + all REDIS_BUFFER_SHARDS shards
-  for (const viewsKey of getBufferReadKeys(REDIS_KEY_BOOKMARK_LAST_VIEWED)) {
+  for (const viewsKey of viewsKeys) {
+    if (checkAbort()) break;
+    if (!stateKeyMayExist(viewsKey)) continue;
     try {
       const viewsIndexKey = getProcessingIndexKey(viewsKey);
-      await recoverOrphanedProcessingKeys(viewsKey, LUA_RESTORE_LAST_VIEWED_HASH);
       const processingViewsKey = getProcessingBatchKey(viewsKey, batchId);
       const rawViewPairs = (await redisConnection.eval(
         LUA_RENAME_HASH_TO_PROCESSING,
@@ -1161,6 +1835,7 @@ export async function flushBookmarkStateBuffersToDB(): Promise<{
   }
 
   // 3. Drain up to 5 chunks of 5,000 bookmark rows for deleted ads (`cleanup:deleted_bookmark_ads`)
+  if (!checkAbort() && stateKeyMayExist(REDIS_KEY_DELETED_BOOKMARK_ADS)) {
   try {
     const candidateAdIds =
       typeof (redisConnection as any).srandmember === "function"
@@ -1174,10 +1849,12 @@ export async function flushBookmarkStateBuffersToDB(): Promise<{
     if (Array.isArray(candidateAdIds) && candidateAdIds.length > 0) {
       let chunksRemaining = DELETED_AD_CLEANUP_MAX_CHUNKS_PER_RUN;
       for (const rawAdId of candidateAdIds) {
+        if (checkAbort()) break;
         const adId = String(rawAdId || "").trim();
         if (!adId || chunksRemaining <= 0) break;
 
         while (chunksRemaining > 0) {
+          if (checkAbort()) break;
           chunksRemaining--;
           const { data, error } = await supabaseAdmin.rpc("clear_ad_bookmarks_atomic", {
             p_ad_id: adId,
@@ -1201,6 +1878,7 @@ export async function flushBookmarkStateBuffersToDB(): Promise<{
   } catch (err) {
     console.error("❌ Error draining deleted ad bookmark cleanup set:", err);
   }
+  }
 
   return { flushedCounts, flushedViews, cleanedBookmarkRows };
 }
@@ -1208,19 +1886,25 @@ export async function flushBookmarkStateBuffersToDB(): Promise<{
 /**
  * Combined bookmark flusher for crons and self-healing orchestrator.
  */
-export async function flushBookmarkBuffersToDB(): Promise<{
+export async function flushBookmarkBuffersToDB(options?: {
+  shouldAbort?: () => boolean;
+}): Promise<{
   flushedMessages: number;
   flushedCounts: number;
   flushedViews: number;
   cleanedBookmarkRows: number;
 }> {
   const [msgRes, stateRes] = await Promise.all([
-    flushBookmarkMessageQueueToDB().catch(() => ({ flushed: 0, skipped: 0 })),
-    flushBookmarkStateBuffersToDB().catch(() => ({
-      flushedCounts: 0,
-      flushedViews: 0,
-      cleanedBookmarkRows: 0,
-    })),
+    flushBookmarkMessageQueueToDB(BOOKMARK_MSG_FLUSH_BATCH_SIZE, {
+      shouldAbort: options?.shouldAbort,
+    }).catch(() => ({ flushed: 0, skipped: 0 })),
+    options?.shouldAbort?.()
+      ? Promise.resolve({ flushedCounts: 0, flushedViews: 0, cleanedBookmarkRows: 0 })
+      : flushBookmarkStateBuffersToDB({ shouldAbort: options?.shouldAbort }).catch(() => ({
+          flushedCounts: 0,
+          flushedViews: 0,
+          cleanedBookmarkRows: 0,
+        })),
   ]);
 
   return {

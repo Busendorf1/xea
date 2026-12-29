@@ -142,12 +142,51 @@ export function getPoolCountryKey(viewerCountryRaw?: string | null): string {
     : "__global__";
 }
 
-export function getCategoryPoolZsetKey(countryPoolKey: string, category: string): string {
+export const FEED_POOL_VERSION_KEY = "feed:pool:version";
+
+export function formatVersionedCacheKey(baseKey: string, version?: string | null): string {
+  const cleanVer = version && /^\d+$/.test(String(version)) ? String(version) : "0";
+  return cleanVer === "0" ? baseKey : `${baseKey}:v${cleanVer}`;
+}
+
+export function getUserFeedCacheKeys(emailKey: string, poolVersion?: string | null): string[] {
+  const keys = [`feed:ad_ids:${emailKey}`, `feed:ads:${emailKey}`, `feed:profiles:${emailKey}`];
+  const cleanVer = poolVersion && /^\d+$/.test(String(poolVersion)) ? String(poolVersion) : "0";
+  if (cleanVer !== "0") {
+    keys.push(
+      formatVersionedCacheKey(`feed:ad_ids:${emailKey}`, cleanVer),
+      formatVersionedCacheKey(`feed:profiles:${emailKey}`, cleanVer)
+    );
+  }
+  return keys;
+}
+
+export async function resolveUserFeedCacheKeys(
+  redis: { get?: (key: string) => Promise<string | null> } | null | undefined,
+  emailKey: string
+): Promise<string[]> {
+  let poolVersion = "0";
+  if (redis && typeof redis.get === "function") {
+    try {
+      const rawVer = await redis.get(FEED_POOL_VERSION_KEY);
+      if (rawVer && /^\d+$/.test(String(rawVer))) {
+        poolVersion = String(rawVer);
+      }
+    } catch {}
+  }
+  return getUserFeedCacheKeys(emailKey, poolVersion);
+}
+
+export function getCategoryPoolZsetKey(
+  countryPoolKey: string,
+  category: string,
+  poolVersion?: string | null
+): string {
   const safeCountry = (countryPoolKey || "__global__").trim().toLowerCase() || "__global__";
   const safeCategory = ALL_POOL_SET.has(category)
     ? category
     : normalizeAdPoolCategory(category);
-  return `pool:cat:zset:${safeCountry}:${safeCategory}`;
+  return formatVersionedCacheKey(`pool:cat:zset:${safeCountry}:${safeCategory}`, poolVersion);
 }
 
 export function getCategoryBidZsetKey(category: string): string {
@@ -263,7 +302,12 @@ export function resolveViewerRelevantCategories(
 export async function evictAdFromRedisCategoryPools(
   redis: any,
   adId: string,
-  options: { adType?: unknown; isAdminPost?: boolean | null; country?: string | null } = {}
+  options: {
+    adType?: unknown;
+    isAdminPost?: boolean | null;
+    country?: string | string[] | null;
+    poolVersion?: string | null;
+  } = {}
 ): Promise<void> {
   if (!redis || !adId) return;
   const idStr = String(adId);
@@ -275,13 +319,28 @@ export async function evictAdFromRedisCategoryPools(
     : [...ALL_POOL_CATEGORIES];
 
   const countryKeys = new Set<string>(["__global__"]);
-  if (options.country && String(options.country).trim()) {
-    const rawCountry = String(options.country).trim();
+  const rawCountries = Array.isArray(options.country)
+    ? options.country
+    : options.country !== undefined && options.country !== null
+      ? [options.country]
+      : [];
+  for (const entry of rawCountries) {
+    const rawCountry = String(entry ?? "").trim();
+    if (!rawCountry) continue;
     for (const part of rawCountry.split(",")) {
       const key = getPoolCountryKey(part);
       if (key) countryKeys.add(key);
     }
   }
+
+  let version = options.poolVersion ?? null;
+  if (!version && typeof redis.get === "function") {
+    try {
+      const rawVer = await redis.get(FEED_POOL_VERSION_KEY);
+      if (rawVer && /^\d+$/.test(String(rawVer))) version = String(rawVer);
+    } catch {}
+  }
+  const versions = version && version !== "0" ? ["0", version] : ["0"];
 
   try {
     if (typeof redis.pipeline === "function") {
@@ -290,13 +349,17 @@ export async function evictAdFromRedisCategoryPools(
         for (const cat of categories) {
           pipe.zrem(getCategoryBidZsetKey(cat), idStr);
           for (const ck of countryKeys) {
-            pipe.zrem(getCategoryPoolZsetKey(ck, cat), idStr);
+            for (const ver of versions) {
+              pipe.zrem(getCategoryPoolZsetKey(ck, cat, ver), idStr);
+            }
           }
           pipe.zrem(`pool:cat:zset:${cat}`, idStr);
         }
-        pipe.zrem("pool:cat:zset:__global__:targeting_all", idStr);
-        for (const ck of countryKeys) {
-          pipe.zrem(`pool:cat:zset:${ck}:targeting_all`, idStr);
+        for (const ver of versions) {
+          pipe.zrem(formatVersionedCacheKey("pool:cat:zset:__global__:targeting_all", ver), idStr);
+          for (const ck of countryKeys) {
+            pipe.zrem(formatVersionedCacheKey(`pool:cat:zset:${ck}:targeting_all`, ver), idStr);
+          }
         }
         await pipe.exec().catch(() => {});
         return;
@@ -307,19 +370,27 @@ export async function evictAdFromRedisCategoryPools(
       for (const cat of categories) {
         tasks.push(Promise.resolve(redis.zrem(getCategoryBidZsetKey(cat), idStr)).catch(() => {}));
         for (const ck of countryKeys) {
-          tasks.push(
-            Promise.resolve(redis.zrem(getCategoryPoolZsetKey(ck, cat), idStr)).catch(() => {})
-          );
+          for (const ver of versions) {
+            tasks.push(
+              Promise.resolve(redis.zrem(getCategoryPoolZsetKey(ck, cat, ver), idStr)).catch(() => {})
+            );
+          }
         }
         tasks.push(Promise.resolve(redis.zrem(`pool:cat:zset:${cat}`, idStr)).catch(() => {}));
       }
-      tasks.push(
-        Promise.resolve(redis.zrem("pool:cat:zset:__global__:targeting_all", idStr)).catch(() => {})
-      );
-      for (const ck of countryKeys) {
+      for (const ver of versions) {
         tasks.push(
-          Promise.resolve(redis.zrem(`pool:cat:zset:${ck}:targeting_all`, idStr)).catch(() => {})
+          Promise.resolve(
+            redis.zrem(formatVersionedCacheKey("pool:cat:zset:__global__:targeting_all", ver), idStr)
+          ).catch(() => {})
         );
+        for (const ck of countryKeys) {
+          tasks.push(
+            Promise.resolve(
+              redis.zrem(formatVersionedCacheKey(`pool:cat:zset:${ck}:targeting_all`, ver), idStr)
+            ).catch(() => {})
+          );
+        }
       }
       await Promise.allSettled(tasks);
     }

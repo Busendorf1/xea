@@ -488,7 +488,7 @@ describe("Separate Paid (100) vs Mutual (50) Tracking, Dashboard Total (150), Mu
     expect(myAdCardSrc).toContain("Completes at");
   });
 
-  it("8. Web AdCardActionBar keeps Mutual+ visible for non-mutuals after Seen/Earned and on platform posts with display_mutual_button=true, and hides it for mutuals", async () => {
+  it("8. Web AdCardActionBar keeps Mutual+ visible for non-mutuals after Seen/Earned, hides Earn+/Seen/Mutual+ on platform posts, and hides Mutual+ for mutuals", async () => {
     const { AdCardActionBar } = await import("../../components/ui/AdCardActionBar");
     const baseAd: any = {
       id: "ad-bar-1",
@@ -544,7 +544,7 @@ describe("Separate Paid (100) vs Mutual (50) Tracking, Dashboard Total (150), Mu
     expect(seenNonMutualHtml).toContain("Mutual+");
     expect(seenNonMutualHtml).not.toContain("Earn+");
 
-    // Case B: Non-mutual viewer on admin/platform post with explicit display_mutual_button=true sees Mutual+ (no Earn+)
+    // Case B: Non-mutual viewer on admin/platform post NEVER sees Earn+, Seen, or Mutual+ even if display_mutual_button=true
     const platformNonMutualHtml = renderToStaticMarkup(
       React.createElement(AdCardActionBar, {
         ...commonProps,
@@ -554,8 +554,9 @@ describe("Separate Paid (100) vs Mutual (50) Tracking, Dashboard Total (150), Mu
         seenAds: [],
       })
     );
-    expect(platformNonMutualHtml).toContain("Mutual+");
+    expect(platformNonMutualHtml).not.toContain("Mutual+");
     expect(platformNonMutualHtml).not.toContain("Earn+");
+    expect(platformNonMutualHtml).not.toContain("Seen");
 
     // Case C: Already mutual viewer never sees Mutual+ or Earn+
     const seenAlreadyMutualHtml = renderToStaticMarkup(

@@ -1,0 +1,269 @@
+-- ==============================================================================
+-- Opt-In Maintenance Playbook: public.ad_bookmark_messages Monthly Partition
+-- Cutover & Retention Pruning Runbook (Step 2 — High-Scale Bookmark Reminders)
+--
+-- DO NOT run inside automated `supabase db push` migrations.
+-- Execute manually during a planned low-traffic maintenance window once
+-- `public.ad_bookmark_messages` nears ~20M-50M rows or ~20+ GB.
+--
+-- Partitioning Strategy:
+--   public.ad_bookmark_messages -> RANGE (created_at)
+--   Classification: OPERATIONAL / MODERATION HISTORY — retain hot window
+--   (e.g. 6-12 months; confirm compliance/moderation policy before dropping),
+--   export older partitions if required for audit, then prune in O(1) via
+--   `DETACH PARTITION ... CONCURRENTLY` + `DROP TABLE` instead of slow `DELETE`s.
+--
+-- Note: `public.ad_bookmark_latest` stays UNPARTITIONED (1 row per ad_id).
+--
+-- Verified Source Schema (from 20261206000000_ad_bookmarks_and_reminders.sql
+-- and 20261208020000_bookmark_moderation_and_reporting_scale.sql):
+--   id               UUID        PRIMARY KEY DEFAULT gen_random_uuid()
+--   ad_id            UUID        NOT NULL
+--   advertiser_email TEXT        NOT NULL
+--   message          TEXT        NOT NULL CHECK (char_length(message) BETWEEN 1 AND 180)
+--   created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+--
+--   Existing indexes:
+--     - idx_ad_bookmark_messages_ad_created   ON (ad_id, created_at DESC)
+--     - idx_ad_bookmark_messages_created_desc ON (created_at DESC, id DESC)
+--     - idx_ad_bookmark_messages_adv_created  ON (advertiser_email, created_at DESC)
+--
+--   Existing RLS / privileges:
+--     - ENABLE ROW LEVEL SECURITY
+--     - Policy "ad_bookmark_messages_service_role_only" FOR ALL TO service_role
+--       USING (true) WITH CHECK (true)
+--     - REVOKE ALL FROM PUBLIC, anon, authenticated;
+--     - GRANT ALL TO service_role;
+--
+-- IMPORTANT — PostgreSQL Partitioning Rules & App Compatibility:
+--   1. Always inspect `\d+ public.ad_bookmark_messages` on the live DB first
+--      in case extra columns, triggers, FKs, or RLS policies exist. Include
+--      every live column in the CREATE TABLE statement, backfill, and delta
+--      catch-up below.
+--   2. Every PRIMARY KEY / UNIQUE constraint on a partitioned table MUST
+--      include ALL partition key columns -> PRIMARY KEY (id, created_at).
+--   3. `flush_bookmark_messages_batch` inserts `(ad_id, advertiser_email, message, created_at)`
+--      and does NOT assume `ON CONFLICT (id)` without `created_at` — fully compatible.
+--   4. `admin_list_bookmark_messages_dedup` and `admin_list_bookmark_messages_lean`
+--      query `public.ad_bookmark_messages` by `ad_id`, `advertiser_email`, and
+--      `created_at DESC` — fully compatible with partitioned parent indexes.
+--   5. GDPR account deactivation (`20261227110000_fix_deactivate_fks_and_gdpr_step1.sql`):
+--      `UPDATE public.ad_bookmark_messages SET advertiser_email = $2 WHERE lower(trim(advertiser_email)) = $1`
+--      routes across partitions seamlessly when executed on the parent table.
+--   6. `public.recovery_trash` restore (`restore_recovery_trash_item`):
+--      `INSERT INTO public.ad_bookmark_messages SELECT (jsonb_populate_record(...)).* ON CONFLICT DO NOTHING`
+--      routes rows into matching monthly partitions automatically.
+--   7. Renaming the partitioned parent (`ad_bookmark_messages_p` ->
+--      `ad_bookmark_messages`) does NOT rename pre-swap child partitions
+--      (`ad_bookmark_messages_p_mYYYYMM` / `_p_default`). Run Step 4 or always
+--      discover partition names via `pg_inherits`.
+--   8. IMPORTANT: `ad_bookmark_messages` / `ad_bookmark_messages_p` is NOT yet
+--      allowlisted in `public.ensure_monthly_partitions` (20261225220000).
+--      Allowlist it via a migration before scheduling
+--      `public.ensure_monthly_partitions('ad_bookmark_messages', 2, 6)` (otherwise
+--      the RPC returns `{"success": false, "error": "table_not_allowlisted"}`).
+--      Until then, use the inline DO $$ block in Step 1 for ongoing months.
+-- ==============================================================================
+
+-- ------------------------------------------------------------------------------
+-- Step 0: Pre-flight inspection (read-only)
+-- ------------------------------------------------------------------------------
+-- \d+ public.ad_bookmark_messages
+-- SELECT
+--   COUNT(*) AS total_rows,
+--   MIN(created_at) AS min_created_at,
+--   MAX(created_at) AS max_created_at,
+--   pg_size_pretty(pg_total_relation_size('public.ad_bookmark_messages')) AS total_size,
+--   pg_size_pretty(pg_indexes_size('public.ad_bookmark_messages')) AS index_size
+-- FROM public.ad_bookmark_messages;
+--
+-- -- Confirm no unexpected inbound foreign keys reference ad_bookmark_messages:
+-- SELECT conname, conrelid::regclass AS referencing_table
+-- FROM pg_constraint
+-- WHERE contype = 'f'
+--   AND confrelid = 'public.ad_bookmark_messages'::regclass;
+
+-- ------------------------------------------------------------------------------
+-- Step 1: Create partitioned shadow table, DEFAULT partition, monthly partitions,
+--         indexes, RLS policy, and grants
+-- ------------------------------------------------------------------------------
+-- CREATE TABLE public.ad_bookmark_messages_p (
+--   id               UUID        NOT NULL DEFAULT gen_random_uuid(),
+--   ad_id            UUID        NOT NULL,
+--   advertiser_email TEXT        NOT NULL,
+--   message          TEXT        NOT NULL CHECK (char_length(message) BETWEEN 1 AND 180),
+--   created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+--   PRIMARY KEY (id, created_at)
+-- ) PARTITION BY RANGE (created_at);
+--
+-- CREATE TABLE public.ad_bookmark_messages_p_default
+--   PARTITION OF public.ad_bookmark_messages_p DEFAULT;
+--
+-- -- Dynamically create monthly UTC partitions from MIN(created_at) through
+-- -- now() + 6 months so historical rows never spill into `_p_default`.
+-- DO $$
+-- DECLARE
+--   v_min_month TIMESTAMP;
+--   v_end_month TIMESTAMP := date_trunc('month', now() AT TIME ZONE 'UTC') + INTERVAL '6 months';
+--   v_cur TIMESTAMP;
+--   v_start TIMESTAMPTZ;
+--   v_end TIMESTAMPTZ;
+--   v_part TEXT;
+-- BEGIN
+--   SELECT COALESCE(
+--     date_trunc('month', MIN(created_at) AT TIME ZONE 'UTC'),
+--     date_trunc('month', now() AT TIME ZONE 'UTC')
+--   ) INTO v_min_month
+--   FROM public.ad_bookmark_messages;
+--
+--   v_cur := v_min_month;
+--   WHILE v_cur <= v_end_month LOOP
+--     v_start := v_cur AT TIME ZONE 'UTC';
+--     v_end   := (v_cur + INTERVAL '1 month') AT TIME ZONE 'UTC';
+--     v_part  := 'ad_bookmark_messages_p_m' || to_char(v_cur, 'YYYYMM');
+--     IF to_regclass('public.' || v_part) IS NULL THEN
+--       EXECUTE format(
+--         'CREATE TABLE public.%I PARTITION OF public.ad_bookmark_messages_p FOR VALUES FROM (%L) TO (%L)',
+--         v_part, v_start, v_end
+--       );
+--     END IF;
+--     v_cur := v_cur + INTERVAL '1 month';
+--   END LOOP;
+-- END $$;
+--
+-- -- Match all live indexes on the partitioned parent (propagates to partitions):
+-- CREATE INDEX idx_ad_bookmark_messages_p_ad_created
+--   ON public.ad_bookmark_messages_p (ad_id, created_at DESC);
+-- CREATE INDEX idx_ad_bookmark_messages_p_created_desc
+--   ON public.ad_bookmark_messages_p (created_at DESC, id DESC);
+-- CREATE INDEX idx_ad_bookmark_messages_p_adv_created
+--   ON public.ad_bookmark_messages_p (advertiser_email, created_at DESC);
+--
+-- -- Security / RLS lockdown:
+-- ALTER TABLE public.ad_bookmark_messages_p ENABLE ROW LEVEL SECURITY;
+-- DROP POLICY IF EXISTS "ad_bookmark_messages_service_role_only" ON public.ad_bookmark_messages_p;
+-- CREATE POLICY "ad_bookmark_messages_service_role_only"
+--   ON public.ad_bookmark_messages_p
+--   FOR ALL
+--   TO service_role
+--   USING (true)
+--   WITH CHECK (true);
+-- REVOKE ALL ON public.ad_bookmark_messages_p FROM PUBLIC, anon, authenticated;
+-- GRANT ALL ON public.ad_bookmark_messages_p TO service_role;
+
+-- ------------------------------------------------------------------------------
+-- Step 2: Online keyset-paginated backfill (zero write-lock contention)
+--         Record :'watermark_ts' = now() before starting final delta catch-up.
+--         First batch: :'cursor_ts' = '1970-01-01T00:00:00Z',
+--                      :'cursor_id' = '00000000-0000-0000-0000-000000000000'.
+--         Repeat advancing cursors to last row returned until batch_rows = 0.
+-- ------------------------------------------------------------------------------
+-- WITH batch AS (
+--   SELECT id, ad_id, advertiser_email, message, created_at
+--   FROM public.ad_bookmark_messages
+--   WHERE (created_at, id) > (:'cursor_ts'::timestamptz, :'cursor_id'::uuid)
+--   ORDER BY created_at ASC, id ASC
+--   LIMIT 5000
+-- ), ins AS (
+--   INSERT INTO public.ad_bookmark_messages_p (id, ad_id, advertiser_email, message, created_at)
+--   SELECT id, ad_id, advertiser_email, message, created_at
+--   FROM batch
+--   ON CONFLICT (id, created_at) DO NOTHING
+-- )
+-- SELECT
+--   COUNT(*) AS batch_rows,
+--   (ARRAY_AGG(created_at ORDER BY created_at DESC, id DESC))[1] AS next_cursor_ts,
+--   (ARRAY_AGG(id ORDER BY created_at DESC, id DESC))[1] AS next_cursor_id
+-- FROM batch;
+
+-- ------------------------------------------------------------------------------
+-- Step 3: Short atomic delta catch-up & table swap
+--         (Optionally pause bookmark message worker briefly or keep lock_timeout short.)
+-- ------------------------------------------------------------------------------
+-- BEGIN;
+--   SET LOCAL lock_timeout = '3s';
+--   SET LOCAL statement_timeout = '30s';
+--   LOCK TABLE public.ad_bookmark_messages IN ACCESS EXCLUSIVE MODE;
+--
+--   INSERT INTO public.ad_bookmark_messages_p (id, ad_id, advertiser_email, message, created_at)
+--   SELECT id, ad_id, advertiser_email, message, created_at
+--   FROM public.ad_bookmark_messages
+--   WHERE created_at >= :'watermark_ts'::timestamptz
+--   ON CONFLICT (id, created_at) DO NOTHING;
+--
+--   ALTER TABLE public.ad_bookmark_messages RENAME TO ad_bookmark_messages_legacy;
+--   ALTER TABLE public.ad_bookmark_messages_p RENAME TO ad_bookmark_messages;
+-- COMMIT;
+
+-- ------------------------------------------------------------------------------
+-- Step 4: Verify parity & rename pre-swap child partitions (optional hygiene)
+-- ------------------------------------------------------------------------------
+-- SELECT 'new' AS table_ref, COUNT(*) AS row_count FROM public.ad_bookmark_messages
+-- UNION ALL
+-- SELECT 'legacy' AS table_ref, COUNT(*) AS row_count FROM public.ad_bookmark_messages_legacy;
+--
+-- -- Confirm default partition is empty after cutover:
+-- SELECT COUNT(*) AS default_partition_rows FROM public.ad_bookmark_messages_p_default;
+--
+-- DO $$
+-- DECLARE r RECORD;
+-- BEGIN
+--   FOR r IN
+--     SELECT c.relname
+--     FROM pg_inherits i
+--     JOIN pg_class p ON p.oid = i.inhparent
+--     JOIN pg_namespace n ON n.oid = p.relnamespace
+--     JOIN pg_class c ON c.oid = i.inhrelid
+--     WHERE n.nspname = 'public'
+--       AND p.relname = 'ad_bookmark_messages'
+--       AND c.relname LIKE 'ad_bookmark_messages_p_%'
+--   LOOP
+--     EXECUTE format(
+--       'ALTER TABLE public.%I RENAME TO %I',
+--       r.relname,
+--       replace(r.relname, 'ad_bookmark_messages_p_', 'ad_bookmark_messages_')
+--     );
+--   END LOOP;
+-- END $$;
+--
+-- -- Ensure future partitions exist (run monthly via cron/maintenance AFTER
+-- -- allowlisting 'ad_bookmark_messages' in public.ensure_monthly_partitions):
+-- SELECT public.ensure_monthly_partitions('ad_bookmark_messages', 2, 6);
+
+-- ------------------------------------------------------------------------------
+-- Step 5: Instant Rollback (if issues appear right after cutover)
+-- ------------------------------------------------------------------------------
+-- BEGIN;
+--   SET LOCAL lock_timeout = '3s';
+--   ALTER TABLE public.ad_bookmark_messages RENAME TO ad_bookmark_messages_p_aborted;
+--   ALTER TABLE public.ad_bookmark_messages_legacy RENAME TO ad_bookmark_messages;
+-- COMMIT;
+
+-- ------------------------------------------------------------------------------
+-- Step 6: Instant O(1) Retention Pruning (replaces slow row-by-row DELETEs)
+--         ALWAYS inspect exact partition names via pg_inherits first and confirm
+--         the partition is strictly older than your moderation/audit retention
+--         window (e.g., 6-12 months). Export to cold storage first if required.
+-- ------------------------------------------------------------------------------
+-- -- List existing partitions and bounds:
+-- SELECT
+--   c.relname AS partition_name,
+--   pg_get_expr(c.relpartbound, c.oid) AS bounds,
+--   pg_size_pretty(pg_total_relation_size(c.oid)) AS total_size
+-- FROM pg_inherits i
+-- JOIN pg_class p ON p.oid = i.inhparent
+-- JOIN pg_namespace n ON n.oid = p.relnamespace
+-- JOIN pg_class c ON c.oid = i.inhrelid
+-- WHERE n.nspname = 'public'
+--   AND p.relname = 'ad_bookmark_messages'
+-- ORDER BY c.relname ASC;
+--
+-- -- Step 6a: Non-blocking detach (replace YYYYMM with confirmed expired month):
+-- -- ALTER TABLE public.ad_bookmark_messages
+-- --   DETACH PARTITION public.ad_bookmark_messages_mYYYYMM CONCURRENTLY;
+-- --
+-- -- Step 6b: Drop immediately (zero dead-tuple bloat / zero VACUUM pressure):
+-- -- DROP TABLE public.ad_bookmark_messages_mYYYYMM;
+--
+-- -- Drop legacy unpartitioned table ONLY after 7+ days of clean production soak:
+-- -- DROP TABLE public.ad_bookmark_messages_legacy;

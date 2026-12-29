@@ -1,5 +1,11 @@
 import { evaluateEarningVelocity } from "../_shared/botDetection.ts";
 import { resolveBufferShardKeyEdge } from "../_shared/bufferShards.ts";
+import {
+  buildGeoPipelineCommandsEdge,
+  extractViewerGeoFromHeadersEdge,
+  reconcileGeoTailEdge,
+  scheduleGeoDeltaEdge,
+} from "../_shared/geoDistribution.ts";
 import { AFFILIATE_EMAILS, isAdminEmail, jsonResponse } from "../_shared/cors.ts";
 import { evaluateKinematics } from "../_shared/kinematics.ts";
 import { recordLedgerSealEdge } from "../_shared/ledgerSeal.ts";
@@ -303,6 +309,7 @@ export async function handleEarnClaim(
   body: Record<string, unknown>,
   // deno-lint-ignore no-explicit-any
   supabaseReadOnlyArg?: any,
+  req?: Request,
 ): Promise<Response> {
   const readOnlyClient = supabaseReadOnlyArg || supabase;
   const tokenCheck = await verifyEarnDwellAndTokens({
@@ -641,10 +648,120 @@ export async function handleEarnClaim(
 
   // Enforce unified strict retargeting cadence (`24h / dailyUserCap`) matching Feed & SQL
   const edgePlan = computeCampaignBroadeningPlanEdge(adRow);
-  const edgeDailyRetargetCap = Math.max(1, edgePlan.dailyUserCap);
-  const edgeSpacingMs = edgePlan.minSpacingMs;
+  let edgeEffectiveUserCap = Math.max(1, Number(edgePlan.effectiveUserCap || 1));
+  let edgeDailyRetargetCap = Math.max(1, edgePlan.dailyUserCap);
+  let edgeSpacingMs = edgePlan.minSpacingMs;
+  if (adRow?.retarget_spec && typeof adRow.retarget_spec === "object" && !Array.isArray(adRow.retarget_spec)) {
+    const uuidReEdge = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const rSpec = adRow.retarget_spec as Record<string, unknown>;
+    const rAdvId = typeof rSpec.advertiserId === "string" ? rSpec.advertiserId.trim().toLowerCase() : "";
+    const rMode = String(rSpec.mode || "").trim().toLowerCase();
+    const rFreq = Math.max(1, Math.min(5_000_000, Math.floor(Number(rSpec.savedFrequencyCap ?? rSpec.saved_frequency_cap ?? 1) || 1)));
+    const rTargetCount =
+      rMode === "custom"
+        ? Math.max(1, Math.min(5_000_000, Math.floor(Number(rSpec.targetCount ?? rSpec.target_count ?? 1) || 1)))
+        : null;
+    const adOwnerUserId =
+      typeof adRow.user_id === "string" && uuidReEdge.test(adRow.user_id.trim())
+        ? adRow.user_id.trim().toLowerCase()
+        : adOwnerLower && uuidReEdge.test(rAdvId) && rFreq > edgeEffectiveUserCap
+          ? await resolveUserIdByEmailEdge(supabase, adOwnerLower).catch(() => null)
+          : null;
+    const preViewerId =
+      typeof preUserRow?.id === "string" && uuidReEdge.test(preUserRow.id.trim())
+        ? preUserRow.id.trim().toLowerCase()
+        : await resolveUserIdByEmailEdge(supabase, cleanEmail).catch(() => null);
+    if (
+      (rMode === "all" || rMode === "all_plus_new" || rMode === "custom") &&
+      uuidReEdge.test(rAdvId) &&
+      adOwnerUserId &&
+      adOwnerUserId === rAdvId &&
+      preViewerId &&
+      preViewerId !== rAdvId &&
+      rFreq > edgeEffectiveUserCap &&
+      typeof supabase?.rpc === "function"
+    ) {
+      try {
+        const [{ data: matchRows, error: matchErr }, enrolledRes] = await Promise.all([
+          supabase.rpc("match_viewer_saved_audiences", {
+            p_viewer_id: preViewerId,
+            p_advertiser_ids: [rAdvId],
+          }),
+          rMode === "custom"
+            ? Promise.resolve(supabase.rpc("get_saved_audience_enrolled_counts", { p_ad_ids: [adId] })).catch(() => ({ data: null, error: null }))
+            : Promise.resolve({ data: null, error: null }),
+        ]);
+        const enrolledRows = Array.isArray((enrolledRes as { data?: unknown })?.data)
+          ? ((enrolledRes as { data: Array<Record<string, unknown>> }).data)
+          : [];
+        const enrolledCount = enrolledRows.length > 0
+          ? Math.max(0, Math.floor(Number(enrolledRows[0]?.enrolled_count || 0) || 0))
+          : 0;
+        if (!matchErr && Array.isArray(matchRows) && matchRows.length > 0) {
+          const m = matchRows[0] as Record<string, unknown>;
+          const mFlags = Number(m.flags || 0) || 0;
+          const mCta = Number(m.cta_mask || 0) || 0;
+          const mCat = Number(m.category_mask || 0) || 0;
+          const mViews = Number(m.view_count || 0) || 0;
+          const inc = Math.max(0, Math.floor(Number(rSpec.includeMask ?? rSpec.include_mask ?? 0) || 0)) & 2047;
+          const anyM = Math.max(0, Math.floor(Number(rSpec.anyMask ?? rSpec.any_mask ?? 0) || 0)) & 2047;
+          const exc = (Math.max(0, Math.floor(Number(rSpec.excludeMask ?? rSpec.exclude_mask ?? 0) || 0)) & 2047) & ~inc;
+          const ctaM = Math.max(0, Math.floor(Number(rSpec.ctaMask ?? rSpec.cta_mask ?? 0) || 0)) & 2047;
+          const catM = Math.max(0, Math.floor(Number(rSpec.categoryMask ?? rSpec.category_mask ?? 0) || 0)) & 63;
+          const minV = Math.max(1, Math.floor(Number(rSpec.minViews ?? rSpec.min_views ?? 1) || 1));
+          const recD = Number(rSpec.recencyDays ?? rSpec.recency_days ?? 0);
+          const useEng = ((inc & 2046) !== 0) || (anyM > 0 && (anyM & 1) === 0) || ctaM !== 0;
+          const tsRaw = useEng ? (m.last_engaged_at ?? m.last_seen_at) : m.last_seen_at;
+          const recOk = !(Number.isFinite(recD) && recD > 0) || (tsRaw && Date.parse(String(tsRaw)) >= Date.now() - Math.min(365, Math.floor(recD)) * 86_400_000);
+          const hasFirstSeen = Object.prototype.hasOwnProperty.call(m, "first_seen_at");
+          const adCreatedRaw = (adRow as Record<string, unknown>).created_at;
+          const adCutoffMs = adCreatedRaw ? Date.parse(String(adCreatedRaw)) : NaN;
+          const firstSeenOk =
+            !hasFirstSeen || !Number.isFinite(adCutoffMs)
+              ? true
+              : m.first_seen_at
+                ? Date.parse(String(m.first_seen_at)) < adCutoffMs
+                : false;
+          let customSlotOk = rTargetCount === null || enrolledCount < rTargetCount;
+          if (!customSlotOk && rTargetCount !== null) {
+            try {
+              let vq = supabase
+                .from("ad_impressions")
+                .select("view_count")
+                .eq("ad_id", adId);
+              vq = preViewerId ? vq.eq("user_id", preViewerId) : vq.eq("user_email", cleanEmail);
+              const { data: vImp } = await vq.maybeSingle();
+              if (Number(vImp?.view_count || 0) > 0) {
+                customSlotOk = true;
+              }
+            } catch {}
+          }
+          const matched =
+            customSlotOk &&
+            firstSeenOk &&
+            (mFlags & inc) === inc &&
+            (anyM === 0 || (mFlags & anyM) !== 0) &&
+            (exc === 0 || (mFlags & exc) === 0) &&
+            (ctaM === 0 || (mCta & ctaM) !== 0) &&
+            (catM === 0 || (mCat & catM) !== 0) &&
+            (minV <= 1 || mViews >= minV) &&
+            Boolean(recOk);
+          if (matched) {
+            const safeDaysPre = Math.max(1, Math.min(365, Math.floor(Number(adRow.campaign_days ?? 1) || 1)));
+            edgeEffectiveUserCap = Math.min(5_000_000, Math.max(edgeEffectiveUserCap, rFreq));
+            edgeDailyRetargetCap = Math.max(edgeDailyRetargetCap, Math.ceil(edgeEffectiveUserCap / safeDaysPre));
+            const rawSpace = Math.floor(86_400_000 / Math.max(1, edgeDailyRetargetCap));
+            edgeSpacingMs =
+              edgeDailyRetargetCap > 12
+                ? Math.max(5 * 60_000, rawSpace)
+                : Math.max(2 * 3600_000, Math.min(86_400_000, rawSpace));
+          }
+        }
+      } catch {}
+    }
+  }
   const edgeEarnCdKey = `ad:earn_cd:${cleanEmail}:${adId}`;
-  if (edgePlan.effectiveUserCap > 1) {
+  if (edgeEffectiveUserCap > 1) {
     const cdRes = await upstashPipeline([["GET", edgeEarnCdKey]]).catch(() => null);
     const cdVal = cdRes?.[0]?.result;
     if (cdVal) {
@@ -1266,7 +1383,15 @@ export async function handleEarnClaim(
     if (budgetSlot.skipAdCounter && !paidImpressionAlreadyCounted) {
       postEarnCmds.push(["HINCRBY", resolveBufferShardKeyEdge("buffer:{ad_impressions}", adId), adId, 1]);
     }
-    if (edgePlan.effectiveUserCap > 1) {
+    const earnViewerGeo = extractViewerGeoFromHeadersEdge(req);
+    const earnGeoCmds = !paidImpressionAlreadyCounted
+      ? buildGeoPipelineCommandsEdge(adId, earnViewerGeo, "view", 1)
+      : [];
+    const earnGeoStartIdx = postEarnCmds.length;
+    if (earnGeoCmds.length > 0) {
+      postEarnCmds.push(...earnGeoCmds);
+    }
+    if (Math.max(edgeEffectiveUserCap, atomicCapPost) > 1) {
       const resolvedSpacingMs = Math.max(
         300_000,
         Number(rpcResult.min_spacing_ms ?? edgeSpacingMs) || edgeSpacingMs,
@@ -1275,7 +1400,13 @@ export async function handleEarnClaim(
       const nextAtMs = Date.now() + resolvedSpacingMs - 120_000;
       postEarnCmds.push(["SET", edgeEarnCdKey, String(nextAtMs), "EX", spacingTtlSec]);
     }
-    await upstashPipeline(postEarnCmds).catch(() => {});
+    const postEarnRes = await upstashPipeline(postEarnCmds).catch(() => null);
+    if (earnGeoCmds.length > 0) {
+      const geoEntries = Array.isArray(postEarnRes)
+        ? postEarnRes.slice(earnGeoStartIdx, earnGeoStartIdx + earnGeoCmds.length)
+        : [];
+      reconcileGeoTailEdge(supabase, adId, earnViewerGeo, "view", earnGeoCmds, geoEntries);
+    }
 
     const isExemptRpc = Boolean(
       typeof rpcResult.is_exempt === "boolean"
@@ -1417,6 +1548,9 @@ export async function handleEarnClaim(
     onFinalizePayment: (fin) => finalizeFallbackEarningPayment(supabase, cleanEmail, fin),
   });
   if (fallbackRes.ok) {
+    if (!paidImpressionAlreadyCounted) {
+      scheduleGeoDeltaEdge(supabase, adId, extractViewerGeoFromHeadersEdge(req), "view", true);
+    }
     await clearEdgePerAdPohRetry(cleanEmail, adId, body);
     await commitEdgeEarnTokens(
       cleanEmail,
@@ -1472,9 +1606,15 @@ export async function handleEarnClaim(
         ["EXPIRE", `user:earn_history:${cleanEmail}`, 86400],
       );
     }
-    if (edgePlan.effectiveUserCap > 1) {
-      const spacingTtlSec = Math.max(60, Math.floor(edgeSpacingMs / 1000) - 120);
-      const nextAtMs = Date.now() + edgeSpacingMs - 120_000;
+    if (Math.max(edgeEffectiveUserCap, fbCap) > 1) {
+      const fbDailyCap = Math.max(edgeDailyRetargetCap, Math.ceil(fbCap / Math.max(1, Math.min(365, Math.floor(Number(adRow.campaign_days ?? 1) || 1)))));
+      const fbRawSpace = Math.floor(86_400_000 / Math.max(1, fbDailyCap));
+      const fbSpacingMs =
+        fbCap > edgeEffectiveUserCap
+          ? (fbDailyCap > 12 ? Math.max(5 * 60_000, fbRawSpace) : Math.max(2 * 3600_000, Math.min(86_400_000, fbRawSpace)))
+          : edgeSpacingMs;
+      const spacingTtlSec = Math.max(60, Math.floor(fbSpacingMs / 1000) - 120);
+      const nextAtMs = Date.now() + fbSpacingMs - 120_000;
       fbCmds.push(["SET", edgeEarnCdKey, String(nextAtMs), "EX", spacingTtlSec]);
     }
     if (typeof fbJson?.upline_agent_email === "string" && fbJson.upline_agent_email.trim()) {

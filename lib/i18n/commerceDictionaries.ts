@@ -117,6 +117,10 @@ export interface CommerceUiDictionary {
   "myads.verifiedViews": string;
   "myads.ctaConversions": string;
   "myads.mutualsGained": string;
+  "myads.totalBookmarked": string;
+  "myads.totalPitched": string;
+  "myads.totalRemindersSent": string;
+  "myads.totalPinnedBookmarks": string;
   "myads.activeHighlights": string;
   "myads.pendingReview": string;
   "myads.approvedTotal": string;
@@ -132,6 +136,7 @@ export interface CommerceUiDictionary {
   "myads.pause": string;
   "myads.boost": string;
   "myads.boostUnavailable": string;
+  "myads.extendBroaden": string;
   "myads.share": string;
   "myads.remind": string;
   "myads.pitchRequest": string;
@@ -281,6 +286,10 @@ export const COMMERCE_ENGLISH_DICTIONARY: CommerceUiDictionary = {
   "myads.verifiedViews": "Verified Views",
   "myads.ctaConversions": "CTA Conversions",
   "myads.mutualsGained": "Mutual+ Gained",
+  "myads.totalBookmarked": "Total Bookmarked",
+  "myads.totalPitched": "Total Pitched",
+  "myads.totalRemindersSent": "Total Reminders Sent",
+  "myads.totalPinnedBookmarks": "Total Pinned Bookmarks",
   "myads.activeHighlights": "Active Highlights",
   "myads.pendingReview": "Pending Review",
   "myads.approvedTotal": "Approved Total",
@@ -296,6 +305,7 @@ export const COMMERCE_ENGLISH_DICTIONARY: CommerceUiDictionary = {
   "myads.pause": "Pause",
   "myads.boost": "Boost",
   "myads.boostUnavailable": "Boost Unavailable",
+  "myads.extendBroaden": "Extend / Broaden",
   "myads.share": "Share",
   "myads.remind": "Remind",
   "myads.pitchRequest": "Pitch request",
@@ -394,6 +404,7 @@ export const COMMERCE_BETA_DICTIONARIES: Partial<
     "footer.newsletter": "Newsletter",
     "footer.subscribe": "Subscribe",
     "footer.madeForHumans": "Made on earth for humans",
+    "myads.extendBroaden": "Extend / Broaden",
   },
   yo: {
     "engage.earn": "Jẹ̀rè+",
@@ -466,6 +477,7 @@ export const COMMERCE_BETA_DICTIONARIES: Partial<
     "myads.resume": "Bẹ̀rẹ̀",
     "myads.pause": "Dá dúró",
     "myads.boost": "Gbéga",
+    "myads.extendBroaden": "Fà gùn / Fẹ̀ sí i",
     "myads.share": "Pín",
     "footer.ourServices": "Àwọn Iṣẹ́ Wa",
     "footer.helpCenter": "Ilé Ìrànlọ́wọ́",
@@ -601,6 +613,7 @@ export const COMMERCE_BETA_DICTIONARIES: Partial<
     "myads.pause": "Pause",
     "myads.boost": "Booster",
     "myads.boostUnavailable": "Boost indisponible",
+    "myads.extendBroaden": "Prolonger / Élargir",
     "myads.share": "Partager",
     "myads.remind": "Rappeler",
     "myads.pitchRequest": "Demandes d'offre",
@@ -740,6 +753,7 @@ export const COMMERCE_BETA_DICTIONARIES: Partial<
     "myads.resume": "Reanudar",
     "myads.pause": "Pausar",
     "myads.boost": "Impulsar",
+    "myads.extendBroaden": "Extender / Ampliar",
     "myads.share": "Compartir",
     "myads.remind": "Recordar",
     "myads.pitchRequest": "Solicitudes",
@@ -823,6 +837,7 @@ export const COMMERCE_BETA_DICTIONARIES: Partial<
     "myads.edit": "Editar",
     "myads.delete": "Excluir",
     "myads.boost": "Impulsionar",
+    "myads.extendBroaden": "Estender / Ampliar",
     "myads.share": "Compartilhar",
     "footer.ourServices": "Serviços",
     "footer.policies": "Policies (EN)",
@@ -960,6 +975,7 @@ export const COMMERCE_BETA_DICTIONARIES: Partial<
     "myads.pause": "إيقاف مؤقت",
     "myads.boost": "تعزيز",
     "myads.boostUnavailable": "التعزيز غير متاح",
+    "myads.extendBroaden": "تمديد / توسيع",
     "myads.share": "مشاركة",
     "myads.remind": "تذكير",
     "myads.pitchRequest": "طلبات العروض",
@@ -1028,6 +1044,7 @@ export const COMMERCE_BETA_DICTIONARIES: Partial<
     "feed.sharedAdUnavailableTitle": "Tangazo hili halipatikani tena",
     "feed.sharedAdUnavailableSubtitle": "Kampeni hii ya pamoja inaweza kuwa imekwisha muda wake, imekamilika, au imesitishwa na mwendelezaji matangazo.",
     "feed.backToTop": "Rudi juu",
+    "myads.extendBroaden": "Ongeza / Panua",
   },
   ha: {
     "engage.likedBookmarkPrompt": "Ka so shi? Yi alama ko ka yi aiki yanzu.",
@@ -1060,6 +1077,7 @@ export const COMMERCE_BETA_DICTIONARIES: Partial<
     "feed.sharedAdUnavailableTitle": "Wannan talla ba ta nan yanzu",
     "feed.sharedAdUnavailableSubtitle": "Wannan kamfen ɗin da ake raba wataƙila ya ƙare, an kammala shi, ko mai talla ya dakatar da shi.",
     "feed.backToTop": "Komawa saman",
+    "myads.extendBroaden": "Ƙara / Faɗaɗa",
   },
   ig: {
     "engage.likedBookmarkPrompt": "Ị masịrị ya? Debe ya ma ọ bụ mee ihe ugbu a.",
@@ -1092,5 +1110,6 @@ export const COMMERCE_BETA_DICTIONARIES: Partial<
     "feed.sharedAdUnavailableTitle": "Mgbasa ozi a adịghịzi enweta",
     "feed.sharedAdUnavailableSubtitle": "O nwere ike na mgbasa ozi a kesara agwụla oge, mechara, ma ọ bụ kwụsịrị site n'aka onye mgbasa ozi.",
     "feed.backToTop": "Laghachi n'elu",
+    "myads.extendBroaden": "Gbatịa / Mụbaa",
   },
 };

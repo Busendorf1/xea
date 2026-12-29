@@ -1,3 +1,4 @@
+import { resolveNewEdgeSharedFallback } from "./helpers/edgeNewSharedMocks";
 import fs from "node:fs";
 import path from "node:path";
 import ts from "typescript";
@@ -31,6 +32,8 @@ function loadEdgeModule(
     if (mocks.moduleExports && specifier in mocks.moduleExports) {
       return mocks.moduleExports[specifier];
     }
+    const sharedFallback = resolveNewEdgeSharedFallback(relPath, specifier, mocks.moduleExports);
+    if (sharedFallback) return sharedFallback;
     throw new Error(`Unexpected import in ${relPath}: ${specifier}`);
   };
 

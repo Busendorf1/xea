@@ -469,8 +469,72 @@ function summaryNotModifiedResponse(etag: string, cacheState: string, req?: Requ
   });
 }
 
-function encodeBookmarkCursor(sortTs: string, adId: string): string {
-  const json = JSON.stringify({ sortTs, adId });
+const SAFE_ISO_TS_RE =
+  /^([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,9}))?(Z|[+-][0-9]{2}:?[0-9]{2})$/;
+
+function normalizeIsoPreservingMicrosEdge(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const m = SAFE_ISO_TS_RE.exec(trimmed);
+  if (m) {
+    const [, datePart, timePart, rawFrac = "", rawOffset] = m;
+    const normalizedOffset =
+      rawOffset === "Z" || rawOffset.includes(":")
+        ? rawOffset
+        : `${rawOffset.slice(0, 3)}:${rawOffset.slice(3)}`;
+    const wholeSecMs = Date.parse(`${datePart}T${timePart}${normalizedOffset}`);
+    if (Number.isNaN(wholeSecMs)) return null;
+    const utcBase = new Date(wholeSecMs).toISOString().slice(0, 19);
+    const trimmedFrac = rawFrac ? rawFrac.slice(0, 6).replace(/0+$/, "") : "";
+    const frac = trimmedFrac.length > 3 ? trimmedFrac : trimmedFrac.padEnd(3, "0");
+    return `${utcBase}.${frac}Z`;
+  }
+  const parsedMs = Date.parse(trimmed);
+  if (!Number.isFinite(parsedMs)) return null;
+  return new Date(parsedMs).toISOString();
+}
+
+function compareIsoDescEdge(a: string | null | undefined, b: string | null | undefined): number {
+  const split = (raw: string | null | undefined): { sec: number; micros: number } | null => {
+    if (typeof raw !== "string") return null;
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const m = SAFE_ISO_TS_RE.exec(trimmed);
+    if (m) {
+      const [, datePart, timePart, rawFrac = "", rawOffset] = m;
+      const normalizedOffset =
+        rawOffset === "Z" || rawOffset.includes(":")
+          ? rawOffset
+          : `${rawOffset.slice(0, 3)}:${rawOffset.slice(3)}`;
+      const wholeSecMs = Date.parse(`${datePart}T${timePart}${normalizedOffset}`);
+      if (Number.isNaN(wholeSecMs)) return null;
+      const micros = Number((rawFrac || "").slice(0, 6).padEnd(6, "0"));
+      return { sec: Math.floor(wholeSecMs / 1000), micros: Number.isFinite(micros) ? micros : 0 };
+    }
+    const ms = Date.parse(trimmed);
+    if (!Number.isFinite(ms)) return null;
+    return { sec: Math.floor(ms / 1000), micros: (ms % 1000) * 1000 };
+  };
+  const pa = split(a);
+  const pb = split(b);
+  if (!pa && !pb) return 0;
+  if (!pa) return 1;
+  if (!pb) return -1;
+  if (pb.sec !== pa.sec) return pb.sec - pa.sec;
+  return pb.micros - pa.micros;
+}
+
+function encodeBookmarkCursor(sortTs: string, adId: string, pinnedAt?: string | null): string {
+  const payload: Record<string, string> = {
+    sortTs: normalizeIsoPreservingMicrosEdge(sortTs) || sortTs,
+    adId,
+  };
+  const normalizedPin = normalizeIsoPreservingMicrosEdge(pinnedAt);
+  if (normalizedPin) {
+    payload.pinnedAt = normalizedPin;
+  }
+  const json = JSON.stringify(payload);
   const bytes = new TextEncoder().encode(json);
   let bin = "";
   for (let i = 0; i < bytes.length; i++) {
@@ -479,7 +543,9 @@ function encodeBookmarkCursor(sortTs: string, adId: string): string {
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
-function decodeBookmarkCursor(raw: unknown): { sortTs: string; adId: string } | null {
+function decodeBookmarkCursor(
+  raw: unknown,
+): { sortTs: string; adId: string; pinnedAt: string | null } | null {
   if (typeof raw !== "string" || !raw.trim()) return null;
   try {
     const b64 = raw.trim().replace(/-/g, "+").replace(/_/g, "/");
@@ -490,13 +556,16 @@ function decodeBookmarkCursor(raw: unknown): { sortTs: string; adId: string } | 
       bytes[i] = bin.charCodeAt(i);
     }
     const parsed = JSON.parse(new TextDecoder().decode(bytes));
-    const sortTs = typeof parsed?.sortTs === "string" ? parsed.sortTs.trim() : "";
-    const adId = typeof parsed?.adId === "string" ? parsed.adId.trim() : "";
-    const parsedMs = sortTs ? Date.parse(sortTs) : NaN;
-    if (!sortTs || !UUID_REGEX.test(adId) || !Number.isFinite(parsedMs)) {
+    const sortTs = normalizeIsoPreservingMicrosEdge(parsed?.sortTs);
+    const adId = typeof parsed?.adId === "string" ? parsed.adId.trim().toLowerCase() : "";
+    if (!sortTs || !UUID_REGEX.test(adId)) {
       return null;
     }
-    return { sortTs: new Date(parsedMs).toISOString(), adId };
+    return {
+      sortTs,
+      adId,
+      pinnedAt: normalizeIsoPreservingMicrosEdge(parsed?.pinnedAt),
+    };
   } catch {
     return null;
   }
@@ -823,15 +892,30 @@ export async function handleGetBookmarks(
   let viewerRow: { id?: unknown; mutuals?: unknown } | null = null;
 
   try {
-    const [pageRes, viewerRes] = await Promise.all([
+    const [initialPageRes, viewerRes] = await Promise.all([
       supabaseReadOnly.rpc("get_user_bookmarks_page_atomic", {
         p_user_email: cleanEmail,
         p_limit: limit,
         p_cursor_sort_ts: decodedCursor?.sortTs ?? null,
         p_cursor_ad_id: decodedCursor?.adId ?? null,
+        p_cursor_pinned_at: decodedCursor?.pinnedAt ?? null,
       }),
       supabaseReadOnly.from("users").select("id, mutuals").eq("email", cleanEmail).maybeSingle(),
     ]);
+
+    let pageRes = initialPageRes;
+    if (
+      pageRes?.error &&
+      (String(pageRes.error?.code || "") === "PGRST202" ||
+        String(pageRes.error?.code || "") === "42883")
+    ) {
+      pageRes = await supabaseReadOnly.rpc("get_user_bookmarks_page_atomic", {
+        p_user_email: cleanEmail,
+        p_limit: limit,
+        p_cursor_sort_ts: decodedCursor?.sortTs ?? null,
+        p_cursor_ad_id: decodedCursor?.adId ?? null,
+      });
+    }
 
     viewerRow = viewerRes?.data || null;
     const viewerUuid =
@@ -854,22 +938,48 @@ export async function handleGetBookmarks(
       rawPageRows = pageRes.data as Array<Record<string, unknown>>;
     } else {
       const effectiveUserId = await getEffectiveUserId();
-      let fallbackQuery = supabaseReadOnly
-        .from("ad_bookmarks")
-        .select("ad_id, created_at");
-      fallbackQuery = effectiveUserId
-        ? fallbackQuery.eq("user_id", effectiveUserId)
-        : fallbackQuery.eq("user_email", cleanEmail);
-      fallbackQuery = fallbackQuery
-        .order("created_at", { ascending: false })
-        .order("ad_id", { ascending: false })
-        .limit(limit + 1);
-      if (decodedCursor) {
-        fallbackQuery = fallbackQuery.or(
-          `created_at.lt.${decodedCursor.sortTs},and(created_at.eq.${decodedCursor.sortTs},ad_id.lt.${decodedCursor.adId})`,
-        );
+      const buildFbQuery = (cols: string, includeUnpinnedFilter: boolean) => {
+        let q = supabaseReadOnly.from("ad_bookmarks").select(cols);
+        q = effectiveUserId ? q.eq("user_id", effectiveUserId) : q.eq("user_email", cleanEmail);
+        if (includeUnpinnedFilter && decodedCursor && !decodedCursor.pinnedAt && typeof q.is === "function") {
+          q = q.is("pinned_at", null);
+        }
+        q = q.order("created_at", { ascending: false }).order("ad_id", { ascending: false }).limit(limit + 1);
+        if (decodedCursor && !decodedCursor.pinnedAt) {
+          q = q.or(
+            `created_at.lt.${decodedCursor.sortTs},and(created_at.eq.${decodedCursor.sortTs},ad_id.lt.${decodedCursor.adId})`,
+          );
+        }
+        return q;
+      };
+      const fetchFbPinnedRows = async (): Promise<Array<Record<string, unknown>>> => {
+        if (decodedCursor && !decodedCursor.pinnedAt) return [];
+        try {
+          let pq = supabaseReadOnly.from("ad_bookmarks").select("ad_id, created_at, pinned_at");
+          if (typeof pq?.not !== "function") return [];
+          pq = effectiveUserId ? pq.eq("user_id", effectiveUserId) : pq.eq("user_email", cleanEmail);
+          pq = pq.not("pinned_at", "is", null);
+          if (typeof pq.order === "function") {
+            pq = pq.order("pinned_at", { ascending: false }).order("ad_id", { ascending: false });
+          }
+          const pinnedRes = await pq.limit(10);
+          if (pinnedRes?.error || !Array.isArray(pinnedRes?.data)) return [];
+          return pinnedRes.data as Array<Record<string, unknown>>;
+        } catch {
+          return [];
+        }
+      };
+
+      let fbRes = await buildFbQuery("ad_id, created_at, pinned_at", true);
+      const supportsPinnedCol = !(
+        fbRes?.error &&
+        (String(fbRes.error?.code || "") === "42703" ||
+          /does not exist|schema cache/i.test(String(fbRes.error?.message || "")))
+      );
+      if (!supportsPinnedCol) {
+        fbRes = await buildFbQuery("ad_id, created_at", false);
       }
-      const { data: fbRows, error: fbErr } = await fallbackQuery;
+      const { data: fbRows, error: fbErr } = fbRes;
       if (fbErr) {
         recordEdgeDbFailure(fbErr);
         return jsonResponse(
@@ -878,18 +988,66 @@ export async function handleGetBookmarks(
           { "Retry-After": "15", "X-Guard": "DB-SHED" },
         );
       }
+      const extraPinnedRows = supportsPinnedCol ? await fetchFbPinnedRows() : [];
       recordEdgeDbSuccess();
-      rawPageRows = Array.isArray(fbRows) ? (fbRows as Array<Record<string, unknown>>) : [];
+      const baseFb = Array.isArray(fbRows) ? (fbRows as Array<Record<string, unknown>>) : [];
+      const seenFbIds = new Set<string>();
+      const rawFb: Array<Record<string, unknown>> = [];
+      for (const r of [...extraPinnedRows, ...baseFb]) {
+        const id = String(r?.ad_id || "");
+        if (!id || seenFbIds.has(id)) continue;
+        seenFbIds.add(id);
+        rawFb.push(r);
+      }
+      rawPageRows = [...rawFb]
+        .sort((a, b) => {
+          const ap = normalizeIsoPreservingMicrosEdge(a.pinned_at);
+          const bp = normalizeIsoPreservingMicrosEdge(b.pinned_at);
+          const aPinned = Boolean(ap);
+          const bPinned = Boolean(bp);
+          if (aPinned !== bPinned) return aPinned ? -1 : 1;
+          if (aPinned && bPinned) {
+            const pDiff = compareIsoDescEdge(ap, bp);
+            if (pDiff !== 0) return pDiff;
+            return String(b.ad_id || "").localeCompare(String(a.ad_id || ""));
+          }
+          const sDiff = compareIsoDescEdge(
+            normalizeIsoPreservingMicrosEdge(a.created_at),
+            normalizeIsoPreservingMicrosEdge(b.created_at),
+          );
+          if (sDiff !== 0) return sDiff;
+          return String(b.ad_id || "").localeCompare(String(a.ad_id || ""));
+        })
+        .filter((r) => {
+          if (!decodedCursor) return true;
+          const rp = normalizeIsoPreservingMicrosEdge(r.pinned_at);
+          if (decodedCursor.pinnedAt) {
+            if (!rp) return true;
+            const cmp = compareIsoDescEdge(decodedCursor.pinnedAt, rp);
+            if (cmp === 0) return String(r.ad_id || "") < decodedCursor.adId;
+            return cmp < 0;
+          }
+          if (rp) return false;
+          const rs = normalizeIsoPreservingMicrosEdge(r.created_at);
+          const cmp = compareIsoDescEdge(decodedCursor.sortTs, rs);
+          if (cmp === 0) return String(r.ad_id || "") < decodedCursor.adId;
+          return cmp < 0;
+        });
     }
 
     const hasMore = rawPageRows.length > limit;
     const rows = hasMore ? rawPageRows.slice(0, limit) : rawPageRows;
     const lastRow = rows.length > 0 ? rows[rows.length - 1] : null;
+    const lastRowPinnedAt =
+      lastRow && typeof lastRow.pinned_at === "string" && lastRow.pinned_at.trim()
+        ? lastRow.pinned_at.trim()
+        : null;
     const nextCursor =
       hasMore && lastRow
         ? encodeBookmarkCursor(
             String(lastRow.sort_ts || lastRow.bookmarked_at || lastRow.created_at || new Date().toISOString()),
             String(lastRow.ad_id || ""),
+            lastRowPinnedAt,
           )
         : null;
 
@@ -909,6 +1067,9 @@ export async function handleGetBookmarks(
         ads: [],
         profiles: {},
         bookmarkedAdIds: [],
+        pinnedAdIds: [],
+        pinnedCount: 0,
+        maxPins: 3,
         unreadCount: 0,
         nextCursor: null,
         hasMore: false,
@@ -932,6 +1093,9 @@ export async function handleGetBookmarks(
         ads: [],
         profiles: {},
         bookmarkedAdIds: [],
+        pinnedAdIds: [],
+        pinnedCount: 0,
+        maxPins: 3,
         unreadCount: 0,
         nextCursor: null,
         hasMore: false,
@@ -1290,6 +1454,8 @@ export async function handleGetBookmarks(
         user_poll_vote: userPollVote,
         allow_bookmark: ad.allow_bookmark !== false,
         is_bookmarked: true,
+        is_pinned: Boolean(normalizeIsoPreservingMicrosEdge(r.pinned_at)),
+        pinned_at: normalizeIsoPreservingMicrosEdge(r.pinned_at),
         is_earned: earnedByAd.has(id),
         is_seen: seenByAd.has(id),
         bookmarked_at: r.bookmarked_at || r.created_at,
@@ -1348,11 +1514,60 @@ export async function handleGetBookmarks(
       );
     }
 
+    const pinnedAdIds = orderedAds
+      .filter((a) => Boolean(a.is_pinned && a.pinned_at))
+      .map((a) => String(a.id || ""))
+      .filter(Boolean);
+
+    let totalPinnedCount = pinnedAdIds.length;
+    if (hasMore && !decodedCursor && pinnedAdIds.length === limit && limit < 3) {
+      try {
+        let pq = supabaseReadOnly.from("ad_bookmarks").select("ad_id, pinned_at");
+        if (typeof pq?.not === "function") {
+          pq = pq.eq("user_email", cleanEmail).not("pinned_at", "is", null);
+          if (typeof pq.order === "function") {
+            pq = pq.order("pinned_at", { ascending: false }).order("ad_id", { ascending: false });
+          }
+          const pRes = await pq.limit(10);
+          if (!pRes?.error && Array.isArray(pRes?.data)) {
+            const pIds = (pRes.data as Array<Record<string, unknown>>)
+              .map((r) => String(r?.ad_id || "").trim())
+              .filter(Boolean);
+            if (pIds.length > 0) {
+              const { data: activePinRows } = await supabaseReadOnly
+                .from("addsactive")
+                .select("id, completed_at, is_paused, impressions, impression_count, is_admin_post, cost_per_impression, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at")
+                .in("id", pIds);
+              if (Array.isArray(activePinRows)) {
+                const nowCheck = Date.now();
+                totalPinnedCount = Math.max(
+                  pinnedAdIds.length,
+                  (activePinRows as Array<Record<string, unknown>>).filter((ad) => {
+                    const tgt = Number(ad.impressions || 0);
+                    const cnt = Number(ad.impression_count || 0);
+                    const pl = computeCampaignBroadeningPlanEdge(ad, nowCheck);
+                    return (
+                      !ad.completed_at &&
+                      !pl.isExpiredPlatformPost &&
+                      (tgt <= 0 || cnt < tgt)
+                    );
+                  }).length,
+                );
+              }
+            }
+          }
+        }
+      } catch {}
+    }
+
     return jsonResponse({
       success: true,
       ads: sanitizedAds,
       profiles,
       bookmarkedAdIds,
+      pinnedAdIds,
+      pinnedCount: totalPinnedCount,
+      maxPins: 3,
       unreadCount: 0,
       nextCursor,
       hasMore,
@@ -1446,6 +1661,8 @@ export async function handleToggleBookmark(
   let isBookmarked = false;
   let bookmarkCount = 0;
   let changed = true;
+  let wasPinned: boolean | undefined;
+  let pinCount: number | undefined;
   let skippedAdCounter = false;
 
   try {
@@ -1473,30 +1690,49 @@ export async function handleToggleBookmark(
       recordEdgeDbSuccess();
       const resObj = data as Record<string, unknown>;
       if (resObj.success === false) {
+        const errCode = String(resObj.code || "");
+        const errStatus =
+          errCode === "AD_EXPIRED"
+            ? 410
+            : errCode === "BOOKMARK_DISABLED" || errCode === "BOOKMARK_RESTRICTED"
+            ? 403
+            : errCode === "BUSY"
+            ? 503
+            : 400;
         return jsonResponse(
           { success: false, code: resObj.code, error: resObj.error },
-          resObj.code === "AD_EXPIRED"
-            ? 410
-            : resObj.code === "BOOKMARK_DISABLED" || resObj.code === "BOOKMARK_RESTRICTED"
-            ? 403
-            : 400,
+          errStatus,
+          errStatus === 503 ? { "Retry-After": "15" } : undefined,
         );
       }
       isBookmarked = Boolean(resObj.bookmarked);
       bookmarkCount = Math.max(0, Number(resObj.bookmarkCount || 0));
       changed = resObj.changed !== undefined ? Boolean(resObj.changed) : true;
+      if (resObj.wasPinned !== undefined) {
+        wasPinned = Boolean(resObj.wasPinned);
+      }
+      if (resObj.pinCount !== undefined && resObj.pinCount !== null) {
+        pinCount = Math.max(0, Number(resObj.pinCount || 0));
+      }
     } else {
       // Fallback direct table toggle when RPC is unavailable
       const userId = await getToggleUserId();
-      let existingQuery = supabaseAdmin
-        .from("ad_bookmarks")
-        .select("id");
-      existingQuery = userId
-        ? existingQuery.eq("user_id", userId)
-        : existingQuery.eq("user_email", cleanEmail);
-      const { data: existing, error: existingErr } = await existingQuery
-        .eq("ad_id", adId)
-        .maybeSingle();
+      const lookupExisting = async (cols: string) => {
+        let q = supabaseAdmin.from("ad_bookmarks").select(cols);
+        q = userId ? q.eq("user_id", userId) : q.eq("user_email", cleanEmail);
+        return await q.eq("ad_id", adId).maybeSingle();
+      };
+      let existingRes = await lookupExisting("id, pinned_at");
+      const supportsPinnedCol = !(
+        existingRes?.error &&
+        (String(existingRes.error?.code || "") === "42703" ||
+          /does not exist|schema cache/i.test(String(existingRes.error?.message || "")))
+      );
+      if (!supportsPinnedCol) {
+        existingRes = await lookupExisting("id");
+      }
+      const existing = existingRes?.data;
+      const existingErr = existingRes?.error;
       if (existingErr) {
         recordEdgeDbFailure(existingErr);
         console.error("bookmarks toggle lookup error:", existingErr.message || existingErr);
@@ -1505,6 +1741,9 @@ export async function handleToggleBookmark(
 
       if (action === "remove" || (action === "toggle" && existing)) {
         if (existing) {
+          wasPinned = supportsPinnedCol
+            ? Boolean((existing as Record<string, unknown>).pinned_at)
+            : undefined;
           let delQuery = supabaseAdmin
             .from("ad_bookmarks")
             .delete();
@@ -1520,15 +1759,17 @@ export async function handleToggleBookmark(
           }
           changed = true;
         } else {
+          wasPinned = supportsPinnedCol ? false : undefined;
           changed = false;
         }
         isBookmarked = false;
       } else {
-        let { data: activeAd, error: activeAdErr } = await supabaseReadOnly
+        const { data: initialActiveAd, error: activeAdErr } = await supabaseReadOnly
           .from("addsactive")
           .select("id, completed_at, is_paused, impressions, impression_count, allow_bookmark")
           .eq("id", adId)
           .maybeSingle();
+        let activeAd = initialActiveAd;
         if (activeAdErr) {
           const fb = await supabaseReadOnly
             .from("addsactive")
@@ -1574,7 +1815,21 @@ export async function handleToggleBookmark(
         .select("id", { count: "exact", head: true })
         .eq("ad_id", adId);
       bookmarkCount = Number(count || 0);
-      await supabaseAdmin.from("addsactive").update({ bookmark_count: bookmarkCount }).eq("id", adId);
+      const adUpdatePayload: Record<string, number> = { bookmark_count: bookmarkCount };
+      if (supportsPinnedCol && changed && !isBookmarked && wasPinned) {
+        try {
+          const { data: pinRow } = await supabaseReadOnly
+            .from("addsactive")
+            .select("pin_count")
+            .eq("id", adId)
+            .maybeSingle();
+          if (pinRow && typeof (pinRow as Record<string, unknown>).pin_count === "number") {
+            pinCount = Math.max(0, Number((pinRow as Record<string, unknown>).pin_count) - 1);
+            adUpdatePayload.pin_count = pinCount;
+          }
+        } catch {}
+      }
+      await supabaseAdmin.from("addsactive").update(adUpdatePayload).eq("id", adId);
       skippedAdCounter = false;
       recordEdgeDbSuccess();
     }
@@ -1658,7 +1913,9 @@ export async function handleToggleBookmark(
       success: true,
       bookmarked: isBookmarked,
       changed,
+      ...(wasPinned !== undefined ? { wasPinned } : {}),
       bookmarkCount,
+      ...(pinCount !== undefined ? { pinCount } : {}),
       ...(typeof nextTotal === "number" ? { totalBookmarks: nextTotal } : {}),
     });
   } finally {
@@ -1731,8 +1988,10 @@ async function atomicEnqueueBookmarkMessageEdge(params: {
         await upstashPipeline([
           ["HSET", bucketKey, adId, pendingVal],
           ["EXPIRE", bucketKey, String(BOOKMARK_MSG_PENDING_TTL_SEC)],
+          ["HINCRBY", "queue:{bm_meta}:active_shards", String(shard), "1"],
           ["DEL", detailKey],
-          ["DEL", campaignsKey, edgeCampaignsKey],
+          ["DEL", campaignsKey],
+          ["DEL", edgeCampaignsKey],
         ]).catch(() => null);
         return { ok: true, queueDepth: Math.max(1, Number(arr[2] || 1)) };
       }
@@ -1784,8 +2043,10 @@ async function atomicEnqueueBookmarkMessageEdge(params: {
     ["RPUSH", shardKey, packed],
     ["HSET", bucketKey, adId, pendingVal],
     ["EXPIRE", bucketKey, String(BOOKMARK_MSG_PENDING_TTL_SEC)],
+    ["HINCRBY", "queue:{bm_meta}:active_shards", String(shard), "1"],
     ["DEL", detailKey],
-    ["DEL", campaignsKey, edgeCampaignsKey],
+    ["DEL", campaignsKey],
+    ["DEL", edgeCampaignsKey],
   ]).catch(() => null);
 
   if (Array.isArray(enqueuePipe) && !enqueuePipe[0]?.error) {
@@ -2322,5 +2583,120 @@ export async function handleSendBookmarkMessage(
     });
   } finally {
     releaseWrite();
+  }
+}
+
+export async function handlePinBookmark(
+  // deno-lint-ignore no-explicit-any
+  supabaseAdmin: any,
+  cleanEmail: string,
+  body: Record<string, unknown>,
+): Promise<Response> {
+  const adId = String(body?.adId || body?.ad_id || "").trim();
+  const rawAction = String(body?.pinAction || body?.bookmarkAction || body?.mode || "toggle")
+    .toLowerCase()
+    .trim();
+  const action = rawAction === "pin" ? "pin" : rawAction === "unpin" ? "unpin" : "toggle";
+
+  if (!UUID_REGEX.test(adId)) {
+    return errorResponse("Invalid ad identifier.", 400);
+  }
+
+  const releaseSlot = !isEdgeDbCircuitOpen() ? tryAcquireEdgeDbSlot("write") : null;
+  if (!releaseSlot) {
+    return jsonResponse(
+      {
+        success: false,
+        code: "DB_BUSY",
+        error: "Bookmark service is temporarily busy. Please try again.",
+      },
+      503,
+      { "Retry-After": "15", "X-Guard": "DB-SHED" },
+    );
+  }
+
+  try {
+    const { data, error } = await supabaseAdmin.rpc("pin_ad_bookmark_atomic", {
+      p_user_email: cleanEmail,
+      p_ad_id: adId,
+      p_action: action,
+    });
+
+    if (error) {
+      const code = String(error?.code || "");
+      if (code === "PGRST202" || code === "42883") {
+        return jsonResponse(
+          {
+            success: false,
+            code: "MIGRATION_REQUIRED",
+            error: "Pinning bookmarks is temporarily unavailable until the database update is applied.",
+          },
+          503,
+        );
+      }
+      recordEdgeDbFailure(error);
+      return errorResponse("Unable to update pinned bookmark right now.", 500);
+    }
+
+    if (!data || typeof data !== "object") {
+      recordEdgeDbFailure(new Error("Empty pin RPC response"));
+      return errorResponse("Unable to update pinned bookmark right now.", 500);
+    }
+
+    recordEdgeDbSuccess();
+    const resObj = data as Record<string, unknown>;
+    const pinnedAdIds = Array.isArray(resObj.pinnedAdIds)
+      ? resObj.pinnedAdIds.map((id: unknown) => String(id || "").trim()).filter(Boolean)
+      : undefined;
+    const pinnedCount =
+      resObj.pinnedCount !== undefined && resObj.pinnedCount !== null
+        ? Math.max(0, Number(resObj.pinnedCount || 0))
+        : undefined;
+    const maxPins =
+      resObj.maxPins !== undefined && resObj.maxPins !== null
+        ? Math.max(1, Number(resObj.maxPins || 3))
+        : 3;
+
+    if (resObj.success === false) {
+      const errCode = String(resObj.code || "PIN_FAILED");
+      const status =
+        errCode === "PIN_LIMIT_REACHED"
+          ? 409
+          : errCode === "NOT_BOOKMARKED"
+          ? 404
+          : errCode === "AD_EXPIRED"
+          ? 410
+          : errCode === "BUSY"
+          ? 503
+          : 400;
+      return jsonResponse(
+        {
+          success: false,
+          code: errCode,
+          error: String(resObj.error || "Unable to update pinned bookmark."),
+          ...(typeof pinnedCount === "number" ? { pinnedCount } : {}),
+          maxPins,
+          ...(pinnedAdIds ? { pinnedAdIds } : {}),
+        },
+        status,
+        status === 503 ? { "Retry-After": "15" } : undefined,
+      );
+    }
+
+    return jsonResponse({
+      success: true,
+      adId,
+      pinned: Boolean(resObj.pinned),
+      changed: resObj.changed !== undefined ? Boolean(resObj.changed) : true,
+      pinnedAt: typeof resObj.pinnedAt === "string" ? resObj.pinnedAt : null,
+      ...(typeof pinnedCount === "number" ? { pinnedCount } : {}),
+      maxPins,
+      ...(pinnedAdIds ? { pinnedAdIds } : {}),
+      ...(typeof resObj.pinCount === "number" && Number.isFinite(resObj.pinCount)
+        ? { pinCount: Math.max(0, Number(resObj.pinCount)) }
+        : {}),
+    });
+  } finally {
+    releaseSlot();
   }
 }

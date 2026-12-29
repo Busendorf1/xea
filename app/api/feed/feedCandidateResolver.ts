@@ -31,6 +31,21 @@ import {
   evaluateFreshCohortEnrollment,
   loadReservedSlotsByAdIds,
 } from "@/lib/ads/retargetCohort";
+import {
+  hasSufficientNewSignupSupply,
+  isNewSignupViewer,
+} from "@/lib/ads/deliveryControl";
+import { loadEligibleNewSignupCountsByAdIds } from "@/lib/ads/newSignupSupply";
+import {
+  type SavedAudienceMatchRow,
+  evaluateSavedAudienceDelivery,
+  extractRetargetAdvertiserId,
+} from "@/lib/ads/savedAudience";
+import {
+  fetchViewerRetargetCandidateAds,
+  loadSavedAudienceEnrolledCounts,
+  matchViewerSavedAudiences,
+} from "@/lib/ads/savedAudienceServer";
 import { cachePublisherBlockedState, l1BlockedPublisherCache } from "@/lib/ads/publisherBlockStatus";
 import { fetchActiveDeactivatedEmailSet } from "@/lib/security/deactivatedTombstone";
 
@@ -354,6 +369,18 @@ export async function resolveCachedFeedSlice(params: {
       const multiViewCandidateIds = Object.values(fetchedDetailsMap)
         .filter((a) => !a?.is_admin_post && Number(a?.user_frequency_cap || 1) > 1)
         .map((a) => String(a.id));
+      const retargetAdvIds = Array.from(
+        new Set(
+          Object.values(fetchedDetailsMap)
+            .map((a) => extractRetargetAdvertiserId(a as any))
+            .filter((id): id is string => Boolean(id))
+        )
+      );
+      const customRetargetAdIds = Object.values(fetchedDetailsMap)
+        .filter((a) => (a as any)?.retarget_spec?.mode === "custom")
+        .map((a) => String(a.id));
+      const viewerUuidForRetarget =
+        retargetAdvIds.length > 0 ? await resolveUserIdByEmail(emailKey).catch(() => null) : null;
 
       const cachedOwnerEmails = Array.from(
         new Set(
@@ -374,12 +401,21 @@ export async function resolveCachedFeedSlice(params: {
           ]
         : [];
 
+      const viewerIsNewSignup = isNewSignupViewer(viewerProfile?.created_at, nowMs);
+      const newSignupOnlyAds = Object.values(fetchedDetailsMap).filter((a: any) => {
+        if (!a?.allow_new_signups || a?.allow_smart_broadening !== false) return false;
+        return computeCampaignBroadeningPlan(a, nowMs).broadeningStage === 1;
+      });
+
       const [
         pendingImpDeltas,
         behaviorMatchedCachedAds,
         reservedSlotsByAdId,
+        savedAudienceMatches,
+        savedEnrolledByAdId,
         ownerFlagValues,
         ownerTombstoneRes,
+        recentNewSignupCountsByAdId,
       ] = await Promise.all([
         getPendingImpressionDeltas(slicedIds, { includeL1: true }).catch(() => ({} as Record<string, number>)),
         filterBehavioralAds(Object.values(fetchedDetailsMap)),
@@ -387,6 +423,20 @@ export async function resolveCachedFeedSlice(params: {
           ? raceWithTimeout(
               loadReservedSlotsByAdIds(multiViewCandidateIds, supabaseReadOnly),
               1000,
+              () => ({} as Record<string, number>)
+            )
+          : Promise.resolve({} as Record<string, number>),
+        viewerUuidForRetarget && retargetAdvIds.length > 0
+          ? raceWithTimeout(
+              matchViewerSavedAudiences(viewerUuidForRetarget, retargetAdvIds, supabaseReadOnly),
+              900,
+              () => new Map<string, SavedAudienceMatchRow>()
+            )
+          : Promise.resolve(new Map<string, SavedAudienceMatchRow>()),
+        customRetargetAdIds.length > 0
+          ? raceWithTimeout(
+              loadSavedAudienceEnrolledCounts(customRetargetAdIds, supabaseReadOnly),
+              900,
               () => ({} as Record<string, number>)
             )
           : Promise.resolve({} as Record<string, number>),
@@ -404,6 +454,13 @@ export async function resolveCachedFeedSlice(params: {
               () => ({ set: new Set<string>(), errored: true })
             )
           : Promise.resolve({ set: new Set<string>(), errored: false }),
+        newSignupOnlyAds.length > 0
+          ? raceWithTimeout(
+              loadEligibleNewSignupCountsByAdIds(newSignupOnlyAds),
+              400,
+              () => ({} as Record<string, number | null>)
+            )
+          : Promise.resolve({} as Record<string, number | null>),
         verifyCandidateImpressionsFromDb(slicedIds),
       ]);
       const blockedOwnersSet = new Set<string>();
@@ -441,7 +498,9 @@ export async function resolveCachedFeedSlice(params: {
       }
       const behaviorAllowedIds = new Set(behaviorMatchedCachedAds.map((a) => String(a.id)));
 
-      const strictCacheAds: Ad[] = [];
+      const strictRetargetedAds: Ad[] = [];
+      const strictNewSignupsAds: Ad[] = [];
+      const strictFreshAds: Ad[] = [];
 
       for (const id of slicedIds) {
         const ad = fetchedDetailsMap[id];
@@ -473,6 +532,43 @@ export async function resolveCachedFeedSlice(params: {
         }
 
         const imp = userImpressionMap.get(ad.id);
+        const retargetAdvId = extractRetargetAdvertiserId(ad as any);
+        const savedDecision = (ad as any).retarget_spec
+          ? evaluateSavedAudienceDelivery({
+              rawSpec: (ad as any).retarget_spec,
+              viewerMatch: retargetAdvId ? savedAudienceMatches.get(retargetAdvId) ?? null : null,
+              alreadyEnrolledViews: Math.max(0, Number(imp?.view_count || 0)),
+              savedEnrolledCount: Math.max(
+                0,
+                Number(savedEnrolledByAdId[ad.id] ?? (ad as any).saved_audience_enrolled ?? 0)
+              ),
+              broadeningStage: plan.broadeningStage,
+              nowMs,
+              adCreatedAt: (ad as any).created_at ?? null,
+            })
+          : null;
+        if (savedDecision && !savedDecision.eligible) continue;
+
+        const hasCapOverride =
+          savedDecision?.effectiveCapOverride !== null &&
+          savedDecision?.effectiveCapOverride !== undefined;
+        const effectiveUserCap = hasCapOverride
+          ? Math.max(plan.effectiveUserCap, savedDecision!.effectiveCapOverride!)
+          : plan.effectiveUserCap;
+        const useSavedCapSchedule =
+          hasCapOverride && savedDecision!.effectiveCapOverride! > plan.effectiveUserCap;
+        const savedDailyUserCap = useSavedCapSchedule
+          ? Math.max(1, Math.ceil(effectiveUserCap / Math.max(1, Number((ad as any).campaign_days || 1))))
+          : plan.dailyUserCap;
+        const effectiveDailyUserCap = Math.max(plan.dailyUserCap, savedDailyUserCap);
+        const effectiveMinSpacingMs = useSavedCapSchedule
+          ? effectiveUserCap <= 1
+            ? plan.durationMs * 2
+            : effectiveDailyUserCap > 12
+            ? Math.max(5 * 60_000, Math.floor(86_400_000 / Math.max(1, effectiveDailyUserCap)))
+            : Math.max(2 * 3600_000, Math.min(86_400_000, Math.floor(86_400_000 / Math.max(1, effectiveDailyUserCap))))
+          : plan.minSpacingMs;
+
         const isToday = imp?.last_viewed_at && imp.last_viewed_at.slice(0, 10) === todayDate;
         const viewsToday = Math.max(
           Number(todayPacingMap[ad.id] || 0),
@@ -481,40 +577,40 @@ export async function resolveCachedFeedSlice(params: {
         );
         const rawTotalViews = imp
           ? imp.view_count || 0
-          : seenAdIdsSet.has(ad.id)
+          : !ad.is_admin_post && seenAdIdsSet.has(ad.id)
           ? plan.baseUserCap
           : 0;
         const totalViews = Math.max(rawTotalViews, viewsToday);
 
-        const explicitAdminCap =
-          ad.is_admin_post && Number(ad.user_frequency_cap) > 0
-            ? Math.max(1, Math.floor(Number(ad.user_frequency_cap)))
-            : null;
         if (isMutualTargetViewer && totalViews >= 1) continue;
-        if (!isMutualTargetViewer && !ad.is_admin_post && totalViews >= plan.effectiveUserCap) continue;
-        if (explicitAdminCap !== null && totalViews >= explicitAdminCap) continue;
+        if (!isMutualTargetViewer && totalViews >= effectiveUserCap) continue;
 
         if (totalViews > 0) {
-          if (!ad.is_admin_post && viewsToday >= plan.dailyUserCap) continue;
+          if (viewsToday >= effectiveDailyUserCap) continue;
           if (imp?.last_viewed_at) {
             const lastViewedMs = new Date(imp.last_viewed_at).getTime();
-            if (!isNaN(lastViewedMs) && nowMs - lastViewedMs < plan.minSpacingMs) {
+            if (!isNaN(lastViewedMs) && nowMs - lastViewedMs < effectiveMinSpacingMs) {
               continue;
             }
           }
-        } else if (!isMutualTargetViewer && !ad.is_admin_post && plan.effectiveUserCap > 1) {
+        } else if (!isMutualTargetViewer && !ad.is_admin_post && !savedDecision?.isSavedViewer && effectiveUserCap > 1) {
           const reservedSlots = Number(reservedSlotsByAdId[ad.id] || 0);
-          if (reservedSlots > 0 || (impressionsTarget > 0 && impressionsTarget - impressionCount < plan.effectiveUserCap)) {
+          if (reservedSlots > 0 || (impressionsTarget > 0 && impressionsTarget - impressionCount < effectiveUserCap)) {
             const cohortCheck = evaluateFreshCohortEnrollment({
               impressionsTarget,
               impressionCount,
-              effectiveUserCap: plan.effectiveUserCap,
+              effectiveUserCap,
               broadeningStage: plan.broadeningStage,
               reservedSlots,
               isPlatformPost: plan.isPlatformPost,
             });
             if (!cohortCheck.allowed) continue;
           }
+        }
+
+        if (savedDecision?.bypassTargeting) {
+          strictRetargetedAds.push(ad);
+          continue;
         }
 
         const check = evaluateAdTargeting(
@@ -526,13 +622,49 @@ export async function resolveCachedFeedSlice(params: {
           }
         );
         if (check.matches) {
-          strictCacheAds.push(ad);
+          const strictNicheCheck = plan.allowNewSignups
+            ? evaluateAdTargeting(
+                ad as any,
+                { ...viewerProfile, email: emailKey },
+                { broadeningStage: 0 }
+              )
+            : { matches: false };
+          if (
+            !isMutualTargetViewer &&
+            !savedDecision?.isSavedViewer &&
+            totalViews === 0 &&
+            plan.broadeningStage === 1 &&
+            plan.allowNewSignups &&
+            !plan.allowSmartBroadening
+          ) {
+            const supplyReady = hasSufficientNewSignupSupply({
+              availableNewSignups: Object.prototype.hasOwnProperty.call(
+                recentNewSignupCountsByAdId,
+                ad.id
+              )
+                ? recentNewSignupCountsByAdId[ad.id]
+                : null,
+              remainingImpressions:
+                plan.remainingImpressions ?? Math.max(0, impressionsTarget - impressionCount),
+              effectiveUserCap,
+            });
+            if (supplyReady && !(viewerIsNewSignup && strictNicheCheck.matches)) {
+              continue;
+            }
+          }
+          if (totalViews > 0 || savedDecision?.prioritize) {
+            strictRetargetedAds.push(ad);
+          } else if (plan.prioritizeNewSignups && viewerIsNewSignup && strictNicheCheck.matches) {
+            strictNewSignupsAds.push(ad);
+          } else {
+            strictFreshAds.push(ad);
+          }
         }
         // Stage 0 ads must NEVER relax paid psychographic targeting — relaxation is only permitted
         // once a campaign reaches broadeningStage >= 1 (handled directly in `check` above).
       }
 
-      pageAds = strictCacheAds.slice(0, limit);
+      pageAds = [...strictRetargetedAds, ...strictNewSignupsAds, ...strictFreshAds].slice(0, limit);
     }
 
     cacheHit = !(offset === 0 && uniqueCachedIds.length > 0 && pageAds.length === 0);
@@ -562,6 +694,7 @@ export async function resolveColdFeedPool(params: {
   profilesCacheKey: string;
   legacyAdsCacheKey: string;
   seenAdsSetKey: string;
+  feedPoolVersion?: string;
   filterBehavioralAds: <T extends Record<string, any>>(ads: T[]) => Promise<T[]>;
   verifyCandidateImpressionsFromDb: (ids: string[]) => Promise<void>;
 }): Promise<Ad[]> {
@@ -584,6 +717,7 @@ export async function resolveColdFeedPool(params: {
     profilesCacheKey,
     legacyAdsCacheKey,
     seenAdsSetKey,
+    feedPoolVersion = "0",
     filterBehavioralAds,
     verifyCandidateImpressionsFromDb,
   } = params;
@@ -597,28 +731,42 @@ export async function resolveColdFeedPool(params: {
     viewerCategories
   );
 
-  // Also include cross-country active ads that explicitly target this viewer via mutual_targets
+  // Also include cross-country active ads that explicitly target this viewer via mutual_targets or saved audience history
+  let coldViewerUuid: string | null = null;
   if (emailKey) {
     try {
-      const fetchMutualAds = async (selectFields: string) => {
-        const mQ: any = supabaseReadOnly
-          .from("addsactive")
-          .select(selectFields)
-          .is("completed_at", null)
-          .or("is_paused.is.null,is_paused.eq.false");
-        if (typeof mQ?.contains !== "function") return { data: null, error: null };
-        return raceWithTimeout(
-          mQ.contains("mutual_targets", [emailKey]).limit(25),
-          1200,
-          () => ({ data: null, error: null }) as any
-        );
-      };
-      let mutualRes = await fetchMutualAds(AD_SELECT_FIELDS);
-      if (mutualRes?.error) {
-        mutualRes = await fetchMutualAds(AD_SELECT_FIELDS_FALLBACK);
-      }
+      coldViewerUuid = await resolveUserIdByEmail(emailKey).catch(() => null);
+      const [mutualRes, retargetCrossAds] = await Promise.all([
+        (async () => {
+          const fetchMutualAds = async (selectFields: string) => {
+            const mQ: any = supabaseReadOnly
+              .from("addsactive")
+              .select(selectFields)
+              .is("completed_at", null)
+              .or("is_paused.is.null,is_paused.eq.false");
+            if (typeof mQ?.contains !== "function") return { data: null, error: null };
+            return raceWithTimeout(
+              mQ.contains("mutual_targets", [emailKey]).limit(25),
+              1200,
+              () => ({ data: null, error: null }) as any
+            );
+          };
+          let res = await fetchMutualAds(AD_SELECT_FIELDS);
+          if (res?.error) {
+            res = await fetchMutualAds(AD_SELECT_FIELDS_FALLBACK);
+          }
+          return res;
+        })(),
+        coldViewerUuid
+          ? raceWithTimeout(
+              fetchViewerRetargetCandidateAds(coldViewerUuid, AD_SELECT_FIELDS, supabaseReadOnly),
+              1000,
+              () => [] as any[]
+            )
+          : Promise.resolve([] as any[]),
+      ]);
+      const seenIds = new Set(rawAds.map((a: any) => String(a?.id || "")));
       if (!mutualRes?.error && Array.isArray(mutualRes?.data) && mutualRes.data.length > 0) {
-        const seenIds = new Set(rawAds.map((a: any) => String(a?.id || "")));
         for (const mAd of mutualRes.data) {
           if (mAd?.id && !seenIds.has(String(mAd.id))) {
             rawAds.push(mAd);
@@ -626,10 +774,21 @@ export async function resolveColdFeedPool(params: {
           }
         }
       }
+      if (Array.isArray(retargetCrossAds) && retargetCrossAds.length > 0) {
+        for (const rAd of retargetCrossAds) {
+          if (rAd?.id && !seenIds.has(String(rAd.id))) {
+            rawAds.push(rAd);
+            seenIds.add(String(rAd.id));
+          }
+        }
+      }
     } catch {}
   }
 
   let reservedSlotsByAdId: Record<string, number> = {};
+  let savedAudienceMatches = new Map<string, SavedAudienceMatchRow>();
+  let savedEnrolledByAdId: Record<string, number> = {};
+  let recentNewSignupCountsByAdIdCold: Record<string, number | null> = {};
   if (rawAds.length > 0) {
     const coldCandidateIds = rawAds
       .map((a: any) => String(a?.id || ""))
@@ -638,7 +797,22 @@ export async function resolveColdFeedPool(params: {
       .filter((a: any) => !a?.is_admin_post && Number(a?.user_frequency_cap || 1) > 1)
       .map((a: any) => String(a.id))
       .filter(Boolean);
-    const [pendingColdImps, loadedReserved] = await Promise.all([
+    const coldRetargetAdvIds = Array.from(
+      new Set(
+        rawAds
+          .map((a: any) => extractRetargetAdvertiserId(a))
+          .filter((id): id is string => Boolean(id))
+      )
+    );
+    const coldCustomRetargetIds = rawAds
+      .filter((a: any) => a?.retarget_spec?.mode === "custom")
+      .map((a: any) => String(a.id))
+      .filter(Boolean);
+    const coldNewSignupOnlyAds = rawAds.filter((a: any) => {
+      if (!a?.allow_new_signups || a?.allow_smart_broadening !== false) return false;
+      return computeCampaignBroadeningPlan(a, nowMs).broadeningStage === 1;
+    });
+    const [pendingColdImps, loadedReserved, loadedSavedMatches, loadedSavedEnrolled, loadedNewSignupCounts] = await Promise.all([
       getPendingImpressionDeltas(coldCandidateIds, { includeL1: true }).catch(
         () => ({} as Record<string, number>)
       ),
@@ -649,9 +823,33 @@ export async function resolveColdFeedPool(params: {
             () => ({} as Record<string, number>)
           )
         : Promise.resolve({} as Record<string, number>),
+      coldViewerUuid && coldRetargetAdvIds.length > 0
+        ? raceWithTimeout(
+            matchViewerSavedAudiences(coldViewerUuid, coldRetargetAdvIds, supabaseReadOnly),
+            900,
+            () => new Map<string, SavedAudienceMatchRow>()
+          )
+        : Promise.resolve(new Map<string, SavedAudienceMatchRow>()),
+      coldCustomRetargetIds.length > 0
+        ? raceWithTimeout(
+            loadSavedAudienceEnrolledCounts(coldCustomRetargetIds, supabaseReadOnly),
+            900,
+            () => ({} as Record<string, number>)
+          )
+        : Promise.resolve({} as Record<string, number>),
+      coldNewSignupOnlyAds.length > 0
+        ? raceWithTimeout(
+            loadEligibleNewSignupCountsByAdIds(coldNewSignupOnlyAds),
+            400,
+            () => ({} as Record<string, number | null>)
+          )
+        : Promise.resolve({} as Record<string, number | null>),
       verifyCandidateImpressionsFromDb(coldCandidateIds),
     ]);
     reservedSlotsByAdId = loadedReserved;
+    savedAudienceMatches = loadedSavedMatches;
+    savedEnrolledByAdId = loadedSavedEnrolled;
+    recentNewSignupCountsByAdIdCold = loadedNewSignupCounts;
     if (Object.keys(pendingColdImps).length > 0) {
       rawAds = rawAds.map((a: any) => {
         const delta = a?.id ? Number(pendingColdImps[String(a.id)] || 0) : 0;
@@ -677,6 +875,9 @@ export async function resolveColdFeedPool(params: {
     todayDate,
     nowMs,
     reservedSlotsByAdId,
+    savedAudienceMatches,
+    savedEnrolledByAdId,
+    recentNewSignupCountByAdId: recentNewSignupCountsByAdIdCold,
   });
   const orderedCandidateAds = built.orderedCandidateAds;
   const completedOrCappedAdIds = built.completedOrCappedAdIds;
@@ -689,7 +890,7 @@ export async function resolveColdFeedPool(params: {
   const activeOrderedAds = orderedCandidateAds.filter(
     (ad: Ad) => !isPublisherAccountBlocked(ad.user_email || (ad as any).email)
   );
-  setL1UserFeed(emailKey, activeOrderedAds.map((a: Ad) => a.id), profilesMap);
+  setL1UserFeed(emailKey, activeOrderedAds.map((a: Ad) => a.id), profilesMap, feedPoolVersion);
 
   const detailExp = Date.now() + AD_DETAIL_TTL_SECONDS * 1000;
   activeOrderedAds.forEach((ad: Ad) => {

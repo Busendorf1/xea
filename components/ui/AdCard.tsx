@@ -58,6 +58,7 @@ import {
   useActiveFocusAdId,
 } from "./ad-card/useFeedFocusLock";
 import { computeEffectiveMonetizationStatus } from "@/lib/utils/monetizationStatus";
+import { isAdminEmail } from "@/lib/adminHelper";
 
 export type Ad = AdCardBaseAd &
   Pick<
@@ -289,8 +290,7 @@ function AdCard({
     const emailLower = (ad.user_email || "").toLowerCase().trim();
     const isPlatformAdmin =
       ad.is_platform_post === true ||
-      emailLower === "admin@paayh.com" ||
-      emailLower === "system@paayh.com" ||
+      isAdminEmail(emailLower) ||
       ad.ad_type === "admin_broadcast";
     const hasCpi = ad.cost_per_impression !== undefined && ad.cost_per_impression !== null;
     const hasImp = ad.impressions !== undefined && ad.impressions !== null;
@@ -847,7 +847,7 @@ function AdCard({
       {!isPlainPost && (
         <AdCardAvatarCol
           ad={ad}
-          advertiserProfile={advertiserProfile}
+          advertiserProfile={isPlatformPost ? null : advertiserProfile}
           effectiveCustomBrandName={effectiveCustomBrandName}
           effectiveCustomLogo={effectiveCustomLogo}
           brandName={brandName}
@@ -860,7 +860,7 @@ function AdCard({
         {!isPlainPost && (
           <AdCardHeaderRow
             ad={ad}
-            advertiserProfile={advertiserProfile}
+            advertiserProfile={isPlatformPost ? null : advertiserProfile}
             effectiveCustomBrandName={effectiveCustomBrandName}
             effectiveCustomLogo={effectiveCustomLogo}
             brandName={brandName}
@@ -997,7 +997,7 @@ function AdCard({
           adWordCount={displayedAdWordCount}
           showReaderMenu={showReaderMenu}
           setShowReaderMenu={setShowReaderMenu}
-          advertiserProfile={advertiserProfile}
+          advertiserProfile={isPlatformPost ? null : advertiserProfile}
           formattedAdContent={formattedAdContent}
           formatTimestamp={formatTimestamp}
           pollSection={

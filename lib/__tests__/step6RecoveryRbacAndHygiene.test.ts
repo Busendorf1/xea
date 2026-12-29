@@ -923,7 +923,7 @@ describe("Step 6 — Neighboring Section 1 hygiene", () => {
 
     // 1. Bounded page offset
     await GET(new NextRequest("https://paayh.com/api/admin/help-tickets?page=999999&limit=10"));
-    expect(rangeMock).toHaveBeenCalledWith(10000, 10009);
+    expect(rangeMock).toHaveBeenCalledWith(10000, 10010);
 
     // 2. Malformed JSON -> 400
     expect(

@@ -11,24 +11,49 @@ console.log(`📡 Redis Host: ${process.env.REDIS_HOST || "Not configured"}`);
 console.log(`🎭 Configured WORKER_ROLE: ${process.env.WORKER_ROLE || "all"}`);
 
 let shutdownFn: (() => Promise<void>) | null = null;
+let shutdownPromise: Promise<void> | null = null;
 let activeRole: "all" | "core" | "hls" = "all";
 let activeWorkers: string[] = [];
+let isWorkerReady = false;
+let isShuttingDown = false;
+let shutdownExitCode = 0;
+let startupFailed = false;
 
 let queueDepthInterval: NodeJS.Timeout | null = null;
+
+function runSharedShutdown(): Promise<void> {
+  if (!shutdownFn) return Promise.resolve();
+  if (!shutdownPromise) {
+    const fn = shutdownFn;
+    shutdownPromise = Promise.resolve()
+      .then(() => fn())
+      .catch((err) => {
+        console.error("❌ Error during worker shutdown:", err);
+      });
+  }
+  return shutdownPromise;
+}
 
 // Import the lifecycle module dynamically to avoid ES6 hoisting before dotenv loads
 async function startWorker() {
   const lifecycleModule = await import("../lib/workers/lifecycle");
   const { role, enabledWorkers } = await lifecycleModule.startWorkers(process.env.WORKER_ROLE);
+  shutdownFn = lifecycleModule.shutdownWorkers;
+  if (isShuttingDown) {
+    console.log("🛑 Shutdown requested while workers were booting; draining immediately...");
+    await runSharedShutdown();
+    return;
+  }
   activeRole = role;
   activeWorkers = enabledWorkers;
-  shutdownFn = lifecycleModule.shutdownWorkers;
+  isWorkerReady = true;
   console.log(
     `⚡ Queue workers successfully booted (role=${role}, workers=[${enabledWorkers.join(", ")}]). Listening to Redis...`
   );
 
   // Monitor BullMQ queue depth scoped to the active WORKER_ROLE
   const { feedQueue, paymentQueue, campaignsQueue, hlsQueue } = await import("../lib/queue");
+  if (isShuttingDown) return;
   queueDepthInterval = setInterval(async () => {
     try {
       if (role === "hls") {
@@ -62,7 +87,12 @@ async function startWorker() {
   }
 }
 
-startWorker().catch((err) => {
+const startupPromise: Promise<void> = startWorker().catch((err) => {
+  if (isShuttingDown) {
+    console.error("⚠️ Worker startup task rejected during shutdown:", err);
+    return;
+  }
+  startupFailed = true;
   console.error("❌ Fatal error starting BullMQ worker process:", err);
   process.exit(1);
 });
@@ -70,11 +100,35 @@ startWorker().catch((err) => {
 // Bind to port to satisfy Render's Web/Worker Service health checks
 const PORT = process.env.PORT || 10000;
 const server = http.createServer(async (req, res) => {
-  if (req.url === "/health" || req.url === "/") {
-    res.writeHead(200, { "Content-Type": "application/json" });
+  const pathname = (req.url || "/").split("?")[0];
+  if (pathname === "/livez") {
+    const alive = !startupFailed && !isShuttingDown;
+    res.writeHead(alive ? 200 : 503, { "Content-Type": "application/json" });
     res.end(
       JSON.stringify({
-        status: "healthy",
+        status: alive ? "alive" : isShuttingDown ? "draining" : "failed",
+        ready: isWorkerReady,
+        role: activeRole,
+        timestamp: new Date().toISOString(),
+      })
+    );
+    return;
+  }
+  if (pathname === "/health" || pathname === "/ready" || pathname === "/") {
+    const healthy = isWorkerReady && !isShuttingDown && !startupFailed;
+    const statusLabel = isShuttingDown
+      ? "draining"
+      : startupFailed
+      ? "failed"
+      : !isWorkerReady
+      ? "starting"
+      : "healthy";
+    res.writeHead(healthy ? 200 : 503, { "Content-Type": "application/json" });
+    res.end(
+      JSON.stringify({
+        status: statusLabel,
+        ready: isWorkerReady,
+        shuttingDown: isShuttingDown,
         role: activeRole,
         workers: activeWorkers,
         timestamp: new Date().toISOString(),
@@ -82,24 +136,26 @@ const server = http.createServer(async (req, res) => {
     );
     return;
   }
-  res.writeHead(200, { "Content-Type": "text/plain" });
-  res.end(`Paayh queue worker (role=${activeRole}) is active and listening.\n`);
+  const available = isWorkerReady && !isShuttingDown && !startupFailed;
+  res.writeHead(available ? 200 : 503, { "Content-Type": "text/plain" });
+  res.end(`Paayh queue worker (role=${activeRole}) status=${available ? "active" : isShuttingDown ? "draining" : startupFailed ? "failed" : "starting"}.\n`);
 }).listen(PORT, () => {
   console.log(`📡 Render Health Check server listening on port ${PORT}`);
 });
 
-let isShuttingDown = false;
-
 // Graceful shutdown handling for Render deployments and container autoscaling
 const handleGracefulShutdown = async (signal: string) => {
+  if (signal === "uncaughtException") {
+    shutdownExitCode = 1;
+  }
   if (isShuttingDown) return;
   isShuttingDown = true;
   console.log(`\n🛑 Received ${signal}. Initiating graceful shutdown...`);
 
   const forceExitTimer = setTimeout(() => {
-    console.error("⏰ Force-exiting worker process after 15s graceful shutdown timeout.");
+    console.error("⏰ Force-exiting worker process after 25s graceful shutdown timeout.");
     process.exit(1);
-  }, 15_000);
+  }, 25_000);
   if (typeof forceExitTimer.unref === "function") forceExitTimer.unref();
 
   // Close HTTP server
@@ -113,16 +169,19 @@ const handleGracefulShutdown = async (signal: string) => {
     queueDepthInterval = null;
   }
 
-  // Drain and shut down BullMQ workers
+  // Drain and shut down BullMQ workers (deduplicated via shared shutdownPromise; wait for in-flight boot if shutdown arrived mid-start)
   if (shutdownFn) {
-    await shutdownFn().catch((err) => {
-      console.error("❌ Error during worker shutdownFn:", err);
-    });
+    await runSharedShutdown();
+  } else {
+    await startupPromise.catch(() => {});
+    if (shutdownFn) {
+      await runSharedShutdown();
+    }
   }
 
   clearTimeout(forceExitTimer);
-  console.log("👋 Worker process exited cleanly.");
-  process.exit(0);
+  console.log(shutdownExitCode === 0 ? "👋 Worker process exited cleanly." : "👋 Worker process exited with errors.");
+  process.exit(shutdownExitCode);
 };
 
 process.on("unhandledRejection", (reason) => {

@@ -538,7 +538,7 @@
     bottom: 0;
     z-index: 25;
     border-top: 1px solid var(--card-border);
-    box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.04);
+    box-shadow: none;
   }
 
   .modalFooter .modalFooterAgentBtn,

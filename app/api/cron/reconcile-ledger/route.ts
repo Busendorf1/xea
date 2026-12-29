@@ -7,6 +7,7 @@ import {
   type ExtendedReconciliationEvaluation,
 } from "@/lib/admin/adminReconciliationActions";
 import { triggerLockedMarketRollupsRefresh } from "@/app/api/admin/market-intelligence/rollups";
+import { drainMissingBoostPaymentsQueue } from "@/lib/ads/missingBoostPaymentReconciler";
 
 const RELEASE_LOCK_LUA = `
 if redis.call("GET", KEYS[1]) == ARGV[1] then
@@ -413,6 +414,16 @@ async function handleReconciliation(req: NextRequest) {
       console.warn("⚠️ Market rollup refresh exception after reconciliation:", refreshErr?.message || refreshErr);
     }
 
+    let missingBoostPaymentsResult: Awaited<ReturnType<typeof drainMissingBoostPaymentsQueue>> | null = null;
+    try {
+      missingBoostPaymentsResult = await drainMissingBoostPaymentsQueue({ maxItems: 100 });
+    } catch (boostReconErr: any) {
+      console.warn(
+        "⚠️ Missing boost payment queue drain warning:",
+        boostReconErr?.message || boostReconErr
+      );
+    }
+
     return NextResponse.json({
       success: true,
       status,
@@ -432,6 +443,7 @@ async function handleReconciliation(req: NextRequest) {
       has_wallet_total: hasWalletTotal,
       transfers_paused: transfersPausedActivated,
       rollup_refresh_status: rollupRefreshStatus,
+      missing_boost_payments: missingBoostPaymentsResult,
       log: logEntry || null,
     });
   } catch (err: any) {

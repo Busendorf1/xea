@@ -248,3 +248,134 @@ export function getBufferRoutedAndLegacyKeys(
   const routed = formatBufferShardKey(baseKey, computeBufferShardIndex(routingKey, count));
   return routed === baseKey ? [baseKey] : [baseKey, routed];
 }
+
+export interface ClusterShardAwareClient {
+  isCluster?: unknown;
+  nodes?: unknown;
+  _groupsBySlot?: ArrayLike<number | string | undefined>;
+}
+
+/**
+ * Returns `true` when `client` looks like a Redis Cluster instance (e.g. `ioredis.Cluster`).
+ */
+export function isRedisClusterClient(client: unknown): boolean {
+  if (!client || typeof client !== "object") return false;
+  const c = client as ClusterShardAwareClient;
+  return Boolean(c.isCluster) || typeof c.nodes === "function";
+}
+
+/**
+ * Groups keys so every returned array maps to a single Redis Cluster slot allocation group,
+ * matching `ioredis`'s `Pipeline.js` (`generateMultiWithNodes`) requirement that all keys in
+ * a Cluster pipeline live on the same master node. On standalone clients, returns `[keys]`.
+ */
+export function groupRedisKeysByClusterShard(
+  client: unknown,
+  keys: string[]
+): string[][] {
+  if (keys.length === 0) return [];
+  if (keys.length === 1 || !isRedisClusterClient(client)) {
+    return [keys];
+  }
+
+  const groupsBySlot = (client as ClusterShardAwareClient)._groupsBySlot;
+  const hasGroupTable =
+    Boolean(groupsBySlot) &&
+    typeof groupsBySlot === "object" &&
+    typeof groupsBySlot!.length === "number" &&
+    groupsBySlot!.length >= REDIS_CLUSTER_SLOT_COUNT;
+
+  const buckets = new Map<string, string[]>();
+  for (const key of keys) {
+    const slot = getRedisClusterSlot(key);
+    const groupId = hasGroupTable ? groupsBySlot![slot] : undefined;
+    const bucketKey =
+      groupId !== undefined && groupId !== null ? `g:${groupId}` : `s:${slot}`;
+    let bucket = buckets.get(bucketKey);
+    if (!bucket) {
+      bucket = [];
+      buckets.set(bucketKey, bucket);
+    }
+    bucket.push(key);
+  }
+  return Array.from(buckets.values());
+}
+
+export function isClusterSlotPipelineError(err: unknown): boolean {
+  const msg = String((err as { message?: unknown } | null | undefined)?.message || err || "").toLowerCase();
+  return msg.includes("crossslot") || msg.includes("same slot");
+}
+
+/**
+ * Deletes arbitrary Redis keys without triggering `CROSSSLOT` or `ioredis` Cluster
+ * pipeline slot-allocation errors. On standalone clients, sends chunked pipelined
+ * single-key `DEL` commands; on Redis Cluster clients, groups keys per shard/slot
+ * allocation group before pipelining and falls back to `Promise.allSettled` single-key
+ * `DEL` calls when `pipeline()` is unavailable or rejects with a slot/CROSSSLOT error
+ * (without storming single-key `DEL`s on timeouts or connection errors).
+ */
+export async function deleteRedisKeysClusterSafe(
+  client: {
+    del?: (key: string) => unknown;
+    pipeline?: () => { del?: (key: string) => unknown; exec?: () => Promise<unknown> } | null;
+    isCluster?: unknown;
+    nodes?: unknown;
+    _groupsBySlot?: ArrayLike<number | string | undefined>;
+  } | null | undefined,
+  keys: string[],
+  chunkSize = 200
+): Promise<void> {
+  if (!client) return;
+  const uniqueKeys = Array.from(
+    new Set(keys.filter((k) => typeof k === "string" && k.length > 0))
+  );
+  if (uniqueKeys.length === 0) return;
+
+  const safeChunk = Number.isFinite(chunkSize)
+    ? Math.max(1, Math.min(500, Math.floor(chunkSize)))
+    : 200;
+  const shardGroups = groupRedisKeysByClusterShard(client, uniqueKeys);
+
+  for (const groupKeys of shardGroups) {
+    for (let i = 0; i < groupKeys.length; i += safeChunk) {
+      const chunk = groupKeys.slice(i, i + safeChunk);
+      if (typeof client.pipeline === "function") {
+        let pipe: { del?: (key: string) => unknown; exec?: () => Promise<unknown> } | null = null;
+        try {
+          pipe = client.pipeline();
+        } catch {
+          pipe = null;
+        }
+        if (pipe && typeof pipe.del === "function" && typeof pipe.exec === "function") {
+          let queued = true;
+          try {
+            for (const key of chunk) {
+              pipe.del(key);
+            }
+          } catch {
+            queued = false;
+          }
+          if (queued) {
+            let shouldFallbackToSingleDel = false;
+            try {
+              await pipe.exec();
+            } catch (err) {
+              shouldFallbackToSingleDel = isClusterSlotPipelineError(err);
+            }
+            if (!shouldFallbackToSingleDel) continue;
+          }
+        }
+      }
+
+      if (typeof client.del === "function") {
+        await Promise.allSettled(
+          chunk.map((k) =>
+            Promise.resolve()
+              .then(() => client.del!(k))
+              .catch(() => {})
+          )
+        );
+      }
+    }
+  }
+}

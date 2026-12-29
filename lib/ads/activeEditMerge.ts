@@ -1,6 +1,12 @@
 // lib/ads/activeEditMerge.ts
 // Shared counter-preserving merge helpers for active ad/highlight edits (`editing_id`)
 // and missing-RPC detection for atomic boost RPC fallbacks.
+import {
+  MAX_GEO_REGION_KEYS,
+  capGeoMapWithOther,
+  mergeMonotonicGeoMaps,
+  normalizeGeoCountMap,
+} from "./geoDistribution";
 
 export const ACTIVE_AD_MAX_COUNTER_FIELDS = [
   "impression_count",
@@ -27,11 +33,24 @@ export const ACTIVE_AD_MAX_COUNTER_FIELDS = [
   "inquiry_not_yet_count",
 ] as const;
 
+export const ACTIVE_AD_GEO_FIELDS = [
+  "geo_views",
+  "geo_clicks",
+  "geo_region_views",
+  "geo_region_clicks",
+] as const;
+
 export const ACTIVE_AD_PRESERVED_SELECT_COLS = [
   "id",
   "user_email",
   "created_at",
   "last_reset_date",
+  "campaign_days",
+  "scheduled_end_at",
+  "extension_days_used",
+  "allow_new_signups",
+  "allow_smart_broadening",
+  "broadening_control_updated_at",
   "is_rollover",
   "broadening_stage",
   "rollover_started_at",
@@ -45,6 +64,7 @@ export const ACTIVE_AD_PRESERVED_SELECT_COLS = [
   "poll_vote_counts",
   "poll_total_votes",
   ...ACTIVE_AD_MAX_COUNTER_FIELDS,
+  ...ACTIVE_AD_GEO_FIELDS,
 ].join(", ");
 
 export const ACTIVE_HIGHLIGHT_PRESERVED_SELECT_COLS = [
@@ -83,6 +103,34 @@ export function mergeActiveAdEditCounters(
         Number.isFinite(incomingVal) ? incomingVal : 0,
         Number.isFinite(activeVal) ? activeVal : 0
       );
+    }
+  }
+
+  // Preserve accumulated viewer & click geo JSONB distributions across active ad edits
+  // (avoid overwriting live geo maps with empty `{}` from draft rows).
+  for (const geoField of ACTIVE_AD_GEO_FIELDS) {
+    const hasActiveGeo = Object.prototype.hasOwnProperty.call(existingActiveAd, geoField);
+    const hasIncomingGeo = Object.prototype.hasOwnProperty.call(incomingAd, geoField);
+    if (!hasActiveGeo && !hasIncomingGeo) continue;
+    const isRegionField = geoField === "geo_region_views" || geoField === "geo_region_clicks";
+    const activeMap = normalizeGeoCountMap(existingActiveAd[geoField]);
+    const incomingMap = normalizeGeoCountMap(incomingAd[geoField]);
+    const hasOtherBucket =
+      isRegionField &&
+      (Object.prototype.hasOwnProperty.call(activeMap, "__OTHER__") ||
+        Object.prototype.hasOwnProperty.call(incomingMap, "__OTHER__"));
+    if (hasOtherBucket) {
+      const activeSum = Object.values(activeMap).reduce((s, n) => s + n, 0);
+      const incomingSum = Object.values(incomingMap).reduce((s, n) => s + n, 0);
+      merged[geoField] = capGeoMapWithOther(
+        activeSum >= incomingSum ? activeMap : incomingMap,
+        MAX_GEO_REGION_KEYS
+      );
+    } else {
+      const combined = mergeMonotonicGeoMaps(activeMap, incomingMap);
+      merged[geoField] = isRegionField
+        ? capGeoMapWithOther(combined, MAX_GEO_REGION_KEYS)
+        : combined;
     }
   }
 
@@ -151,6 +199,71 @@ export function mergeActiveAdEditCounters(
       Number(incomingAd.rollover_balance || 0),
       Number(existingActiveAd.rollover_balance || 0)
     );
+  }
+
+  // Preserve live delivery-control extensions and broadening preferences across active edits
+  const activeExtUsed = Number(existingActiveAd.extension_days_used ?? 0);
+  const incomingExtUsed = Number(incomingAd.extension_days_used ?? 0);
+  if (
+    Object.prototype.hasOwnProperty.call(existingActiveAd, "extension_days_used") ||
+    Object.prototype.hasOwnProperty.call(incomingAd, "extension_days_used")
+  ) {
+    merged.extension_days_used = Math.max(
+      0,
+      Math.min(
+        30,
+        Math.max(
+          Number.isFinite(activeExtUsed) ? Math.floor(activeExtUsed) : 0,
+          Number.isFinite(incomingExtUsed) ? Math.floor(incomingExtUsed) : 0
+        )
+      )
+    );
+  }
+  if (
+    existingActiveAd.scheduled_end_at !== undefined &&
+    existingActiveAd.scheduled_end_at !== null
+  ) {
+    const activeEndMs = Date.parse(String(existingActiveAd.scheduled_end_at));
+    const incomingEndMs = incomingAd.scheduled_end_at
+      ? Date.parse(String(incomingAd.scheduled_end_at))
+      : NaN;
+    if (
+      Number.isFinite(activeEndMs) &&
+      (!Number.isFinite(incomingEndMs) || activeEndMs >= incomingEndMs)
+    ) {
+      merged.scheduled_end_at = existingActiveAd.scheduled_end_at;
+    }
+  }
+  if (
+    existingActiveAd.campaign_days !== undefined &&
+    existingActiveAd.campaign_days !== null
+  ) {
+    const activeDays = Math.floor(Number(existingActiveAd.campaign_days) || 1);
+    const incomingDays = Math.floor(Number(incomingAd.campaign_days) || 1);
+    if (activeDays > incomingDays) {
+      merged.campaign_days = activeDays;
+    }
+  }
+  if (
+    existingActiveAd.broadening_control_updated_at !== undefined &&
+    existingActiveAd.broadening_control_updated_at !== null
+  ) {
+    const activeCtrlMs = Date.parse(String(existingActiveAd.broadening_control_updated_at));
+    const incomingCtrlMs = incomingAd.broadening_control_updated_at
+      ? Date.parse(String(incomingAd.broadening_control_updated_at))
+      : NaN;
+    if (
+      !Number.isFinite(incomingCtrlMs) ||
+      (Number.isFinite(activeCtrlMs) && activeCtrlMs >= incomingCtrlMs)
+    ) {
+      merged.broadening_control_updated_at = existingActiveAd.broadening_control_updated_at;
+      if (Object.prototype.hasOwnProperty.call(existingActiveAd, "allow_new_signups")) {
+        merged.allow_new_signups = Boolean(existingActiveAd.allow_new_signups);
+      }
+      if (Object.prototype.hasOwnProperty.call(existingActiveAd, "allow_smart_broadening")) {
+        merged.allow_smart_broadening = existingActiveAd.allow_smart_broadening !== false;
+      }
+    }
   }
 
   // Preserve poll votes when poll question and options match the live row

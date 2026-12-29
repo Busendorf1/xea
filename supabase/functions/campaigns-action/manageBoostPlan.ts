@@ -13,6 +13,7 @@ import {
   resolveUserPricingCountryEdge,
 } from "../_shared/adPricing.ts";
 import { errorResponse } from "../_shared/cors.ts";
+import { computeExtendedScheduleEdge } from "../_shared/deliveryControl.ts";
 
 export interface BoostPlanResult {
   ok: true;
@@ -51,9 +52,19 @@ export async function buildBoostPlan(
       return { ok: false, response: errorResponse("Invalid additional campaign days.", 400) };
     }
     const addDays = Math.floor(rawAddDays);
-    const currentDays = Math.max(1, Number(item.campaign_days || 1));
-    if (addDays > 0 && currentDays + addDays > MAX_AD_DURATION_DAYS) {
-      return { ok: false, response: errorResponse(`Maximum campaign duration is ${MAX_AD_DURATION_DAYS} days.`, 400) };
+    const currentDays = Math.max(1, Math.min(365, Math.floor(Number(item.campaign_days || 1))));
+    const extensionDaysUsed = Math.max(0, Math.min(30, Math.floor(Number(item.extension_days_used || 0))));
+    const maxTotalCampaignDays = MAX_AD_DURATION_DAYS + extensionDaysUsed;
+    if (addDays > 0 && currentDays + addDays > maxTotalCampaignDays) {
+      return {
+        ok: false,
+        response: errorResponse(
+          extensionDaysUsed > 0
+            ? `Maximum paid campaign duration is ${MAX_AD_DURATION_DAYS} days (+${extensionDaysUsed} extended days = ${maxTotalCampaignDays} max).`
+            : `Maximum campaign duration is ${MAX_AD_DURATION_DAYS} days.`,
+          400,
+        ),
+      };
     }
 
     const currentImp = Math.max(0, Number(item.impressions || MIN_AD_ATTENTIONS));
@@ -104,7 +115,7 @@ export async function buildBoostPlan(
       const capacity = await assessAdDeliveryCapacityEdge(supabase, {
         requestedImpressions: nextRemainingTarget,
         userFrequencyCap: normalizedBoostFreqCap ?? existingFreqCap,
-        campaignDays: Math.min(MAX_AD_DURATION_DAYS, currentDays + addDays),
+        campaignDays: Math.min(365, currentDays + addDays),
         targetingAll: Boolean(item.targeting_all) && !(
           isConcreteTargetingValue(body?.country) ||
           isConcreteTargetingValue(body?.state) ||
@@ -155,6 +166,39 @@ export async function buildBoostPlan(
       };
     }
 
+    const boostScheduleUpdate: Record<string, unknown> = (() => {
+      if (addDays <= 0) return {};
+      const sched = computeExtendedScheduleEdge(item, addDays, Date.now());
+      const prevStage = Number(item.broadening_stage || 0) >= 2 ? 2 : Number(item.broadening_stage || 0) === 1 ? 1 : 0;
+      const prevRollover = Boolean(item.is_rollover);
+      const nextTargetImps = currentImp + addImpNum;
+      const impRatio = nextTargetImps > 0 ? Math.min(1, deliveredImp / nextTargetImps) : 1;
+      const allowNew = Boolean(item.allow_new_signups);
+      const allowSmart = item.allow_smart_broadening !== false;
+      let nextStage = prevStage;
+      let nextRollover = prevRollover;
+      if (sched.durationRatioAfter < 0.8) {
+        nextStage = 0;
+        nextRollover = false;
+      } else if (sched.durationRatioAfter < 1.0) {
+        nextRollover = false;
+        if ((!allowSmart && !allowNew) || impRatio >= 0.8) nextStage = 0;
+        else if (nextStage >= 2) nextStage = 1;
+      }
+      return {
+        campaign_days: Math.min(365, sched.nextCampaignDays),
+        scheduled_end_at: new Date(sched.nextEndMs).toISOString(),
+        is_rollover: nextRollover,
+        broadening_stage: nextStage,
+        ...(!nextRollover
+          ? {
+              rollover_started_at: null,
+              ...(prevRollover ? { rollover_notified_at: null } : {}),
+            }
+          : {}),
+      };
+    })();
+
     return {
       ok: true,
       totalCost,
@@ -164,7 +208,7 @@ export async function buildBoostPlan(
       normalizedBoostFreqCap,
       updateFields: {
         impressions: currentImp + addImpNum,
-        ...(addDays > 0 ? { campaign_days: currentDays + addDays } : {}),
+        ...boostScheduleUpdate,
         ...(normalizedBoostFreqCap !== undefined ? { user_frequency_cap: normalizedBoostFreqCap } : {}),
         ...(body?.gender ? { gender: body.gender } : {}),
         ...(body?.country !== undefined ? { country: body.country } : {}),

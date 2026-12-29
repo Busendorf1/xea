@@ -38,6 +38,7 @@ interface MyAdCardFooterProps {
   ratedAdIds: Set<string>;
   onToggleSpecs: () => void;
   onOpenBooster: (ad: Ad) => void;
+  onOpenDeliveryControl?: (ad: Ad) => void;
   onOpenRating: (adId: string) => void;
   onTogglePause: (adId: string, currentPausedState: boolean, adminStatement?: string | null) => void;
   onShare: (adId: string) => void;
@@ -67,6 +68,7 @@ export default function MyAdCardFooter({
   ratedAdIds,
   onToggleSpecs,
   onOpenBooster,
+  onOpenDeliveryControl,
   onOpenRating,
   onTogglePause,
   onShare,
@@ -93,7 +95,7 @@ export default function MyAdCardFooter({
         {status === "active" && (ad.is_paused || isCompleted) &&
           (ratedAdIds.has(ad.id) ? (
             <span className={styles.rateBtnDone}>
-              <CheckCircle2 size={13} color="var(--primary)" /> {t("myads.audienceRated", "Audience Rated")}
+              <CheckCircle2 size={13} className={styles.rateDoneIcon} /> {t("myads.audienceRated", "Audience Rated")}
             </span>
           ) : (
             <button
@@ -134,7 +136,12 @@ export default function MyAdCardFooter({
           </div>
         )}
 
-        <button type="button" className={styles.toggleSpecsBtn} onClick={onToggleSpecs}>
+        <button
+          type="button"
+          aria-expanded={isSpecsOpen}
+          className={`${styles.toggleSpecsBtn} ${isSpecsOpen ? styles.toggleSpecsBtnActive : ""}`}
+          onClick={onToggleSpecs}
+        >
           <span className={styles.specsBtnInner}>
             {isSpecsOpen ? t("myads.hideSpecs", "Hide Specs") : t("myads.specs", "Specs")}
           </span>
@@ -230,7 +237,7 @@ export default function MyAdCardFooter({
                       onClick={() => onShowNotice("Boosting Unavailable", reason, ad.id)}
                       className={`${styles.boostBtn} ${styles.boostUnavailableBtn}`}
                     >
-                      <AlertTriangle size={13} color="var(--text-muted)" />
+                      <AlertTriangle size={13} className={styles.boostUnavailableIcon} />
                       {t("myads.boostUnavailable", "Boost Unavailable")}
                     </button>
                     <div className={styles.boostTooltipContent}>
@@ -256,6 +263,20 @@ export default function MyAdCardFooter({
                 </Button>
               );
             })()}
+            {onOpenDeliveryControl &&
+              !ad.is_admin_post &&
+              Number(ad.cost_per_impression || 0) > 0 &&
+              Number(ad.impressions || 0) > 0 && (
+                <button
+                  type="button"
+                  disabled={actionLoading}
+                  onClick={() => onOpenDeliveryControl(ad)}
+                  className={styles.shareAdBtn}
+                  title="Extend campaign days (up to 3d at a time, 30d max), allow new sign-ups, or opt in for smart broadening"
+                >
+                  {t("myads.extendBroaden", "Extend / Broaden")}
+                </button>
+              )}
             <button
               type="button"
               disabled={actionLoading}

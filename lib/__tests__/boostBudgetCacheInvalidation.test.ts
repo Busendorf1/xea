@@ -590,11 +590,8 @@ describe("P0 #1: ad:budget_rem invalidation across Web & Edge boost/reactivation
       const categoryPoolPath = "../../supabase/functions/_shared/" + "categoryPool.ts";
       const { invalidateAdBudgetCacheEdge } = await import(categoryPoolPath);
       await invalidateAdBudgetCacheEdge("edge-ad-1");
-      expect(executedCommands).toContainEqual([
-        "DEL",
-        "ad:budget_rem:edge-ad-1",
-        "ad:unavailable:edge-ad-1",
-      ]);
+      expect(executedCommands).toContainEqual(["DEL", "ad:budget_rem:edge-ad-1"]);
+      expect(executedCommands).toContainEqual(["DEL", "ad:unavailable:edge-ad-1"]);
 
       executedCommands.length = 0;
       await invalidateAdBudgetCacheEdge("   ");
@@ -663,33 +660,24 @@ describe("P0 #1: ad:budget_rem invalidation across Web & Edge boost/reactivation
         newCostPerImpression: 40,
       });
       expect(boostRes.success).toBe(true);
-      expect(executedCommands).toContainEqual([
-        "DEL",
-        "ad:budget_rem:edge-boost-1",
-        "ad:unavailable:edge-boost-1",
-      ]);
+      expect(executedCommands).toContainEqual(["DEL", "ad:budget_rem:edge-boost-1"]);
+      expect(executedCommands).toContainEqual(["DEL", "ad:unavailable:edge-boost-1"]);
 
       executedCommands.length = 0;
       const contRes = await activatePaidResource(mockSb, "continue_campaign", "adv@paayh.com", 20000, {
         ad_id: "edge-cont-1",
       });
       expect(contRes.success).toBe(true);
-      expect(executedCommands).toContainEqual([
-        "DEL",
-        "ad:budget_rem:edge-cont-1",
-        "ad:unavailable:edge-cont-1",
-      ]);
+      expect(executedCommands).toContainEqual(["DEL", "ad:budget_rem:edge-cont-1"]);
+      expect(executedCommands).toContainEqual(["DEL", "ad:unavailable:edge-cont-1"]);
 
       executedCommands.length = 0;
       const pubRes = await activatePaidResource(mockSb, "publish_ad", "adv@paayh.com", 20000, {
         ad_id: "edge-pub-1",
       });
       expect(pubRes.success).toBe(true);
-      expect(executedCommands).toContainEqual([
-        "DEL",
-        "ad:budget_rem:edge-pub-1",
-        "ad:unavailable:edge-pub-1",
-      ]);
+      expect(executedCommands).toContainEqual(["DEL", "ad:budget_rem:edge-pub-1"]);
+      expect(executedCommands).toContainEqual(["DEL", "ad:unavailable:edge-pub-1"]);
 
       // 3. manageBoostAndList.ts handleBoostCampaignOrHighlight (boost_ad)
       const boostHandlerPath = "../../supabase/functions/campaigns-action/" + "manageBoostAndList.ts";
@@ -754,11 +742,8 @@ describe("P0 #1: ad:budget_rem invalidation across Web & Edge boost/reactivation
         pin: "1234",
       });
       expect(edgeWalletRes.status).toBe(200);
-      expect(executedCommands).toContainEqual([
-        "DEL",
-        "ad:budget_rem:edge-wallet-boost-1",
-        "ad:unavailable:edge-wallet-boost-1",
-      ]);
+      expect(executedCommands).toContainEqual(["DEL", "ad:budget_rem:edge-wallet-boost-1"]);
+      expect(executedCommands).toContainEqual(["DEL", "ad:unavailable:edge-wallet-boost-1"]);
     } finally {
       if (prevDeno === undefined) delete (globalThis as any).Deno;
       else (globalThis as any).Deno = prevDeno;

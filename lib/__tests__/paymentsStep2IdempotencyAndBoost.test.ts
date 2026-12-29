@@ -1,3 +1,4 @@
+import { resolveNewEdgeSharedFallback } from "./helpers/edgeNewSharedMocks";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -38,6 +39,14 @@ function loadEdgeModule(
     if (mocks.moduleExports && specifier in mocks.moduleExports) {
       return mocks.moduleExports[specifier];
     }
+    if (specifier === "./savedAudience.ts") {
+      return {
+        handleSavedAudienceSummaryEdge: async () => new Response(JSON.stringify({ success: true })),
+        handleSavedAudienceCountEdge: async () => new Response(JSON.stringify({ success: true })),
+      };
+    }
+    const sharedFallback = resolveNewEdgeSharedFallback(relPath, specifier);
+    if (sharedFallback) return sharedFallback;
     throw new Error(`Unexpected import in ${relPath}: ${specifier}`);
   };
 

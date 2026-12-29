@@ -15,9 +15,11 @@ import {
   UserBehavioralSnapshot,
 } from "@/lib/targeting/behavioralSegments";
 import {
+  getFeedPoolCacheVersion,
   hasViewerLocationEnabled,
   l1UserFeedCache,
 } from "../../../lib/feed/feedCaches";
+import { formatVersionedCacheKey } from "../../../lib/feed/categoryPoolKeys";
 import {
   hydratePublisherProfiles,
   loadSharedActiveAdsForCountry,
@@ -251,9 +253,14 @@ export async function GET(req: NextRequest) {
     }
 
     const isViewerAdmin = isAdminEmail(emailKey);
-    const adIdsCacheKey = `feed:ad_ids:${emailKey}`;
+    const feedPoolVersion = await raceWithTimeout(
+      getFeedPoolCacheVersion().catch(() => "0"),
+      250,
+      () => "0"
+    );
+    const adIdsCacheKey = formatVersionedCacheKey(`feed:ad_ids:${emailKey}`, feedPoolVersion);
     const legacyAdsCacheKey = `feed:ads:${emailKey}`;
-    const profilesCacheKey = `feed:profiles:${emailKey}`;
+    const profilesCacheKey = formatVersionedCacheKey(`feed:profiles:${emailKey}`, feedPoolVersion);
     const viewerProfileCacheKey = `user:profile:${emailKey}`;
     const seenAdsSetKey = `seen:ads:${emailKey}`;
     const earnedAdsSetKey = `earned:ads:${emailKey}`;
@@ -279,7 +286,11 @@ export async function GET(req: NextRequest) {
 
     if (!refresh) {
       const l1Feed = l1UserFeedCache.get(emailKey);
-      if (l1Feed && Date.now() < l1Feed.expiresAt) {
+      if (
+        l1Feed &&
+        Date.now() < l1Feed.expiresAt &&
+        (l1Feed.poolVersion ?? "0") === feedPoolVersion
+      ) {
         cachedAdIdsStr = JSON.stringify(l1Feed.adIds);
         cachedProfilesStr = JSON.stringify(l1Feed.profilesMap);
       }
@@ -331,22 +342,27 @@ export async function GET(req: NextRequest) {
       const { data: dbUser } = await supabaseReadOnly
         .from("users")
         .select(
-          "email, dob, country, state, location, gender, employment, employment_status, interest, lifestyle, behavior, personality, industry, is_career, is_affiliate, monetized, monetization_clicks, has_cancelled_monetization, mutuals"
+          "email, created_at, dob, country, state, location, gender, employment, employment_status, interest, lifestyle, behavior, personality, industry, is_career, is_affiliate, monetized, monetization_clicks, has_cancelled_monetization, mutuals"
         )
         .eq("email", emailKey)
         .maybeSingle();
       viewerProfile = (dbUser as ViewerTargetingProfile) || { email: emailKey };
     } else {
       viewerProfile = { ...viewerProfile, email: emailKey };
-      if (!("mutuals" in viewerProfile)) {
+      if (!("mutuals" in viewerProfile) || !("created_at" in viewerProfile)) {
         try {
-          const mutualQuery = supabaseReadOnly.from("users").select("mutuals");
+          const mutualQuery = supabaseReadOnly.from("users").select("mutuals, created_at");
           if (typeof (mutualQuery as any)?.eq === "function") {
             const eqQuery = (mutualQuery as any).eq("email", emailKey);
             if (typeof eqQuery?.maybeSingle === "function") {
               const { data: mutualRow } = await eqQuery.maybeSingle();
               if (mutualRow) {
-                (viewerProfile as any).mutuals = mutualRow.mutuals ?? [];
+                if (!("mutuals" in viewerProfile)) {
+                  (viewerProfile as any).mutuals = mutualRow.mutuals ?? [];
+                }
+                if (mutualRow.created_at && !("created_at" in viewerProfile)) {
+                  (viewerProfile as any).created_at = mutualRow.created_at;
+                }
               }
             }
           }
@@ -665,6 +681,7 @@ export async function GET(req: NextRequest) {
         profilesCacheKey,
         legacyAdsCacheKey,
         seenAdsSetKey,
+        feedPoolVersion,
         filterBehavioralAds,
         verifyCandidateImpressionsFromDb,
       });

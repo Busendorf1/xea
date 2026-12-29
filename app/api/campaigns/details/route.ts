@@ -3,6 +3,14 @@ import { getAuthenticatedEmail } from "@/lib/authHelper";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { overlayPendingCampaignMetrics } from "@/lib/impressionBuffer";
 import { mergeActiveAdEditCounters } from "@/lib/ads/activeEditMerge";
+import {
+  applyPitchShardDeltasToRows,
+  getPendingPitchShardDeltas,
+} from "@/lib/bookmarks/pitchService";
+import {
+  getPendingAdGeoDeltas,
+  overlayPendingGeoMetrics,
+} from "@/lib/ads/adGeoBuffer";
 
 export const dynamic = "force-dynamic";
 
@@ -89,11 +97,19 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Access denied. You do not own this campaign." }, { status: 403 });
     }
 
-    const [overlaidAdRaw] = await overlayPendingCampaignMetrics([ad], {
-      includeFraud: true,
-      includeL1: true,
-    });
-    const { _pendingMetricsOverlaid: _ignored, ...overlaidAd } = overlaidAdRaw as any;
+    const [[overlaidAdRaw], pitchShardDeltas, geoDeltas] = await Promise.all([
+      overlayPendingCampaignMetrics([ad], {
+        includeFraud: true,
+        includeL1: true,
+      }),
+      getPendingPitchShardDeltas([String(ad.id || id)], { usePrimary: true }).catch(() => ({})),
+      getPendingAdGeoDeltas([String(ad.id || id)]).catch(() => ({})),
+    ]);
+    const { _pendingMetricsOverlaid: _ignored, ...overlaidAdBase } = overlaidAdRaw as any;
+    const [overlaidAd] = overlayPendingGeoMetrics(
+      applyPitchShardDeltasToRows([overlaidAdBase], pitchShardDeltas),
+      geoDeltas
+    );
     const originalTotalCost = overlaidAd.is_admin_post
       ? 0
       : Number(

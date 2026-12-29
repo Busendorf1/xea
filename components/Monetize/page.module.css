@@ -407,13 +407,13 @@
 }
 
 .progressBarTrack::-webkit-progress-value {
-  background: linear-gradient(90deg, var(--primary) 0%, var(--primary-hover) 100%);
+  background: var(--primary);
   border-radius: 10px;
   transition: width 0.6s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .progressBarTrack::-moz-progress-bar {
-  background: linear-gradient(90deg, var(--primary) 0%, var(--primary-hover) 100%);
+  background: var(--primary);
   border-radius: 10px;
 }
 

@@ -109,7 +109,7 @@ export async function assessAdDeliveryCapacity(
 ): Promise<AdCapacityAssessment> {
   const requested = Math.max(0, Math.floor(Number(input.requestedImpressions) || 0));
   const baseCap = clampFrequencyCap(input.userFrequencyCap, 1);
-  const days = Math.max(1, Math.min(90, Math.floor(Number(input.campaignDays) || 1)));
+  const days = Math.max(1, Math.min(365, Math.floor(Number(input.campaignDays) || 1)));
   const isTargetingAll = Boolean(input.targetingAll);
 
   const countries = normalizeTokenList(input.country);

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import redisConnection, { isRedisReady } from "@/lib/redis";
+import { deleteRedisKeysClusterSafe } from "@/lib/redis/clusterKeys";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import * as cacheUtils from "@/lib/utils/cache";
 import { atomicCheckAndAcquireEarnLock } from "@/lib/utils/cache";
@@ -11,10 +12,29 @@ import { isExemptFromBarriersAndInactivity } from "../adminHelper";
 import { isEmailInMutualTargets } from "@/lib/ads/mutualTargets";
 import { computeCampaignBroadeningPlan } from "@/lib/targetingEngine";
 import { computeEarnRetargetSpacingMs } from "@/lib/ads/eightHourWindowCap";
+import {
+  MAX_SAVED_FREQUENCY_CAP,
+  UUID_RE,
+  evaluateSavedAudienceDelivery,
+  extractRetargetAdvertiserId,
+  normalizeSavedAudienceSpec,
+} from "@/lib/ads/savedAudience";
+import {
+  loadSavedAudienceEnrolledCounts,
+  matchViewerSavedAudiences,
+} from "@/lib/ads/savedAudienceServer";
+import { resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
 import { syncPostEarnCaches, publishEarnSideEffects } from "./redisSync";
 import { runEarnClaimFallback } from "./claimFallback";
 import { bufferAdImpressionTelemetry } from "@/lib/admin/marketTelemetryBuffer";
 import { resolveClickHouseCountry, resolveClickHouseDeviceType } from "@/lib/utils/deviceType";
+import {
+  analyzeGeoPipelineTail,
+  extractViewerGeoFromHeaders,
+  getGeoPipelinePlan,
+  queueGeoCommandsOnPipe,
+} from "@/lib/ads/geoDistribution";
+import { scheduleAdGeoDelta, scheduleAdGeoPatch } from "@/lib/ads/adGeoBuffer";
 import {
   checkPreEarnMonetizationGate,
   checkRetargetCooldownGate,
@@ -224,10 +244,10 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
   // matching Feed & SQL `minSpacingMs` so every ad shown in feed is earnable when shown.
   const detailRef = input.adDetail;
   const detailPlan = detailRef ? computeCampaignBroadeningPlan(detailRef as any, now) : null;
-  const effectiveUserCapPre = detailPlan
+  let effectiveUserCapPre = detailPlan
     ? detailPlan.effectiveUserCap
     : Math.max(1, Number(detailRef?.user_frequency_cap || 1));
-  const dailyRetargetCap = detailPlan
+  let dailyRetargetCap = detailPlan
     ? detailPlan.dailyUserCap
     : Math.max(
         1,
@@ -236,6 +256,90 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
             Math.max(1, Number(detailRef?.campaign_days || 1))
         )
       );
+  if (detailRef?.retarget_spec) {
+    const normalizedSpec = normalizeSavedAudienceSpec(detailRef.retarget_spec, {
+      preserveStoredAdvertiserId: true,
+    });
+    const retargetAdvId = extractRetargetAdvertiserId(detailRef);
+    const adOwnerUserId =
+      typeof detailRef.user_id === "string" && UUID_RE.test(detailRef.user_id.trim())
+        ? detailRef.user_id.trim().toLowerCase()
+        : adOwnerEmailPre
+        ? await resolveUserIdByEmail(adOwnerEmailPre).catch(() => null)
+        : null;
+    const rawViewerId =
+      typeof cachedProfPre?.id === "string" && UUID_RE.test(cachedProfPre.id.trim())
+        ? cachedProfPre.id.trim().toLowerCase()
+        : await resolveUserIdByEmail(emailKey).catch(() => null);
+    if (
+      retargetAdvId &&
+      rawViewerId &&
+      retargetAdvId !== rawViewerId &&
+      adOwnerUserId &&
+      adOwnerUserId === retargetAdvId
+    ) {
+      const [savedMatches, savedEnrolledMap] = await Promise.all([
+        matchViewerSavedAudiences(rawViewerId, [retargetAdvId], supabaseAdmin).catch(() => new Map()),
+        normalizedSpec?.mode === "custom"
+          ? loadSavedAudienceEnrolledCounts([adId], supabaseAdmin).catch(
+              () => ({} as Record<string, number>)
+            )
+          : Promise.resolve({} as Record<string, number>),
+      ]);
+      const savedEnrolledCount = Math.max(0, Number(savedEnrolledMap[adId] || 0));
+      let alreadyEnrolledViewsPre = 0;
+      if (normalizedSpec?.mode === "custom" && savedEnrolledCount >= (normalizedSpec.targetCount ?? 1)) {
+        if (isRedisReady()) {
+          const cachedV = await redisConnection
+            .hget(`user:freq_lifetime:${emailKey}`, adId)
+            .catch(() => null);
+          const parsedV = Number(cachedV);
+          if (Number.isFinite(parsedV) && parsedV > 0) {
+            alreadyEnrolledViewsPre = Math.floor(parsedV);
+          }
+        }
+        if (alreadyEnrolledViewsPre === 0) {
+          try {
+            let impQ = supabaseAdmin
+              .from("ad_impressions")
+              .select("view_count")
+              .eq("ad_id", adId);
+            impQ = rawViewerId ? impQ.eq("user_id", rawViewerId) : impQ.eq("user_email", emailKey);
+            const { data: impRow } = await impQ.maybeSingle();
+            if (impRow) {
+              alreadyEnrolledViewsPre = Math.max(0, Math.floor(Number(impRow.view_count || 0)));
+            }
+          } catch {}
+        }
+      }
+      const savedDecision = evaluateSavedAudienceDelivery({
+        rawSpec: detailRef.retarget_spec,
+        viewerMatch: savedMatches.get(retargetAdvId) ?? null,
+        alreadyEnrolledViews: alreadyEnrolledViewsPre,
+        savedEnrolledCount,
+        broadeningStage: detailPlan?.broadeningStage ?? 0,
+        nowMs: now,
+        adCreatedAt: detailRef.created_at ?? null,
+      });
+      if (savedDecision.effectiveCapOverride !== null) {
+        const safeDaysPre = Math.max(
+          1,
+          Math.min(365, Math.floor(Number(detailRef?.campaign_days || 1) || 1))
+        );
+        const boostedCap = Math.min(
+          MAX_SAVED_FREQUENCY_CAP,
+          Math.max(effectiveUserCapPre, savedDecision.effectiveCapOverride)
+        );
+        if (boostedCap > effectiveUserCapPre) {
+          effectiveUserCapPre = boostedCap;
+          dailyRetargetCap = Math.max(
+            dailyRetargetCap,
+            Math.ceil(effectiveUserCapPre / safeDaysPre)
+          );
+        }
+      }
+    }
+  }
   const earnCdKey = `ad:earn_cd:${emailKey}:${adId}`;
   const retargetError =
     effectiveUserCapPre > 1
@@ -260,12 +364,53 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
   // reserve ad:budget_rem or increment paid impression_count — so Earn+ MUST still reserve budget and
   // increment paid impression_count (while keeping p_skip_progress_counter = true so clicks stay +1!).
   const progressAlreadyCounted = Boolean(input.progressAlreadyCounted);
+  let geoViewCommitted = false;
+  const earnViewerGeo = extractViewerGeoFromHeaders(request);
   const mutualOnlyProgress = Boolean(input.mutualOnlyProgress);
   const paidImpressionAlreadyCounted = progressAlreadyCounted && !mutualOnlyProgress;
   // True when /api/campaigns/click, /api/campaigns/poll/vote, or Mutual+ (NOT /api/seen) burned
   // used:feed_progress, so ClickHouse "view" & bufferAdImpressionTelemetry were never recorded yet.
   const shouldEmitViewTelemetry =
     !paidImpressionAlreadyCounted || Boolean(input.progressBurnedWithoutViewTelemetry);
+  const setEarnCdWithOptionalGeo = async (resolvedDailyCap: number) => {
+    const spacingMs = computeEarnRetargetSpacingMs(resolvedDailyCap);
+    const spacingTtlSec = Math.max(60, Math.floor(spacingMs / 1000) - 120);
+    const nextAtMs = now + spacingMs - 120_000;
+    if (
+      !paidImpressionAlreadyCounted &&
+      !geoViewCommitted &&
+      typeof (redisConnection as any).pipeline === "function"
+    ) {
+      const pipe = (redisConnection as any).pipeline();
+      if (pipe && typeof pipe.set === "function" && typeof pipe.exec === "function") {
+        pipe.set(earnCdKey, String(nextAtMs), "EX", spacingTtlSec);
+        const geoPlan = getGeoPipelinePlan(adId, earnViewerGeo, "view", 1);
+        const queued = geoPlan
+          ? queueGeoCommandsOnPipe(pipe, adId, earnViewerGeo, "view", 1)
+          : false;
+        const pipeRes = await pipe.exec().catch(() => null);
+        if (queued && geoPlan && Array.isArray(pipeRes) && pipeRes.length > 1) {
+          const geoCheck = analyzeGeoPipelineTail(
+            geoPlan,
+            pipeRes.slice(1, 1 + geoPlan.cmdCount)
+          );
+          if (geoCheck.allCommitted) {
+            geoViewCommitted = true;
+          } else if (geoCheck.succeeded.country || geoCheck.succeeded.region) {
+            scheduleAdGeoPatch(adId, earnViewerGeo, "view", {
+              country: geoCheck.missing.country,
+              region: geoCheck.missing.region,
+              dirty: geoCheck.missing.dirty,
+              delta: 1,
+            });
+            geoViewCommitted = true;
+          }
+        }
+        return;
+      }
+    }
+    await redisConnection.set(earnCdKey, String(nextAtMs), "EX", spacingTtlSec).catch(() => {});
+  };
   let budgetReservedInRedis = false;
   let reserveSlotFn: typeof impressionBuffer.reserveAdBudgetSlot | undefined;
   let releaseSlotFn: typeof impressionBuffer.releaseAdBudgetSlot | undefined;
@@ -448,10 +593,11 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
     fallbackTxRef = fb.transactionReference ?? null;
     fallbackEarningMeta = fb.earningMetadata ?? null;
     if (atomicCap > 1 && isRedisReady()) {
-      const spacingMs = computeEarnRetargetSpacingMs(Math.max(1, Number(dailyRetargetCap || 1)));
-      const spacingTtlSec = Math.max(60, Math.floor(spacingMs / 1000) - 120);
-      const nextAtMs = now + spacingMs - 120_000;
-      await redisConnection.set(earnCdKey, String(nextAtMs), "EX", spacingTtlSec).catch(() => {});
+      const resolvedFbDailyCap = Math.max(
+        1,
+        Number(fb.dailyUserCap ?? dailyRetargetCap ?? 1)
+      );
+      await setEarnCdWithOptionalGeo(resolvedFbDailyCap);
     }
   } else if (atomicResult && !atomicResult.success) {
     console.warn("⚠️ [POST /api/earn] Atomic DB claim rejected:", atomicResult);
@@ -538,7 +684,13 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
       maxCap = Math.min(5_000_000, atomicCap + remainingHeadroom);
     }
     if (atomicResult.is_exhausted || atomicResult.completed) {
-      await evictExhaustedAdCaches(adId);
+      const revealTask =
+        adOwnerEmailPre && !input.adDetail?.is_admin_post && rawCpi > 0
+          ? import("@/lib/ads/savedAudienceServer")
+              .then((m) => m.invalidateSavedAudienceCacheByEmail?.(adOwnerEmailPre))
+              .catch(() => {})
+          : Promise.resolve();
+      await Promise.allSettled([evictExhaustedAdCaches(adId), revealTask]);
     }
     // Only buffer impression in Redis when SQL skipped incrementing addsactive.impression_count
     // AND a paid impression was not already counted by /api/seen, CTA click, or Poll vote.
@@ -558,10 +710,7 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
         1,
         Number(atomicResult.daily_user_cap ?? dailyRetargetCap ?? 1)
       );
-      const spacingMs = computeEarnRetargetSpacingMs(resolvedDailyCap);
-      const spacingTtlSec = Math.max(60, Math.floor(spacingMs / 1000) - 120);
-      const nextAtMs = now + spacingMs - 120_000;
-      await redisConnection.set(earnCdKey, String(nextAtMs), "EX", spacingTtlSec).catch(() => {});
+      await setEarnCdWithOptionalGeo(resolvedDailyCap);
     }
     if (!atomicResult.affiliate_credited && isEarnerNowMonetized && earnedRateNumber > 0) {
       await creditAffiliatePlatformShare(rawCpi, adId, emailKey).catch(() => {});
@@ -570,6 +719,9 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
 
   // Emit ClickHouse telemetry on BOTH primary atomic RPC and direct DB fallback paths
   // (all rejection/error branches above returned early).
+  // Viewer geo view rides on syncPostEarnCaches's single existing Redis pipeline (zero extra RTTs)
+  // for atomicCap <= 1 (and any case where earnCd pipeline did not already commit it), falling back
+  // to scheduleAdGeoDelta only if Redis is offline, mocked, or the pipeline fails.
   const deviceType = resolveClickHouseDeviceType(request);
   const geoCountry = resolveClickHouseCountry(request);
   const earnTokenHash = String(input.tokenHash || "").trim();
@@ -660,18 +812,16 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
           typeof cacheUtils.invalidateCachedProfile === "function"
             ? Promise.resolve(cacheUtils.invalidateCachedProfile(uplineEmailAtomic)).catch(() => {})
             : Promise.resolve(),
-          typeof (redisConnection as any).del === "function"
-            ? redisConnection
-                .del(`agent:upline_fast:${uplineEmailAtomic}`, `agent:net_cache:${uplineEmailAtomic}`)
-                .catch(() => {})
-            : Promise.resolve(),
+          deleteRedisKeysClusterSafe(redisConnection, [
+            `agent:upline_fast:${uplineEmailAtomic}`,
+            `agent:net_cache:${uplineEmailAtomic}`,
+          ]),
         ]);
       }
-      if (typeof (redisConnection as any).del === "function") {
-        await redisConnection
-          .del(`agent:upline_fast:${emailKey}`, `agent:net_cache:${emailKey}`)
-          .catch(() => {});
-      }
+      await deleteRedisKeysClusterSafe(redisConnection, [
+        `agent:upline_fast:${emailKey}`,
+        `agent:net_cache:${emailKey}`,
+      ]);
     }
   }
 
@@ -737,6 +887,9 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
     atomicResult?.has_cancelled_monetization ?? prevCachedProf?.has_cancelled_monetization
   );
 
+  const shouldQueueGeoInSync = Boolean(
+    !paidImpressionAlreadyCounted && !geoViewCommitted && isRedisReady()
+  );
   await syncPostEarnCaches({
     emailKey,
     adId,
@@ -750,7 +903,18 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
     includePacingAndSeen: true,
     hasCancelledMonetization: hasCancelledResolved,
     skipImpressionFreqIncrement: paidImpressionAlreadyCounted,
+    ...(shouldQueueGeoInSync
+      ? {
+          viewerGeo: earnViewerGeo,
+          onGeoCommitted: () => {
+            geoViewCommitted = true;
+          },
+        }
+      : {}),
   });
+  if (!paidImpressionAlreadyCounted && !geoViewCommitted) {
+    scheduleAdGeoDelta(adId, earnViewerGeo, "view");
+  }
 
   const isExemptEarn = isExemptFromBarriersAndInactivity(emailKey, prevCachedProf);
   const resolvedScore = attentionWorthScore ?? prevCachedProf?.attention_worth_score;

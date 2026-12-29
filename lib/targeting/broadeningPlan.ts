@@ -1,4 +1,5 @@
 import type { BroadeningStage, CampaignBroadeningPlan, TargetableAd } from "./types";
+import { normalizeDeliveryControl } from "@/lib/ads/deliveryControl";
 
 /**
  * Determines whether a campaign is an unpaid / platform post rather than a paid
@@ -45,7 +46,8 @@ export function computeCampaignBroadeningPlan(
       : baseLaunchMs;
   const isScheduledFuture = !isNaN(scheduledStartMs) && scheduledStartMs > nowMs;
 
-  const campaignDays = Math.max(1, Math.min(90, Number(ad.campaign_days) || 1));
+  const isPlatformPost = isUnpaidPlatformCampaign(ad);
+  const campaignDays = Math.max(1, Math.min(365, Number(ad.campaign_days) || 1));
   const computedEndMs = startMs + campaignDays * 86_400_000;
   const endMs =
     !isNaN(scheduledEndMs) && scheduledEndMs > startMs ? scheduledEndMs : computedEndMs;
@@ -54,7 +56,6 @@ export function computeCampaignBroadeningPlan(
   const elapsedMs = isScheduledFuture ? 0 : Math.max(0, nowMs - startMs);
   const durationRatio = durationMs > 0 ? elapsedMs / durationMs : 0;
 
-  const isPlatformPost = isUnpaidPlatformCampaign(ad);
   const rawImpressions = Number(ad.impressions);
   const targetImpressions = isPlatformPost
     ? Math.max(0, Number.isFinite(rawImpressions) ? rawImpressions : 0)
@@ -70,22 +71,46 @@ export function computeCampaignBroadeningPlan(
       : Math.min(1, deliveredImpressions / targetImpressions);
   const remainingRatio = isPlatformPost ? 0 : Math.max(0, 1 - impressionRatio);
 
-  const isUnpaidAdmin = Boolean(ad.is_admin_post) && Number(ad.cost_per_impression || 0) <= 0;
-  const baseUserCap = isUnpaidAdmin
-    ? 10
-    : Math.max(1, Math.min(5_000_000, Number(ad.user_frequency_cap) || 1));
+  const baseUserCap = Math.max(1, Math.min(5_000_000, Number(ad.user_frequency_cap) || 1));
+  const control = normalizeDeliveryControl(ad);
+  const holdStrictTargeting = Boolean(
+    control.configured &&
+      !control.allowSmartBroadening &&
+      !control.allowNewSignups &&
+      !isPlatformPost &&
+      durationRatio < 1.0
+  );
+  const remainingImpressions = isPlatformPost
+    ? 0
+    : Math.max(0, targetImpressions - deliveredImpressions);
 
   let broadeningStage: BroadeningStage = 0;
   let capExpansion = 0;
 
   if (!isPlatformPost && !isScheduledFuture && durationRatio >= 1.0 && remainingRatio > 0) {
+    // At >=100% duration with remaining impressions and no further extension taken,
+    // proceed with Stage 2 Rollover per platform broadening policy.
     broadeningStage = 2;
     if (impressionRatio < 0.5) capExpansion = 2;
     else if (impressionRatio < 0.85) capExpansion = 1;
-  } else if (!isPlatformPost && !isScheduledFuture && durationRatio >= 0.8 && impressionRatio < 0.8) {
+  } else if (
+    !isPlatformPost &&
+    !isScheduledFuture &&
+    !holdStrictTargeting &&
+    durationRatio >= 0.8 &&
+    impressionRatio < 0.8
+  ) {
     broadeningStage = 1;
-    if (impressionRatio < 0.65) capExpansion = 1;
+    // Stage 1 keeps user_frequency_cap unchanged (zero expansion); broaden audience first.
+    capExpansion = 0;
   }
+
+  const prioritizeNewSignups = Boolean(
+    !isPlatformPost &&
+      !isScheduledFuture &&
+      remainingRatio > 0 &&
+      control.allowNewSignups
+  );
 
   const isExpiredPlatformPost = isPlatformPost && !isScheduledFuture && durationRatio >= 1.0;
   const isRollover = !isPlatformPost && !isScheduledFuture && broadeningStage === 2 && remainingRatio > 0;
@@ -143,5 +168,13 @@ export function computeCampaignBroadeningPlan(
     dailyUserCap,
     minSpacingMs,
     urgencyMultiplier,
+    allowNewSignups: control.allowNewSignups,
+    allowSmartBroadening: control.allowSmartBroadening,
+    deliveryControlConfigured: control.configured,
+    extensionDaysUsed: control.extensionDaysUsed,
+    remainingExtensionDays: control.remainingExtensionDays,
+    holdStrictTargeting,
+    prioritizeNewSignups,
+    remainingImpressions,
   };
 }

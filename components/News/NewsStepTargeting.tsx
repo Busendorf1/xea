@@ -1,9 +1,11 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { TrendingUp } from "lucide-react";
+import { TrendingUp, Upload, X, Loader2 } from "lucide-react";
 import { useI18n } from "@/lib/i18n/I18nProvider";
+import { showAppleAlert } from "@/components/ui/AppleAlert";
+import { uploadAdminMediaAsset } from "@/components/AdminDashboardClient/adminDirectUploadHelper";
 import styles from "./page.module.css";
 import targetingStyles from "./NewsStepTargeting.module.css";
 import LocationSelector from "../LocationSelector";
@@ -25,6 +27,8 @@ export interface NewsStepTargetingProps {
   setCustomSponsorName: (v: string) => void;
   customSponsorHandle: string;
   setCustomSponsorHandle: (v: string) => void;
+  customSponsorLogo?: string;
+  setCustomSponsorLogo?: (v: string) => void;
   interest: string;
   setInterest: (v: string) => void;
   country: string;
@@ -57,6 +61,8 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
   setCustomSponsorName,
   customSponsorHandle,
   setCustomSponsorHandle,
+  customSponsorLogo = "",
+  setCustomSponsorLogo,
   interest,
   setInterest,
   country,
@@ -83,6 +89,41 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
   setStep,
 }: NewsStepTargetingProps) {
   const { t } = useI18n();
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+
+  const handleHighlightLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!setCustomSponsorLogo) return;
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
+    inputEl.value = "";
+    if (!file) return;
+    const isImage =
+      file.type.startsWith("image/") ||
+      /\.(jpg|jpeg|png|webp|gif|svg)$/i.test(file.name);
+    if (!isImage) {
+      showAppleAlert("Please select a valid image file for the logo.", "warning");
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      showAppleAlert("Logo image must be smaller than 8 MB.", "warning");
+      return;
+    }
+    setUploadingLogo(true);
+    try {
+      const uploadedUrl = await uploadAdminMediaAsset(
+        file,
+        "news",
+        `${Date.now()}_sponsor_logo`
+      );
+      if (!uploadedUrl) throw new Error("Logo upload returned an empty URL.");
+      setCustomSponsorLogo(uploadedUrl);
+    } catch (err: any) {
+      showAppleAlert(err?.message || "Failed to upload custom logo.", "warning");
+    } finally {
+      setUploadingLogo(false);
+    }
+  };
+
   const pricingCountry = billingCountry || null;
   const daysCount = Math.max(1, Number(campaignDays) || 1);
   const statusFloorNgn = getHighlightDailyFloorRateNgn("status", pricingCountry);
@@ -120,11 +161,12 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
           <div className={styles.modernSectionBody}>
             <div className={styles.formGroup}>
               <label className={targetingStyles.adminFieldLabel}>
-                Custom Sponsor Name (Optional)
+                Custom Brand Name (Optional)
               </label>
               <input
                 type="text"
-                placeholder="e.g. ABC News (defaults to Sponsored)"
+                maxLength={60}
+                placeholder="e.g. Paayh, Admin, Team (blank = Paayh)"
                 value={customSponsorName}
                 onChange={(e) => setCustomSponsorName(e.target.value)}
                 className={styles.inputBox}
@@ -134,12 +176,62 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
               <label className={targetingStyles.adminFieldLabel}>Custom Handle (Optional)</label>
               <input
                 type="text"
-                placeholder="e.g. @abc_news (defaults to @Sponsored)"
+                maxLength={60}
+                placeholder="e.g. @paayh (optional)"
                 value={customSponsorHandle}
                 onChange={(e) => setCustomSponsorHandle(e.target.value)}
                 className={styles.inputBox}
               />
             </div>
+            {setCustomSponsorLogo && (
+              <div className={styles.formGroup}>
+                <label className={targetingStyles.adminFieldLabel}>Custom Logo (Upload or URL)</label>
+                <div className={targetingStyles.sponsorLogoRow}>
+                  <label
+                    className={`${targetingStyles.sponsorLogoUploadBtn} ${
+                      uploadingLogo ? targetingStyles.sponsorLogoUploadBtnDisabled : ""
+                    }`}
+                  >
+                    {uploadingLogo ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <Upload size={14} />
+                    )}
+                    <span>{uploadingLogo ? "Uploading..." : "Choose Logo Image..."}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      disabled={uploadingLogo}
+                      onChange={handleHighlightLogoUpload}
+                      className={targetingStyles.hiddenFileInput}
+                    />
+                  </label>
+                  {customSponsorLogo.trim() && (
+                    <div className={targetingStyles.sponsorLogoPreviewWrap}>
+                      <img
+                        src={customSponsorLogo.trim()}
+                        alt="Custom highlight logo preview"
+                        className={targetingStyles.sponsorLogoPreviewImg}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setCustomSponsorLogo("")}
+                        className={targetingStyles.sponsorLogoClearBtn}
+                      >
+                        <X size={13} /> Clear
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <input
+                  type="text"
+                  placeholder="https://... (or upload image above)"
+                  value={customSponsorLogo}
+                  onChange={(e) => setCustomSponsorLogo(e.target.value)}
+                  className={styles.inputBox}
+                />
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -43,6 +43,8 @@ export default function News({ session, initialProfile }: NewsProps) {
     setCustomSponsorName,
     customSponsorHandle,
     setCustomSponsorHandle,
+    customSponsorLogo,
+    setCustomSponsorLogo,
     step,
     setStep,
     mediaFile,
@@ -198,6 +200,8 @@ export default function News({ session, initialProfile }: NewsProps) {
               setCustomSponsorName={setCustomSponsorName}
               customSponsorHandle={customSponsorHandle}
               setCustomSponsorHandle={setCustomSponsorHandle}
+              customSponsorLogo={customSponsorLogo}
+              setCustomSponsorLogo={setCustomSponsorLogo}
               interest={interest}
               setInterest={setInterest}
               country={country}
@@ -245,6 +249,7 @@ export default function News({ session, initialProfile }: NewsProps) {
               isAdmin={isAdmin}
               customSponsorName={customSponsorName}
               customSponsorHandle={customSponsorHandle}
+              customSponsorLogo={customSponsorLogo}
               userProfile={userProfile}
               userEmail={session?.user?.email || null}
               userName={session?.user?.name || null}

@@ -4,6 +4,7 @@ import React from "react";
 import type { AdminTab } from "../AdminLayoutAndCampaignTabs";
 import type { DirectAdFormState } from "../AdminDirectPostTab";
 import { uploadAdminMediaAsset } from "../adminDirectUploadHelper";
+import { validateScheduleRange } from "../directPost/scheduleDateUtils";
 
 export const DEFAULT_DIRECT_AD_FORM: DirectAdFormState = {
   postStyle: "branded",
@@ -14,6 +15,8 @@ export const DEFAULT_DIRECT_AD_FORM: DirectAdFormState = {
   interest: [],
   impressions: 1000,
   campaignDays: 5,
+  scheduledStartAt: "",
+  scheduledEndAt: "",
   userFrequencyCap: 1,
   country: "Nigeria",
   state: "",
@@ -273,6 +276,27 @@ export function useAdminAdCampaignActions(params: AdminAdCampaignParams) {
     e.preventDefault();
     if (!editAdData || !editAdData.id || campaignActionLoading) return;
 
+    const editPayload: Record<string, any> = { ...editAdData };
+    if (
+      Object.prototype.hasOwnProperty.call(editPayload, "scheduled_start_at") ||
+      Object.prototype.hasOwnProperty.call(editPayload, "scheduled_end_at")
+    ) {
+      const schedCheck = validateScheduleRange(
+        editPayload.scheduled_start_at,
+        editPayload.scheduled_end_at
+      );
+      if (!schedCheck.ok) {
+        await alertDialog(schedCheck.error, "Validation Error");
+        return;
+      }
+      if (Object.prototype.hasOwnProperty.call(editPayload, "scheduled_start_at")) {
+        editPayload.scheduled_start_at = schedCheck.startIso;
+      }
+      if (Object.prototype.hasOwnProperty.call(editPayload, "scheduled_end_at")) {
+        editPayload.scheduled_end_at = schedCheck.endIso;
+      }
+    }
+
     setCampaignActionLoading(`edit-ad-${editAdData.id}`);
     try {
       const res = await fetch("/api/admin/campaigns", {
@@ -281,7 +305,7 @@ export function useAdminAdCampaignActions(params: AdminAdCampaignParams) {
         body: JSON.stringify({
           action: "save_ad_edit",
           id: editAdData.id,
-          payload: editAdData,
+          payload: editPayload,
         }),
       });
       const data = await res.json();
@@ -355,6 +379,15 @@ export function useAdminAdCampaignActions(params: AdminAdCampaignParams) {
       return;
     }
 
+    const directSchedCheck = validateScheduleRange(
+      adForm.scheduledStartAt,
+      adForm.scheduledEndAt
+    );
+    if (!directSchedCheck.ok) {
+      await alertDialog(directSchedCheck.error, "Validation Error");
+      return;
+    }
+
     if (adForm.adMediaType !== "text" && adFormFiles.length === 0) {
       await alertDialog("Please select at least one media file to upload.", "Media Required");
       return;
@@ -385,35 +418,30 @@ export function useAdminAdCampaignActions(params: AdminAdCampaignParams) {
     const adId = crypto.randomUUID();
 
     try {
-      let mediaUrlString: string | null = null;
+      const mediaUploadPromise =
+        adFormFiles.length > 0
+          ? Promise.all(
+              adFormFiles.map((file, i) =>
+                uploadAdminMediaAsset(file, "ad-media", `${adId}_${i}`)
+              )
+            ).then((urls) => {
+              const mediaUrls = urls.filter(Boolean);
+              return mediaUrls.length > 0 ? mediaUrls.join(",") : null;
+            })
+          : Promise.resolve<string | null>(null);
 
-      if (adFormFiles.length > 0) {
-        const mediaUrls: string[] = [];
-        for (let i = 0; i < adFormFiles.length; i++) {
-          const uploadedUrl = await uploadAdminMediaAsset(
-            adFormFiles[i],
-            "ad-media",
-            `${adId}_${i}`
-          );
-          if (uploadedUrl) {
-            mediaUrls.push(uploadedUrl);
-          }
-        }
-        mediaUrlString = mediaUrls.length > 0 ? mediaUrls.join(",") : null;
-      }
+      const logoUploadPromise = !isPlain
+        ? adLogoFile
+          ? uploadAdminMediaAsset(adLogoFile, "ad-media", `${adId}_logo`).then(
+              (url) => url || null
+            )
+          : Promise.resolve<string | null>(adForm.customLogoUrl.trim() || null)
+        : Promise.resolve<string | null>(null);
 
-      let resolvedLogoUrl: string | null = null;
-      if (!isPlain) {
-        if (adLogoFile) {
-          resolvedLogoUrl = await uploadAdminMediaAsset(
-            adLogoFile,
-            "ad-media",
-            `${adId}_logo`
-          );
-        } else if (adForm.customLogoUrl.trim()) {
-          resolvedLogoUrl = adForm.customLogoUrl.trim();
-        }
-      }
+      const [mediaUrlString, resolvedLogoUrl] = await Promise.all([
+        mediaUploadPromise,
+        logoUploadPromise,
+      ]);
 
       const cleanBrandName = !isPlain
         ? adForm.customBrandName.trim().replace(/^@+/, "").trim() || null
@@ -460,6 +488,8 @@ export function useAdminAdCampaignActions(params: AdminAdCampaignParams) {
           !adForm.employmentStatus?.trim(),
         impressions: adForm.impressions,
         campaign_days: adForm.campaignDays,
+        scheduled_start_at: directSchedCheck.startIso,
+        scheduled_end_at: directSchedCheck.endIso,
         daily_impression_cap: Math.ceil(adForm.impressions / Math.max(1, adForm.campaignDays)),
         daily_impression_count: 0,
         user_frequency_cap: adForm.userFrequencyCap,

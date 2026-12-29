@@ -951,11 +951,16 @@ export async function POST(req: NextRequest) {
       const redis = (await import("@/lib/redis")).default;
       const { isRedisReady } = await import("@/lib/redis");
       if (isRedisReady()) {
-        await Promise.all([
-          redis.del(`feed:ad_ids:${emailLower}`),
-          redis.del(`feed:ads:${emailLower}`),
-          redis.del(`feed:profiles:${emailLower}`),
-        ]).catch(() => {});
+        let feedKeys = [
+          `feed:ad_ids:${emailLower}`,
+          `feed:ads:${emailLower}`,
+          `feed:profiles:${emailLower}`,
+        ];
+        try {
+          const { resolveUserFeedCacheKeys } = await import("@/lib/feed/categoryPoolKeys");
+          feedKeys = await resolveUserFeedCacheKeys(redis as any, emailLower);
+        } catch {}
+        await Promise.all(feedKeys.map((k) => redis.del(k))).catch(() => {});
       }
     } catch {}
 

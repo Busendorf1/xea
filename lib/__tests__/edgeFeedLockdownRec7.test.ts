@@ -38,6 +38,15 @@ function loadEdgeModule(
     if (specifier === "../_shared/userIdResolver.ts") {
       return { resolveUserIdByEmailEdge: async () => null, primeUserIdCacheEdge: () => {} };
     }
+    if (specifier === "../_shared/savedAudience.ts") {
+      return loadEdgeModule("supabase/functions/_shared/savedAudience.ts");
+    }
+    if (specifier === "./savedAudience.ts") {
+      return {
+        handleSavedAudienceSummaryEdge: async () => new Response(JSON.stringify({ success: true })),
+        handleSavedAudienceCountEdge: async () => new Response(JSON.stringify({ success: true })),
+      };
+    }
     throw new Error(`Unexpected import in ${relPath}: ${specifier}`);
   };
 
@@ -897,6 +906,17 @@ describe("Recommendation #7: Edge get_feed & get_highlights lockdown", () => {
     function loadFeedAds(verifiedEmail: string | null) {
       const behavioral = loadRealBehavioralMod();
       const profiles = loadRealFeedProfilesMod();
+      const rateLimitMock = {
+        isUpstashQuotaCircuitOpen: () => false,
+        upstashPipeline: vi.fn(async () => null),
+      };
+      const deliveryControlMod = loadEdgeModule("supabase/functions/_shared/deliveryControl.ts");
+      const newSignupSupplyMod = loadEdgeModule("supabase/functions/_shared/newSignupSupply.ts", {
+        moduleExports: {
+          "./deliveryControl.ts": deliveryControlMod,
+          "./rateLimit.ts": rateLimitMock,
+        },
+      });
       const mod = loadEdgeModule("supabase/functions/campaigns-action/feedAds.ts", {
         moduleExports: {
           "../_shared/auth.ts": {
@@ -908,14 +928,24 @@ describe("Recommendation #7: Edge get_feed & get_highlights lockdown", () => {
             isEdgeDbCircuitOpen: () => true,
           },
           "../_shared/cors.ts": makeCorsMod(),
-          "../_shared/rateLimit.ts": {
-            upstashPipeline: vi.fn(async () => null),
+          "../_shared/rateLimit.ts": rateLimitMock,
+          "../_shared/userIdResolver.ts": {
+            primeUserIdCacheEdge: () => {},
+            resolveUserIdByEmailEdge: vi.fn(async () => null),
           },
           "../_shared/categoryPool.ts": loadEdgeModule("supabase/functions/_shared/categoryPool.ts", {
             moduleExports: {
-              "./rateLimit.ts": { upstashPipeline: vi.fn(async () => null) },
+              "./rateLimit.ts": rateLimitMock,
             },
           }),
+          "../_shared/deliveryControl.ts": deliveryControlMod,
+          "../_shared/newSignupSupply.ts": newSignupSupplyMod,
+          "../_shared/savedAudience.ts": {
+            evaluateSavedAudienceDeliveryEdge: () => null,
+            extractRetargetAdvertiserIdEdge: () => null,
+            loadSavedAudienceEnrolledEdge: async () => ({}),
+            matchViewerSavedAudiencesEdge: async () => new Map(),
+          },
           "../_shared/targeting.ts": {
             computeCampaignBroadeningPlanEdge: () => ({
               isScheduledFuture: false,

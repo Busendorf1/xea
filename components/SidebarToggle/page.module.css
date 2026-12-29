@@ -29,6 +29,11 @@
   inset-inline-end: 0;
   min-width: 200px;
   max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 88px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   box-sizing: border-box;
   background-color: var(--card-bg);
   border: 1px solid var(--card-border);
@@ -40,6 +45,12 @@
   flex-direction: column;
   gap: 0.25rem;
   animation: dropdownFadeIn 0.15s ease-out;
+}
+
+.menuButtonGroup::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 @keyframes dropdownFadeIn {

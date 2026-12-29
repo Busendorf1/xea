@@ -49,7 +49,9 @@ describe("Financial Risk Audit Hardening — Web, Edge, UI & SQL", () => {
   });
 
   it("3. Emergency circuit breaker & account freeze enforced across Payout Cron, Web Withdrawals, Admin Payouts & Edge Functions", () => {
-    const cronPayout = readRepoFile("app/api/cron/process-payouts/route.ts");
+    const cronPayoutRoute = readRepoFile("app/api/cron/process-payouts/route.ts");
+    const cronPayout = `${cronPayoutRoute}\n${readRepoFile("lib/services/payoutDispatcherService.ts")}`;
+    expect(cronPayoutRoute).toContain("runPayoutDispatchCycle");
     const wdGuards = readRepoFile("lib/withdrawals/initiateGuards.ts");
     const adminPayouts = readRepoFile("app/api/admin/payouts/route.ts");
     const edgeCtrl = readRepoFile("supabase/functions/_shared/securityControls.ts");

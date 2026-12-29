@@ -59,7 +59,7 @@ export async function POST(request: NextRequest) {
     const action = String(body?.action || "request").toLowerCase().trim();
 
     const rl = await checkRateLimit(request, {
-      limit: action === "request" ? 25 : 30,
+      limit: 30,
       windowSeconds: 60,
       identifierPrefix: `pitch_post_${action === "send" ? "send" : "request"}`,
       identifier: email.toLowerCase().trim(),

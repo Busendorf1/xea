@@ -50,11 +50,11 @@ export default function NoticeModal({ notice, onClose }: NoticeModalProps) {
             <div className={styles.modalHeader}>
               <div className={styles.modalHeaderLeft}>
                 {notice.isDestructive ? (
-                  <AlertOctagon size={22} color="#ef4444" />
+                  <AlertOctagon size={20} className={styles.noticeIconDanger} />
                 ) : /boost|success|live|published|approved/i.test(notice.title) ? (
-                  <CheckCircle2 size={22} color="#10b981" />
+                  <CheckCircle2 size={20} className={styles.noticeIconSuccess} />
                 ) : (
-                  <Info size={22} color="var(--primary)" />
+                  <Info size={20} className={styles.noticeIconInfo} />
                 )}
                 <h3 className={`${styles.modalTitle} ${styles.noticeModalTitle}`}>{notice.title}</h3>
               </div>

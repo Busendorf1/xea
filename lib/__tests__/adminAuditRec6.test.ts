@@ -434,7 +434,7 @@ describe("Rec #6.3 — Redis cache-key sanitization across admin endpoints", () 
   it("hashes search params and applies consistent no-store headers in /api/admin/help-tickets", async () => {
     const search = "victim@example.com";
     const expectedHash = crypto.createHash("sha256").update(search).digest("hex").slice(0, 32);
-    const expectedKey = `admin:tickets:page:0:10:q:${expectedHash}`;
+    const expectedKey = `admin:tickets:page:v0:0:10:q:${expectedHash}`;
 
     // MISS
     const missRes = await helpTicketsGET(
@@ -442,6 +442,7 @@ describe("Rec #6.3 — Redis cache-key sanitization across admin endpoints", () 
     );
     expect(missRes.status).toBe(200);
     expect(missRes.headers.get("cache-control")).toBe("no-store, no-cache, must-revalidate, max-age=0");
+    expect(mockRedis.get).toHaveBeenCalledWith("admin:tickets:ver");
     expect(mockRedis.set).toHaveBeenCalledWith(expectedKey, expect.any(String), "EX", 30);
 
     // HIT

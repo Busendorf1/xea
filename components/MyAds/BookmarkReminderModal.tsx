@@ -4,6 +4,8 @@ import React, { useState, useEffect, useMemo, useRef, useCallback } from "react"
 import { motion, AnimatePresence } from "framer-motion";
 import { Ban, Bookmark, Send, XCircle, Clock, AlertCircle } from "lucide-react";
 import Button from "@/components/ui/Button";
+import { useInlineTranslation } from "@/components/ui/useInlineTranslation";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 import { Ad, BookmarkRestrictionInfo } from "./types";
 import { resolveActiveAccountBookmarkRestriction } from "./adUtils";
 import {
@@ -80,10 +82,25 @@ export default function BookmarkReminderModal({
   onClose,
   onSent,
 }: BookmarkReminderModalProps) {
+  const { language, languageMeta, t } = useI18n();
   const [message, setMessage] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [retryAttempt, setRetryAttempt] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const lastMsgTranslation = useInlineTranslation({
+    sourceText: ad?.last_bookmark_message || "",
+    scope: "bookmark_message",
+  });
+  const displayLastBookmarkMsg =
+    lastMsgTranslation.activeTranslation?.text || ad?.last_bookmark_message || "";
+  const lastMsgDir = lastMsgTranslation.activeTranslation?.dir || "auto";
+  const lastMsgTranslateLabel = lastMsgTranslation.isTranslating
+    ? t("translate.translating", "Translating...")
+    : lastMsgTranslation.activeTranslation
+    ? t("translate.showOriginal", "Show original text")
+    : language !== "en"
+    ? `${t("translate.highlight", "Translate")} (${languageMeta.name})`
+    : t("translate.highlight", "Translate");
 
   const isMountedRef = useRef(true);
   const inFlightRef = useRef(false);
@@ -330,7 +347,7 @@ export default function BookmarkReminderModal({
                 <div className={styles.bookmarkSpecRow}>
                   <dt className={styles.bookmarkSpecLabel}>Audience</dt>
                   <dd className={styles.bookmarkSpecValue}>
-                    {bookmarkedCount.toLocaleString()} bookmarked
+                    {bookmarkedCount.toLocaleString()} bookmarked · {Math.max(0, Number(ad?.pin_count ?? 0)).toLocaleString()} pinned
                   </dd>
                 </div>
                 <div className={styles.bookmarkSpecRow}>
@@ -386,7 +403,24 @@ export default function BookmarkReminderModal({
                       </span>
                     )}
                   </div>
-                  <p className={styles.bookmarkLastSentBody}>{ad.last_bookmark_message}</p>
+                  <p className={styles.bookmarkLastSentBody} dir={lastMsgDir}>
+                    {displayLastBookmarkMsg}
+                  </p>
+                  <div className={styles.bookmarkLastSentMeta}>
+                    <button
+                      type="button"
+                      disabled={lastMsgTranslation.isTranslating}
+                      onClick={() => void lastMsgTranslation.toggleTranslate()}
+                      className={styles.bookmarkTemplateBtn}
+                    >
+                      {lastMsgTranslateLabel}
+                    </button>
+                    {lastMsgTranslation.notice && (
+                      <span className={styles.bookmarkLastSentTime}>
+                        {lastMsgTranslation.notice}
+                      </span>
+                    )}
+                  </div>
                 </div>
               )}
 

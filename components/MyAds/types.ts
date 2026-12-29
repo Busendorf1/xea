@@ -42,6 +42,14 @@ export type Ad = {
   progress_percent?: number | null;
   campaign_days: number;
   scheduled_start_at?: string | null;
+  scheduled_end_at?: string | null;
+  extension_days_used?: number | null;
+  allow_new_signups?: boolean | null;
+  allow_smart_broadening?: boolean | null;
+  broadening_control_updated_at?: string | null;
+  is_rollover?: boolean | null;
+  rollover_started_at?: string | null;
+  broadening_stage?: number | null;
   completed_at: string | null;
   user_frequency_cap?: number;
   country?: string | null;
@@ -68,6 +76,10 @@ export type Ad = {
   clicks_watch_now?: number | null;
   clicks_read_more?: number | null;
   clicks_poll?: number | null;
+  geo_views?: Record<string, number> | null;
+  geo_clicks?: Record<string, number> | null;
+  geo_region_views?: Record<string, number> | null;
+  geo_region_clicks?: Record<string, number> | null;
   poll_question?: string | null;
   poll_options?: string[] | string | null;
   poll_vote_counts?: number[] | string | null;
@@ -104,10 +116,12 @@ export type Ad = {
   is_ai_content?: boolean | null;
   fraud_intercepted_count?: number | null;
   bookmark_count?: number | null;
+  pin_count?: number | null;
   pitch_request_count?: number | null;
   pending_pitch_count?: number | null;
   last_bookmark_message_at?: string | null;
   last_bookmark_message?: string | null;
+  reminder_sent_count?: number | null;
   bookmark_send_token?: string | null;
   bookmark_moderation_notice?: BookmarkModerationNotice | null;
 };

@@ -89,19 +89,6 @@ export default function AudienceRatingModal({
                     whileTap={{ scale: 1.25 }}
                     transition={{ type: "spring", stiffness: 500, damping: 25 }}
                     className={`${styles.starBtn} ${isFilled ? styles.starSelected : ""}`}
-                    style={{
-                      width: 42,
-                      height: 42,
-                      borderRadius: "9999px",
-                      border: isFilled ? "1px solid var(--primary)" : "1px solid var(--card-border)",
-                      backgroundColor: isFilled ? "var(--primary)" : "transparent",
-                      color: isFilled ? "var(--background)" : "var(--foreground)",
-                      fontWeight: 700,
-                      fontSize: 15,
-                      display: "inline-flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
                   >
                     {star}
                   </motion.button>

@@ -97,6 +97,13 @@ function loadEdgeUserActionHandler(mocks: {
       handleRequestLanguageEdge: stub,
       handleWithdrawLanguageRequestEdge: stub,
     },
+    "./helpCenter.ts": {
+      handleCreateHelpTicketEdge: stub,
+      handleGetHelpTicketDetailEdge: stub,
+      handleGetHelpTicketsEdge: stub,
+      handleReopenHelpTicketEdge: stub,
+      handleReplyHelpTicketEdge: stub,
+    },
     "./profile.ts": {
       fetchProfileData: vi.fn(async () => ({ ok: true, data: {}, rawUserRow: null })),
       handleCheckUsername: stub,

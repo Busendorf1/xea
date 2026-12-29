@@ -1,6 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import { overlayPendingCampaignMetrics } from "@/lib/impressionBuffer";
+import {
+  applyPinShardDeltasToRows,
+  getPendingPinShardDeltas,
+} from "@/lib/bookmarks/pinShardDeltas";
+import {
+  getPendingAdGeoDeltas,
+  overlayPendingGeoMetrics,
+} from "@/lib/ads/adGeoBuffer";
 import { normalizeAdminAdRecord } from "@/lib/admin/adminCampaignShared";
 import { decryptProfilePII } from "@/lib/security/piiCrypto";
 import {
@@ -25,7 +33,7 @@ const AD_DETAIL_TABLES = ["addsactive", "adds", "completed_ads", "addscompleted"
 type AdDetailTable = (typeof AD_DETAIL_TABLES)[number];
 
 const AD_DETAIL_COLS =
-  "id, user_email, ad_type, ad_content, ad_media, ad_media_type, ad_media_url, ad_action_buttons, action_phone, action_whatsapp, action_website, action_email, action_ios, action_android, action_watch_now, product_name, product_price, product_cta_type, product_cta_link, poll_question, poll_options, poll_vote_counts, poll_total_votes, allow_bookmark, post_style, custom_brand_name, custom_logo_url, custom_sponsor_name, custom_sponsor_handle, custom_sponsor_logo, is_admin_post, is_paused, is_bidded, bid_price, cost_per_impression, total_cost, boosted_amount, impressions, impression_count, daily_impression_cap, user_frequency_cap, industry, interest, country, state, province, gender, age_range, targeting_all, employment_status, lifestyle, behavior, personality, target_behavior_segments, target_user_emails, mutual_adds_count, clicks_phone, clicks_whatsapp, clicks_website, clicks_share, clicks_email, clicks_product_cta, clicks_ios, clicks_android, clicks_watch_now, clicks_read_more, clicks_poll, fraud_intercepted_count, admin_statement, created_at, completed_at";
+  "id, user_email, ad_type, ad_content, ad_media, ad_media_type, ad_media_url, ad_action_buttons, action_phone, action_whatsapp, action_website, action_email, action_ios, action_android, action_watch_now, product_name, product_price, product_cta_type, product_cta_link, poll_question, poll_options, poll_vote_counts, poll_total_votes, allow_bookmark, bookmark_count, pin_count, post_style, custom_brand_name, custom_logo_url, custom_sponsor_name, custom_sponsor_handle, custom_sponsor_logo, is_admin_post, is_paused, is_bidded, bid_price, cost_per_impression, total_cost, boosted_amount, impressions, impression_count, daily_impression_cap, user_frequency_cap, industry, interest, country, state, province, gender, age_range, targeting_all, employment_status, lifestyle, behavior, personality, target_behavior_segments, target_user_emails, mutual_adds_count, clicks_phone, clicks_whatsapp, clicks_website, clicks_share, clicks_email, clicks_product_cta, clicks_ios, clicks_android, clicks_watch_now, clicks_read_more, clicks_poll, geo_views, geo_clicks, geo_region_views, geo_region_clicks, fraud_intercepted_count, admin_statement, created_at, completed_at";
 
 export async function GET(req: NextRequest) {
   try {
@@ -64,7 +72,16 @@ export async function GET(req: NextRequest) {
         if (cachedRaw) {
           const parsed = JSON.parse(cachedRaw);
           if (parsed?.ad) {
-            const [overlaidCached] = await overlayPendingCampaignMetrics([parsed.ad]);
+            const cachedAdId = String(parsed.ad.id || "");
+            const [metricRows, pinDeltas, geoDeltas] = await Promise.all([
+              overlayPendingCampaignMetrics([parsed.ad]),
+              getPendingPinShardDeltas([cachedAdId]).catch(() => ({})),
+              getPendingAdGeoDeltas([cachedAdId]).catch(() => ({})),
+            ]);
+            const [overlaidCached] = overlayPendingGeoMetrics(
+              applyPinShardDeltasToRows(metricRows, pinDeltas),
+              geoDeltas
+            );
             parsed.ad = normalizeAdminAdRecord(overlaidCached || parsed.ad);
           }
           return NextResponse.json({ ...parsed, cached: true }, { headers: NO_STORE_HEADERS });
@@ -114,7 +131,16 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const [overlaidAd] = await overlayPendingCampaignMetrics([ad]);
+    const targetAdId = String(ad.id || "");
+    const [metricRows, pinDeltas, geoDeltas] = await Promise.all([
+      overlayPendingCampaignMetrics([ad]),
+      getPendingPinShardDeltas([targetAdId], { usePrimary: fresh }).catch(() => ({})),
+      getPendingAdGeoDeltas([targetAdId]).catch(() => ({})),
+    ]);
+    const [overlaidAd] = overlayPendingGeoMetrics(
+      applyPinShardDeltasToRows(metricRows, pinDeltas),
+      geoDeltas
+    );
     const normalizedAd = normalizeAdminAdRecord(overlaidAd || ad);
 
     if (!includeAudience) {

@@ -4,6 +4,8 @@ import React, { useId, useMemo, useState } from "react";
 import { formatCurrency } from "@/lib/utils/currency";
 import { useI18n } from "@/lib/i18n/I18nProvider";
 import { AnalyticsSeriesPoint, AnalyticsSummary } from "./types";
+import type { GeoCountMapBundle } from "@/lib/ads/geoDistribution";
+import GeoDistributionCard from "./GeoDistributionCard";
 import styles from "./MyAdsAnalytics.module.css";
 
 type ChartMetric = "views" | "clicks" | "ctr";
@@ -14,6 +16,7 @@ interface MyAdsAnalyticsPanelProps {
   totalFraudIntercepted?: number;
   currencyCountry?: string | null;
   autoRefreshEnabled?: boolean;
+  geoDistribution?: GeoCountMapBundle | null;
 }
 
 function formatShortDate(isoDate: string): string {
@@ -28,6 +31,7 @@ export default function MyAdsAnalyticsPanel({
   totalFraudIntercepted,
   currencyCountry,
   autoRefreshEnabled = false,
+  geoDistribution,
 }: MyAdsAnalyticsPanelProps) {
   const { t } = useI18n();
   const [metric, setMetric] = useState<ChartMetric>("views");
@@ -45,18 +49,22 @@ export default function MyAdsAnalyticsPanel({
       case "clicks":
         return {
           label: "Daily Clicks",
-          stroke: "#10b981",
-          fillStart: "rgba(16, 185, 129, 0.28)",
-          fillEnd: "rgba(16, 185, 129, 0.01)",
+          stroke: "var(--foreground)",
+          fillStart: "var(--foreground)",
+          fillStartOpacity: 0.14,
+          fillEndOpacity: 0.01,
+          dash: undefined as string | undefined,
           formatValue: (v: number) => Math.round(v).toLocaleString(),
           getValue: (pt: AnalyticsSeriesPoint) => pt.clicks,
         };
       case "ctr":
         return {
           label: "Daily CTR (%)",
-          stroke: "#60a5fa",
-          fillStart: "rgba(96, 165, 250, 0.28)",
-          fillEnd: "rgba(96, 165, 250, 0.01)",
+          stroke: "var(--foreground)",
+          fillStart: "var(--foreground)",
+          fillStartOpacity: 0.1,
+          fillEndOpacity: 0.0,
+          dash: "4 3" as string | undefined,
           formatValue: (v: number) => `${v.toFixed(2)}%`,
           getValue: (pt: AnalyticsSeriesPoint) => pt.ctr,
         };
@@ -64,9 +72,11 @@ export default function MyAdsAnalyticsPanel({
       default:
         return {
           label: "Daily Views",
-          stroke: "#3b82f6",
-          fillStart: "rgba(59, 130, 246, 0.28)",
-          fillEnd: "rgba(59, 130, 246, 0.01)",
+          stroke: "var(--foreground)",
+          fillStart: "var(--foreground)",
+          fillStartOpacity: 0.18,
+          fillEndOpacity: 0.01,
+          dash: undefined as string | undefined,
           formatValue: (v: number) => Math.round(v).toLocaleString(),
           getValue: (pt: AnalyticsSeriesPoint) => pt.views,
         };
@@ -212,8 +222,8 @@ export default function MyAdsAnalyticsPanel({
           >
             <defs>
               <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={metricConfig.fillStart} />
-                <stop offset="100%" stopColor={metricConfig.fillEnd} />
+                <stop offset="0%" stopColor={metricConfig.fillStart} stopOpacity={metricConfig.fillStartOpacity} />
+                <stop offset="100%" stopColor={metricConfig.fillStart} stopOpacity={metricConfig.fillEndOpacity} />
               </linearGradient>
             </defs>
 
@@ -234,7 +244,8 @@ export default function MyAdsAnalyticsPanel({
                   y={tick.y + 4}
                   textAnchor="end"
                   fontSize="10"
-                  fill="var(--text-muted, #94a3b8)"
+                  fill="var(--text-muted)"
+                  className={styles.chartAxisText}
                 >
                   {metric === "ctr" ? `${tick.value.toFixed(1)}%` : Math.round(tick.value).toLocaleString()}
                 </text>
@@ -250,7 +261,8 @@ export default function MyAdsAnalyticsPanel({
                 d={chartGeometry.linePath}
                 fill="none"
                 stroke={metricConfig.stroke}
-                strokeWidth={2.5}
+                strokeWidth={2}
+                strokeDasharray={metricConfig.dash}
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
@@ -263,10 +275,10 @@ export default function MyAdsAnalyticsPanel({
                 y1={chartGeometry.padTop}
                 x2={activePoint.x}
                 y2={chartGeometry.padTop + chartGeometry.plotH}
-                stroke={metricConfig.stroke}
-                strokeOpacity={0.45}
+                stroke="var(--foreground)"
+                strokeOpacity={0.28}
                 strokeDasharray="3 3"
-                strokeWidth={1.25}
+                strokeWidth={1}
               />
             )}
 
@@ -290,9 +302,9 @@ export default function MyAdsAnalyticsPanel({
                     cx={point.x}
                     cy={point.y}
                     r={isSelected ? 5 : 3}
-                    fill={isSelected ? metricConfig.stroke : "var(--card-bg, #0d0d0c)"}
-                    stroke={metricConfig.stroke}
-                    strokeWidth={2}
+                    fill={isSelected ? "var(--foreground)" : "var(--card-bg)"}
+                    stroke="var(--foreground)"
+                    strokeWidth={isSelected ? 2 : 1.75}
                   />
                   {showXAxisLabel && (
                     <text
@@ -300,7 +312,8 @@ export default function MyAdsAnalyticsPanel({
                       y={chartGeometry.height - 8}
                       textAnchor="middle"
                       fontSize="10"
-                      fill={isSelected ? "var(--foreground)" : "var(--text-muted, #94a3b8)"}
+                      fill={isSelected ? "var(--foreground)" : "var(--text-muted)"}
+                      className={styles.chartAxisText}
                     >
                       {formatShortDate(point.pt.date)}
                     </text>
@@ -323,6 +336,18 @@ export default function MyAdsAnalyticsPanel({
           </svg>
         </div>
       </div>
+
+      {geoDistribution && (
+        <GeoDistributionCard
+          title="Audience Location Distribution (Views & Clicks)"
+          geoViews={geoDistribution.views}
+          geoClicks={geoDistribution.clicks}
+          geoRegionViews={geoDistribution.regionViews}
+          geoRegionClicks={geoDistribution.regionClicks}
+          expectedTotalViews={summary.totalViews}
+          expectedTotalClicks={summary.totalClicks}
+        />
+      )}
     </section>
   );
 }

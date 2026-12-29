@@ -34,7 +34,7 @@
   width: 38%;
   height: 2px;
   border-radius: var(--radius-pill, 9999px);
-  background: linear-gradient(90deg, transparent, var(--ca-positive, #047857), transparent);
+  background: linear-gradient(90deg, transparent, var(--ca-positive, var(--foreground)), transparent);
   animation: caBarSlide 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
   z-index: 12;
 }
@@ -68,17 +68,17 @@
 }
 
 .svgStopUpHigh {
-  stop-color: var(--ca-stroke-up, #059669);
+  stop-color: var(--ca-stroke-up, var(--foreground));
   stop-opacity: 0.22;
 }
 
 .svgStopUpMid {
-  stop-color: var(--ca-stroke-up, #059669);
+  stop-color: var(--ca-stroke-up, var(--foreground));
   stop-opacity: 0.04;
 }
 
 .svgStopUpLow {
-  stop-color: var(--ca-stroke-up, #059669);
+  stop-color: var(--ca-stroke-up, var(--foreground));
   stop-opacity: 0;
 }
 
@@ -99,7 +99,7 @@
 
 .svgLineUp {
   fill: none;
-  stroke: var(--ca-stroke-up, #059669);
+  stroke: var(--ca-stroke-up, var(--foreground));
   stroke-width: 2.35;
   stroke-linejoin: round;
   stroke-linecap: round;
@@ -114,7 +114,7 @@
 }
 
 .svgDotUp {
-  fill: var(--ca-stroke-up, #059669);
+  fill: var(--ca-stroke-up, var(--foreground));
   stroke: var(--card-bg);
 }
 
@@ -124,7 +124,7 @@
 }
 
 .svgDotHaloUp {
-  fill: var(--ca-stroke-up, #059669);
+  fill: var(--ca-stroke-up, var(--foreground));
   fill-opacity: 0.2;
 }
 
@@ -134,7 +134,7 @@
 }
 
 .svgBarUp {
-  fill: var(--ca-stroke-up, #059669);
+  fill: var(--ca-stroke-up, var(--foreground));
   fill-opacity: 0.78;
 }
 
@@ -188,7 +188,7 @@
 }
 
 .svgCrosshairHorizUp {
-  stroke: var(--ca-stroke-up, #059669);
+  stroke: var(--ca-stroke-up, var(--foreground));
   stroke-opacity: 0.32;
   stroke-dasharray: 3 3;
   stroke-width: 1;

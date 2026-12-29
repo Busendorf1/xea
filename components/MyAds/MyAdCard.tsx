@@ -6,6 +6,7 @@ import { Info, AlertTriangle, BarChart2, Ban, Clock } from "lucide-react";
 import { formatCurrency, NGN_AD_RATES } from "@/lib/utils/currency";
 import { isCtaButtonAllowedForCategory } from "@/lib/ads/ctaRestrictions";
 import { buildCampaignPerformanceReport } from "@/lib/ads/campaignReport";
+import { buildGeoDistributionSummary } from "@/lib/ads/geoDistribution";
 import { BOOKMARK_EXPLANATION_TEXT } from "@/lib/bookmarks/messageValidation";
 import {
   Ad,
@@ -56,6 +57,7 @@ interface MyAdCardProps {
   isSpecsOpen: boolean;
   onToggleSpecs: () => void;
   onOpenBooster: (ad: Ad) => void;
+  onOpenDeliveryControl?: (ad: Ad) => void;
   onOpenRating: (adId: string) => void;
   onTogglePause: (adId: string, currentPausedState: boolean, adminStatement?: string | null) => void;
   onShare: (adId: string) => void;
@@ -83,6 +85,7 @@ function MyAdCard({
   isSpecsOpen,
   onToggleSpecs,
   onOpenBooster,
+  onOpenDeliveryControl,
   onOpenRating,
   onTogglePause,
   onShare,
@@ -146,6 +149,24 @@ function MyAdCard({
   const ageRangeText = formatAgeRange(ad.age_range);
   const geoText =
     [ad.province, ad.state, ad.country].filter(Boolean).join(" • ") || (ad.country ? ad.country : "Global");
+  const geoSummaryPill = React.useMemo(() => {
+    const clickOnlySort =
+      !ad.geo_views || Object.values(ad.geo_views).every((v) => !Number(v));
+    const s = buildGeoDistributionSummary(
+      ad.geo_views,
+      ad.geo_clicks,
+      undefined,
+      undefined,
+      clickOnlySort ? "clicks" : "views"
+    );
+    if (s.countries.length === 0) return null;
+    const isClicksOnly = s.totalLocatedViews === 0 && s.totalLocatedClicks > 0;
+    const topTwo = s.countries
+      .slice(0, 2)
+      .map((c) => (isClicksOnly ? `${c.code} ${c.clickSharePct}% clk` : `${c.code} ${c.viewSharePct}%`))
+      .join(" · ");
+    return `Geo: ${topTwo}${s.countries.length > 2 ? ` +${s.countries.length - 2}` : ""}`;
+  }, [ad.geo_views, ad.geo_clicks]);
   const totalCategoriesCount =
     industryList.length +
     interestList.length +
@@ -202,7 +223,11 @@ function MyAdCard({
 
             {status === "active" ? (
               ad.is_paused ? (
-                <span className={`${styles.tagPill} ${styles.tagPillReview}`}>Paused</span>
+                <span className={`${styles.tagPill} ${styles.tagPillReview}`}>
+                  {daysInfo.isOverduePaused && daysInfo.overdueDays
+                    ? `Paused (Overdue +${daysInfo.overdueDays}d)`
+                    : "Paused"}
+                </span>
               ) : isCompleted ? (
                 <span className={`${styles.tagPill} ${styles.tagPillReview}`}>Completed</span>
               ) : daysInfo.isRollover ? (
@@ -261,7 +286,7 @@ function MyAdCard({
 
           {isRejected && rejectionFeedback && (
             <div className={styles.statusReasonBanner}>
-              <AlertTriangle size={15} color="#ef4444" className={styles.statusReasonIcon} />
+              <AlertTriangle size={15} className={`${styles.statusReasonIcon} ${styles.statusReasonIconDanger}`} />
               <div>
                 <strong className={styles.statusReasonLabel}>Reason: </strong>
                 <span className={styles.statusReasonText}>{rejectionFeedback}</span>
@@ -271,7 +296,7 @@ function MyAdCard({
 
           {adminCustomNote && (
             <div className={styles.statusReasonBanner}>
-              <Info size={15} color="var(--primary)" className={styles.statusReasonIcon} />
+              <Info size={15} className={`${styles.statusReasonIcon} ${styles.statusReasonIconInfo}`} />
               <div>
                 <strong className={styles.statusReasonLabel}>Admin Note: </strong>
                 <span className={styles.statusReasonText}>{adminCustomNote}</span>
@@ -341,12 +366,22 @@ function MyAdCard({
             >
               {totalCategoriesCount > 0 ? `${totalCategoriesCount} Segments` : "Broad Delivery"}
             </button>
+            <button
+              type="button"
+              onClick={onToggleSpecs}
+              className={`${styles.tagPill} ${styles.tagPillInteractive}`}
+              title="Click to view viewer and click location distribution"
+            >
+              {geoSummaryPill || "Locations"}
+            </button>
             <span className={`${styles.tagPill} ${styles.tagPillIcon}`}>
               {ad.user_frequency_cap || 1}× / Viewer / Day
             </span>
             <span className={styles.tagPill}>
               {status === "active" && !isCompleted
-                ? daysInfo.isRollover
+                ? ad.is_paused && daysInfo.isOverduePaused && daysInfo.overdueDays
+                  ? `Paused (+${daysInfo.overdueDays}d overdue)`
+                  : daysInfo.isRollover
                   ? `Rollover (+${daysInfo.rolloverDays}d)`
                   : `${daysInfo.remaining} ${daysInfo.remaining === 1 ? "day" : "days"} remaining`
                 : `${daysInfo.scheduled} ${daysInfo.scheduled === 1 ? "day" : "days"}`}
@@ -573,6 +608,11 @@ function MyAdCard({
             <span className={styles.metricVal}>
               {ad.allow_bookmark === false ? "Off" : (ad.bookmark_count ?? 0).toLocaleString()}
             </span>
+            {ad.allow_bookmark !== false && (
+              <span className={styles.metricSubValBlock} data-testid="ad-pin-count">
+                {Math.max(0, Number(ad.pin_count ?? 0)).toLocaleString()} pinned
+              </span>
+            )}
             <span className={styles.metricSubValBlock}>
               {ad.allow_bookmark === false
                 ? "Bookmarks disabled on this ad"
@@ -652,6 +692,7 @@ function MyAdCard({
         ratedAdIds={ratedAdIds}
         onToggleSpecs={onToggleSpecs}
         onOpenBooster={onOpenBooster}
+        onOpenDeliveryControl={onOpenDeliveryControl}
         onOpenRating={onOpenRating}
         onTogglePause={onTogglePause}
         onShare={onShare}

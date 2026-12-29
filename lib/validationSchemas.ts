@@ -19,6 +19,7 @@ import {
   ALL_PERSONALITY_TRAITS,
 } from "./categoryTargetingMap";
 import { validateAdCtasForCategory, validatePollPayload } from "./ads/ctaRestrictions";
+import { HELP_CATEGORIES, hasDisallowedHelpMarkup } from "./helpcenter/constants";
 import { MIN_WITHDRAWAL_NGN } from "./utils/currency";
 import {
   isMaskedPhoneNumber,
@@ -59,10 +60,10 @@ function safeStr(field: string, max: number) {
     .refine((v) => !hasInjection(v), { message: noInjectionMsg(field) });
 }
 
-function safeStrInject(field: string) {
+function safeHelpStr(field: string) {
   return z
     .string()
-    .refine((v) => !hasInjection(v), { message: noInjectionMsg(field) });
+    .refine((v) => !hasDisallowedHelpMarkup(v), { message: noInjectionMsg(field) });
 }
 
 // ─── Profile Setup (web) ─────────────────────────────────────────────────────
@@ -342,25 +343,65 @@ export const adCreativeProductSchema = z.object({
   }
 });
 
-// ─── Help Center (web) ───────────────────────────────────────────────────────
+// ─── Help Center (web & app) ─────────────────────────────────────────────────
 
 export const helpSchema = z.object({
-  name: z.string().max(100, "Name must be 100 characters or fewer").optional().or(z.literal("")),
+  name: z
+    .string()
+    .trim()
+    .max(100, "Name must be 100 characters or fewer")
+    .refine((v) => !v || !hasDisallowedHelpMarkup(v), { message: noInjectionMsg("Name") })
+    .optional()
+    .or(z.literal("")),
 
-  email: z.string().min(1, "Enter a valid username or email address"),
+  email: z.string().trim().min(1, "Enter a valid username or email address"),
 
-  category: z.string().min(1, "Select a category"),
+  category: safeHelpStr("Category")
+    .trim()
+    .min(1, "Select a category")
+    .max(80, "Category is too long")
+    .refine(
+      (v) => HELP_CATEGORIES.some((cat) => cat.toLowerCase() === v.toLowerCase()),
+      "Select a valid category"
+    ),
 
-  subject: safeStrInject("Subject")
+  priority: z.enum(["low", "normal", "high", "urgent"]).optional(),
+
+  subject: safeHelpStr("Subject")
+    .trim()
     .min(3, "Subject is too short (min 3 characters)")
     .max(150, "Subject must be 150 characters or fewer"),
 
-  message: safeStrInject("Message")
+  message: safeHelpStr("Message")
+    .trim()
     .min(20, "Message is too short (min 20 characters)")
     .max(2000, "Message must be 2000 characters or fewer"),
 });
 
 export type HelpFormData = z.infer<typeof helpSchema>;
+
+export const helpTicketReplySchema = z.object({
+  ticketId: z
+    .string()
+    .trim()
+    .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, "Valid ticket ID is required"),
+  message: safeHelpStr("Message")
+    .trim()
+    .min(1, "Reply cannot be empty")
+    .max(2000, "Reply must be 2000 characters or fewer"),
+});
+
+export const helpTicketReopenSchema = z.object({
+  ticketId: z
+    .string()
+    .trim()
+    .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, "Valid ticket ID is required"),
+  reason: safeHelpStr("Reason")
+    .trim()
+    .max(500, "Reason must be 500 characters or fewer")
+    .optional()
+    .or(z.literal("")),
+});
 
 // ─── Newsletter Form ─────────────────────────────────────────────────────────
 
@@ -573,7 +614,10 @@ export const adminDirectHighlightSchema = z.object({
 });
 
 export const adminTicketReplySchema = z.object({
-  ticketId: z.string().min(1, "Ticket ID is required"),
-  replyText: safeStrInject("Reply text").min(2, "Reply text must be at least 2 characters"),
+  ticketId: z.string().trim().min(1, "Ticket ID is required"),
+  replyText: safeHelpStr("Reply text")
+    .trim()
+    .min(2, "Reply text must be at least 2 characters")
+    .max(2000, "Reply text must be 2000 characters or fewer"),
 });
 

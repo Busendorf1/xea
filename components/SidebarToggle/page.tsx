@@ -119,6 +119,7 @@ export default function SidebarMenu() {
               </div>
             )}
           </div>
+          <Link href="/logged-in?view=help" className={styles.menuButton} onClick={(e) => handleMenuLinkClick(e, "help")}>{t("header.helpCenter")}</Link>
           <Link href="/user/logout?scope=device&reason=signout" className={styles.menuButton} onClick={() => setShowMenu(false)}>{t("nav.logout")}</Link>
           <Link href="/logged-in?view=deactivate" className={styles.menuButtonDanger} onClick={(e) => handleMenuLinkClick(e, "deactivate")}>{t("nav.deactivate")}</Link>
         </div>

@@ -134,6 +134,9 @@ services:
         value: "default"
       - key: CH_REDIS_QUEUE_SHARDS
         value: "16"
+      # Step 3: Keep "false" until Section A of scripts/clickhouse/008_hll_scale_and_gdpr_cdc_blueprint.sql is applied
+      - key: CLICKHOUSE_USE_HLL_STATS
+        value: "false"
       - key: EVENT_BUS_MODE
         sync: false
       - key: EVENT_BUS_HTTP_URL
@@ -210,11 +213,46 @@ services:
         value: "default"
       - key: CH_REDIS_QUEUE_SHARDS
         value: "16"
+      # Step 3: Keep "false" until Section A of scripts/clickhouse/008_hll_scale_and_gdpr_cdc_blueprint.sql is applied
+      - key: CLICKHOUSE_USE_HLL_STATS
+        value: "false"
+      # Step 2: Parallel bookmark message shard drain concurrency (default 6, range 1..16)
+      - key: BOOKMARK_MSG_FLUSH_CONCURRENCY
+        value: "6"
       - key: EVENT_BUS_MODE
         sync: false
       - key: EVENT_BUS_HTTP_URL
         sync: false
       - key: EVENT_BUS_AUTH_TOKEN
+        sync: false
+      # Step 4: Continuous rate-limited withdrawals dispatcher (disabled until Kora keys + Fixie allowlist are configured on this worker)
+      - key: PAYOUT_WORKER_ENABLED
+        value: "false"
+      - key: PAYOUT_DISPATCH_CONCURRENCY
+        value: "1"
+      - key: PAYOUT_MAX_BATCHES_PER_TICK
+        value: "4"
+      - key: PAYOUT_RATE_LIMIT_PER_MIN
+        value: "30"
+      - key: KORA_SECRET_KEY
+        sync: false
+      - key: KORA_ENCRYPTION_KEY
+        sync: false
+      - key: KORA_ENCRYPT_DISBURSE
+        sync: false
+      - key: KORA_ENCRYPTION_FORMAT
+        sync: false
+      - key: KORA_TRANSFER_FEE
+        sync: false
+      - key: FIXIE_URL
+        sync: false
+      - key: LEDGER_HMAC_SECRET
+        sync: false
+      - key: WITHDRAWAL_GATE_SECRET
+        sync: false
+      - key: WITHDRAWAL_AUTH_SECRET
+        sync: false
+      - key: WALLET_UNLOCK_TOKEN_SECRET
         sync: false
 
   # Dedicated CPU-isolated FFmpeg HLS video transcoding worker

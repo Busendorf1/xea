@@ -12,6 +12,13 @@ import {
 } from "../_shared/categoryPool.ts";
 import { upstashPipeline } from "../_shared/rateLimit.ts";
 import { getBufferRoutedAndLegacyKeysEdge } from "../_shared/bufferShards.ts";
+import {
+  getGeoReadTagsForAdEdge,
+  mergeGeoCountMapsEdge,
+  normalizeGeoCountMapEdge,
+  resolveGeoKeysForShardTagEdge,
+  sanitizeGeoRegionMapEdge,
+} from "../_shared/geoDistribution.ts";
 import { primeUserIdCacheEdge, resolveUserIdByEmailEdge } from "../_shared/userIdResolver.ts";
 import { evictAdFromEdgeL1FeedCaches } from "./feedAds.ts";
 import { invalidateEdgeHighlightsPoolL1 } from "./feedHighlights.ts";
@@ -829,6 +836,10 @@ export async function handleBoostCampaignOrHighlight(
     let authoritativeCpi: unknown = updateFields?.cost_per_impression ?? effectiveCostPerUnit;
     let authoritativeBid: unknown = updateFields?.bid_price ?? effectiveCostPerUnit;
     let authoritativeIsBidded: unknown = updateFields?.is_bidded ?? item?.is_bidded;
+    let exitedRollover =
+      action === "boost_ad" &&
+      Boolean(item?.is_rollover) &&
+      updateFields?.is_rollover === false;
     let authoritativeIsAdminPost = Boolean(
       isAdmin || item?.is_admin_post || updateFields?.is_admin_post,
     );
@@ -899,6 +910,7 @@ export async function handleBoostCampaignOrHighlight(
             if (rpcRes.data.bid_price !== undefined) authoritativeBid = rpcRes.data.bid_price;
             if (rpcRes.data.is_bidded !== undefined) authoritativeIsBidded = rpcRes.data.is_bidded;
             if (rpcRes.data.is_admin_post !== undefined) authoritativeIsAdminPost = Boolean(rpcRes.data.is_admin_post);
+            if (rpcRes.data.exited_rollover === true) exitedRollover = true;
           }
           return null;
         }
@@ -909,11 +921,31 @@ export async function handleBoostCampaignOrHighlight(
 
       if (table === "completed_ads") {
         const nowIso = new Date().toISOString();
+        const prevExtUsed = Math.max(0, Math.min(30, Math.floor(Number(item?.extension_days_used || 0))));
+        const rawBaseDays = Math.max(1, Math.floor(Number(item?.campaign_days || 1)));
+        const baseReactivateDays =
+          prevExtUsed > 0
+            ? Math.max(1, Math.min(90, rawBaseDays - prevExtUsed))
+            : Math.min(365, rawBaseDays);
+        const reactivateAddDays = Math.max(0, Math.floor(Number(addDays || 0)));
+        const reactivateDays =
+          reactivateAddDays > 0
+            ? Math.min(prevExtUsed > 0 ? 90 : 365, baseReactivateDays + reactivateAddDays)
+            : baseReactivateDays;
         const reactivateOwnerId = await resolveUserIdByEmailEdge(supabase, cleanEmail).catch(() => null);
-        const reactivated = {
-          ...item,
-          ...updateFields,
-          ...(reactivateOwnerId ? { user_id: reactivateOwnerId } : {}),
+        const resetFields = {
+          campaign_days: reactivateDays,
+          scheduled_start_at: null,
+          scheduled_end_at: new Date(Date.now() + reactivateDays * 86_400_000).toISOString(),
+          extension_days_used: 0,
+          allow_new_signups: false,
+          allow_smart_broadening: true,
+          broadening_control_updated_at: null,
+          rollover_balance: 0,
+          daily_impression_count: 0,
+          last_reset_date: null,
+          completed_at: null,
+          is_paused: false,
           approved_at: nowIso,
           created_at: nowIso,
           is_rollover: false,
@@ -921,10 +953,16 @@ export async function handleBoostCampaignOrHighlight(
           rollover_started_at: null,
           rollover_notified_at: null,
         };
+        const reactivated = {
+          ...item,
+          ...updateFields,
+          ...(reactivateOwnerId ? { user_id: reactivateOwnerId } : {}),
+          ...resetFields,
+        };
         const { error: upErr } = await supabase.from("addsactive").upsert([reactivated]);
         if (upErr) return upErr;
         const [addsSettled, delCompletedSettled, delLegacySettled] = await Promise.allSettled([
-          Promise.resolve().then(() => supabase.from("adds").update(updateFields).eq("id", targetId)),
+          Promise.resolve().then(() => supabase.from("adds").update({ ...updateFields, ...resetFields }).eq("id", targetId)),
           Promise.resolve().then(() => supabase.from("completed_ads").delete().eq("id", targetId)),
           Promise.resolve().then(() => supabase.from("addscompleted").delete().eq("id", targetId)),
         ]);
@@ -1201,6 +1239,14 @@ export async function handleBoostCampaignOrHighlight(
         country: boostCountries || null,
       });
       await invalidateAdBudgetCacheEdge(targetId);
+      const boostCacheCmds: Array<Array<string | number>> = [
+        ["INCR", "feed:pool:version"],
+        ["INCR", "admin:campaigns:version"],
+      ];
+      if (exitedRollover) {
+        boostCacheCmds.unshift(["DEL", `rollover:notified:${targetId}`]);
+      }
+      await upstashPipeline(boostCacheCmds, 600).catch(() => null);
       if (effectiveIsAdminPost && !item?.is_admin_post) {
         // Also evict the ad's prior non-admin category pool/bid ZSETs and stale bidded_ads row.
         await evictAdFromRedisCategoryPoolsEdge(targetId, {
@@ -1321,6 +1367,10 @@ const AD_LIST_SELECT_COLUMNS = [
   "rollover_started_at",
   "rollover_notified_at",
   "broadening_stage",
+  "extension_days_used",
+  "allow_new_signups",
+  "allow_smart_broadening",
+  "broadening_control_updated_at",
   "rollover_balance",
   "created_at",
   "approved_at",
@@ -1341,6 +1391,10 @@ const AD_LIST_SELECT_COLUMNS = [
   "display_mutual_button",
   "allow_bookmark",
   "bookmark_count",
+  "pin_count",
+  "pitch_request_count",
+  "pending_pitch_count",
+  "reminder_sent_count",
   "last_bookmark_message",
   "last_bookmark_message_at",
   "fraud_intercepted_count",
@@ -1371,6 +1425,10 @@ const AD_LIST_SELECT_COLUMNS = [
   "clicks_watch_now",
   "clicks_read_more",
   "clicks_poll",
+  "geo_views",
+  "geo_clicks",
+  "geo_region_views",
+  "geo_region_clicks",
 ].join(", ");
 
 const HIGHLIGHT_LIST_SELECT_COLUMNS = [
@@ -1610,6 +1668,28 @@ function parseSignedDeltaNumberEdge(val: unknown): number {
   return Number.isFinite(n) && n !== 0 ? n : 0;
 }
 
+function parsePendingReminderMsEdge(val: unknown): number {
+  if (typeof val !== "string" || !val) return 0;
+  const trimmed = val.trim();
+  if (!trimmed) return 0;
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as { sentAt?: unknown };
+      const ms = typeof parsed?.sentAt === "string" ? Date.parse(parsed.sentAt) : NaN;
+      return Number.isFinite(ms) && ms > 0 ? ms : 0;
+    } catch {
+      return 0;
+    }
+  }
+  const sepIdx = trimmed.indexOf("|");
+  if (sepIdx <= 0) return 0;
+  const sec = Number(trimmed.slice(0, sepIdx));
+  return Number.isFinite(sec) && sec > 0 ? sec * 1000 : 0;
+}
+
+const EDGE_BOOKMARK_MSG_BUCKET_MS = 10_000;
+const EDGE_BOOKMARK_MSG_PENDING_BUCKETS = 18;
+
 interface EdgeLiveDeltaOverlay {
   imps: Record<string, number>;
   mutualImps: Record<string, number>;
@@ -1617,11 +1697,17 @@ interface EdgeLiveDeltaOverlay {
   fraud: Record<string, number>;
   highlights: Record<string, number>;
   clicks: Record<string, Record<string, number>>;
+  pendingReminders: Record<string, number>;
+  geoViews: Record<string, Record<string, number>>;
+  geoClicks: Record<string, Record<string, number>>;
+  geoRegionViews: Record<string, Record<string, number>>;
+  geoRegionClicks: Record<string, Record<string, number>>;
 }
 
 async function fetchEdgeLiveRedisDeltas(
   adIds: string[],
   highlightIds: string[],
+  geoAdIds: string[] = adIds,
 ): Promise<EdgeLiveDeltaOverlay> {
   const out: EdgeLiveDeltaOverlay = {
     imps: {},
@@ -1630,11 +1716,20 @@ async function fetchEdgeLiveRedisDeltas(
     fraud: {},
     highlights: {},
     clicks: {},
+    pendingReminders: {},
+    geoViews: {},
+    geoClicks: {},
+    geoRegionViews: {},
+    geoRegionClicks: {},
   };
   if (adIds.length === 0 && highlightIds.length === 0) return out;
 
   const commands: Array<Array<string | number>> = [];
-  const meta: Array<{ kind: "imp" | "mutual" | "bm" | "fraud" | "hl" | "click"; ids: string[]; field?: string }> = [];
+  const meta: Array<{
+    kind: "imp" | "mutual" | "bm" | "fraud" | "hl" | "click" | "bm_msg" | "geo_v" | "geo_c" | "geo_rv" | "geo_rc";
+    ids: string[];
+    field?: string;
+  }> = [];
 
   const pushHmget = (
     kind: "imp" | "mutual" | "bm" | "fraud" | "hl" | "click",
@@ -1666,21 +1761,129 @@ async function fetchEdgeLiveRedisDeltas(
     for (const spec of EDGE_CLICK_BUFFER_SPECS) {
       pushHmget("click", spec.key, adIds, spec.field);
     }
+    if (geoAdIds.length > 0) {
+      const nowBucket = Math.floor(Date.now() / EDGE_BOOKMARK_MSG_BUCKET_MS);
+      for (let idx = 0; idx < EDGE_BOOKMARK_MSG_PENDING_BUCKETS; idx++) {
+        commands.push(["HMGET", `pending:bm_msg:${nowBucket - idx}`, ...geoAdIds]);
+        meta.push({ kind: "bm_msg", ids: geoAdIds });
+      }
+    }
   }
   if (highlightIds.length > 0) {
     pushHmget("hl", "buffer:{highlight_impressions}", highlightIds);
   }
 
-  if (commands.length === 0) return out;
-  const pipeRes = await upstashPipeline(commands).catch(() => null);
-  if (!Array.isArray(pipeRes)) return out;
+  const CHUNK_SIZE = 400;
+  const runChunksParallel = async (
+    cmds: Array<Array<string | number>>,
+  ): Promise<Array<{ result?: unknown; error?: unknown } | null>> => {
+    if (cmds.length === 0) return [];
+    const chunks: Array<Array<Array<string | number>>> = [];
+    for (let start = 0; start < cmds.length; start += CHUNK_SIZE) {
+      chunks.push(cmds.slice(start, start + CHUNK_SIZE));
+    }
+    const chunkResults = await Promise.all(
+      chunks.map((chunk) => upstashPipeline(chunk).catch(() => null)),
+    );
+    const flat: Array<{ result?: unknown; error?: unknown } | null> = [];
+    for (let c = 0; c < chunks.length; c++) {
+      const chunkLen = chunks[c].length;
+      const chunkRes = chunkResults[c];
+      if (!Array.isArray(chunkRes)) {
+        // Pad with nulls so subsequent metadata indices stay aligned; preserve healthy sibling chunks.
+        for (let k = 0; k < chunkLen; k++) flat.push(null);
+        continue;
+      }
+      const bounded = chunkRes.slice(0, chunkLen);
+      flat.push(...bounded);
+      for (let k = bounded.length; k < chunkLen; k++) flat.push(null);
+    }
+    return flat;
+  };
+
+  // Run non-geo HMGET chunks in parallel with geo SCARD gating to eliminate 1 serial RTT.
+  const adReadTags =
+    geoAdIds.length > 0 ? geoAdIds.map((id) => ({ id, tags: getGeoReadTagsForAdEdge(id) })) : [];
+  const uniqueGeoTags =
+    adReadTags.length > 0 ? Array.from(new Set(adReadTags.flatMap((entry) => entry.tags))) : [];
+  const [nonGeoPipeRes, scardRes] = await Promise.all([
+    runChunksParallel(commands),
+    uniqueGeoTags.length > 0
+      ? upstashPipeline(uniqueGeoTags.map((tag) => ["SCARD", `buf:{${tag}}:dirty`])).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+
+  const geoCommands: Array<Array<string | number>> = [];
+  if (adReadTags.length > 0) {
+    const emptyGeoTags = new Set<string>();
+    if (Array.isArray(scardRes) && scardRes.length === uniqueGeoTags.length) {
+      for (let t = 0; t < uniqueGeoTags.length; t++) {
+        const entry = scardRes[t];
+        if (entry && !entry.error && entry.result !== null && entry.result !== undefined && Number(entry.result) === 0) {
+          emptyGeoTags.add(uniqueGeoTags[t]);
+        }
+      }
+    }
+    for (const { id, tags } of adReadTags) {
+      for (const tag of tags) {
+        if (emptyGeoTags.has(tag)) continue;
+        const gKeys = resolveGeoKeysForShardTagEdge(tag, id);
+        geoCommands.push(["HGETALL", gKeys.viewsKey]);
+        meta.push({ kind: "geo_v", ids: [id] });
+        geoCommands.push(["HGETALL", gKeys.clicksKey]);
+        meta.push({ kind: "geo_c", ids: [id] });
+        geoCommands.push(["HGETALL", gKeys.regionViewsKey]);
+        meta.push({ kind: "geo_rv", ids: [id] });
+        geoCommands.push(["HGETALL", gKeys.regionClicksKey]);
+        meta.push({ kind: "geo_rc", ids: [id] });
+      }
+    }
+  }
+
+  const geoPipeRes = await runChunksParallel(geoCommands);
+  const pipeRes = [...nonGeoPipeRes, ...geoPipeRes];
+  if (pipeRes.length === 0) return out;
 
   for (let i = 0; i < meta.length; i++) {
     const entry = pipeRes[i];
-    if (!entry || entry.error || !Array.isArray(entry.result)) continue;
+    if (!entry || entry.error || entry.result === null || entry.result === undefined) continue;
     const { kind, ids, field } = meta[i];
+    if (kind === "geo_v" || kind === "geo_c" || kind === "geo_rv" || kind === "geo_rc") {
+      const targetId = ids[0];
+      const rawHash = entry.result;
+      let parsed: Record<string, number> = {};
+      if (Array.isArray(rawHash)) {
+        for (let h = 0; h + 1 < rawHash.length; h += 2) {
+          const k = String(rawHash[h] ?? "").trim().toUpperCase();
+          const v = Math.floor(Number(rawHash[h + 1]));
+          if (k && Number.isFinite(v) && v > 0) parsed[k] = (parsed[k] || 0) + v;
+        }
+      } else {
+        parsed = normalizeGeoCountMapEdge(rawHash);
+      }
+      if (Object.keys(parsed).length > 0 && targetId) {
+        const bucket =
+          kind === "geo_v"
+            ? out.geoViews
+            : kind === "geo_c"
+            ? out.geoClicks
+            : kind === "geo_rv"
+            ? out.geoRegionViews
+            : out.geoRegionClicks;
+        bucket[targetId] = mergeGeoCountMapsEdge(bucket[targetId], parsed);
+      }
+      continue;
+    }
+    if (!Array.isArray(entry.result)) continue;
     for (let j = 0; j < ids.length; j++) {
       const id = ids[j];
+      if (kind === "bm_msg") {
+        const sentMs = parsePendingReminderMsEdge(entry.result[j]);
+        if (sentMs > (out.pendingReminders[id] || 0)) {
+          out.pendingReminders[id] = sentMs;
+        }
+        continue;
+      }
       if (kind === "bm") {
         // Bookmark deltas can be negative on unbookmark; keep sign and clamp final count >= 0.
         const signed = parseSignedDeltaNumberEdge(entry.result[j]);
@@ -1700,6 +1903,105 @@ async function fetchEdgeLiveRedisDeltas(
     }
   }
 
+  return out;
+}
+
+async function fetchEdgePitchShardDeltas(
+  // deno-lint-ignore no-explicit-any
+  supabaseClient: any,
+  adIds: string[],
+): Promise<Record<string, { requestDelta: number; pendingDelta: number }>> {
+  const out: Record<string, { requestDelta: number; pendingDelta: number }> = {};
+  if (!supabaseClient || typeof supabaseClient.rpc !== "function") return out;
+  const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const uniqueValidIds = Array.from(
+    new Set(adIds.map((id) => String(id || "").trim()).filter((id) => uuidRe.test(id))),
+  );
+  if (uniqueValidIds.length > 600) {
+    console.warn(
+      JSON.stringify({
+        event: "edge_pitch_shard_deltas_truncated",
+        requested: uniqueValidIds.length,
+        cap: 600,
+      }),
+    );
+  }
+  const validIds = uniqueValidIds.slice(0, 600);
+  if (validIds.length === 0) return out;
+  const chunks: string[][] = [];
+  for (let i = 0; i < validIds.length; i += 200) {
+    chunks.push(validIds.slice(i, i + 200));
+  }
+  try {
+    const results = await Promise.all(
+      chunks.map((chunk) =>
+        Promise.resolve(
+          supabaseClient.rpc("get_ad_pitch_shard_deltas", { p_ad_ids: chunk }),
+        ).catch(() => null),
+      ),
+    );
+    for (const res of results) {
+      if (!res || res.error || !Array.isArray(res.data)) continue;
+      for (const row of res.data as Array<Record<string, unknown>>) {
+        const id = String(row?.ad_id || "").trim();
+        const requestDelta = Number(row?.request_delta ?? 0) || 0;
+        const pendingDelta = Number(row?.pending_delta ?? 0) || 0;
+        if (id && (requestDelta !== 0 || pendingDelta !== 0)) {
+          out[id] = { requestDelta, pendingDelta };
+        }
+      }
+    }
+  } catch {
+    // Non-fatal while migration is pending
+  }
+  return out;
+}
+
+async function fetchEdgePinShardDeltas(
+  // deno-lint-ignore no-explicit-any
+  supabaseClient: any,
+  adIds: string[],
+): Promise<Record<string, number>> {
+  const out: Record<string, number> = {};
+  if (!supabaseClient || typeof supabaseClient.rpc !== "function") return out;
+  const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const uniqueValidIds = Array.from(
+    new Set(adIds.map((id) => String(id || "").trim()).filter((id) => uuidRe.test(id))),
+  );
+  if (uniqueValidIds.length > 600) {
+    console.warn(
+      JSON.stringify({
+        event: "edge_pin_shard_deltas_truncated",
+        requested: uniqueValidIds.length,
+        cap: 600,
+      }),
+    );
+  }
+  const validIds = uniqueValidIds.slice(0, 600);
+  if (validIds.length === 0) return out;
+  const chunks: string[][] = [];
+  for (let i = 0; i < validIds.length; i += 200) {
+    chunks.push(validIds.slice(i, i + 200));
+  }
+  try {
+    const results = await Promise.all(
+      chunks.map((chunk) =>
+        Promise.resolve(
+          supabaseClient.rpc("get_ad_pin_shard_deltas", { p_ad_ids: chunk }),
+        ).catch(() => null),
+      ),
+    );
+    for (const res of results) {
+      if (!res || res.error || !Array.isArray(res.data)) continue;
+      for (const row of res.data as Array<Record<string, unknown>>) {
+        const id = String(row?.ad_id || "").trim();
+        const delta = Number(row?.pin_delta ?? 0) || 0;
+        if (id && delta !== 0) out[id] = delta;
+      }
+    }
+  } catch {
+    // Non-fatal while migration is pending
+  }
   return out;
 }
 
@@ -1723,10 +2025,14 @@ async function applyEdgeLiveOverlays(
   const adIds = Array.from(
     new Set([...adsQueue, ...adsActive].map((a) => String(a?.id || "")).filter(Boolean)),
   );
+  const geoAdIds = Array.from(
+    new Set(adsActive.map((a) => String(a?.id || "")).filter(Boolean)),
+  );
   const highlightIds = Array.from(
     new Set([...highlightsQueue, ...highlightsActive].map((h) => String(h?.id || "")).filter(Boolean)),
   );
-  const deltas = await fetchEdgeLiveRedisDeltas(adIds, highlightIds);
+  // Zero DB / RPC calls on cache HIT: pin & pitch shard deltas are baked into cached basePayload on MISS/page 2+.
+  const deltas = await fetchEdgeLiveRedisDeltas(adIds, highlightIds, geoAdIds);
   const todayUtc = new Date().toISOString().slice(0, 10);
 
   const overlayAd = async (item: Record<string, unknown>, includeSendToken: boolean) => {
@@ -1743,6 +2049,14 @@ async function applyEdgeLiveOverlays(
     const mutualDelivered =
       mutualTargetCount > 0 ? Math.min(mutualTargetCount, rawMutual) : rawMutual;
     const bookmarkCount = Math.max(0, Math.max(0, Number(item.bookmark_count || 0)) + bmDelta);
+    const pinCount = Math.max(0, Number(item.pin_count || 0));
+    const pitchRequestCount = Math.max(0, Number(item.pitch_request_count || 0));
+    const pendingPitchCount = Math.max(0, Number(item.pending_pitch_count || 0));
+    const pendingRemMs = id ? deltas.pendingReminders[id] || 0 : 0;
+    const lastFlushedRemMs = item.last_bookmark_message_at ? Date.parse(String(item.last_bookmark_message_at)) : NaN;
+    const pendingRemDelta =
+      pendingRemMs > 0 && (!Number.isFinite(lastFlushedRemMs) || pendingRemMs > lastFlushedRemMs) ? 1 : 0;
+    const reminderSentCount = Math.max(0, Number(item.reminder_sent_count || 0)) + pendingRemDelta;
     const fraudCount = Math.max(0, Number(item.fraud_intercepted_count || 0)) + fraudDelta;
 
     const updated: Record<string, unknown> = {
@@ -1755,7 +2069,25 @@ async function applyEdgeLiveOverlays(
       progress_percent:
         targetImps > 0 ? Math.min(100, Math.round((deliveredImps / targetImps) * 100)) : 0,
       bookmark_count: bookmarkCount,
+      pin_count: pinCount,
+      pitch_request_count: pitchRequestCount,
+      pending_pitch_count: pendingPitchCount,
+      reminder_sent_count: reminderSentCount,
       fraud_intercepted_count: fraudCount,
+      geo_views: mergeGeoCountMapsEdge(normalizeGeoCountMapEdge(item.geo_views), id ? deltas.geoViews[id] : undefined),
+      geo_clicks: mergeGeoCountMapsEdge(normalizeGeoCountMapEdge(item.geo_clicks), id ? deltas.geoClicks[id] : undefined),
+      geo_region_views: sanitizeGeoRegionMapEdge(
+        mergeGeoCountMapsEdge(
+          normalizeGeoCountMapEdge(item.geo_region_views),
+          id ? deltas.geoRegionViews[id] : undefined,
+        ),
+      ),
+      geo_region_clicks: sanitizeGeoRegionMapEdge(
+        mergeGeoCountMapsEdge(
+          normalizeGeoCountMapEdge(item.geo_region_clicks),
+          id ? deltas.geoRegionClicks[id] : undefined,
+        ),
+      ),
     };
 
     if (impDelta > 0) {
@@ -2258,6 +2590,10 @@ export async function handleListCampaigns(
       const rawStyle = String(item.post_style || "").trim().toLowerCase();
       const postStyle = rawStyle === "plain" || rawStyle === "branded" ? rawStyle : "standard";
       const bookmarkCount = Math.max(0, Number(item.bookmark_count || 0));
+      const pinCount = Math.max(0, Number(item.pin_count || 0));
+      const pitchRequestCount = Math.max(0, Number(item.pitch_request_count || 0));
+      const pendingPitchCount = Math.max(0, Number(item.pending_pitch_count || 0));
+      const reminderSentCount = Math.max(0, Number(item.reminder_sent_count || 0));
 
       const normalized = {
         ...item,
@@ -2282,6 +2618,10 @@ export async function handleListCampaigns(
         progress_percent: progressPct,
         fraud_intercepted_count: Math.max(0, Number(item.fraud_intercepted_count || 0)),
         bookmark_count: bookmarkCount,
+        pin_count: pinCount,
+        pitch_request_count: pitchRequestCount,
+        pending_pitch_count: pendingPitchCount,
+        reminder_sent_count: reminderSentCount,
         ...(item.is_admin_post
           ? { is_boosted: false, boosted_amount: 0 }
           : boost || Number(item.boosted_amount || 0) > 0
@@ -2308,15 +2648,45 @@ export async function handleListCampaigns(
       };
     });
 
+  const applyShardDeltasToAds = (
+    rows: Record<string, unknown>[],
+    pinDeltas: Record<string, number>,
+    pitchDeltas: Record<string, { requestDelta: number; pendingDelta: number }>,
+  ) =>
+    rows.map((item) => {
+      const id = String(item?.id || "");
+      const pinDelta = id ? pinDeltas[id] || 0 : 0;
+      const pitchDelta = id ? pitchDeltas[id] : undefined;
+      if (!pinDelta && !pitchDelta) return item;
+      return {
+        ...item,
+        pin_count: Math.max(0, Number(item.pin_count || 0) + pinDelta),
+        pitch_request_count: Math.max(
+          0,
+          Number(item.pitch_request_count || 0) + (pitchDelta?.requestDelta || 0),
+        ),
+        pending_pitch_count: Math.max(
+          0,
+          Number(item.pending_pitch_count || 0) + (pitchDelta?.pendingDelta || 0),
+        ),
+      };
+    });
+
+  const activeAdIds = Array.from(
+    new Set(combinedAds.map((a: Record<string, unknown>) => String(a?.id || "")).filter(Boolean)),
+  );
+
   if (isSubsequentPage) {
-    const [sanitizedAdsQueue, sanitizedAdsActive] = await Promise.all([
+    const [sanitizedAdsQueue, sanitizedAdsActive, pinShardDeltas, pitchShardDeltas] = await Promise.all([
       attachStats(pagedQueueRows, false),
       attachStats(combinedAds, false),
+      fetchEdgePinShardDeltas(supabase, activeAdIds),
+      fetchEdgePitchShardDeltas(supabase, activeAdIds),
     ]);
     // Page 2+ omits summary KPIs & never touches page-1 Redis cache so full KPIs stay intact.
     const pageBase: Record<string, unknown> = {
-      adsQueue: sanitizedAdsQueue,
-      adsActive: sanitizedAdsActive,
+      adsQueue: applyShardDeltasToAds(sanitizedAdsQueue, pinShardDeltas, pitchShardDeltas),
+      adsActive: applyShardDeltasToAds(sanitizedAdsActive, pinShardDeltas, pitchShardDeltas),
       reportsMap,
       escalatedReportsMap,
       dismissalsMap,
@@ -2334,13 +2704,25 @@ export async function handleListCampaigns(
     });
   }
 
-  const [sanitizedAdsQueue, sanitizedAdsActive, highlightsQueue, highlightsActive, rawBookmarkRestriction] = await Promise.all([
+  const [
+    rawSanitizedAdsQueue,
+    rawSanitizedAdsActive,
+    highlightsQueue,
+    highlightsActive,
+    rawBookmarkRestriction,
+    pinShardDeltas,
+    pitchShardDeltas,
+  ] = await Promise.all([
     attachStats(pagedQueueRows, false),
     attachStats(combinedAds, false),
     attachStats(highlightsQueueRes.data || [], true),
     attachStats(highlightsActiveRes.data || [], true),
     getBookmarkRestrictionStatusEdge(supabase, cleanEmail).catch(() => null),
+    fetchEdgePinShardDeltas(supabase, activeAdIds),
+    fetchEdgePitchShardDeltas(supabase, activeAdIds),
   ]);
+  const sanitizedAdsQueue = applyShardDeltasToAds(rawSanitizedAdsQueue, pinShardDeltas, pitchShardDeltas);
+  const sanitizedAdsActive = applyShardDeltasToAds(rawSanitizedAdsActive, pinShardDeltas, pitchShardDeltas);
   const bookmarkRestriction = rawBookmarkRestriction?.unavailable ? null : rawBookmarkRestriction;
   const { analyticsSeries, analyticsSummary, adAnalyticsMap } = await buildEdgeCampaignAnalyticsPayload({
     supabase,

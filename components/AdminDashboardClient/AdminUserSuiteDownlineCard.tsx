@@ -196,11 +196,10 @@ export function AdminUserSuiteDownlineCard({
               loading={userActionSubmitting}
               disabled={userActionSubmitting}
               onClick={() => {
-                handleDetachUplineAgent &&
-                  handleDetachUplineAgent(
-                    activeUser,
-                    `@${userNetwork.uplineAgent.username} (${userNetwork.uplineAgent.email || userNetwork.uplineAgent.referrerEmail || ""})`
-                  );
+                handleDetachUplineAgent?.(
+                  activeUser,
+                  `@${userNetwork.uplineAgent.username} (${userNetwork.uplineAgent.email || userNetwork.uplineAgent.referrerEmail || ""})`
+                );
               }}
               title="Remove upline referrer from this user"
             >
@@ -248,7 +247,7 @@ export function AdminUserSuiteDownlineCard({
             size="sm"
             loading={userActionSubmitting}
             disabled={userActionSubmitting}
-            onClick={() => handleRemoveAllFollowers && handleRemoveAllFollowers(activeUser)}
+            onClick={() => handleRemoveAllFollowers?.(activeUser)}
             title="Remove and detach all followers from this agent"
           >
             Detach All Followers
@@ -296,8 +295,7 @@ export function AdminUserSuiteDownlineCard({
                       disabled={userActionSubmitting}
                       onClick={() => {
                         const refEmail = inv.email || inv.refereeKey || inv.refereeEmail;
-                        handleRemoveFollower &&
-                          handleRemoveFollower(activeUser, refEmail, `@${inv.username || refEmail}`);
+                        handleRemoveFollower?.(activeUser, refEmail, `@${inv.username || refEmail}`);
                       }}
                       title="Remove and detach this follower from the agent's downline"
                     >
@@ -337,8 +335,7 @@ export function AdminUserSuiteDownlineCard({
                       size="sm"
                       disabled={userActionSubmitting}
                       onClick={() => {
-                        handleRemoveFollower &&
-                          handleRemoveFollower(activeUser, ref.referee_email, ref.referee_email);
+                        handleRemoveFollower?.(activeUser, ref.referee_email, ref.referee_email);
                       }}
                       title="Remove and detach this follower from the agent's downline"
                     >

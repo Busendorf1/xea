@@ -566,7 +566,8 @@ export async function clearSelfDeactivationForRejoin(
 async function evaluateBearerOrSessionAccess(
   email: string,
   iatMs?: number,
-  tokenDigest?: string
+  tokenDigest?: string,
+  options?: { allowBlocked?: boolean }
 ): Promise<{ allowed: boolean; blockedStatus?: AccountAccessStatus }> {
   const cleanEmail = email.toLowerCase().trim();
   const now = Date.now();
@@ -725,6 +726,14 @@ async function evaluateBearerOrSessionAccess(
   }
 
   if (status.state === "perm_banned" || status.state === "temp_blocked") {
+    const isUnavailableSentinel =
+      status.reason === "Account verification temporarily unavailable." ||
+      status.reason === "account_status_unavailable";
+    if (options?.allowBlocked === true && !isUnavailableSentinel) {
+      // Allow suspended/banned users onto appeal endpoints (e.g. /api/helpcenter)
+      // while still enforcing all token/session/device revocation, expiry, and fail-closed outage checks.
+      return { allowed: true, blockedStatus: status };
+    }
     return { allowed: false, blockedStatus: status };
   }
 
@@ -801,7 +810,7 @@ function withSecuritySignals(fn: (mod: SecuritySignalsModule) => unknown): void 
 
 export async function getAuthenticatedEmailWithBlockInfo(
   req: NextRequest,
-  options?: { allowMobileHeader?: boolean; requireEmailVerified?: boolean }
+  options?: { allowMobileHeader?: boolean; requireEmailVerified?: boolean; allowBlocked?: boolean }
 ): Promise<{ email: string | null; blocked?: AccountAccessStatus; iatMs?: number }> {
   const result = await resolveAuthenticatedEmailCore(
     req,
@@ -868,9 +877,27 @@ export async function getAuthenticatedEmailWithBlockInfo(
   }
 
   try {
-    if (result.email) {
+    if (result.email && !result.blocked) {
       const onlineEmail = result.email;
-      withSecuritySignals((mod) => mod.markUserOnline(onlineEmail));
+      const countryHeader =
+        req.headers.get("cf-ipcountry") || req.headers.get("x-vercel-ip-country") || "";
+      const ipHeader =
+        req.headers.get("cf-connecting-ip") ||
+        req.headers.get("x-real-ip") ||
+        req.headers.get("x-forwarded-for")?.split(",").pop()?.trim() ||
+        "";
+      const reqPath = req.nextUrl?.pathname || null;
+      withSecuritySignals((mod) => {
+        mod.markUserOnline(onlineEmail);
+        if (countryHeader && typeof mod.checkAndRecordSessionGeoJump === "function") {
+          void mod.checkAndRecordSessionGeoJump({
+            email: onlineEmail,
+            country: countryHeader,
+            ip: ipHeader || null,
+            path: reqPath,
+          });
+        }
+      });
     } else if (result.blocked) {
       const blockedState = result.blocked.state;
       withSecuritySignals((mod) =>
@@ -889,7 +916,7 @@ export async function getAuthenticatedEmailWithBlockInfo(
 
 export async function getAuthenticatedEmail(
   req: NextRequest,
-  options?: { allowMobileHeader?: boolean; requireEmailVerified?: boolean }
+  options?: { allowMobileHeader?: boolean; requireEmailVerified?: boolean; allowBlocked?: boolean }
 ): Promise<string | null> {
   const { email } = await getAuthenticatedEmailWithBlockInfo(req, options);
   return email;

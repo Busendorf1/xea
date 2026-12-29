@@ -20,9 +20,9 @@ export const PROTECTED_TRANSLATION_SCOPES = new Set([
 const LEGAL_OR_STATEMENT_PATTERN =
   /\b(terms of service|privacy policy|cookie policy|nigeria data protection act|east sixties limited|advertising regulatory council|section\s+\d+\.\d+|available balance|amount credited|transaction receipt|wallet pin|24-hour security hold|non[- ]refundable)\b/i;
 
-// Captures URLs, emails, @handles, #hashtags, transaction references, currency figures, numbers, percentages, and units.
+// Captures URLs, emails, @handles, #hashtags, transaction/support references, currency figures, numbers, percentages, and units.
 const IMMUTABLE_TOKEN_RE =
-  /(https?:\/\/[^\s]+|[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|@[a-zA-Z0-9_.-]+|#[a-zA-Z0-9_]+|\b(?:TX|BOOST|WD|PAY|REF|KORA)-[A-Za-z0-9_-]+\b|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|[₦$€£¥]\s?\d[\d,.]*(?:[KMBkmb])?|\b\d[\d,.]*(?:\s?(?:NGN|USD|EUR|GBP|%|s|m|h|d|px|KB|MB|GB|min|hr|days?))?)/g;
+  /(https?:\/\/[^\s]+|[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|@[a-zA-Z0-9_.-]+|#[a-zA-Z0-9_]+|\b(?:TX|BOOST|WD|PAY|REF|KORA|SUP)-[A-Za-z0-9_-]+\b|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|[₦$€£¥]\s?\d[\d,.]*(?:[KMBkmb])?|\b\d[\d,.]*(?:\s?(?:NGN|USD|EUR|GBP|%|s|m|h|d|px|KB|MB|GB|min|hr|days?))?)/g;
 
 export function isProtectedTranslationScope(scope?: string | null): boolean {
   const clean = String(scope || "").trim().toLowerCase();

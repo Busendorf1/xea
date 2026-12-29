@@ -5,6 +5,7 @@ import {
   getModerationFreezeMessage,
   isBoostFrozenByReports,
 } from "@/lib/ads/moderationConstants";
+import { buildGeoDistributionSummary } from "@/lib/ads/geoDistribution";
 
 export function getActionHref(type: string, value: string): string {
   return buildAdActionHref(type, value);
@@ -24,14 +25,25 @@ export function formatAdTimestamp(timestamp: string | null | undefined): string 
   });
 }
 
-export function getCampaignDaysInfo(ad: Ad, timeNow: number) {
+export function getCampaignDaysInfo(
+  ad: Ad,
+  timeNow: number,
+  options?: { isActive?: boolean }
+) {
+  const isActive = options?.isActive ?? true;
   const scheduled = Math.max(1, Number(ad.campaign_days) || 1);
-  if (!ad.created_at) {
+  const rawBase = ad.approved_at || ad.created_at;
+  if (!rawBase) {
     return { scheduled, remaining: scheduled, isRollover: false, rolloverDays: 0 };
   }
-  const createdMs = new Date(ad.created_at).getTime();
+  const baseMs = new Date(rawBase).getTime();
   const scheduledStartMs = ad.scheduled_start_at ? new Date(ad.scheduled_start_at).getTime() : NaN;
-  const startMs = !isNaN(scheduledStartMs) && scheduledStartMs > 0 ? Math.max(createdMs, scheduledStartMs) : createdMs;
+  const startMs =
+    !isNaN(scheduledStartMs) && scheduledStartMs > 0
+      ? !isNaN(baseMs) && baseMs > 0
+        ? Math.max(baseMs, scheduledStartMs)
+        : scheduledStartMs
+      : baseMs;
   if (isNaN(startMs)) {
     return { scheduled, remaining: scheduled, isRollover: false, rolloverDays: 0 };
   }
@@ -43,17 +55,82 @@ export function getCampaignDaysInfo(ad: Ad, timeNow: number) {
     return { scheduled, remaining: 0, isRollover: false, rolloverDays: 0 };
   }
 
-  const endMs = startMs + scheduled * 86_400_000;
-  if (timeNow < startMs) {
-    return { scheduled, remaining: scheduled, isRollover: false, rolloverDays: 0 };
+  const isPlatformPost =
+    Boolean(ad.is_admin_post) ||
+    (ad.cost_per_impression !== undefined &&
+      ad.cost_per_impression !== null &&
+      Number(ad.cost_per_impression) <= 0) ||
+    (ad.impressions !== undefined &&
+      ad.impressions !== null &&
+      Number(ad.impressions) <= 0);
+
+  const scheduledEndMs = ad.scheduled_end_at ? new Date(ad.scheduled_end_at).getTime() : NaN;
+  const endMs =
+    !isNaN(scheduledEndMs) && scheduledEndMs > startMs
+      ? scheduledEndMs
+      : startMs + scheduled * 86_400_000;
+
+  if (isPlatformPost || !isActive) {
+    if (timeNow < startMs) {
+      return { scheduled, remaining: scheduled, isRollover: false, rolloverDays: 0, isOverduePaused: false, overdueDays: 0 };
+    }
+    if (timeNow >= endMs) {
+      return { scheduled, remaining: 0, isRollover: false, rolloverDays: 0, isOverduePaused: false, overdueDays: 0 };
+    }
+    return {
+      scheduled,
+      remaining: Math.max(1, Math.ceil((endMs - timeNow) / 86_400_000)),
+      isRollover: false,
+      rolloverDays: 0,
+      isOverduePaused: false,
+      overdueDays: 0,
+    };
   }
 
-  if (timeNow >= endMs) {
+  const backendRollover = Boolean(ad.is_rollover);
+  const rolloverStartedMs = ad.rollover_started_at ? new Date(ad.rollover_started_at).getTime() : NaN;
+  const hasValidRolloverStart = !isNaN(rolloverStartedMs) && rolloverStartedMs > 0 && rolloverStartedMs <= timeNow;
+
+  if (ad.is_paused) {
+    const overdue = backendRollover || timeNow >= endMs;
+    const originMs =
+      timeNow >= endMs
+        ? hasValidRolloverStart
+          ? Math.min(endMs, rolloverStartedMs)
+          : endMs
+        : hasValidRolloverStart
+        ? rolloverStartedMs
+        : timeNow;
+    return {
+      scheduled,
+      remaining: overdue ? 0 : Math.max(1, Math.ceil((endMs - Math.max(timeNow, startMs)) / 86_400_000)),
+      isRollover: false,
+      rolloverDays: 0,
+      isOverduePaused: overdue,
+      overdueDays: overdue ? Math.max(1, Math.ceil((timeNow - originMs) / 86_400_000)) : 0,
+    };
+  }
+
+  if (timeNow < startMs && !backendRollover) {
+    return { scheduled, remaining: scheduled, isRollover: false, rolloverDays: 0, isOverduePaused: false, overdueDays: 0 };
+  }
+
+  if (backendRollover || timeNow >= endMs) {
+    const originMs =
+      timeNow >= endMs
+        ? hasValidRolloverStart
+          ? Math.min(endMs, rolloverStartedMs)
+          : endMs
+        : hasValidRolloverStart
+        ? rolloverStartedMs
+        : timeNow;
     return {
       scheduled,
       remaining: 0,
       isRollover: true,
-      rolloverDays: Math.max(1, Math.ceil((timeNow - endMs) / 86_400_000)),
+      rolloverDays: Math.max(1, Math.ceil((timeNow - originMs) / 86_400_000)),
+      isOverduePaused: false,
+      overdueDays: 0,
     };
   }
 
@@ -62,6 +139,8 @@ export function getCampaignDaysInfo(ad: Ad, timeNow: number) {
     remaining: Math.max(1, Math.ceil((endMs - timeNow) / 86_400_000)),
     isRollover: false,
     rolloverDays: 0,
+    isOverduePaused: false,
+    overdueDays: 0,
   };
 }
 
@@ -344,6 +423,11 @@ export function exportCampaignToCsv(ad: Ad, timeNow: number) {
     "Status",
     "Is Rollover",
     "Rollover Days",
+    "Extension Days Used",
+    "Allow New Sign-ups First",
+    "Allow Smart Broadening",
+    "Broadening Stage",
+    "Delivery Controls Updated At",
     "Paid Target Impressions",
     "Paid Delivered Impressions",
     "Paid Remaining Impressions",
@@ -361,11 +445,15 @@ export function exportCampaignToCsv(ad: Ad, timeNow: number) {
     "Email Clicks",
     "Product CTA Clicks",
     "Poll Votes",
+    "Bookmarks",
+    "Pinned Bookmarks",
     "Fraud Intercepted",
     "Cost Per View",
     "Country",
     "State",
     "Gender Target",
+    "Viewer Locations (Views)",
+    "Click Locations (Clicks)",
     "Content Preview",
   ];
 
@@ -379,13 +467,39 @@ export function exportCampaignToCsv(ad: Ad, timeNow: number) {
     return `"${safeFormula.replace(/"/g, '""')}"`;
   };
 
+  const geoDist = buildGeoDistributionSummary(ad.geo_views, ad.geo_clicks);
+  const viewerLocationsCell = geoDist.countries
+    .filter((r) => r.views > 0)
+    .map((r) => `${r.code}:${r.views} (${r.viewSharePct}%)`)
+    .join(" | ");
+  const clickLocationsCell = [...geoDist.countries]
+    .filter((r) => r.clicks > 0)
+    .sort((a, b) => b.clicks - a.clicks)
+    .map((r) => `${r.code}:${r.clicks} (${r.clickSharePct}%)`)
+    .join(" | ");
+
   const values = [
     escapeCsvCell(ad.id),
     escapeCsvCell(ad.created_at || ""),
     escapeCsvCell(ad.ad_type || "General"),
-    escapeCsvCell(ad.completed_at ? "Completed" : ad.is_paused ? "Paused" : "Active"),
+    escapeCsvCell(
+      ad.completed_at
+        ? "Completed"
+        : ad.is_paused
+        ? daysInfo.isOverduePaused
+          ? `Paused (Overdue +${daysInfo.overdueDays || 1}d)`
+          : "Paused"
+        : daysInfo.isRollover
+        ? `Rollover (+${daysInfo.rolloverDays}d)`
+        : "Active"
+    ),
     escapeCsvCell(daysInfo.isRollover ? "Yes" : "No"),
     daysInfo.rolloverDays,
+    Math.max(0, Math.min(30, Math.floor(Number(ad.extension_days_used ?? 0)))),
+    escapeCsvCell(ad.allow_new_signups ? "Yes" : "No"),
+    escapeCsvCell(ad.allow_smart_broadening === false ? "No" : "Yes"),
+    Math.max(0, Math.floor(Number(ad.broadening_stage ?? 0))),
+    escapeCsvCell(ad.broadening_control_updated_at || "Default policy"),
     targetImpressions,
     seenCount,
     remaining,
@@ -403,11 +517,15 @@ export function exportCampaignToCsv(ad: Ad, timeNow: number) {
     emailClicks,
     productClicks,
     pollClicks,
+    ad.allow_bookmark === false ? 0 : Math.max(0, Number(ad.bookmark_count ?? 0)),
+    ad.allow_bookmark === false ? 0 : Math.max(0, Number(ad.pin_count ?? 0)),
     Math.max(0, Number(ad.fraud_intercepted_count ?? 0)),
     ad.cost_per_impression || fallbackRate,
     escapeCsvCell(ad.country || "All"),
     escapeCsvCell(ad.state || "All"),
     escapeCsvCell(ad.gender || "All"),
+    escapeCsvCell(viewerLocationsCell || "—"),
+    escapeCsvCell(clickLocationsCell || "—"),
     escapeCsvCell(ad.ad_content || ""),
   ];
 

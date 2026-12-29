@@ -3,9 +3,11 @@ import crypto from "crypto";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import { resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
 import redisConnection, { isRedisReady } from "@/lib/redis";
+import { deleteRedisKeysClusterSafe } from "@/lib/redis/clusterKeys";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { streamImpressionsToClickHouse } from "@/lib/clickhouse";
 import { resolveClickHouseCountry, resolveClickHouseDeviceType } from "@/lib/utils/deviceType";
+import { extractViewerGeoFromHeaders } from "@/lib/ads/geoDistribution";
 import * as impressionBuffer from "@/lib/impressionBuffer";
 import {
   recordCoalescedAdClick,
@@ -35,7 +37,7 @@ import {
 } from "@/lib/ads/eightHourWindowCap";
 
 const FALLBACK_CLICK_AD_SELECT_FIELDS =
-  "id, ad_type, user_email, is_paused, completed_at, is_admin_post, cost_per_impression, impressions, impression_count, mutual_targets, mutual_impression_count, user_frequency_cap, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at, allow_bookmark";
+  "id, ad_type, user_email, is_paused, completed_at, is_admin_post, cost_per_impression, impressions, impression_count, mutual_targets, mutual_impression_count, user_frequency_cap, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at, allow_bookmark, retarget_spec";
 const FALLBACK_CLICK_AD_SELECT_FIELDS_MIN =
   "id, ad_type, user_email, is_paused, completed_at, is_admin_post, cost_per_impression, impressions, impression_count, mutual_targets, user_frequency_cap, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at, allow_bookmark";
 const FALLBACK_CLICK_AD_SELECT_FIELDS_LEGACY =
@@ -314,6 +316,20 @@ return 0
       );
     }
 
+    let prefetchedAdDetailRaw: string | null | undefined = undefined;
+    let feedCachesRef: {
+      l1AdDetailsCache?: Map<string, { ad: any; expiresAt: number }>;
+      AD_SELECT_FIELDS?: string;
+      AD_SELECT_FIELDS_FALLBACK?: string;
+    } | null = null;
+    try {
+      feedCachesRef = await import("@/lib/feed/feedCaches");
+    } catch {
+      feedCachesRef = null;
+    }
+    const l1PreEntry = feedCachesRef?.l1AdDetailsCache?.get(String(adId));
+    const hasFreshL1Ad = Boolean(l1PreEntry && l1PreEntry.expiresAt > now && l1PreEntry.ad);
+
     if (accessibleTrigger) {
       // Single-use replay key and strict per-user rate limit already verified above.
     } else if (!isRedisReady()) {
@@ -339,6 +355,10 @@ return 0
           for (const tKey of telemetryKeys) {
             pipe.set(tKey, telemetryLockOwner, "EX", 7500, "NX");
           }
+          const prefetchDetail = !hasFreshL1Ad && typeof pipe.get === "function";
+          if (prefetchDetail) {
+            pipe.get(`ad:detail:${adId}`);
+          }
           const pipeRes = await pipe.exec();
           if (!Array.isArray(pipeRes) || pipeRes.length < telemetryKeys.length) {
             throw new Error("Incomplete telemetry replay pipeline response");
@@ -354,6 +374,14 @@ return 0
               acquiredTelemetryKeys.push(telemetryKeys[i]);
             } else {
               replayDetected = true;
+            }
+          }
+          if (prefetchDetail && pipeRes.length > telemetryKeys.length) {
+            const detailEntry = pipeRes[telemetryKeys.length];
+            const detailErr = Array.isArray(detailEntry) ? detailEntry[0] : detailEntry?.error;
+            const detailVal = Array.isArray(detailEntry) ? detailEntry[1] : detailEntry?.result;
+            if (!detailErr) {
+              prefetchedAdDetailRaw = detailVal != null ? String(detailVal) : null;
             }
           }
           if (hadPipeErr) {
@@ -392,29 +420,21 @@ return 0
       }
     }
 
-    // 3. Resolve ad metadata from L1 l1AdDetailsCache -> Redis ad:detail -> Postgres fallback
+    // 3. Resolve ad metadata from L1 l1AdDetailsCache -> Redis ad:detail (prefetched if pipelined) -> Postgres fallback
     let targetAd: any = null;
     let isRecentlyCompleted = false;
-    let feedCachesRef: {
-      l1AdDetailsCache?: Map<string, { ad: any; expiresAt: number }>;
-      AD_SELECT_FIELDS?: string;
-      AD_SELECT_FIELDS_FALLBACK?: string;
-    } | null = null;
-    try {
-      feedCachesRef = await import("@/lib/feed/feedCaches");
-    } catch {
-      feedCachesRef = null;
-    }
     const selectFieldsPrimary = feedCachesRef?.AD_SELECT_FIELDS || FALLBACK_CLICK_AD_SELECT_FIELDS;
     const selectFieldsFallback = feedCachesRef?.AD_SELECT_FIELDS_FALLBACK || FALLBACK_CLICK_AD_SELECT_FIELDS_MIN;
 
-    const l1Entry = feedCachesRef?.l1AdDetailsCache?.get(String(adId));
-    if (l1Entry && l1Entry.expiresAt > now && l1Entry.ad) {
-      targetAd = l1Entry.ad;
+    if (hasFreshL1Ad && l1PreEntry?.ad) {
+      targetAd = l1PreEntry.ad;
     }
 
     if (!targetAd && isRedisReady()) {
-      const cachedAdRaw = await redisConnection.get(`ad:detail:${adId}`).catch(() => null);
+      const cachedAdRaw =
+        prefetchedAdDetailRaw !== undefined
+          ? prefetchedAdDetailRaw
+          : await redisConnection.get(`ad:detail:${adId}`).catch(() => null);
       if (cachedAdRaw) {
         try {
           const parsedAd = JSON.parse(cachedAdRaw);
@@ -769,28 +789,62 @@ return 0
       let cachedViewsMissing = true;
       let hadCorruptCachedViews = false;
       if (isRedisReady()) {
-        if (typeof (redisConnection as any).exists === "function") {
-          alreadyBurnedInRedis = Number(await (redisConnection as any).exists(progressBurnKey).catch(() => 0)) > 0;
-        }
-        if (typeof (redisConnection as any).hget === "function") {
-          const cachedViewsRaw = await (redisConnection as any)
-            .hget(`user:freq_lifetime:${emailLower}`, String(adId))
-            .catch(() => null);
-          if (cachedViewsRaw !== null && cachedViewsRaw !== undefined) {
-            if (String(cachedViewsRaw).trim() !== "") {
-              const parsedViews = Number(cachedViewsRaw);
-              if (Number.isFinite(parsedViews) && parsedViews >= 0) {
-                cachedViewsMissing = false;
-                clickCurrentViews = Math.floor(parsedViews);
-              } else {
-                hadCorruptCachedViews = true;
-              }
-            } else {
-              hadCorruptCachedViews = true;
+        const canExists = typeof (redisConnection as any).exists === "function";
+        const canHget = typeof (redisConnection as any).hget === "function";
+        let cachedViewsRaw: unknown = null;
+        let hasCachedViewsResult = !canHget;
+
+        const checkPipe =
+          canExists && canHget && typeof (redisConnection as any).pipeline === "function"
+            ? (redisConnection as any).pipeline()
+            : null;
+        if (
+          checkPipe &&
+          typeof checkPipe.exists === "function" &&
+          typeof checkPipe.hget === "function" &&
+          typeof checkPipe.exec === "function"
+        ) {
+          checkPipe.exists(progressBurnKey);
+          checkPipe.hget(`user:freq_lifetime:${emailLower}`, String(adId));
+          const checkRes = await checkPipe.exec().catch(() => null);
+          if (Array.isArray(checkRes) && checkRes.length >= 2) {
+            const existsEntry = checkRes[0];
+            const hgetEntry = checkRes[1];
+            alreadyBurnedInRedis =
+              Array.isArray(existsEntry) && !existsEntry[0] ? Number(existsEntry[1] || 0) > 0 : false;
+            if (Array.isArray(hgetEntry) && !hgetEntry[0]) {
+              cachedViewsRaw = hgetEntry[1];
+              hasCachedViewsResult = true;
             }
           }
         } else {
+          const [existsVal, hgetVal] = await Promise.all([
+            canExists ? (redisConnection as any).exists(progressBurnKey).catch(() => 0) : Promise.resolve(0),
+            canHget
+              ? (redisConnection as any).hget(`user:freq_lifetime:${emailLower}`, String(adId)).catch(() => null)
+              : Promise.resolve(undefined),
+          ]);
+          alreadyBurnedInRedis = Number(existsVal || 0) > 0;
+          if (canHget) {
+            cachedViewsRaw = hgetVal;
+            hasCachedViewsResult = true;
+          }
+        }
+
+        if (!canHget) {
           cachedViewsMissing = false;
+        } else if (hasCachedViewsResult && cachedViewsRaw !== null && cachedViewsRaw !== undefined) {
+          if (String(cachedViewsRaw).trim() !== "") {
+            const parsedViews = Number(cachedViewsRaw);
+            if (Number.isFinite(parsedViews) && parsedViews >= 0) {
+              cachedViewsMissing = false;
+              clickCurrentViews = Math.floor(parsedViews);
+            } else {
+              hadCorruptCachedViews = true;
+            }
+          } else {
+            hadCorruptCachedViews = true;
+          }
         }
       }
       // Always verify exact (ad_id, user_email) on per-ad cache miss (never trust user:freq_seeded=1
@@ -884,11 +938,11 @@ return 0
             const { evictAdFromL1FeedCaches } = await import("@/lib/utils/cache");
             evictAdFromL1FeedCaches(String(adId));
           } catch {}
-          if (typeof (redisConnection as any).del === "function") {
-            redisConnection
-              .del(`ad:detail:${adId}`, `ad:public:status:${adId}`, "campaigns:shared_pool:v1")
-              .catch(() => {});
-          }
+          void deleteRedisKeysClusterSafe(redisConnection, [
+            `ad:detail:${adId}`,
+            `ad:public:status:${adId}`,
+            "campaigns:shared_pool:v1",
+          ]);
           import("@/lib/feed/categoryPoolKeys")
             .then(({ evictAdFromRedisCategoryPools }) =>
               evictAdFromRedisCategoryPools(redisConnection, String(adId))
@@ -947,11 +1001,12 @@ return 0
 
     const canRecordSeenProgress = Boolean(canCreditProgress && !isBookmarkSource);
     const clickMarkSeenAds = Boolean(
-      isClickPlatformPost || isClickMutualView || clickCurrentViews + 1 >= clickMaxPossibleCap
+      isClickMutualView || (!isClickPlatformPost && clickCurrentViews + 1 >= clickMaxPossibleCap)
     );
 
     const deviceType = resolveClickHouseDeviceType(request);
     const geoCountry = resolveClickHouseCountry(request);
+    const viewerGeo = extractViewerGeoFromHeaders(request);
 
     // 6. Buffer CTA click in Redis when ready (including `share` -> `buffer:{clicks_share}`).
     //    Gate `recordUserClickProgress` strictly behind `recordCoalescedAdSeen` succeeding so a
@@ -974,7 +1029,7 @@ return 0
     releasePendingLocks = null;
 
     await Promise.all([
-      recordCoalescedAdClick(adId, canonicalClickType as CanonicalClickType, adOwnerEmail),
+      recordCoalescedAdClick(adId, canonicalClickType as CanonicalClickType, adOwnerEmail, viewerGeo),
       bufferAdCtaClick(adId, emailLower, canonicalClickType).catch(() => {}),
       ...(canRecordSeenProgress
         ? [
@@ -991,6 +1046,7 @@ return 0
                   dbMutualImpressionCount: clickDbMutualImpressionCount,
                   dbMutualTargetCount: clickDbMutualTargetCount,
                   markSeenAds: clickMarkSeenAds,
+                  viewerGeo,
                 });
                 if (typeof updatedImp === "number") {
                   if (isClickMutualView) {

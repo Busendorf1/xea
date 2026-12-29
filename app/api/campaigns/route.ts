@@ -20,6 +20,18 @@ import {
   resolveBaseBookmarkCounts,
 } from "@/lib/bookmarks/bookmarkService";
 import { getPendingBookmarkCountDeltas } from "@/lib/bookmarks/bookmarkBuffers";
+import {
+  applyPitchShardDeltasToRows,
+  getPendingPitchShardDeltas,
+} from "@/lib/bookmarks/pitchService";
+import {
+  applyPinShardDeltasToRows,
+  getPendingPinShardDeltas,
+} from "@/lib/bookmarks/pinShardDeltas";
+import {
+  getPendingAdGeoDeltas,
+  overlayPendingGeoMetrics,
+} from "@/lib/ads/adGeoBuffer";
 import { getPendingFraudInterceptedDeltas } from "@/lib/security/fraudTelemetry";
 import { signBookmarkSendToken } from "@/lib/bookmarks/sendToken";
 import {
@@ -68,6 +80,51 @@ interface CampaignDerivedSnapshot {
   analytics: CampaignAnalyticsSnapshot;
   bookmarkCounts: Record<string, number>;
   bookmarkRestriction: BookmarkRestrictionStatus | null;
+}
+
+async function fetchPendingBookmarkMessagesSafe(
+  adIds: string[]
+): Promise<Map<string, { message: string; sentAt: string }>> {
+  if (!Array.isArray(adIds) || adIds.length === 0) return new Map();
+  try {
+    const mod = (await import("@/lib/bookmarks/bookmarkBuffers")) as Record<string, any>;
+    if (typeof mod.getPendingBookmarkMessagesByAdIds !== "function") {
+      return new Map();
+    }
+    const res = await mod.getPendingBookmarkMessagesByAdIds(adIds, { skipLegacyMget: true });
+    return res instanceof Map ? res : new Map();
+  } catch {
+    return new Map();
+  }
+}
+
+function attachReminderCountsToRows<T extends Record<string, any>>(
+  rows: T[],
+  pendingMessages: Map<string, { message: string; sentAt: string }>
+): T[] {
+  return rows.map((ad) => {
+    const id = ad?.id ? String(ad.id).trim() : "";
+    if (!id) return ad;
+    const baseCount = Math.max(0, Number(ad.reminder_sent_count ?? 0) || 0);
+    const pending = pendingMessages.get(id);
+    let pendingDelta = 0;
+    if (pending?.sentAt) {
+      const pendingMs = Date.parse(pending.sentAt);
+      const lastFlushedMs = ad.last_bookmark_message_at
+        ? Date.parse(String(ad.last_bookmark_message_at))
+        : NaN;
+      if (
+        Number.isFinite(pendingMs) &&
+        (!Number.isFinite(lastFlushedMs) || pendingMs > lastFlushedMs)
+      ) {
+        pendingDelta = 1;
+      }
+    }
+    return {
+      ...ad,
+      reminder_sent_count: baseCount + pendingDelta,
+    };
+  });
 }
 
 function computeWeakEtag(payload: any): string {
@@ -146,12 +203,21 @@ function etagMatches(ifNoneMatch: string | null, etag: string): boolean {
 
 async function overlayFastPendingBuffers(base: CampaignBaseSnapshot) {
   const todayUtc = new Date().toISOString().slice(0, 10);
+  const geoAdIds = Array.from(
+    new Set(
+      (base.adsActive || [])
+        .map((ad: any) => (ad?.id ? String(ad.id).trim() : ""))
+        .filter(Boolean)
+    )
+  );
   const [
     pendingImpressionDeltas,
     pendingMutualImpressionDeltas,
     pendingClickDeltas,
     pendingFraudDeltas,
     pendingBookmarkDeltas,
+    pendingBookmarkMessages,
+    pendingGeoDeltas,
     overlaidHighlightsQueue,
     overlaidHighlightsActive,
   ] = await Promise.all([
@@ -172,6 +238,10 @@ async function overlayFastPendingBuffers(base: CampaignBaseSnapshot) {
     base.adIds.length > 0
       ? getPendingBookmarkCountDeltas(base.adIds).catch(() => ({} as Record<string, number>))
       : Promise.resolve({} as Record<string, number>),
+    fetchPendingBookmarkMessagesSafe(geoAdIds),
+    geoAdIds.length > 0
+      ? getPendingAdGeoDeltas(geoAdIds).catch(() => ({}))
+      : Promise.resolve({}),
     overlayPendingHighlightMetrics(base.highlightsQueue),
     overlayPendingHighlightMetrics(base.highlightsActive),
   ]);
@@ -184,7 +254,7 @@ async function overlayFastPendingBuffers(base: CampaignBaseSnapshot) {
     pendingClicks: pendingClickDeltas,
     pendingFraud: pendingFraudDeltas,
   };
-  const [overlaidAdsQueue, overlaidAdsActive] = await Promise.all([
+  const [overlaidAdsQueueRaw, overlaidAdsActiveRaw] = await Promise.all([
     overlayPendingCampaignMetrics(base.adsQueue, {
       includeFraud: true,
       includeL1: true,
@@ -198,6 +268,8 @@ async function overlayFastPendingBuffers(base: CampaignBaseSnapshot) {
       prefetchedDeltas,
     }),
   ]);
+  const overlaidAdsQueue = overlayPendingGeoMetrics(overlaidAdsQueueRaw, pendingGeoDeltas);
+  const overlaidAdsActive = overlayPendingGeoMetrics(overlaidAdsActiveRaw, pendingGeoDeltas);
 
   return {
     overlaidAdsQueue,
@@ -208,6 +280,7 @@ async function overlayFastPendingBuffers(base: CampaignBaseSnapshot) {
     pendingMutualImpressionDeltas,
     pendingClickDeltas,
     pendingBookmarkDeltas,
+    pendingBookmarkMessages,
   };
 }
 
@@ -230,6 +303,7 @@ async function applyFastLiveOverlaysFromSnapshot(
     pendingMutualImpressionDeltas,
     pendingClickDeltas,
     pendingBookmarkDeltas,
+    pendingBookmarkMessages,
   } = await overlayFastPendingBuffers(base);
 
   const { analyticsSeries, analyticsSummary, adAnalyticsMap } = buildCampaignAnalyticsFromSnapshot({
@@ -254,9 +328,18 @@ async function applyFastLiveOverlaysFromSnapshot(
     }),
   ]);
 
+  const adsQueueWithReminders = attachReminderCountsToRows(
+    finalAdsQueue,
+    pendingBookmarkMessages
+  );
+  const adsActiveWithReminders = attachReminderCountsToRows(
+    finalAdsActive,
+    pendingBookmarkMessages
+  );
+
   return {
-    adsQueue: finalAdsQueue,
-    adsActive: attachSendTokens(finalAdsActive, ownerEmail),
+    adsQueue: adsQueueWithReminders,
+    adsActive: attachSendTokens(adsActiveWithReminders, ownerEmail),
     highlightsQueue: overlaidHighlightsQueue,
     highlightsActive: overlaidHighlightsActive,
     ratedAdIds: base.ratedAdIds,
@@ -287,6 +370,7 @@ async function applyLiveOverlaysAndAnalytics(base: CampaignBaseSnapshot, ownerEm
     pendingImpressionDeltas,
     pendingMutualImpressionDeltas,
     pendingClickDeltas,
+    pendingBookmarkMessages,
   } = await overlayFastPendingBuffers(base);
 
   const { analyticsSeries, analyticsSummary, adAnalyticsMap } = await buildCampaignAnalyticsPayload({
@@ -305,9 +389,18 @@ async function applyLiveOverlaysAndAnalytics(base: CampaignBaseSnapshot, ownerEm
     ownerEmail ? getBookmarkRestrictionStatus(ownerEmail).catch(() => null) : Promise.resolve(null),
   ]);
 
+  const adsQueueWithReminders = attachReminderCountsToRows(
+    finalAdsQueue,
+    pendingBookmarkMessages
+  );
+  const adsActiveWithReminders = attachReminderCountsToRows(
+    finalAdsActive,
+    pendingBookmarkMessages
+  );
+
   return {
-    adsQueue: finalAdsQueue,
-    adsActive: attachSendTokens(finalAdsActive, ownerEmail),
+    adsQueue: adsQueueWithReminders,
+    adsActive: attachSendTokens(adsActiveWithReminders, ownerEmail),
     highlightsQueue: overlaidHighlightsQueue,
     highlightsActive: overlaidHighlightsActive,
     ratedAdIds: base.ratedAdIds,
@@ -717,34 +810,62 @@ export async function GET(req: NextRequest) {
       hasMore: adsHasMore,
     };
 
+    const activePinCandidateIds = Array.from(
+      new Set(baseSnapshot.adsActive.map((a: any) => String(a?.id || "")).filter(Boolean))
+    );
+
     if (isSubsequentPage) {
       const [
         {
           overlaidAdsQueue,
           overlaidAdsActive,
           pendingBookmarkDeltas,
+          pendingBookmarkMessages,
         },
         baseBookmarkCounts,
+        pitchShardDeltas,
+        pinShardDeltas,
       ] = await Promise.all([
         overlayFastPendingBuffers(baseSnapshot),
         resolveBaseBookmarkCounts([...baseSnapshot.adsActive, ...baseSnapshot.adsQueue]),
+        baseSnapshot.adIds.length > 0
+          ? getPendingPitchShardDeltas(baseSnapshot.adIds).catch(() => ({}))
+          : Promise.resolve({}),
+        activePinCandidateIds.length > 0
+          ? getPendingPinShardDeltas(activePinCandidateIds).catch(() => ({}))
+          : Promise.resolve({}),
       ]);
       const [finalAdsQueue, finalAdsActive] = await Promise.all([
-        overlayCampaignBookmarkCounts(stripInternalFlags(overlaidAdsQueue), {
-          skipDbFallback: true,
-          baseCounts: baseBookmarkCounts,
-          prefetchedPendingDeltas: pendingBookmarkDeltas,
-        }),
-        overlayCampaignBookmarkCounts(stripInternalFlags(overlaidAdsActive), {
-          skipDbFallback: true,
-          baseCounts: baseBookmarkCounts,
-          prefetchedPendingDeltas: pendingBookmarkDeltas,
-        }),
+        overlayCampaignBookmarkCounts(
+          applyPinShardDeltasToRows(
+            applyPitchShardDeltasToRows(stripInternalFlags(overlaidAdsQueue), pitchShardDeltas),
+            pinShardDeltas
+          ),
+          {
+            skipDbFallback: true,
+            baseCounts: baseBookmarkCounts,
+            prefetchedPendingDeltas: pendingBookmarkDeltas,
+          }
+        ),
+        overlayCampaignBookmarkCounts(
+          applyPinShardDeltasToRows(
+            applyPitchShardDeltasToRows(stripInternalFlags(overlaidAdsActive), pitchShardDeltas),
+            pinShardDeltas
+          ),
+          {
+            skipDbFallback: true,
+            baseCounts: baseBookmarkCounts,
+            prefetchedPendingDeltas: pendingBookmarkDeltas,
+          }
+        ),
       ]);
       // Page 2+ omits summary KPIs & never touches page-1 Redis cache so full KPIs stay intact.
       const pagePayload = {
-        adsQueue: finalAdsQueue,
-        adsActive: attachSendTokens(finalAdsActive, emailLower),
+        adsQueue: attachReminderCountsToRows(finalAdsQueue, pendingBookmarkMessages),
+        adsActive: attachSendTokens(
+          attachReminderCountsToRows(finalAdsActive, pendingBookmarkMessages),
+          emailLower
+        ),
         reportsMap,
         escalatedReportsMap,
         dismissalsMap,
@@ -763,14 +884,37 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    const [analyticsSnapshot, bookmarkRestriction, baseBookmarkCounts] = await Promise.all([
+    const [analyticsSnapshot, bookmarkRestriction, baseBookmarkCounts, pitchShardDeltas, pinShardDeltas] = await Promise.all([
       fetchCampaignAnalyticsSnapshot({
         supabase: supabaseReadOnly,
         adIds: baseSnapshot.adIds,
       }),
       getBookmarkRestrictionStatus(emailLower).catch(() => null),
       resolveBaseBookmarkCounts([...baseSnapshot.adsActive, ...baseSnapshot.adsQueue]),
+      baseSnapshot.adIds.length > 0
+        ? getPendingPitchShardDeltas(baseSnapshot.adIds).catch(() => ({}))
+        : Promise.resolve({}),
+      activePinCandidateIds.length > 0
+        ? getPendingPinShardDeltas(activePinCandidateIds).catch(() => ({}))
+        : Promise.resolve({}),
     ]);
+
+    const hasPitchDeltas = Object.keys(pitchShardDeltas).length > 0;
+    const hasPinDeltas = Object.keys(pinShardDeltas).length > 0;
+    const snapshotWithPitchDeltas: CampaignBaseSnapshot =
+      hasPitchDeltas || hasPinDeltas
+        ? {
+            ...baseSnapshot,
+            adsQueue: applyPinShardDeltasToRows(
+              applyPitchShardDeltasToRows(baseSnapshot.adsQueue, pitchShardDeltas),
+              pinShardDeltas
+            ),
+            adsActive: applyPinShardDeltasToRows(
+              applyPitchShardDeltasToRows(baseSnapshot.adsActive, pitchShardDeltas),
+              pinShardDeltas
+            ),
+          }
+        : baseSnapshot;
 
     const cacheSnapshot: CampaignDerivedSnapshot = {
       analytics: analyticsSnapshot,
@@ -779,12 +923,13 @@ export async function GET(req: NextRequest) {
     };
 
     const result = await applyFastLiveOverlaysFromSnapshot(
-      baseSnapshot,
+      snapshotWithPitchDeltas,
       cacheSnapshot,
       emailLower
     );
 
-    // 3. Cache the pre-overlay DB snapshot + analytics/bookmark/restriction snapshot in Redis (30s TTL)
+    // 3. Cache the V3 DB snapshot (with point-in-time pin/pitch shard deltas baked in so cache HITs
+    // make zero Postgres RPC calls) + analytics/bookmark/restriction snapshot in Redis (30s TTL)
     // only for default page-1 loads without primary query errors so transient failures or custom ?limit= slices
     // never poison the Redis cache.
     const hasPrimaryQueryError = Boolean(
@@ -793,7 +938,7 @@ export async function GET(req: NextRequest) {
     if (isDefaultLimit && !hasPrimaryQueryError) {
       setCachedUserCampaigns(emailLower, {
         __rawCampaignCacheV3: true,
-        base: baseSnapshot,
+        base: snapshotWithPitchDeltas,
         snapshot: cacheSnapshot,
       }).catch(() => {});
     }

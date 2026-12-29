@@ -5,6 +5,7 @@ import {
   evictAdFromRedisCategoryPoolsEdge,
   invalidateAdBudgetCacheEdge,
   invalidateHighlightsPoolCacheEdge,
+  syncBiddedAdActivationEdge,
 } from "../_shared/categoryPool.ts";
 import { buildCompletedAdSnapshot } from "../_shared/completedAdSnapshot.ts";
 import { checkEdgeRateLimit, upstashPipeline } from "../_shared/rateLimit.ts";
@@ -198,8 +199,8 @@ export async function handlePauseOrCancel(
     const isPaused = Boolean(body?.isPaused);
 
     const [{ data: activeRow }, { data: draftRow }] = await Promise.all([
-      supabase.from("addsactive").select("id, is_paused, admin_statement, ad_type, is_admin_post, country").eq("id", adId).eq("user_email", cleanEmail).maybeSingle(),
-      supabase.from("adds").select("id, is_paused, admin_statement, ad_type, is_admin_post, country").eq("id", adId).eq("user_email", cleanEmail).maybeSingle(),
+      supabase.from("addsactive").select("id, is_paused, admin_statement, ad_type, industry, cost_per_impression, bid_price, is_bidded, is_admin_post, country").eq("id", adId).eq("user_email", cleanEmail).maybeSingle(),
+      supabase.from("adds").select("id, is_paused, admin_statement, ad_type, industry, cost_per_impression, bid_price, is_bidded, is_admin_post, country").eq("id", adId).eq("user_email", cleanEmail).maybeSingle(),
     ]);
     if (!activeRow && !draftRow) {
       return errorResponse("Campaign not found or unauthorized.", 404);
@@ -233,16 +234,36 @@ export async function handlePauseOrCancel(
       return errorResponse("Could not update campaign status.", 400);
     }
     evictAdFromEdgeL1FeedCaches(adId);
+    const isResumingBiddedAd =
+      !isPaused && Boolean(targetRow?.is_bidded) && !Boolean(targetRow?.is_admin_post);
     await Promise.allSettled([
-      evictAdFromRedisCategoryPoolsEdge(adId, {
-        adType: targetRow?.ad_type,
-        isAdminPost: Boolean(targetRow?.is_admin_post),
-        country: typeof targetRow?.country === "string" ? targetRow.country : null,
-      }),
+      isPaused
+        ? evictAdFromRedisCategoryPoolsEdge(adId, {
+            adType: targetRow?.ad_type,
+            isAdminPost: Boolean(targetRow?.is_admin_post),
+            country:
+              typeof targetRow?.country === "string" || Array.isArray(targetRow?.country)
+                ? (targetRow.country as string | string[])
+                : null,
+          })
+        : isResumingBiddedAd
+        ? syncBiddedAdActivationEdge(supabase, {
+            adId,
+            userEmail: cleanEmail,
+            adType: targetRow?.ad_type,
+            industry: targetRow?.industry,
+            costPerImpression: targetRow?.cost_per_impression,
+            bidPrice: targetRow?.bid_price,
+            isBidded: Boolean(targetRow?.is_bidded),
+            isAdminPost: Boolean(targetRow?.is_admin_post),
+          })
+        : Promise.resolve(),
       !isPaused ? invalidateAdBudgetCacheEdge(adId) : Promise.resolve(),
       invalidateUserCampaignsCacheEdge(cleanEmail),
       upstashPipeline([
-        ["DEL", `ad:detail:${adId}`, `ad:public:status:${adId}`],
+        ["DEL", `ad:detail:${adId}`],
+        ["DEL", `ad:public:status:${adId}`],
+        ["INCR", "feed:pool:version"],
         ["INCR", "admin:campaigns:version"],
       ]).catch(() => null),
     ]);
@@ -1120,17 +1141,35 @@ export async function handleReportAd(
     }
   }
 
+  const getVersionedFeedDelKeys = async (): Promise<string[]> => {
+    const base = [
+      `feed:ad_ids:${cleanEmail}`,
+      `feed:ads:${cleanEmail}`,
+      `feed:profiles:${cleanEmail}`,
+    ];
+    try {
+      const verRes = await upstashPipeline([["GET", "feed:pool:version"]], 400).catch(() => null);
+      const rawVer = verRes?.[0]?.result;
+      if (rawVer && /^\d+$/.test(String(rawVer)) && String(rawVer) !== "0") {
+        const v = String(rawVer);
+        base.push(`feed:ad_ids:${cleanEmail}:v${v}`, `feed:profiles:${cleanEmail}:v${v}`);
+      }
+    } catch {}
+    return base;
+  };
   if (normalizedType === "ad" || normalizedType === "dont_show") {
+    const feedDelKeys = Array.from(new Set((await getVersionedFeedDelKeys()).filter(Boolean)));
     await upstashPipeline([
       ["SADD", `blocked:ads:${cleanEmail}`, adId],
       ["EXPIRE", `blocked:ads:${cleanEmail}`, 86400 * 90],
-      ["DEL", `feed:ad_ids:${cleanEmail}`, `feed:profiles:${cleanEmail}`],
+      ...feedDelKeys.map((k): Array<string | number> => ["DEL", k]),
     ]).catch(() => null);
   } else if (normalizedType === "advertiser" && targetAdvertiser) {
+    const feedDelKeys = Array.from(new Set((await getVersionedFeedDelKeys()).filter(Boolean)));
     await upstashPipeline([
       ["SADD", `blocked:advertisers:${cleanEmail}`, targetAdvertiser],
       ["EXPIRE", `blocked:advertisers:${cleanEmail}`, 86400 * 90],
-      ["DEL", `feed:ad_ids:${cleanEmail}`, `feed:profiles:${cleanEmail}`],
+      ...feedDelKeys.map((k): Array<string | number> => ["DEL", k]),
     ]).catch(() => null);
   }
 

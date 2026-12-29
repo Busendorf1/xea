@@ -1,5 +1,6 @@
 // Shared Client-Side Campaigns Fetcher with In-Flight Request Deduplication,
 // Weak ETag / 304 Support, Monotonic Request Sequence Guards, and Monotonic Metric Preservation
+import { mergeMonotonicGeoMaps } from "./ads/geoDistribution";
 
 const inFlightByEmail = new Map<string, { seq: number; promise: Promise<any> }>();
 const fetchSeqByEmail = new Map<string, number>();
@@ -69,6 +70,39 @@ export function mergeMonotonicAdMetrics<T extends Record<string, any>>(
       }
     }
 
+    let geoChanged = false;
+    for (const geoField of ["geo_views", "geo_clicks", "geo_region_views", "geo_region_clicks"] as const) {
+      if (prev[geoField] !== undefined || incoming[geoField] !== undefined) {
+        const isRegionField = geoField === "geo_region_views" || geoField === "geo_region_clicks";
+        const prevObj = prev[geoField] && typeof prev[geoField] === "object" ? (prev[geoField] as Record<string, unknown>) : {};
+        const incomingObj = incoming[geoField] && typeof incoming[geoField] === "object" ? (incoming[geoField] as Record<string, unknown>) : {};
+        const incomingHasOther = isRegionField && Object.prototype.hasOwnProperty.call(incomingObj, "__OTHER__");
+        const prevHasOther = isRegionField && Object.prototype.hasOwnProperty.call(prevObj, "__OTHER__");
+
+        if (incomingHasOther || prevHasOther) {
+          // Once server folds tail regions into __OTHER__, never union evicted keys alongside __OTHER__
+          // (would double-count evicted tail regions and exceed MAX_GEO_REGION_KEYS).
+          const sumMap = (m: Record<string, unknown>) =>
+            Object.values(m).reduce<number>((acc, v) => acc + Math.max(0, Math.floor(Number(v) || 0)), 0);
+          const prevSum = sumMap(prevObj);
+          const incomingSum = sumMap(incomingObj);
+          if (prevSum > incomingSum) {
+            merged[geoField] = prevObj;
+            geoChanged = true;
+          }
+        } else {
+          const mergedGeo = mergeMonotonicGeoMaps(prev[geoField], incoming[geoField]);
+          const prevDiffers = Object.keys(mergedGeo).some(
+            (k) => mergedGeo[k] !== Math.max(0, Math.floor(Number(incomingObj[k]) || 0))
+          );
+          if (prevDiffers) {
+            merged[geoField] = mergedGeo;
+            geoChanged = true;
+          }
+        }
+      }
+    }
+
     // Keep impression_count and canonical alias `seen` strictly aligned
     const unifiedSeen = Math.max(
       toSafeNum(merged.impression_count),
@@ -118,7 +152,7 @@ export function mergeMonotonicAdMetrics<T extends Record<string, any>>(
       }
     }
 
-    return changed ? (merged as T) : incoming;
+    return changed || geoChanged ? (merged as T) : incoming;
   });
 }
 

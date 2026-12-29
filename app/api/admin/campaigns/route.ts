@@ -17,6 +17,10 @@ import {
   overlayPendingCampaignMetrics,
   overlayPendingHighlightMetrics,
 } from "@/lib/impressionBuffer";
+import {
+  applyPinShardDeltasToRows,
+  getPendingPinShardDeltas,
+} from "@/lib/bookmarks/pinShardDeltas";
 
 export const dynamic = "force-dynamic";
 
@@ -38,6 +42,9 @@ const AD_ACTIONS = new Set([
   "delete_ad",
   "save_ad_edit",
   "direct_post_ad",
+  "update_delivery_control",
+  "bulk_update_delivery_control",
+  "run_rollover_sweep",
 ]);
 
 const HIGHLIGHT_ACTIONS = new Set([
@@ -66,6 +73,16 @@ export async function GET(req: NextRequest) {
     const limit = Math.min(Math.max(parseSafeInt(searchParams.get("limit"), 10), 1), 50);
     const rawSearch = (searchParams.get("search") || "").trim();
     const search = sanitizePostgrestSearch(rawSearch);
+    const rawFilter = (searchParams.get("filter") || "all").trim().toLowerCase();
+    const ALLOWED_ACTIVE_AD_FILTERS = new Set([
+      "all",
+      "rollover",
+      "stage1",
+      "new_signups_only",
+      "extended",
+      "paused",
+    ]);
+    const activeFilter = ALLOWED_ACTIVE_AD_FILTERS.has(rawFilter) ? rawFilter : "all";
     const fresh = searchParams.get("fresh") === "true";
 
     const cursorCreatedAt = (searchParams.get("cursorCreatedAt") || "").trim();
@@ -73,8 +90,17 @@ export async function GET(req: NextRequest) {
       cursorCreatedAt && Number.isFinite(Date.parse(cursorCreatedAt))
         ? new Date(cursorCreatedAt).toISOString()
         : "";
+    const rawCursorId = (searchParams.get("cursorId") || "").trim();
+    const validCursorId =
+      rawCursorId &&
+      rawCursorId.length <= 128 &&
+      /^[0-9a-zA-Z_-]+$/.test(rawCursorId)
+        ? rawCursorId
+        : "";
     const cacheVersion = await getAdminCampaignsCacheVersion();
-    const baseCacheKey = `${ADMIN_CAMPAIGNS_CACHE_PREFIX}${tab}:${page}:${limit}:${search.toLowerCase()}:${validCursor}`;
+    const filterSegment = tab === "active-ads" && activeFilter !== "all" ? `${activeFilter}:` : "";
+    const cursorSegment = validCursorId ? `${validCursor}:${validCursorId}` : validCursor;
+    const baseCacheKey = `${ADMIN_CAMPAIGNS_CACHE_PREFIX}${tab}:${filterSegment}${page}:${limit}:${search.toLowerCase()}:${cursorSegment}`;
     const cacheKey = cacheVersion === "0" ? baseCacheKey : `${baseCacheKey}:v${cacheVersion}`;
 
     let targetTable = "addsactive";
@@ -100,11 +126,21 @@ export async function GET(req: NextRequest) {
         if (cached) {
           const parsed = JSON.parse(cached);
           const rawCachedRows = Array.isArray(parsed?.data) ? parsed.data : [];
-          const overlaidRows = isHighlight
-            ? await overlayPendingHighlightMetrics(rawCachedRows)
-            : (await overlayPendingCampaignMetrics(rawCachedRows)).map((row: any) =>
-                normalizeAdminAdRecord(row)
-              );
+          let overlaidRows = rawCachedRows;
+          if (isHighlight) {
+            overlaidRows = await overlayPendingHighlightMetrics(rawCachedRows);
+          } else {
+            const cachedAdIds = rawCachedRows.map((row: any) => String(row?.id || "")).filter(Boolean);
+            const [metricRows, pinDeltas] = await Promise.all([
+              overlayPendingCampaignMetrics(rawCachedRows),
+              cachedAdIds.length > 0
+                ? getPendingPinShardDeltas(cachedAdIds).catch(() => ({}))
+                : Promise.resolve({}),
+            ]);
+            overlaidRows = applyPinShardDeltasToRows(metricRows, pinDeltas).map((row: any) =>
+              normalizeAdminAdRecord(row)
+            );
+          }
 
           return NextResponse.json(
             { ...parsed, data: overlaidRows, cached: true },
@@ -124,17 +160,41 @@ export async function GET(req: NextRequest) {
     const ADMIN_CAMPAIGN_AD_COLS =
       tab === "ad-approvals"
         ? "id, user_email, ad_type, ad_content, ad_media, ad_media_type, ad_media_url, ad_action_buttons, action_phone, action_whatsapp, action_website, action_email, action_ios, action_android, action_watch_now, product_name, product_price, product_cta_type, product_cta_link, poll_question, poll_options, allow_bookmark, post_style, custom_brand_name, custom_logo_url, custom_sponsor_name, custom_sponsor_handle, custom_sponsor_logo, is_admin_post, is_paused, is_bidded, bid_price, cost_per_impression, total_cost, boosted_amount, impressions, daily_impression_cap, user_frequency_cap, industry, interest, country, state, province, gender, age_range, targeting_all, employment_status, lifestyle, behavior, personality, target_behavior_segments, target_user_emails, admin_statement, status, payment_status, approved_at, created_at"
-        : "id, user_email, ad_type, ad_content, ad_media, ad_media_type, ad_media_url, ad_action_buttons, action_phone, action_whatsapp, action_website, action_email, action_ios, action_android, action_watch_now, product_name, product_price, product_cta_type, product_cta_link, poll_question, poll_options, poll_vote_counts, poll_total_votes, allow_bookmark, post_style, custom_brand_name, custom_logo_url, custom_sponsor_name, custom_sponsor_handle, custom_sponsor_logo, is_admin_post, is_paused, is_bidded, bid_price, cost_per_impression, total_cost, boosted_amount, impressions, impression_count, daily_impression_cap, user_frequency_cap, industry, interest, country, state, province, gender, age_range, targeting_all, employment_status, lifestyle, behavior, personality, target_behavior_segments, target_user_emails, mutual_adds_count, clicks_phone, clicks_whatsapp, clicks_website, clicks_share, clicks_email, clicks_product_cta, clicks_ios, clicks_android, clicks_watch_now, clicks_read_more, clicks_poll, fraud_intercepted_count, admin_statement, created_at, completed_at";
+        : "id, user_email, ad_type, ad_content, ad_media, ad_media_type, ad_media_url, ad_action_buttons, action_phone, action_whatsapp, action_website, action_email, action_ios, action_android, action_watch_now, product_name, product_price, product_cta_type, product_cta_link, poll_question, poll_options, poll_vote_counts, poll_total_votes, allow_bookmark, bookmark_count, pin_count, post_style, custom_brand_name, custom_logo_url, custom_sponsor_name, custom_sponsor_handle, custom_sponsor_logo, is_admin_post, is_paused, is_bidded, bid_price, cost_per_impression, total_cost, boosted_amount, impressions, impression_count, daily_impression_cap, user_frequency_cap, industry, interest, country, state, province, gender, age_range, targeting_all, employment_status, lifestyle, behavior, personality, target_behavior_segments, target_user_emails, mutual_adds_count, clicks_phone, clicks_whatsapp, clicks_website, clicks_share, clicks_email, clicks_product_cta, clicks_ios, clicks_android, clicks_watch_now, clicks_read_more, clicks_poll, fraud_intercepted_count, admin_statement, approved_at, scheduled_start_at, scheduled_end_at, campaign_days, is_rollover, rollover_started_at, broadening_stage, extension_days_used, allow_new_signups, allow_smart_broadening, broadening_control_updated_at, created_at, completed_at";
     const ADMIN_CAMPAIGN_HL_COLS =
       tab === "highlight-approvals"
         ? "id, user_email, title, content, interest, image_url, country, state, province, post_style, custom_brand_name, custom_logo_url, scheduled_start_at, target_behavior_segments, target_user_emails, is_admin_post, is_paused, is_bidded, bid_price, total_cost, boosted_amount, campaign_days, admin_statement, status, payment_status, approved_at, created_at"
         : "id, user_email, title, content, interest, image_url, country, state, province, post_style, custom_brand_name, custom_logo_url, scheduled_start_at, target_behavior_segments, target_user_emails, is_admin_post, is_paused, is_bidded, bid_price, total_cost, boosted_amount, campaign_days, impression_count, total_clicks, admin_statement, created_at";
 
     const dbClient = fresh ? supabaseAdmin : (supabaseReadOnly || supabaseAdmin);
-    const buildCampaignQuery = (cols: string) => {
+    const buildCampaignQuery = (cols: string, applyFilter = true) => {
       let q = dbClient.from(targetTable).select(cols, { count: "estimated" });
       if (validCursor) {
-        q = q.lt("created_at", validCursor);
+        if (validCursorId && typeof q.or === "function") {
+          q = q.or(`created_at.lt.${validCursor},and(created_at.eq.${validCursor},id.lt.${validCursorId})`);
+        } else {
+          q = q.lt("created_at", validCursor);
+        }
+      }
+      if (applyFilter && tab === "active-ads" && activeFilter !== "all") {
+        q = q.is("completed_at", null);
+        if (activeFilter === "rollover") {
+          q = q.eq("is_rollover", true).or("is_paused.is.null,is_paused.eq.false");
+        } else if (activeFilter === "stage1") {
+          q = q
+            .eq("broadening_stage", 1)
+            .or("is_rollover.is.null,is_rollover.eq.false")
+            .or("is_paused.is.null,is_paused.eq.false");
+        } else if (activeFilter === "new_signups_only") {
+          q = q
+            .eq("allow_new_signups", true)
+            .eq("allow_smart_broadening", false)
+            .or("is_paused.is.null,is_paused.eq.false");
+        } else if (activeFilter === "extended") {
+          q = q.gt("extension_days_used", 0);
+        } else if (activeFilter === "paused") {
+          q = q.eq("is_paused", true);
+        }
       }
       return q;
     };
@@ -168,7 +228,7 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const orderedQ = query.order("created_at", { ascending: false });
+    const orderedQ = query.order("created_at", { ascending: false }).order("id", { ascending: false });
     let { data, count, error } = validCursor
       ? await orderedQ.limit(limit)
       : await orderedQ.range(page * limit, (page + 1) * limit - 1);
@@ -180,8 +240,11 @@ export async function GET(req: NextRequest) {
       const fbQ = buildCampaignQuery(
         isHighlight
           ? "id, user_email, title, content, interest, image_url, is_admin_post, is_paused, bid_price, total_cost, campaign_days, created_at"
-          : "id, user_email, ad_type, ad_content, ad_media, ad_media_type, product_name, is_admin_post, is_paused, cost_per_impression, total_cost, boosted_amount, impressions, impression_count, country, state, created_at, completed_at, mutual_adds_count, clicks_phone, clicks_whatsapp, clicks_website, clicks_email, clicks_product_cta, clicks_ios, clicks_android, clicks_watch_now, clicks_read_more"
-      ).order("created_at", { ascending: false });
+          : "id, user_email, ad_type, ad_content, ad_media, ad_media_type, product_name, is_admin_post, is_paused, cost_per_impression, total_cost, boosted_amount, impressions, impression_count, country, state, created_at, completed_at, mutual_adds_count, clicks_phone, clicks_whatsapp, clicks_website, clicks_email, clicks_product_cta, clicks_ios, clicks_android, clicks_watch_now, clicks_read_more",
+        false
+      )
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false });
       const fbRes = validCursor
         ? await fbQ.limit(limit)
         : await fbQ.range(page * limit, (page + 1) * limit - 1);
@@ -256,6 +319,7 @@ export async function GET(req: NextRequest) {
     });
 
     // Store PRE-overlay DB snapshot in Redis so cache hits overlay fresh live deltas without double-counting
+    const lastItem = rawItems.length === limit ? (rawItems[rawItems.length - 1] as any) : null;
     const rawResponseSnapshot = {
       success: true,
       tab,
@@ -263,8 +327,8 @@ export async function GET(req: NextRequest) {
       count: count || 0,
       page,
       limit,
-      nextCursor:
-        rawItems.length === limit ? (rawItems[rawItems.length - 1] as any)?.created_at || null : null,
+      nextCursor: lastItem?.created_at || null,
+      nextCursorId: lastItem?.id ? String(lastItem.id) : null,
       cached: false,
     };
 
@@ -272,11 +336,21 @@ export async function GET(req: NextRequest) {
       redisConnection.set(cacheKey, JSON.stringify(rawResponseSnapshot), "EX", CACHE_TTL_SECONDS).catch(() => {});
     }
 
-    const overlaidData = isHighlight
-      ? await overlayPendingHighlightMetrics(enrichedData)
-      : (await overlayPendingCampaignMetrics(enrichedData)).map((row: any) =>
-          normalizeAdminAdRecord(row)
-        );
+    let overlaidData = enrichedData;
+    if (isHighlight) {
+      overlaidData = await overlayPendingHighlightMetrics(enrichedData);
+    } else {
+      const adIds = enrichedData.map((row: any) => String(row?.id || "")).filter(Boolean);
+      const [metricRows, pinDeltas] = await Promise.all([
+        overlayPendingCampaignMetrics(enrichedData),
+        adIds.length > 0
+          ? getPendingPinShardDeltas(adIds, { usePrimary: fresh }).catch(() => ({}))
+          : Promise.resolve({}),
+      ]);
+      overlaidData = applyPinShardDeltasToRows(metricRows, pinDeltas).map((row: any) =>
+        normalizeAdminAdRecord(row)
+      );
+    }
 
     return NextResponse.json(
       {

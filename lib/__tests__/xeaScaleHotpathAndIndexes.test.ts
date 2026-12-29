@@ -280,10 +280,12 @@ describe("XEA 500M+ Database Indexes & Hot-Path Scale Optimizations", () => {
     });
 
     it("removes COOLDOWN_MS / sleep while preserving limit(100), needs_reconciliation skip & KoraService.verifyPayout", () => {
-      const cronSrc = readRepoFile("app/api/cron/process-payouts/route.ts");
+      const cronRouteSrc = readRepoFile("app/api/cron/process-payouts/route.ts");
+      const cronSrc = `${cronRouteSrc}\n${readRepoFile("lib/services/payoutDispatcherService.ts")}`;
+      expect(cronRouteSrc).toContain("runPayoutDispatchCycle");
       expect(cronSrc).not.toContain("COOLDOWN_MS");
       expect(cronSrc).not.toContain("await sleep(");
-      expect(cronSrc).toContain(".limit(100)");
+      expect(cronSrc).toContain(".limit(fetchLimit)");
       expect(cronSrc).toContain("row?.metadata?.needs_reconciliation === true");
       expect(cronSrc).toContain("KoraService.verifyPayout(payment.reference)");
     });

@@ -47,6 +47,7 @@ export const BOOKMARK_SUMMARY_TTL_SEC = 90;
 export const BOOKMARK_IDS_TTL_SEC = 900;
 export const BOOKMARK_SUMMARY_SCHEMA_VERSION = 1;
 export const MAX_BOOKMARK_CHECK_IDS = 200;
+export const MAX_PINNED_BOOKMARKS = 3;
 export const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const LUA_ADD_TO_EXISTING_BOOKMARK_SET = `
@@ -914,7 +915,9 @@ export async function toggleBookmarkForUser(
   success: boolean;
   bookmarked?: boolean;
   changed?: boolean;
+  wasPinned?: boolean;
   bookmarkCount?: number;
+  pinCount?: number;
   totalBookmarks?: number;
   code?: string;
   error?: string;
@@ -1051,7 +1054,9 @@ export async function toggleBookmarkForUser(
               ? 410
               : code === "BOOKMARK_DISABLED" || code === "BOOKMARK_RESTRICTED"
                 ? 403
-                : 400,
+                : code === "BUSY"
+                  ? 503
+                  : 400,
         };
       }
       recordBookmarkDbSuccess();
@@ -1075,7 +1080,13 @@ export async function toggleBookmarkForUser(
         success: true,
         bookmarked: isBookmarked,
         changed,
+        ...((rpcResult as any).wasPinned !== undefined
+          ? { wasPinned: Boolean((rpcResult as any).wasPinned) }
+          : {}),
         bookmarkCount: Number((rpcResult as any).bookmarkCount || 0),
+        ...((rpcResult as any).pinCount !== undefined && (rpcResult as any).pinCount !== null
+          ? { pinCount: Math.max(0, Number((rpcResult as any).pinCount || 0)) }
+          : {}),
         ...(typeof nextTotal === "number" ? { totalBookmarks: nextTotal } : {}),
       };
     }
@@ -1092,15 +1103,22 @@ export async function toggleBookmarkForUser(
 
     // Fallback direct table toggle when RPC is unavailable/unapplied
     const userId = await getUserId();
-    let existingQuery = supabaseAdmin
-      .from("ad_bookmarks")
-      .select("id");
-    existingQuery = userId
-      ? existingQuery.eq("user_id", userId)
-      : existingQuery.eq("user_email", emailLower);
-    const { data: existing, error: existingErr } = await existingQuery
-      .eq("ad_id", cleanAdId)
-      .maybeSingle();
+    const lookupExisting = async (cols: string) => {
+      let q: any = supabaseAdmin.from("ad_bookmarks").select(cols);
+      q = userId ? q.eq("user_id", userId) : q.eq("user_email", emailLower);
+      return await q.eq("ad_id", cleanAdId).maybeSingle();
+    };
+    let existingRes = await lookupExisting("id, pinned_at");
+    const supportsPinnedCol = !(
+      existingRes?.error &&
+      (String((existingRes.error as any)?.code || "") === "42703" ||
+        /does not exist|schema cache/i.test(String((existingRes.error as any)?.message || "")))
+    );
+    if (!supportsPinnedCol) {
+      existingRes = await lookupExisting("id");
+    }
+    const existing = existingRes?.data;
+    const existingErr = existingRes?.error;
 
     if (existingErr) {
       recordBookmarkDbFailure(existingErr);
@@ -1114,8 +1132,10 @@ export async function toggleBookmarkForUser(
 
     let bookmarked = false;
     let changed = false;
+    let wasPinned: boolean | undefined = supportsPinnedCol ? false : undefined;
     if (action === "remove" || (action === "toggle" && existing)) {
       if (existing) {
+        wasPinned = supportsPinnedCol ? Boolean((existing as any).pinned_at) : undefined;
         let delQuery = supabaseAdmin
           .from("ad_bookmarks")
           .delete();
@@ -1212,7 +1232,22 @@ export async function toggleBookmarkForUser(
       .select("id", { count: "exact", head: true })
       .eq("ad_id", cleanAdId);
     const nextCount = Number(count || 0);
-    await supabaseAdmin.from("addsactive").update({ bookmark_count: nextCount }).eq("id", cleanAdId);
+    let nextPinCount: number | undefined;
+    const adUpdatePayload: Record<string, number> = { bookmark_count: nextCount };
+    if (supportsPinnedCol && changed && !bookmarked && wasPinned) {
+      try {
+        const { data: pinRow } = await supabaseAdmin
+          .from("addsactive")
+          .select("pin_count")
+          .eq("id", cleanAdId)
+          .maybeSingle();
+        if (pinRow && typeof (pinRow as any).pin_count === "number") {
+          nextPinCount = Math.max(0, Number((pinRow as any).pin_count) - 1);
+          adUpdatePayload.pin_count = nextPinCount;
+        }
+      } catch {}
+    }
+    await supabaseAdmin.from("addsactive").update(adUpdatePayload).eq("id", cleanAdId);
 
     recordBookmarkDbSuccess();
     const nextTotal = await updateCachedSummaryAfterToggle(
@@ -1225,7 +1260,9 @@ export async function toggleBookmarkForUser(
       success: true,
       bookmarked,
       changed,
+      ...(wasPinned !== undefined ? { wasPinned } : {}),
       bookmarkCount: nextCount,
+      ...(typeof nextPinCount === "number" ? { pinCount: nextPinCount } : {}),
       ...(typeof nextTotal === "number" ? { totalBookmarks: nextTotal } : {}),
     };
   } catch (err) {
@@ -1234,6 +1271,161 @@ export async function toggleBookmarkForUser(
       success: false,
       code: "DB_ERROR",
       error: (err as any)?.message || "Unable to update bookmark.",
+      status: 500,
+    };
+  } finally {
+    releaseSlot?.();
+  }
+}
+
+export async function pinBookmarkForUser(
+  email: string,
+  adId: string,
+  action: "pin" | "unpin" | "toggle" = "toggle"
+): Promise<{
+  success: boolean;
+  adId?: string;
+  pinned?: boolean;
+  changed?: boolean;
+  pinnedAt?: string | null;
+  pinnedCount?: number;
+  maxPins?: number;
+  pinnedAdIds?: string[];
+  pinCount?: number;
+  code?: string;
+  error?: string;
+  status?: number;
+}> {
+  const emailLower = normalizeEmail(email);
+  const cleanAdId = String(adId || "").trim();
+  const normalizedAction =
+    action === "pin" ? "pin" : action === "unpin" ? "unpin" : "toggle";
+
+  if (!emailLower || !UUID_REGEX.test(cleanAdId)) {
+    return {
+      success: false,
+      code: "INVALID_INPUT",
+      error: "Invalid ad identifier.",
+      status: 400,
+    };
+  }
+
+  if (isBookmarkDbCircuitOpen()) {
+    return {
+      success: false,
+      code: "SERVICE_UNAVAILABLE",
+      error: "Bookmark service is temporarily busy. Please retry shortly.",
+      status: 503,
+    };
+  }
+
+  let releaseSlot: (() => void) | null = null;
+  if (!isRedisReady()) {
+    releaseSlot = tryAcquireBookmarkDbSlot("write");
+    if (!releaseSlot) {
+      return {
+        success: false,
+        code: "RATE_SHED",
+        error: "Bookmark service is temporarily busy. Please retry shortly.",
+        status: 503,
+      };
+    }
+  }
+
+  try {
+    const { data: rpcResult, error: rpcError } = await supabaseAdmin.rpc(
+      "pin_ad_bookmark_atomic",
+      {
+        p_user_email: emailLower,
+        p_ad_id: cleanAdId,
+        p_action: normalizedAction,
+      }
+    );
+
+    if (rpcError) {
+      if (isMissingRpcError(rpcError)) {
+        return {
+          success: false,
+          code: "MIGRATION_REQUIRED",
+          error: "Pinning bookmarks is temporarily unavailable until the database update is applied.",
+          status: 503,
+        };
+      }
+      recordBookmarkDbFailure(rpcError);
+      return {
+        success: false,
+        code: "DB_ERROR",
+        error: (rpcError as any)?.message || "Unable to update pinned bookmark.",
+        status: 500,
+      };
+    }
+
+    if (!rpcResult || typeof rpcResult !== "object") {
+      recordBookmarkDbFailure(new Error("Empty pin RPC response"));
+      return {
+        success: false,
+        code: "DB_ERROR",
+        error: "Unable to update pinned bookmark.",
+        status: 500,
+      };
+    }
+
+    recordBookmarkDbSuccess();
+    const resObj = rpcResult as Record<string, any>;
+    const pinnedAdIds = Array.isArray(resObj.pinnedAdIds)
+      ? resObj.pinnedAdIds.map((id: unknown) => String(id || "").trim()).filter(Boolean)
+      : undefined;
+    const pinnedCount =
+      resObj.pinnedCount !== undefined && resObj.pinnedCount !== null
+        ? Math.max(0, Number(resObj.pinnedCount || 0))
+        : undefined;
+    const maxPins =
+      resObj.maxPins !== undefined && resObj.maxPins !== null
+        ? Math.max(1, Number(resObj.maxPins || MAX_PINNED_BOOKMARKS))
+        : MAX_PINNED_BOOKMARKS;
+
+    if (resObj.success === false) {
+      const code = String(resObj.code || "PIN_FAILED");
+      const status =
+        code === "PIN_LIMIT_REACHED"
+          ? 409
+          : code === "NOT_BOOKMARKED"
+            ? 404
+            : code === "AD_EXPIRED"
+              ? 410
+              : code === "BUSY"
+                ? 503
+                : 400;
+      return {
+        success: false,
+        code,
+        error: String(resObj.error || "Unable to update pinned bookmark."),
+        status,
+        ...(typeof pinnedCount === "number" ? { pinnedCount } : {}),
+        maxPins,
+        ...(pinnedAdIds ? { pinnedAdIds } : {}),
+      };
+    }
+
+    return {
+      success: true,
+      adId: cleanAdId,
+      pinned: Boolean(resObj.pinned),
+      changed: resObj.changed !== undefined ? Boolean(resObj.changed) : true,
+      pinnedAt: typeof resObj.pinnedAt === "string" ? resObj.pinnedAt : null,
+      ...(typeof pinnedCount === "number" ? { pinnedCount } : {}),
+      maxPins,
+      ...(pinnedAdIds ? { pinnedAdIds } : {}),
+      ...(typeof resObj.pinCount === "number" && Number.isFinite(resObj.pinCount)
+        ? { pinCount: Math.max(0, Number(resObj.pinCount)) }
+        : {}),
+    };
+  } catch (err) {
+    recordBookmarkDbFailure(err);
+    return {
+      success: false,
+      code: "DB_ERROR",
+      error: (err as any)?.message || "Unable to update pinned bookmark.",
       status: 500,
     };
   } finally {

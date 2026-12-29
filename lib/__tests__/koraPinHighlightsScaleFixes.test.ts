@@ -151,7 +151,7 @@ describe("Kora, Admin Free Publish PIN Bypass, Highlight Schedule & 500M Scale F
     expect(items[0].author_name).toBe("Member");
     expect(items[0].author_handle).toBeUndefined();
     expect(items[0].user_email).toBeUndefined();
-    expect(items[1].author_name).toBe("Sponsor");
+    expect(items[1].author_name).toBe("Paayh");
     expect(items[1].author_handle).toBeUndefined();
     expect(items[1].user_email).toBeUndefined();
     expect(JSON.stringify(items)).not.toContain("SecretSurname");

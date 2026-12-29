@@ -1,6 +1,6 @@
 // app/api/payments/kora-webhook/route.ts
 import { NextRequest, NextResponse } from "next/server";
-import { createHash, createHmac, timingSafeEqual } from "crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "crypto";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
 import redisConnection, { isRedisQuotaExceeded, isRedisReady } from "@/lib/redis";
@@ -25,10 +25,52 @@ end
 return 0
 `;
 
+async function releaseKoraWebhookEventLock(eventKey: string): Promise<boolean> {
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await supabaseAdmin
+        .from("webhook_events")
+        .delete()
+        .eq("provider", "kora")
+        .eq("event_key", eventKey);
+      if (!res?.error) {
+        return true;
+      }
+      lastErr = res.error;
+    } catch (delErr) {
+      lastErr = delErr;
+      if (delErr instanceof TypeError) {
+        break;
+      }
+    }
+    if (attempt === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+  console.error(
+    JSON.stringify({
+      level: "critical",
+      event: "kora_webhook_idempotency_lock_leak",
+      provider: "kora",
+      eventKey,
+      error:
+        lastErr instanceof Error
+          ? lastErr.message
+          : typeof lastErr === "object" && lastErr !== null && "message" in lastErr
+          ? String((lastErr as { message?: unknown }).message)
+          : String(lastErr),
+      timestamp: new Date().toISOString(),
+    })
+  );
+  return false;
+}
+
 export async function POST(req: NextRequest) {
   let lockKey: string | null = null;
   let lockOwnerToken = "";
   let dbEventKey: string | null = null;
+  let attemptedRef = "";
   try {
     const signature = req.headers.get("x-korapay-signature");
     const bodyText = await req.text();
@@ -72,6 +114,9 @@ export async function POST(req: NextRequest) {
     } catch {
       return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
     }
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      return NextResponse.json({ error: "Invalid JSON payload" }, { status: 400 });
+    }
 
     // 1. Constant-Time Signature Verification across candidate secrets
     const hashData = payload.data ? JSON.stringify(payload.data) : bodyText;
@@ -91,19 +136,20 @@ export async function POST(req: NextRequest) {
 
     if (!isValidSignature && !allowMockBypass) {
       console.error("❌ Kora Webhook: Signature mismatch! Checked against " + candidateSecrets.length + " candidate key(s).");
-      const attemptedRef =
+      const sigMismatchRef =
         typeof payload?.data?.reference === "string" ? payload.data.reference.slice(0, 80) : "";
       void recordSecuritySignal("webhook_signature_invalid", {
         req,
-        detail: `kora: signature mismatch${attemptedRef ? ` ref=${attemptedRef}` : ""}`,
+        detail: `kora: signature mismatch${sigMismatchRef ? ` ref=${sigMismatchRef}` : ""}`,
       });
       return NextResponse.json({ error: "Signature mismatch" }, { status: 401 });
     }
 
-    const data = payload.data || {};
+    const data = payload.data && typeof payload.data === "object" ? payload.data : {};
     const statusNorm = String(data.status || "").toLowerCase().trim();
     const event = String(payload.event || (statusNorm === "success" || statusNorm === "successful" ? "transfer.success" : "transfer.unknown")).trim();
     const reference = typeof data.reference === "string" ? data.reference.trim() : "";
+    attemptedRef = reference;
 
     if (!reference) {
       return NextResponse.json({ error: "Missing webhook reference" }, { status: 400 });
@@ -146,16 +192,19 @@ export async function POST(req: NextRequest) {
     // Secondary fast Redis lock (gated on isRedisReady; NEVER poisons webhook_events when Redis is offline/quota-hit)
     if (isRedisReady() && !isRedisQuotaExceeded()) {
       const candidateLockKey = `kora:webhook:lock:${reference}:${event}:${statusNorm}`;
-      const ownerToken = createHash("sha256").update(`${candidateEventKey}:${Date.now()}:${Math.random()}`).digest("hex").slice(0, 32);
+      const ownerToken = randomBytes(16).toString("hex");
       try {
         const acquired = await redisConnection.set(candidateLockKey, ownerToken, "EX", 86400, "NX");
         if (acquired) {
           lockKey = candidateLockKey;
           lockOwnerToken = ownerToken;
         } else if (isRedisReady() && !isRedisQuotaExceeded()) {
-          // Redis remained healthy and explicitly reported an active duplicate lock
-          console.warn(`⚠️ Duplicate Kora Webhook Event ignored (Redis Lock): ${event} [${reference}]`);
-          return NextResponse.json({ message: "Event already processed" }, { status: 200 });
+          // PostgreSQL webhook_events insert above already succeeded (authoritative lock).
+          // A residual Redis lock typically means a prior failed attempt rolled back DB while Redis unlock failed;
+          // returning 200 here would drop this retry and strand dbEventKey permanently.
+          console.warn(
+            `⚠️ Kora Webhook stale Redis lock bypassed under authoritative DB lock: ${event} [${reference}]`
+          );
         } else {
           // Redis dropped or tripped quota cooldown mid-flight — proceed under authoritative DB lock
           console.warn(`⚠️ Kora Webhook Redis lock degraded mid-flight (continuing under DB lock): ${event} [${reference}]`);
@@ -170,23 +219,57 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ received: true }, { status: 200 });
   } catch (err: any) {
-    if (lockKey && lockOwnerToken && isRedisReady()) {
-      if (typeof (redisConnection as any).eval === "function") {
-        await (redisConnection as any).eval(RELEASE_LOCK_LUA, 1, lockKey, lockOwnerToken).catch(() => {});
+    if (lockKey && lockOwnerToken) {
+      if (isRedisReady() && typeof (redisConnection as any).eval === "function") {
+        try {
+          const released = await (redisConnection as any).eval(
+            RELEASE_LOCK_LUA,
+            1,
+            lockKey,
+            lockOwnerToken
+          );
+          if (released === 0) {
+            console.warn(
+              JSON.stringify({
+                level: "warn",
+                event: "kora_webhook_redis_lock_release_miss",
+                lockKey,
+                timestamp: new Date().toISOString(),
+              })
+            );
+          }
+        } catch (redisRelErr: unknown) {
+          console.error(
+            JSON.stringify({
+              level: "error",
+              event: "kora_webhook_redis_lock_release_failed",
+              lockKey,
+              error: redisRelErr instanceof Error ? redisRelErr.message : String(redisRelErr),
+              timestamp: new Date().toISOString(),
+            })
+          );
+        }
+      } else {
+        console.warn(
+          JSON.stringify({
+            level: "warn",
+            event: "kora_webhook_redis_lock_release_skipped",
+            lockKey,
+            reason: "redis_not_ready_or_eval_unavailable",
+            timestamp: new Date().toISOString(),
+          })
+        );
       }
     }
+    let dbLockReleased = true;
     if (dbEventKey) {
-      try {
-        await supabaseAdmin
-          .from("webhook_events")
-          .delete()
-          .eq("provider", "kora")
-          .eq("event_key", dbEventKey);
-      } catch {}
+      dbLockReleased = await releaseKoraWebhookEventLock(dbEventKey);
     }
     console.error("❌ Kora Webhook error:", err);
     captureApiException(err, {
       route: "POST /api/payments/kora-webhook",
+      ...(attemptedRef ? { reference: attemptedRef } : {}),
+      ...(dbLockReleased ? {} : { extra: { webhookLockLeak: true, dbEventKey } }),
     });
     return NextResponse.json({ error: "Webhook handler failed" }, { status: 500 });
   }
@@ -242,6 +325,11 @@ async function executeKoraWebhook(
         ...(actualFee !== undefined ? { kora_fee: actualFee, gateway_fee: actualFee } : {}),
         kora_data: data,
       });
+      if (settleRes && !settleRes.success) {
+        throw new Error(
+          `Kora Webhook: Failed to settle successful withdrawal [${canonicalRef}]: ${settleRes.error || "unknown error"}`
+        );
+      }
       if (settleRes?.outOfOrderSuccessAfterRefund) {
         console.error(
           JSON.stringify({
@@ -312,18 +400,25 @@ async function executeKoraWebhook(
       throw new Error(`Kora Webhook failed-charge verification mismatch: webhook=${data?.status}, api=${verifiedChargeStatus}`);
     }
     if (payment && (payment.status === "pending" || payment.status === "processing")) {
-      await supabaseAdmin
+      const failUpdateRes = await supabaseAdmin
         .from("payments")
         .update({
           status: "failed",
           metadata: {
+            ...(payment.metadata || {}),
             failure_reason: data.message || "Payment failed",
             kora_data: data,
-            ...(payment.metadata || {}),
           },
         })
         .eq("reference", canonicalRef)
         .in("status", ["pending", "processing"]);
+      if (failUpdateRes?.error) {
+        throw new Error(
+          `Kora Webhook: Failed to mark inbound payment [${canonicalRef}] as failed: ${
+            failUpdateRes.error.message || String(failUpdateRes.error)
+          }`
+        );
+      }
     }
   }
 }

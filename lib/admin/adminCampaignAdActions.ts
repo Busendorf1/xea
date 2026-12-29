@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { NextResponse } from "next/server";
 import supabaseAdmin from "../utils/dbAdmin";
 import redisConnection, { isRedisReady } from "../redis";
+import { deleteRedisKeysClusterSafe } from "../redis/clusterKeys";
 import { purgeStorageMedia } from "../utils/storageCleaner";
 import { archiveRowsToRecoveryTrash } from "../services/recoveryService";
 import { dispatchFeedDropWebhook, dispatchNotificationWebhook } from "../webhookDispatcher";
@@ -19,6 +20,7 @@ import {
   syncActiveAdBiddedState,
 } from "./adminCampaignEditAndDirect";
 import { mergeActiveAdEditCounters } from "../ads/activeEditMerge";
+import { invalidateActiveRetargetAdvertisersCache } from "../ads/savedAudienceServer";
 
 const inProcessAdApproveLocks = new Map<string, Promise<void>>();
 const RELEASE_LOCK_LUA = `
@@ -163,6 +165,19 @@ export async function handleAdminAdCampaignAction(
 
     if (isDeliveringActive && !isBudgetIncreased) {
       const updatedFields = pickAllowedFields(pendingAd, ALLOWED_AD_EDIT_FIELDS);
+      // Never clobber a live campaign's schedule/extension end timestamp during a creative edit approval.
+      if (activeAd.scheduled_start_at) {
+        delete updatedFields.scheduled_start_at;
+      }
+      if (activeAd.scheduled_end_at) {
+        const activeEndMs = Date.parse(String(activeAd.scheduled_end_at));
+        const pendingEndMs = updatedFields.scheduled_end_at
+          ? Date.parse(String(updatedFields.scheduled_end_at))
+          : NaN;
+        if (!Number.isFinite(pendingEndMs) || (Number.isFinite(activeEndMs) && pendingEndMs < activeEndMs)) {
+          delete updatedFields.scheduled_end_at;
+        }
+      }
       const { data: updatedActiveAd, error: updateActiveErr } = await supabaseAdmin
         .from("addsactive")
         .update(updatedFields)
@@ -173,6 +188,7 @@ export async function handleAdminAdCampaignAction(
       if (updateActiveErr) throw updateActiveErr;
 
       await syncActiveAdBiddedState(id, updatedActiveAd);
+      invalidateActiveRetargetAdvertisersCache();
       const { error: delEditErr } = await supabaseAdmin.from("adds").delete().eq("id", id);
       if (delEditErr) {
         console.error("❌ Failed to delete applied active ad edit from pending queue:", delEditErr);
@@ -342,6 +358,7 @@ export async function handleAdminAdCampaignAction(
         }
 
         await syncActiveAdBiddedState(targetActiveAdId, liveAd || writeRow);
+        invalidateActiveRetargetAdvertisersCache();
 
         const notifRow = {
           user_email: String(pendingAd.user_email || "").toLowerCase().trim(),
@@ -624,6 +641,9 @@ export async function handleAdminAdCampaignAction(
       await syncActiveAdBiddedState(id, activeRes.data);
       dispatchFeedDropWebhook(activeRes.data).catch(() => {});
     }
+    if (activeRes?.data?.retarget_spec) {
+      invalidateActiveRetargetAdvertisersCache();
+    }
 
     const targetEmail = activeRes?.data?.user_email || pendingRes?.data?.user_email;
     await invalidateAdminCampaignCache(
@@ -672,6 +692,9 @@ export async function handleAdminAdCampaignAction(
 
     if (!activeRes?.data && !pendingRes?.data) {
       return NextResponse.json({ error: "Ad not found" }, { status: 404 });
+    }
+    if (activeRes?.data) {
+      invalidateActiveRetargetAdvertisersCache();
     }
 
     const targetEmail = activeRes?.data?.user_email || pendingRes?.data?.user_email;
@@ -837,6 +860,10 @@ export async function handleAdminAdCampaignAction(
       await purgeStorageMedia(mediaUrls, "ad-media").catch(() => {});
     }
 
+    if (activeAd?.retarget_spec) {
+      invalidateActiveRetargetAdvertisersCache();
+    }
+
     await invalidateAdminCampaignCache(adminEmail, action, id, payload?.statement || payload?.reason, payload, targetEmail);
     return NextResponse.json({ success: true, message: "Ad campaign deleted permanently." });
   }
@@ -847,6 +874,344 @@ export async function handleAdminAdCampaignAction(
 
   if (action === "direct_post_ad") {
     return handleDirectPostAd(adminEmail, now, id, payload);
+  }
+
+  if (action === "update_delivery_control") {
+    const cleanAdId = String(id || payload?.adId || "").trim();
+    if (!cleanAdId || cleanAdId.length > 128 || /[\s:]/.test(cleanAdId)) {
+      return NextResponse.json({ error: "Invalid campaign ID" }, { status: 400 });
+    }
+    const rawExtend =
+      payload?.extendDays !== undefined ? payload.extendDays : payload?.extend_days;
+    const extendDays =
+      rawExtend === undefined || rawExtend === null ? 0 : Math.floor(Number(rawExtend));
+    const allowNewSignups =
+      typeof payload?.allowNewSignups === "boolean"
+        ? payload.allowNewSignups
+        : typeof payload?.allow_new_signups === "boolean"
+        ? payload.allow_new_signups
+        : null;
+    const allowSmartBroadening =
+      typeof payload?.allowSmartBroadening === "boolean"
+        ? payload.allowSmartBroadening
+        : typeof payload?.allow_smart_broadening === "boolean"
+        ? payload.allow_smart_broadening
+        : null;
+    const applyAll = Boolean(payload?.applyAll ?? payload?.apply_all);
+
+    if (
+      !applyAll &&
+      (!Number.isFinite(extendDays) || !Number.isInteger(extendDays) || extendDays < 0 || extendDays > 3)
+    ) {
+      return NextResponse.json(
+        { code: "INVALID_EXTENSION_STEP", error: "Extension days must be between 0 and 3." },
+        { status: 400 }
+      );
+    }
+
+    const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc(
+      "apply_ad_delivery_control",
+      {
+        p_ad_id: cleanAdId,
+        p_actor_email: adminEmail,
+        p_is_admin: true,
+        p_extend_days: extendDays,
+        p_allow_new_signups: allowNewSignups,
+        p_allow_smart_broadening: allowSmartBroadening,
+        p_apply_all: applyAll,
+      }
+    );
+
+    if (rpcErr) {
+      console.error("❌ Admin apply_ad_delivery_control RPC error:", rpcErr.message || rpcErr);
+      return NextResponse.json(
+        { error: rpcErr.message || "Unable to update delivery settings." },
+        { status: 500 }
+      );
+    }
+    if (!rpcRes || (rpcRes as any).success !== true) {
+      const code = String((rpcRes as any)?.code || "BAD_REQUEST");
+      const status = code === "NOT_FOUND" ? 404 : code === "FORBIDDEN" ? 403 : 400;
+      return NextResponse.json(
+        { code, error: String((rpcRes as any)?.error || "Unable to update delivery settings.") },
+        { status }
+      );
+    }
+
+    const ownerEmail = String((rpcRes as any).user_email || "").toLowerCase().trim() || undefined;
+    const exitedRollover = Boolean((rpcRes as any).exited_rollover);
+    const inRolloverExtRequired = Boolean((rpcRes as any).in_rollover_extension_required);
+    if (isRedisReady()) {
+      const delKeys = [`ad:detail:${cleanAdId}`, `ad:public:status:${cleanAdId}`];
+      if (exitedRollover) delKeys.push(`rollover:notified:${cleanAdId}`);
+      const { evictAdFromRedisCategoryPools } = await import("../feed/categoryPoolKeys");
+      await Promise.allSettled([
+        deleteRedisKeysClusterSafe(redisConnection, delKeys),
+        evictAdFromRedisCategoryPools(redisConnection, cleanAdId, {
+          adType: (rpcRes as any).ad_type ?? null,
+          isAdminPost: false,
+          country:
+            typeof (rpcRes as any).country === "string" || Array.isArray((rpcRes as any).country)
+              ? (rpcRes as any).country
+              : null,
+        }).catch(() => {}),
+        typeof (redisConnection as any).incr === "function"
+          ? redisConnection.incr("feed:pool:version").catch(() => {})
+          : Promise.resolve(),
+      ]);
+    }
+    if (
+      Boolean((rpcRes as any).allow_new_signups) &&
+      (rpcRes as any).allow_smart_broadening === false
+    ) {
+      try {
+        const { enqueueNewSignupSupplyRefresh } = await import("../ads/newSignupSupply");
+        enqueueNewSignupSupplyRefresh([cleanAdId]);
+      } catch {}
+    }
+
+    await invalidateAdminCampaignCache(
+      adminEmail,
+      action,
+      cleanAdId,
+      payload?.reason || "Admin delivery control update",
+      {
+        applied_extend_days: (rpcRes as any).applied_extend_days,
+        allow_new_signups: (rpcRes as any).allow_new_signups,
+        allow_smart_broadening: (rpcRes as any).allow_smart_broadening,
+        exited_rollover: exitedRollover,
+      },
+      ownerEmail
+    );
+
+    const applied = Number((rpcRes as any).applied_extend_days || 0);
+    return NextResponse.json({
+      success: true,
+      data: rpcRes,
+      message:
+        applied > 0
+          ? `Campaign extended by ${applied} ${applied === 1 ? "day" : "days"} and delivery settings saved.`
+          : inRolloverExtRequired
+          ? "Preferences saved, but this campaign is still in Rollover Mode. Extend by +1 to +3 days to exit rollover and apply these settings."
+          : "Delivery & broadening settings saved.",
+    });
+  }
+
+  if (action === "bulk_update_delivery_control") {
+    const rawIds = Array.isArray(payload?.adIds) ? payload.adIds : [];
+    const adIds: string[] = Array.from(
+      new Set(
+        rawIds
+          .map((v: unknown) => String(v || "").trim())
+          .filter((v: string) => Boolean(v) && v.length <= 128 && !/[\s:]/.test(v))
+      )
+    ).slice(0, 50);
+    if (adIds.length === 0) {
+      return NextResponse.json({ error: "Provide 1 to 50 valid campaign IDs." }, { status: 400 });
+    }
+    const rawExtend =
+      payload?.extendDays !== undefined ? payload.extendDays : payload?.extend_days;
+    const extendDays =
+      rawExtend === undefined || rawExtend === null ? 0 : Math.floor(Number(rawExtend));
+    const allowNewSignups =
+      typeof payload?.allowNewSignups === "boolean"
+        ? payload.allowNewSignups
+        : typeof payload?.allow_new_signups === "boolean"
+        ? payload.allow_new_signups
+        : null;
+    const allowSmartBroadening =
+      typeof payload?.allowSmartBroadening === "boolean"
+        ? payload.allowSmartBroadening
+        : typeof payload?.allow_smart_broadening === "boolean"
+        ? payload.allow_smart_broadening
+        : null;
+    const applyAll = Boolean(payload?.applyAll ?? payload?.apply_all);
+    if (
+      !applyAll &&
+      (!Number.isFinite(extendDays) || !Number.isInteger(extendDays) || extendDays < 0 || extendDays > 3)
+    ) {
+      return NextResponse.json(
+        { code: "INVALID_EXTENSION_STEP", error: "Extension days must be between 0 and 3." },
+        { status: 400 }
+      );
+    }
+    if (!applyAll && extendDays === 0 && allowNewSignups === null && allowSmartBroadening === null) {
+      return NextResponse.json(
+        { code: "NO_CHANGES", error: "Choose at least one option to update." },
+        { status: 400 }
+      );
+    }
+
+    let updated = 0;
+    let failed = 0;
+    let inRolloverExtensionRequiredCount = 0;
+    const exitedIds: string[] = [];
+    const detailDelKeys: string[] = [];
+    const updatedEvictMetas: Array<{
+      adId: string;
+      adType: unknown;
+      country: string | string[] | null;
+    }> = [];
+    const ownerEmails = new Set<string>();
+    const warmupIds: string[] = [];
+    const errors: Array<{ adId: string; error: string }> = [];
+    const { evictAdFromL1FeedCaches } = await import("../utils/cache");
+
+    const CONCURRENCY = 5;
+    for (let i = 0; i < adIds.length; i += CONCURRENCY) {
+      const batch = adIds.slice(i, i + CONCURRENCY);
+      const settled = await Promise.allSettled(
+        batch.map(async (adId) => {
+          const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc(
+            "apply_ad_delivery_control",
+            {
+              p_ad_id: adId,
+              p_actor_email: adminEmail,
+              p_is_admin: true,
+              p_extend_days: extendDays,
+              p_allow_new_signups: allowNewSignups,
+              p_allow_smart_broadening: allowSmartBroadening,
+              p_apply_all: applyAll,
+            }
+          );
+          if (rpcErr || !rpcRes || (rpcRes as any).success !== true) {
+            throw new Error(
+              rpcErr?.message || String((rpcRes as any)?.error || "Update failed")
+            );
+          }
+          return { adId, rpcRes: rpcRes as Record<string, any> };
+        })
+      );
+      for (let j = 0; j < settled.length; j++) {
+        const res = settled[j];
+        if (res.status === "fulfilled") {
+          updated++;
+          const { adId, rpcRes } = res.value;
+          try {
+            evictAdFromL1FeedCaches(adId);
+          } catch {}
+          detailDelKeys.push(`ad:detail:${adId}`, `ad:public:status:${adId}`);
+          updatedEvictMetas.push({
+            adId,
+            adType: rpcRes.ad_type ?? null,
+            country:
+              typeof rpcRes.country === "string" || Array.isArray(rpcRes.country)
+                ? rpcRes.country
+                : null,
+          });
+          if (rpcRes.exited_rollover) {
+            exitedIds.push(adId);
+            detailDelKeys.push(`rollover:notified:${adId}`);
+          }
+          if (rpcRes.in_rollover_extension_required) {
+            inRolloverExtensionRequiredCount++;
+          }
+          if (rpcRes.user_email) ownerEmails.add(String(rpcRes.user_email).toLowerCase().trim());
+          if (rpcRes.allow_new_signups && rpcRes.allow_smart_broadening === false) {
+            warmupIds.push(adId);
+          }
+        } else {
+          failed++;
+          errors.push({ adId: batch[j], error: res.reason?.message || "Update failed" });
+        }
+      }
+    }
+
+    if (isRedisReady() && detailDelKeys.length > 0) {
+      const { evictAdFromRedisCategoryPools, FEED_POOL_VERSION_KEY } = await import(
+        "../feed/categoryPoolKeys"
+      );
+      let poolVersion: string | null = null;
+      if (typeof (redisConnection as any).get === "function") {
+        try {
+          const rawVer = await redisConnection.get(FEED_POOL_VERSION_KEY);
+          if (rawVer && /^\d+$/.test(String(rawVer))) poolVersion = String(rawVer);
+        } catch {}
+      }
+      const evictAllPools = async () => {
+        const POOL_CHUNK = 10;
+        for (let i = 0; i < updatedEvictMetas.length; i += POOL_CHUNK) {
+          await Promise.allSettled(
+            updatedEvictMetas.slice(i, i + POOL_CHUNK).map((meta) =>
+              evictAdFromRedisCategoryPools(redisConnection, meta.adId, {
+                adType: meta.adType,
+                isAdminPost: false,
+                country: meta.country,
+                poolVersion,
+              }).catch(() => {})
+            )
+          );
+        }
+      };
+      const tasks: Promise<unknown>[] = [
+        deleteRedisKeysClusterSafe(redisConnection, detailDelKeys, 200),
+        evictAllPools(),
+      ];
+      if (typeof (redisConnection as any).incr === "function") {
+        tasks.push(redisConnection.incr("feed:pool:version").catch(() => {}));
+      }
+      await Promise.allSettled(tasks);
+    }
+    if (warmupIds.length > 0) {
+      try {
+        const { enqueueNewSignupSupplyRefresh } = await import("../ads/newSignupSupply");
+        enqueueNewSignupSupplyRefresh(warmupIds);
+      } catch {}
+    }
+    await invalidateAdminCampaignCache(
+      adminEmail,
+      action,
+      adIds[0],
+      payload?.reason || `Bulk delivery control update (${updated}/${adIds.length})`,
+      {
+        total: adIds.length,
+        updated,
+        failed,
+        exitedCount: exitedIds.length,
+        inRolloverExtensionRequiredCount,
+      }
+    );
+    if (ownerEmails.size > 0) {
+      const { invalidateCachedUserCampaigns } = await import("../utils/cache");
+      await Promise.allSettled(
+        Array.from(ownerEmails).map((em) => invalidateCachedUserCampaigns(em).catch(() => {}))
+      );
+    }
+
+    return NextResponse.json({
+      success: updated > 0 || failed === 0,
+      updated,
+      failed,
+      total: adIds.length,
+      exitedRolloverCount: exitedIds.length,
+      inRolloverExtensionRequiredCount,
+      errors: errors.slice(0, 10),
+      message: `Updated ${updated}/${adIds.length} campaigns${failed > 0 ? ` (${failed} skipped/failed)` : ""}${
+        exitedIds.length > 0 ? ` • ${exitedIds.length} exited rollover` : ""
+      }${
+        inRolloverExtensionRequiredCount > 0
+          ? ` • ${inRolloverExtensionRequiredCount} still in rollover (needs +1..+3d)`
+          : ""
+      }.`,
+    });
+  }
+
+  if (action === "run_rollover_sweep") {
+    const { runRolloverSweep } = await import("../services/rolloverService");
+    const result = await runRolloverSweep({ batchSize: 200, maxBatches: 3 });
+    await invalidateAdminCampaignCache(
+      adminEmail,
+      action,
+      undefined,
+      payload?.reason || "Manual admin rollover sweep",
+      result
+    );
+    return NextResponse.json({
+      ...result,
+      message: result.skipped
+        ? "Rollover sweep is already running in another worker."
+        : `Rollover sweep complete: ${result.processedCount} checked, ${result.transitionedCount} entered rollover, ${result.stage1UpdatedCount} Stage 1 updated, ${result.dailyRolledCount} daily caps rolled.`,
+    });
   }
 
   return NextResponse.json({ error: "Unhandled ad action" }, { status: 400 });

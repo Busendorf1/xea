@@ -79,7 +79,7 @@ describe("Zod Validation Schemas", () => {
       const validTicket = {
         name: "Jane Doe",
         email: "jane@example.com",
-        category: "Billing",
+        category: "Payment / Earnings",
         subject: "Payment Inquiry regarding wallet top-up",
         message: "Hello team, I need assistance verifying my recent deposit to my account.",
       };

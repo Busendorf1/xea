@@ -6,6 +6,7 @@ import redisConnection, { isRedisReady } from "@/lib/redis";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { streamImpressionsToClickHouse } from "@/lib/clickhouse";
 import { resolveClickHouseCountry, resolveClickHouseDeviceType } from "@/lib/utils/deviceType";
+import { extractViewerGeoFromHeaders } from "@/lib/ads/geoDistribution";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { computeCampaignBroadeningPlan, getEarnTokenCandidateSecrets, verifyHmacSignature } from "@/lib/targetingEngine";
 import { env } from "@/lib/env";
@@ -23,6 +24,17 @@ import { recordUserClickProgress } from "@/lib/monetization/recordUserClickProgr
 import { bufferAdImpressionTelemetry } from "@/lib/admin/marketTelemetryBuffer";
 import { recordLiveTimeseriesTick } from "@/lib/admin/timeseriesBuffer";
 import { getMutualTargetCount, isEmailInMutualTargets } from "@/lib/ads/mutualTargets";
+import {
+  MAX_SAVED_FREQUENCY_CAP,
+  UUID_RE,
+  evaluateSavedAudienceDelivery,
+  extractRetargetAdvertiserId,
+  normalizeSavedAudienceSpec,
+} from "@/lib/ads/savedAudience";
+import {
+  loadSavedAudienceEnrolledCounts,
+  matchViewerSavedAudiences,
+} from "@/lib/ads/savedAudienceServer";
 import {
   consumeEightHourWindowQuota,
   resolveDailyRetargetMultiplier,
@@ -230,33 +242,108 @@ export async function POST(request: NextRequest) {
         // feed token and treats used:feed_token:* as 409 TOKEN_REPLAYED.
         const feedTokenKey = earlySeenTokHash ? `used:feed_token:${earlySeenTokHash}` : "";
 
-        const [
-          lockAcquired,
-          paceAcquired,
-          cached,
-          existingLifetimeStr,
-          activeCooldownRaw,
-          progressAlreadyBurnedRaw,
-          feedTokenAlreadyBurnedRaw,
-        ] = await Promise.all([
-          redisConnection.set(lockKey, "1", "EX", 3, "NX").then((res) => {
-            if (res) redisSeenLockAcquired = true;
-            return res;
-          }),
-          redisConnection.set(globalPaceKey, "1", "PX", 250, "NX").then((res) => {
-            if (res) redisPaceLockAcquired = true;
-            return res;
-          }),
-          redisConnection.get(`ad:detail:${adId}`).catch(() => null),
-          redisConnection.hget(`user:freq_lifetime:${emailKey}`, adId).catch(() => null),
-          redisConnection.get(`user:cooldown:${emailKey}`).catch(() => null),
-          tokenBurnKey && typeof (redisConnection as any).exists === "function"
-            ? (redisConnection as any).exists(tokenBurnKey).catch(() => 0)
-            : Promise.resolve(0),
-          feedTokenKey && typeof (redisConnection as any).exists === "function"
-            ? (redisConnection as any).exists(feedTokenKey).catch(() => 0)
-            : Promise.resolve(0),
-        ]);
+        let lockAcquired: string | null = null;
+        let paceAcquired: string | null = null;
+        let cached: string | null = null;
+        let existingLifetimeStr: string | null = null;
+        let activeCooldownRaw: string | null = null;
+        let progressAlreadyBurnedRaw: number = 0;
+        let feedTokenAlreadyBurnedRaw: number = 0;
+
+        // Single-pipeline hot-path batching (1 RTT instead of 7 concurrent Redis commands)
+        // preserving exact fail-closed 503 behavior on lock/pace errors and per-lock flags.
+        const pipe =
+          typeof (redisConnection as any).pipeline === "function"
+            ? (redisConnection as any).pipeline()
+            : null;
+        if (
+          pipe &&
+          typeof pipe.set === "function" &&
+          typeof pipe.get === "function" &&
+          typeof pipe.hget === "function" &&
+          typeof pipe.exec === "function"
+        ) {
+          pipe.set(lockKey, "1", "EX", 3, "NX");
+          pipe.set(globalPaceKey, "1", "PX", 250, "NX");
+          pipe.get(`ad:detail:${adId}`);
+          pipe.hget(`user:freq_lifetime:${emailKey}`, adId);
+          pipe.get(`user:cooldown:${emailKey}`);
+          const checkTokenExists = Boolean(tokenBurnKey && typeof pipe.exists === "function");
+          const checkFeedTokenExists = Boolean(feedTokenKey && typeof pipe.exists === "function");
+          if (checkTokenExists) pipe.exists(tokenBurnKey);
+          if (checkFeedTokenExists) pipe.exists(feedTokenKey);
+
+          const pipeRes = await pipe.exec();
+          if (!Array.isArray(pipeRes) || pipeRes.length < 5) {
+            throw new Error("Incomplete Redis seen hot-path pipeline response");
+          }
+          const getEntry = (idx: number) => {
+            const entry = pipeRes[idx];
+            return {
+              err: Array.isArray(entry) ? entry[0] : (entry as any)?.error,
+              val: Array.isArray(entry) ? entry[1] : (entry as any)?.result,
+            };
+          };
+          const lockEntry = getEntry(0);
+          const paceEntry = getEntry(1);
+          // Record acquired locks BEFORE throwing on sibling errors so finally releases cleanly.
+          if (!lockEntry.err && lockEntry.val) {
+            lockAcquired = String(lockEntry.val);
+            redisSeenLockAcquired = true;
+          }
+          if (!paceEntry.err && paceEntry.val) {
+            paceAcquired = String(paceEntry.val);
+            redisPaceLockAcquired = true;
+          }
+          if (lockEntry.err) throw lockEntry.err;
+          if (paceEntry.err) throw paceEntry.err;
+
+          const detailEntry = getEntry(2);
+          cached = !detailEntry.err && detailEntry.val != null ? String(detailEntry.val) : null;
+          const lifetimeEntry = getEntry(3);
+          existingLifetimeStr =
+            !lifetimeEntry.err && lifetimeEntry.val != null ? String(lifetimeEntry.val) : null;
+          const cooldownEntry = getEntry(4);
+          activeCooldownRaw =
+            !cooldownEntry.err && cooldownEntry.val != null ? String(cooldownEntry.val) : null;
+          let nextIdx = 5;
+          if (checkTokenExists) {
+            const progEntry = getEntry(nextIdx++);
+            progressAlreadyBurnedRaw = !progEntry.err ? Number(progEntry.val || 0) : 0;
+          }
+          if (checkFeedTokenExists) {
+            const ftEntry = getEntry(nextIdx++);
+            feedTokenAlreadyBurnedRaw = !ftEntry.err ? Number(ftEntry.val || 0) : 0;
+          }
+        } else {
+          [
+            lockAcquired,
+            paceAcquired,
+            cached,
+            existingLifetimeStr,
+            activeCooldownRaw,
+            progressAlreadyBurnedRaw,
+            feedTokenAlreadyBurnedRaw,
+          ] = await Promise.all([
+            redisConnection.set(lockKey, "1", "EX", 3, "NX").then((res) => {
+              if (res) redisSeenLockAcquired = true;
+              return res;
+            }),
+            redisConnection.set(globalPaceKey, "1", "PX", 250, "NX").then((res) => {
+              if (res) redisPaceLockAcquired = true;
+              return res;
+            }),
+            redisConnection.get(`ad:detail:${adId}`).catch(() => null),
+            redisConnection.hget(`user:freq_lifetime:${emailKey}`, adId).catch(() => null),
+            redisConnection.get(`user:cooldown:${emailKey}`).catch(() => null),
+            tokenBurnKey && typeof (redisConnection as any).exists === "function"
+              ? (redisConnection as any).exists(tokenBurnKey).catch(() => 0)
+              : Promise.resolve(0),
+            feedTokenKey && typeof (redisConnection as any).exists === "function"
+              ? (redisConnection as any).exists(feedTokenKey).catch(() => 0)
+              : Promise.resolve(0),
+          ]);
+        }
         existingLifetimeCached = existingLifetimeStr;
         if (existingLifetimeCached !== null && existingLifetimeCached !== undefined) {
           if (String(existingLifetimeCached).trim() !== "") {
@@ -308,14 +395,30 @@ export async function POST(request: NextRequest) {
 
         if (token && Number(progressAlreadyBurnedRaw || 0) > 0) {
           const seenTokHashEarly = earlySeenTokHash;
-          const [fromMutualRaw, paidClaimedRaw] = await Promise.all([
-            typeof (redisConnection as any).exists === "function"
-              ? (redisConnection as any).exists(`used:feed_progress_mutual:${seenTokHashEarly}`).catch(() => 0)
-              : Promise.resolve(0),
-            typeof (redisConnection as any).exists === "function"
-              ? (redisConnection as any).exists(`used:feed_progress_paid:${seenTokHashEarly}`).catch(() => 0)
-              : Promise.resolve(0),
-          ]);
+          let fromMutualRaw: unknown = 0;
+          let paidClaimedRaw: unknown = 0;
+          const existsPipe =
+            typeof (redisConnection as any).pipeline === "function"
+              ? (redisConnection as any).pipeline()
+              : null;
+          if (existsPipe && typeof existsPipe.exists === "function" && typeof existsPipe.exec === "function") {
+            existsPipe.exists(`used:feed_progress_mutual:${seenTokHashEarly}`);
+            existsPipe.exists(`used:feed_progress_paid:${seenTokHashEarly}`);
+            const existsRes = await existsPipe.exec().catch(() => null);
+            if (Array.isArray(existsRes) && existsRes.length >= 2) {
+              fromMutualRaw = Array.isArray(existsRes[0]) && !existsRes[0][0] ? existsRes[0][1] : 0;
+              paidClaimedRaw = Array.isArray(existsRes[1]) && !existsRes[1][0] ? existsRes[1][1] : 0;
+            }
+          } else {
+            [fromMutualRaw, paidClaimedRaw] = await Promise.all([
+              typeof (redisConnection as any).exists === "function"
+                ? (redisConnection as any).exists(`used:feed_progress_mutual:${seenTokHashEarly}`).catch(() => 0)
+                : Promise.resolve(0),
+              typeof (redisConnection as any).exists === "function"
+                ? (redisConnection as any).exists(`used:feed_progress_paid:${seenTokHashEarly}`).catch(() => 0)
+                : Promise.resolve(0),
+            ]);
+          }
           if (Number(fromMutualRaw || 0) > 0 && Number(paidClaimedRaw || 0) === 0) {
             // Mutual+ credited monetization_clicks (+1) earlier without reserving ad:budget_rem
             // or recording the paid impression; let /api/seen record the impression once and skip
@@ -382,7 +485,7 @@ export async function POST(request: NextRequest) {
         const primaryAdRes = await supabaseAdmin
           .from("addsactive")
           .select(
-            "is_admin_post, cost_per_impression, impressions, impression_count, mutual_targets, mutual_impression_count, user_frequency_cap, user_email, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at"
+            "user_id, is_admin_post, cost_per_impression, impressions, impression_count, mutual_targets, mutual_impression_count, user_frequency_cap, user_email, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at, retarget_spec"
           )
           .eq("id", adId)
           .maybeSingle();
@@ -506,21 +609,98 @@ export async function POST(request: NextRequest) {
 
     // Each mutual target is counted at most once in the separate mutual impression counter
     // so mutual_impression_count accurately reflects unique active mutual reach (0..50).
-    const effectiveUserCap = isMutualView ? 1 : userCap;
-    const effectiveMaxCap = isMutualView ? 1 : maxPossibleCap;
+    let effectiveUserCap = isMutualView ? 1 : userCap;
+    let effectiveMaxCap = isMutualView ? 1 : maxPossibleCap;
+    let savedSeenCapBoosted = false;
+    if (!isMutualView && adMetaForCap?.retarget_spec) {
+      const normalizedSpec = normalizeSavedAudienceSpec(adMetaForCap.retarget_spec, {
+        preserveStoredAdvertiserId: true,
+      });
+      const retargetAdvId = extractRetargetAdvertiserId(adMetaForCap);
+      const cleanAdOwnerEmail = adOwnerEmail ? adOwnerEmail.toLowerCase().trim() : "";
+      const adOwnerUserId =
+        typeof adMetaForCap.user_id === "string" && UUID_RE.test(adMetaForCap.user_id.trim())
+          ? adMetaForCap.user_id.trim().toLowerCase()
+          : cleanAdOwnerEmail
+          ? await resolveUserIdByEmail(cleanAdOwnerEmail).catch(() => null)
+          : null;
+      const ownerMatchesRetarget = Boolean(retargetAdvId && adOwnerUserId && adOwnerUserId === retargetAdvId);
+      const viewerIdForSaved = ownerMatchesRetarget
+        ? await resolveUserIdByEmail(emailKey).catch(() => null)
+        : null;
+      const validViewerId =
+        viewerIdForSaved && retargetAdvId && viewerIdForSaved !== retargetAdvId
+          ? viewerIdForSaved
+          : null;
+      const [savedMatches, savedEnrolledMap] = await Promise.all([
+        retargetAdvId && validViewerId
+          ? matchViewerSavedAudiences(validViewerId, [retargetAdvId], supabaseAdmin)
+          : Promise.resolve(new Map()),
+        ownerMatchesRetarget && normalizedSpec?.mode === "custom" && currentLifetimeViews === 0
+          ? loadSavedAudienceEnrolledCounts([adId], supabaseAdmin)
+          : Promise.resolve({} as Record<string, number>),
+      ]);
+      const savedDecision = evaluateSavedAudienceDelivery({
+        rawSpec: adMetaForCap.retarget_spec,
+        viewerMatch: retargetAdvId ? savedMatches.get(retargetAdvId) ?? null : null,
+        alreadyEnrolledViews: currentLifetimeViews,
+        savedEnrolledCount: Math.max(0, Number(savedEnrolledMap[adId] || 0)),
+        broadeningStage: computeCampaignBroadeningPlan(adMetaForCap as any, now).broadeningStage,
+        nowMs: now,
+        adCreatedAt: adMetaForCap.created_at ?? null,
+      });
+      if (!isAdminEmail(emailKey) && !savedDecision.eligible) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: "RETARGET_ONLY",
+            error: "This campaign is restricted to saved audience matches.",
+          },
+          { status: 403 }
+        );
+      }
+      if (savedDecision.effectiveCapOverride !== null) {
+        const nextCap = Math.min(
+          MAX_SAVED_FREQUENCY_CAP,
+          Math.max(effectiveUserCap, savedDecision.effectiveCapOverride)
+        );
+        if (nextCap > effectiveUserCap) {
+          savedSeenCapBoosted = true;
+        }
+        effectiveUserCap = nextCap;
+        effectiveMaxCap = Math.max(effectiveMaxCap, nextCap);
+      }
+    }
 
     if (!isAdminEmail(emailKey) && currentLifetimeViews >= effectiveUserCap) {
       if (isRedisReady()) {
-        const ops: Promise<any>[] = [
-          redisConnection.hset(`user:freq_lifetime:${emailKey}`, adId, String(currentLifetimeViews)).catch(() => {}),
-        ];
-        if (isPlatformPost || isMutualView || currentLifetimeViews >= effectiveMaxCap) {
-          ops.push(
-            redisConnection.sadd(`seen:ads:${emailKey}`, adId).catch(() => {}),
-            redisConnection.expire(`seen:ads:${emailKey}`, 86400 * 60).catch(() => {})
-          );
+        const capPipe =
+          typeof (redisConnection as any).pipeline === "function"
+            ? (redisConnection as any).pipeline()
+            : null;
+        if (
+          capPipe &&
+          typeof capPipe.hset === "function" &&
+          typeof capPipe.exec === "function"
+        ) {
+          capPipe.hset(`user:freq_lifetime:${emailKey}`, adId, String(currentLifetimeViews));
+          if (isMutualView || (!isPlatformPost && currentLifetimeViews >= effectiveMaxCap)) {
+            if (typeof capPipe.sadd === "function") capPipe.sadd(`seen:ads:${emailKey}`, adId);
+            if (typeof capPipe.expire === "function") capPipe.expire(`seen:ads:${emailKey}`, 86400 * 60);
+          }
+          await capPipe.exec().catch(() => {});
+        } else {
+          const ops: Promise<any>[] = [
+            redisConnection.hset(`user:freq_lifetime:${emailKey}`, adId, String(currentLifetimeViews)).catch(() => {}),
+          ];
+          if (isMutualView || (!isPlatformPost && currentLifetimeViews >= effectiveMaxCap)) {
+            ops.push(
+              redisConnection.sadd(`seen:ads:${emailKey}`, adId).catch(() => {}),
+              redisConnection.expire(`seen:ads:${emailKey}`, 86400 * 60).catch(() => {})
+            );
+          }
+          await Promise.all(ops);
         }
-        await Promise.all(ops);
       }
       return NextResponse.json({
         success: true,
@@ -535,7 +715,14 @@ export async function POST(request: NextRequest) {
     // Enforce 8-hour anti-farming cap on /api/seen per (user, ad, "seen"):
     // default X = 1 -> max 2 seen events per 8h; retargeted Xx/day -> max 2 * X per 8h.
     if (!isAdminEmail(emailKey)) {
-      const seenRetargetMultiplier = resolveDailyRetargetMultiplier(adMetaForCap);
+      const safeDaysSeen = Math.max(
+        1,
+        Math.min(365, Math.floor(Number(adMetaForCap?.campaign_days || 1) || 1))
+      );
+      const baseSeenMultiplier = resolveDailyRetargetMultiplier(adMetaForCap);
+      const seenRetargetMultiplier = savedSeenCapBoosted
+        ? Math.max(baseSeenMultiplier, Math.ceil(effectiveUserCap / safeDaysSeen))
+        : baseSeenMultiplier;
       const seenQuota = await consumeEightHourWindowQuota({
         adId,
         userEmail: emailKey,
@@ -567,12 +754,14 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Extract client device type and geo headers for ClickHouse telemetry
+    // Extract client device type and geo headers for ClickHouse & advertiser geo distribution
     const deviceType = resolveClickHouseDeviceType(request);
     const geoCountry = resolveClickHouseCountry(request);
+    const viewerGeo = extractViewerGeoFromHeaders(request);
 
     const newLifetimeViews = currentLifetimeViews + 1;
-    const markSeenAds = isPlatformPost || isMutualView || newLifetimeViews >= effectiveMaxCap;
+    const markSeenAds =
+      isMutualView || (!isPlatformPost && newLifetimeViews >= effectiveMaxCap);
 
     // Check campaign budget exhaustion BEFORE burning used:feed_progress, recording impressions,
     // or incrementing monetization_clicks. Mutual target views and platform posts MUST NEVER
@@ -714,6 +903,7 @@ export async function POST(request: NextRequest) {
         dbMutualImpressionCount,
         dbMutualTargetCount,
         markSeenAds,
+        viewerGeo,
       });
       seenWriteCommitted = true;
       if (typeof updatedCount === "number") {
@@ -764,12 +954,28 @@ export async function POST(request: NextRequest) {
 
     const progressResult = skipProgressBecauseMutualAlreadyCredited
       ? await (async () => {
-          const [cachedClicksRaw, cachedMonetizedRaw] = isRedisReady()
-            ? await Promise.all([
+          let cachedClicksRaw: string | null = null;
+          let cachedMonetizedRaw: string | null = null;
+          if (isRedisReady()) {
+            const getPipe =
+              typeof (redisConnection as any).pipeline === "function"
+                ? (redisConnection as any).pipeline()
+                : null;
+            if (getPipe && typeof getPipe.get === "function" && typeof getPipe.exec === "function") {
+              getPipe.get(`user:live_clicks:v2:${emailKey}`);
+              getPipe.get(`monetize:status:v2:${emailKey}`);
+              const getRes = await getPipe.exec().catch(() => null);
+              if (Array.isArray(getRes) && getRes.length >= 2) {
+                cachedClicksRaw = Array.isArray(getRes[0]) && !getRes[0][0] && getRes[0][1] != null ? String(getRes[0][1]) : null;
+                cachedMonetizedRaw = Array.isArray(getRes[1]) && !getRes[1][0] && getRes[1][1] != null ? String(getRes[1][1]) : null;
+              }
+            } else {
+              [cachedClicksRaw, cachedMonetizedRaw] = await Promise.all([
                 redisConnection.get(`user:live_clicks:v2:${emailKey}`).catch(() => null),
                 redisConnection.get(`monetize:status:v2:${emailKey}`).catch(() => null),
-              ])
-            : [null, null];
+              ]);
+            }
+          }
           const clicksCount = Number(cachedClicksRaw) || 0;
           let isMonetized = clicksCount >= 500;
           if (!isMonetized && cachedMonetizedRaw) {

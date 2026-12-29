@@ -1,3 +1,4 @@
+import { resolveNewEdgeSharedFallback } from "./helpers/edgeNewSharedMocks";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -62,6 +63,8 @@ function loadEdgeModule(
     if (specifier === "../_shared/kinematics.ts") {
       return loadEdgeModule("supabase/functions/_shared/kinematics.ts", { env: mocks.env });
     }
+    const sharedFallback = resolveNewEdgeSharedFallback(relPath, specifier);
+    if (sharedFallback) return sharedFallback;
     throw new Error(`Unexpected import in ${relPath}: ${specifier}`);
   };
   const mod = { exports: {} as Record<string, unknown> };

@@ -1,4 +1,5 @@
 import type { CampaignCandidate } from "./targeting.ts";
+import { normalizeDeliveryControlEdge } from "./deliveryControl.ts";
 import {
   getEffectiveBidPriceEdge,
   isBiddedAdCandidateEdge,
@@ -15,7 +16,16 @@ export interface CampaignBroadeningPlanEdge {
   effectiveUserCap: number;
   dailyUserCap: number;
   minSpacingMs: number;
+  durationMs: number;
   urgencyMultiplier: number;
+  allowNewSignups?: boolean;
+  allowSmartBroadening?: boolean;
+  deliveryControlConfigured?: boolean;
+  extensionDaysUsed?: number;
+  remainingExtensionDays?: number;
+  holdStrictTargeting?: boolean;
+  prioritizeNewSignups?: boolean;
+  remainingImpressions?: number;
 }
 
 export function computeCampaignBroadeningPlanEdge(
@@ -26,9 +36,10 @@ export function computeCampaignBroadeningPlanEdge(
   const delivered = Math.max(0, Number(ad.impression_count ?? ad.seen_count ?? 0));
   const cpi = Number(ad.cost_per_impression || 0);
   const isUnpaidAdmin = Boolean(ad.is_admin_post) && cpi <= 0;
-  const baseUserCap = isUnpaidAdmin
-    ? 10
-    : Math.max(1, Math.min(5_000_000, Number(ad.user_frequency_cap ?? ad.frequency_cap ?? 1)));
+  const baseUserCap = Math.max(
+    1,
+    Math.min(5_000_000, Number(ad.user_frequency_cap ?? ad.frequency_cap ?? 1)),
+  );
 
   const isUnpaidPlatform = Boolean(
     isUnpaidAdmin ||
@@ -48,7 +59,7 @@ export function computeCampaignBroadeningPlanEdge(
       ? baseLaunch
       : nowMs;
 
-  const days = Math.max(1, Math.min(90, Number(ad.campaign_days) || 1));
+  const days = Math.max(1, Math.min(365, Number(ad.campaign_days) || 1));
   const schedEnd = ad.scheduled_end_at ? new Date(ad.scheduled_end_at).getTime() : NaN;
   const endMs =
     !Number.isNaN(schedEnd) && schedEnd > startMs
@@ -62,23 +73,52 @@ export function computeCampaignBroadeningPlanEdge(
   const remainingRatio = isUnpaidPlatform ? 0 : Math.max(0, 1 - impressionRatio);
 
   const isExpiredPlatformPost = Boolean(isUnpaidPlatform && !isScheduledFuture && durationRatio >= 1.0);
+  const hasScheduleSignal = Boolean(
+    (!Number.isNaN(schedStart) && schedStart > 0) ||
+      (!Number.isNaN(schedEnd) && schedEnd > 0) ||
+      (!Number.isNaN(baseLaunch) && baseLaunch > 0),
+  );
 
-  let broadeningStage = Math.max(0, Number(ad.broadening_stage ?? ad.broadening_level ?? 0));
+  const control = normalizeDeliveryControlEdge(ad as Record<string, unknown>);
+  const holdStrictTargeting = Boolean(
+    control.configured &&
+      !control.allowSmartBroadening &&
+      !control.allowNewSignups &&
+      !isUnpaidPlatform &&
+      durationRatio < 1.0,
+  );
+  const remainingImpressions = isUnpaidPlatform ? 0 : Math.max(0, target - delivered);
+
+  let broadeningStage = 0;
   let capExpansion = 0;
 
   if (!isUnpaidPlatform && !isScheduledFuture && !ad.is_paused && !ad.completed_at && remainingRatio > 0) {
-    if (durationRatio >= 1.0 || Boolean(ad.is_rollover) || broadeningStage >= 2) {
+    const dbStage = Math.max(0, Number(ad.broadening_stage ?? ad.broadening_level ?? 0));
+    const useScheduleDerivedStage = hasScheduleSignal;
+    if (
+      durationRatio >= 1.0 ||
+      (!useScheduleDerivedStage && (Boolean(ad.is_rollover) || dbStage >= 2))
+    ) {
       broadeningStage = 2;
       if (impressionRatio < 0.5) capExpansion = 2;
       else if (impressionRatio < 0.85) capExpansion = 1;
-    } else if ((durationRatio >= 0.8 && impressionRatio < 0.8) || broadeningStage === 1) {
+    } else if (
+      !holdStrictTargeting &&
+      ((durationRatio >= 0.8 && impressionRatio < 0.8) ||
+        (!useScheduleDerivedStage && dbStage === 1))
+    ) {
       broadeningStage = 1;
-      if (impressionRatio < 0.65) capExpansion = 1;
+      // Stage 1 keeps user_frequency_cap unchanged (zero expansion); broaden audience first.
+      capExpansion = 0;
     }
-  } else if (isUnpaidPlatform) {
-    broadeningStage = 0;
-    capExpansion = 0;
   }
+
+  const prioritizeNewSignups = Boolean(
+    !isUnpaidPlatform &&
+      !isScheduledFuture &&
+      remainingRatio > 0 &&
+      control.allowNewSignups,
+  );
 
   const isRolloverMode = Boolean(!isUnpaidPlatform && !isScheduledFuture && broadeningStage >= 2 && remainingRatio > 0);
   const effectiveUserCap = baseUserCap + capExpansion;
@@ -120,7 +160,16 @@ export function computeCampaignBroadeningPlanEdge(
     effectiveUserCap,
     dailyUserCap,
     minSpacingMs,
+    durationMs,
     urgencyMultiplier,
+    allowNewSignups: control.allowNewSignups,
+    allowSmartBroadening: control.allowSmartBroadening,
+    deliveryControlConfigured: control.configured,
+    extensionDaysUsed: control.extensionDaysUsed,
+    remainingExtensionDays: control.remainingExtensionDays,
+    holdStrictTargeting,
+    prioritizeNewSignups,
+    remainingImpressions,
   };
 }
 

@@ -38,6 +38,7 @@ export function useNewsComposer(session: NewsSession, initialProfile?: ProfileDi
 
   const [customSponsorName, setCustomSponsorName] = useState("");
   const [customSponsorHandle, setCustomSponsorHandle] = useState("");
+  const [customSponsorLogo, setCustomSponsorLogo] = useState("");
   const [step, setStepState] = useState(0);
   const [mediaFile, setMediaFile] = useState<File | null>(null);
   const [mediaPreview, setMediaPreview] = useState<string | null>(null);
@@ -187,8 +188,13 @@ export function useNewsComposer(session: NewsSession, initialProfile?: ProfileDi
         setIsBiddingEnabled(false);
         setBidPrice(tierFloorNgn);
       }
-      if (hl.custom_sponsor_name) setCustomSponsorName(hl.custom_sponsor_name);
+      if (hl.custom_sponsor_name || (hl as any).custom_brand_name) {
+        setCustomSponsorName(hl.custom_sponsor_name || (hl as any).custom_brand_name);
+      }
       if (hl.custom_sponsor_handle) setCustomSponsorHandle(hl.custom_sponsor_handle);
+      if ((hl as any).custom_logo_url || (hl as any).custom_sponsor_logo) {
+        setCustomSponsorLogo((hl as any).custom_logo_url || (hl as any).custom_sponsor_logo);
+      }
       setIsAiContent(!!hl.is_ai_content);
       if (hl.image_url) {
         setExistingImageUrl(hl.image_url);
@@ -252,6 +258,7 @@ export function useNewsComposer(session: NewsSession, initialProfile?: ProfileDi
     if (typeof draft.isAiContent === "boolean") setIsAiContent(draft.isAiContent);
     if (draft.customSponsorName) setCustomSponsorName(draft.customSponsorName);
     if (draft.customSponsorHandle) setCustomSponsorHandle(draft.customSponsorHandle);
+    if (draft.customSponsorLogo) setCustomSponsorLogo(draft.customSponsorLogo);
     setMediaPreview(
       draft.mediaPreview && (draft.mediaPreview.startsWith("http") || draft.mediaPreview.startsWith("data:"))
         ? draft.mediaPreview
@@ -288,6 +295,7 @@ export function useNewsComposer(session: NewsSession, initialProfile?: ProfileDi
     setIsAiContent(false);
     setCustomSponsorName("");
     setCustomSponsorHandle("");
+    setCustomSponsorLogo("");
     setAgreedToPolicy(false);
     setStepError(null);
     setStatusNotice(null);
@@ -312,6 +320,7 @@ export function useNewsComposer(session: NewsSession, initialProfile?: ProfileDi
     isAiContent,
     customSponsorName,
     customSponsorHandle,
+    customSponsorLogo,
     mediaFile,
     mediaPreview,
     preservedBidInterestRef,
@@ -409,6 +418,7 @@ export function useNewsComposer(session: NewsSession, initialProfile?: ProfileDi
         bidPrice,
         customSponsorName,
         customSponsorHandle,
+        customSponsorLogo,
         isAiContent,
       });
 
@@ -526,6 +536,8 @@ export function useNewsComposer(session: NewsSession, initialProfile?: ProfileDi
     setCustomSponsorName,
     customSponsorHandle,
     setCustomSponsorHandle,
+    customSponsorLogo,
+    setCustomSponsorLogo,
     step,
     setStep,
     mediaFile,

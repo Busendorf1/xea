@@ -85,17 +85,110 @@ function normalizeEmail(raw: unknown): string {
   return String(raw || "").toLowerCase().trim();
 }
 
+export interface PitchShardDelta {
+  requestDelta: number;
+  pendingDelta: number;
+}
+
+const MAX_PITCH_DELTA_BATCH = 200;
+const MAX_PITCH_DELTA_TOTAL = 600;
+
 function isMissingRelationOrRpcError(err: any): boolean {
   const code = String(err?.code || "");
   const msg = String(err?.message || "").toLowerCase();
   return (
     code === "42P01" ||
     code === "42883" ||
+    code === "42703" ||
     code === "PGRST202" ||
+    code === "PGRST204" ||
     code === "PGRST205" ||
     msg.includes("does not exist") ||
     msg.includes("could not find")
   );
+}
+
+/**
+ * Reads un-flushed pitch counter deltas from `public.ad_pitch_shards` via the
+ * bounded `get_ad_pitch_shard_deltas` RPC (<= 200 unique ad IDs per RPC call,
+ * chunked up to 600 total so `?limit=100` campaign pages never drop deltas).
+ * Pass `{ usePrimary: true }` when overlaying rows read from `supabaseAdmin`
+ * so primary+replica lag cannot double-count freshly flushed deltas.
+ * Returns `{}` safely while the migration is pending or on transient errors.
+ */
+export async function getPendingPitchShardDeltas(
+  adIds: string[],
+  options?: { usePrimary?: boolean }
+): Promise<Record<string, PitchShardDelta>> {
+  const out: Record<string, PitchShardDelta> = {};
+  const validIds = Array.from(
+    new Set(
+      adIds
+        .map((id) => String(id || "").trim())
+        .filter((id) => UUID_REGEX.test(id))
+    )
+  ).slice(0, MAX_PITCH_DELTA_TOTAL);
+
+  if (validIds.length === 0) return out;
+
+  const db = options?.usePrimary ? supabaseAdmin : supabaseReadOnly || supabaseAdmin;
+  if (typeof (db as any)?.rpc !== "function") return out;
+
+  const chunks: string[][] = [];
+  for (let i = 0; i < validIds.length; i += MAX_PITCH_DELTA_BATCH) {
+    chunks.push(validIds.slice(i, i + MAX_PITCH_DELTA_BATCH));
+  }
+
+  try {
+    const results = await Promise.all(
+      chunks.map((chunk) =>
+        Promise.resolve(
+          db.rpc("get_ad_pitch_shard_deltas", {
+            p_ad_ids: chunk,
+          })
+        ).catch(() => null)
+      )
+    );
+    for (const res of results) {
+      if (!res || res.error || !Array.isArray(res.data)) continue;
+      for (const row of res.data as Array<Record<string, any>>) {
+        const adId = String(row?.ad_id || "").trim();
+        if (!adId) continue;
+        const requestDelta = Number(row?.request_delta ?? 0) || 0;
+        const pendingDelta = Number(row?.pending_delta ?? 0) || 0;
+        if (requestDelta !== 0 || pendingDelta !== 0) {
+          out[adId] = { requestDelta, pendingDelta };
+        }
+      }
+    }
+  } catch {
+    // Non-fatal while migration is pending or RPC is unavailable
+  }
+
+  return out;
+}
+
+/**
+ * Non-mutating read-your-writes overlay of un-flushed `ad_pitch_shards` deltas
+ * onto campaign rows returned by read endpoints.
+ */
+export function applyPitchShardDeltasToRows<T extends Record<string, any>>(
+  rows: T[],
+  deltas: Record<string, PitchShardDelta>
+): T[] {
+  if (!Array.isArray(rows) || rows.length === 0 || !deltas || Object.keys(deltas).length === 0) {
+    return rows;
+  }
+  return rows.map((row) => {
+    const id = String(row?.id || "").trim();
+    const delta = id ? deltas[id] : undefined;
+    if (!delta) return row;
+    return {
+      ...row,
+      pitch_request_count: Math.max(0, Number(row?.pitch_request_count ?? 0) + delta.requestDelta),
+      pending_pitch_count: Math.max(0, Number(row?.pending_pitch_count ?? 0) + delta.pendingDelta),
+    };
+  });
 }
 
 function resolvePublicDisplayName(profile: Record<string, any> | null): string {
@@ -211,7 +304,9 @@ export async function requestPitchForBuyer(
   if (res.success === false) {
     const code = String(res.code || "");
     const status =
-      code === "AD_NOT_FOUND"
+      code === "BUSY"
+        ? 503
+        : code === "AD_NOT_FOUND"
         ? 404
         : code === "BOOKMARKS_DISABLED" || code === "SELF_PITCH" || code === "NOT_BOOKMARKED"
         ? 403
@@ -353,10 +448,16 @@ export async function listPitchRequestsForAdvertiser(
       : query.lt("requested_at", cursor.requestedAt);
   }
 
-  const { data: rawRows, error } = await query
-    .order("requested_at", { ascending: false })
-    .order("id", { ascending: false })
-    .limit(limit + 1);
+  const [{ data: rawRows, error }, shardDeltas] = await Promise.all([
+    query
+      .order("requested_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(limit + 1),
+    getPendingPitchShardDeltas([cleanAdId]),
+  ]);
+  const adDelta = shardDeltas[cleanAdId] || { requestDelta: 0, pendingDelta: 0 };
+  const livePitchRequestCount = Math.max(0, adMeta.pitchRequestCount + adDelta.requestDelta);
+  const livePendingPitchCount = Math.max(0, adMeta.pendingPitchCount + adDelta.pendingDelta);
 
   if (error) {
     if (isMissingRelationOrRpcError(error)) {
@@ -365,8 +466,8 @@ export async function listPitchRequestsForAdvertiser(
         status: 200,
         adTitle: adMeta.title,
         bookmarkCount: adMeta.bookmarkCount,
-        pitchRequestCount: adMeta.pitchRequestCount,
-        pendingPitchCount: adMeta.pendingPitchCount,
+        pitchRequestCount: livePitchRequestCount,
+        pendingPitchCount: livePendingPitchCount,
         items: [],
         nextCursor: null,
         hasMore: false,
@@ -428,8 +529,8 @@ export async function listPitchRequestsForAdvertiser(
     status: 200,
     adTitle: adMeta.title,
     bookmarkCount: adMeta.bookmarkCount,
-    pitchRequestCount: Math.max(adMeta.pitchRequestCount, items.length),
-    pendingPitchCount: adMeta.pendingPitchCount,
+    pitchRequestCount: Math.max(livePitchRequestCount, items.length),
+    pendingPitchCount: livePendingPitchCount,
     items,
     nextCursor:
       hasMore && lastRow?.requested_at
@@ -501,7 +602,9 @@ export async function sendPitchForAdvertiser(
   if (res.success === false) {
     const code = String(res.code || "");
     const status =
-      code === "NOT_FOUND"
+      code === "BUSY"
+        ? 503
+        : code === "NOT_FOUND"
         ? 404
         : code === "FORBIDDEN"
         ? 403

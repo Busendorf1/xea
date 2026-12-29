@@ -22,6 +22,7 @@ let nextAllowedPollAtMs = 0;
 let consecutivePollFailures = 0;
 const bookmarkOverrides = new Map<string, boolean>();
 const inFlightBookmarkToggles = new Set<string>();
+const inFlightBookmarkPins = new Set<string>();
 
 function setBookmarkOverride(adId: string, bookmarked: boolean): void {
   const cleanId = String(adId || "").trim();
@@ -458,6 +459,89 @@ export async function toggleAdBookmarkShared(
     return { success: false, bookmarked: wasBookmarked, error: "Network error" };
   } finally {
     inFlightBookmarkToggles.delete(cleanId);
+  }
+}
+
+export async function toggleAdBookmarkPinShared(
+  adId: string,
+  action: "pin" | "unpin" | "toggle" = "toggle",
+  opts: { suppressToast?: boolean } = {}
+): Promise<{
+  success: boolean;
+  pinned?: boolean;
+  changed?: boolean;
+  pinnedAt?: string | null;
+  pinnedCount?: number;
+  maxPins?: number;
+  pinnedAdIds?: string[];
+  pinCount?: number;
+  code?: string;
+  error?: string;
+}> {
+  const cleanId = String(adId || "").trim();
+  if (!cleanId) return { success: false, code: "INVALID_INPUT", error: "Invalid ad" };
+
+  if (inFlightBookmarkPins.has(cleanId)) {
+    return { success: false, code: "IN_FLIGHT", error: "Pin update already in progress." };
+  }
+  inFlightBookmarkPins.add(cleanId);
+
+  try {
+    const res = await fetch("/api/bookmarks/pin", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ adId: cleanId, action }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data?.success === false) {
+      const errMsg =
+        res.status === 401
+          ? "Please sign in to pin bookmarks."
+          : data?.error || "Could not update pinned bookmark.";
+      return {
+        success: false,
+        code: typeof data?.code === "string" ? data.code : undefined,
+        error: errMsg,
+        ...(typeof data?.pinnedCount === "number" ? { pinnedCount: data.pinnedCount } : {}),
+        ...(typeof data?.maxPins === "number" ? { maxPins: data.maxPins } : {}),
+        ...(Array.isArray(data?.pinnedAdIds)
+          ? { pinnedAdIds: data.pinnedAdIds.map((id: unknown) => String(id)) }
+          : {}),
+      };
+    }
+
+    const isPinned = Boolean(data.pinned);
+    if (typeof window !== "undefined" && !opts.suppressToast) {
+      window.dispatchEvent(
+        new CustomEvent("xea:toast", {
+          detail: {
+            message: isPinned
+              ? typeof data.pinnedCount === "number"
+                ? `Pinned to top (${data.pinnedCount}/${data.maxPins ?? 3})`
+                : "Pinned to top"
+              : "Unpinned bookmark",
+          },
+        })
+      );
+    }
+
+    return {
+      success: true,
+      pinned: isPinned,
+      changed: data.changed !== undefined ? Boolean(data.changed) : true,
+      pinnedAt: typeof data.pinnedAt === "string" ? data.pinnedAt : null,
+      ...(typeof data.pinnedCount === "number" ? { pinnedCount: data.pinnedCount } : {}),
+      ...(typeof data.maxPins === "number" ? { maxPins: data.maxPins } : {}),
+      ...(Array.isArray(data.pinnedAdIds)
+        ? { pinnedAdIds: data.pinnedAdIds.map((id: unknown) => String(id)) }
+        : {}),
+      ...(typeof data.pinCount === "number" ? { pinCount: Math.max(0, Number(data.pinCount)) } : {}),
+    };
+  } catch {
+    return { success: false, code: "NETWORK_ERROR", error: "Network error. Please try again." };
+  } finally {
+    inFlightBookmarkPins.delete(cleanId);
   }
 }
 

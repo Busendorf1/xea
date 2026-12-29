@@ -213,16 +213,28 @@ export async function checkRateLimit(
   config: RateLimitConfig = { limit: 60, windowSeconds: 60, identifierPrefix: "rl" }
 ): Promise<{ allowed: boolean; remaining: number; reset: number; response?: NextResponse }> {
   const result = await checkRateLimitInner(request, config);
-  if (!result.allowed) {
-    // Fire-and-forget security telemetry (lazy import avoids a module cycle with securitySignals)
+  if (!result.allowed && result.response?.status !== 403) {
+    // Fire-and-forget security telemetry (lazy import avoids a module cycle with securitySignals).
+    // Skip when response is 403 (IP block already logged `blocked_ip_hit`).
+    const isAuthOrPinLimiter =
+      /^(?:login|auth|wallet_pin_action|wallet_pin_reset_rl|wallet_pin)/i.test(
+        config.identifierPrefix || ""
+      );
     import("./security/securitySignals")
-      .then((mod) =>
-        mod.recordSecuritySignal("rate_limit_exceeded", {
+      .then((mod) => {
+        void mod.recordSecuritySignal("rate_limit_exceeded", {
           req: request,
           email: config.identifier && config.identifier.includes("@") ? config.identifier : undefined,
           detail: `limiter=${config.identifierPrefix}`,
-        })
-      )
+        });
+        if (isAuthOrPinLimiter && typeof mod.recordAuthBurstAndMaybeStuffing === "function") {
+          mod.recordAuthBurstAndMaybeStuffing({
+            req: request,
+            path: request.nextUrl?.pathname,
+            detail: `limiter=${config.identifierPrefix}`,
+          });
+        }
+      })
       .catch(() => {});
   }
   return result;

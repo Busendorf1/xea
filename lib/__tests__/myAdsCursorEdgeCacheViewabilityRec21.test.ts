@@ -1,3 +1,4 @@
+import { resolveNewEdgeSharedFallback } from "./helpers/edgeNewSharedMocks";
 import fs from "node:fs";
 import path from "node:path";
 import ts from "typescript";
@@ -55,6 +56,12 @@ function loadEdgeModule(
         normalizePollOptionsEdge: (v: unknown) => (Array.isArray(v) ? v : []),
       };
     }
+    if (specifier === "./bufferShards.ts" || specifier === "../_shared/bufferShards.ts") {
+      return loadEdgeModule("supabase/functions/_shared/bufferShards.ts", mocks, env);
+    }
+    if (specifier === "./geoDistribution.ts" || specifier === "../_shared/geoDistribution.ts") {
+      return loadEdgeModule("supabase/functions/_shared/geoDistribution.ts", mocks, env);
+    }
     if (specifier === "./crypto.ts" || specifier === "../_shared/crypto.ts") {
       return loadEdgeModule("supabase/functions/_shared/crypto.ts", mocks, env);
     }
@@ -63,6 +70,12 @@ function loadEdgeModule(
     }
     if (specifier === "./phoneFormat.ts" || specifier === "../_shared/phoneFormat.ts") {
       return loadEdgeModule("supabase/functions/_shared/phoneFormat.ts", mocks, env);
+    }
+    if (specifier === "./securitySignals.ts" || specifier === "../_shared/securitySignals.ts") {
+      return loadEdgeModule("supabase/functions/_shared/securitySignals.ts", mocks, env);
+    }
+    if (specifier === "./rateLimit.ts" && "../_shared/rateLimit.ts" in mocks) {
+      return mocks["../_shared/rateLimit.ts"];
     }
     if (specifier === "./manageBoostPlan.ts") {
       return { buildBoostPlan: async () => ({ ok: false }) };
@@ -79,6 +92,8 @@ function loadEdgeModule(
     ) {
       return {};
     }
+    const sharedFallback = resolveNewEdgeSharedFallback(relPath, specifier);
+    if (sharedFallback) return sharedFallback;
     throw new Error(`Unexpected import in ${relPath}: ${specifier}`);
   };
   const mod = { exports: {} as Record<string, any> };

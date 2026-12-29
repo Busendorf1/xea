@@ -70,6 +70,7 @@ export const initialFormSelections: AdFormSelections = {
   customSponsorLogo: "",
   pollQuestion: "",
   pollOptions: ["", ""],
+  retargetSpec: null,
 };
 
 export function useAdFormDraftAndEdit(

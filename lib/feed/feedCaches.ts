@@ -1,9 +1,21 @@
 import { Ad, AdvertiserProfile } from "@/types/ads";
+import redisConnection, { isRedisReady } from "@/lib/redis";
 import { registerL1FeedEvictionHandler } from "@/lib/utils/cache";
 import { ViewerTargetingProfile } from "@/lib/targetingEngine";
+import { FEED_POOL_VERSION_KEY, getUserFeedCacheKeys } from "./categoryPoolKeys";
 import { l1PublisherProfilesCache } from "./publisherProfiles";
 
-export { l1PublisherProfilesCache };
+export { getUserFeedCacheKeys, l1PublisherProfilesCache };
+
+export async function getFeedPoolCacheVersion(): Promise<string> {
+  if (!isRedisReady() || typeof (redisConnection as any)?.get !== "function") return "0";
+  try {
+    const raw = await redisConnection.get(FEED_POOL_VERSION_KEY);
+    return raw && /^\d+$/.test(String(raw)) ? String(raw) : "0";
+  } catch {
+    return "0";
+  }
+}
 
 export const USER_FEED_IDS_TTL_SECONDS = 600;
 export const AD_DETAIL_TTL_SECONDS = 1800;
@@ -13,7 +25,7 @@ export const MAX_L1_USER_FEEDS = 3000;
 export const RETARGET_MIN_COOLDOWN_MS = 2 * 60 * 60 * 1000;
 
 export const AD_SELECT_FIELDS =
-  "id, user_email, ad_media, ad_media_type, hls_url, ad_content, ad_type, custom_sponsor_name, custom_sponsor_handle, custom_sponsor_logo, post_style, custom_brand_name, custom_logo_url, product_name, product_price, product_cta_type, product_cta_link, action_phone, action_whatsapp, action_email, action_website, action_ios, action_android, action_watch_now, ad_action_buttons, poll_question, poll_options, poll_vote_counts, poll_total_votes, clicks_poll, allow_bookmark, cost_per_impression, bid_price, is_bidded, is_boosted, boosted_amount, boosted_at, display_mutual_button, mutual_targets, mutual_adds_count, mutual_impression_count, interest, industry, behavior, lifestyle, personality, country, state, province, gender, employment_status, age_range, targeting_all, is_paused, is_admin_post, user_frequency_cap, campaign_days, impressions, impression_count, completed_at, created_at, approved_at, scheduled_start_at, scheduled_end_at, is_rollover, rollover_started_at, broadening_stage, rollover_balance, daily_impression_cap, daily_impression_count, last_reset_date, is_ai_content, target_behavior_segments, target_user_emails";
+  "id, user_email, ad_media, ad_media_type, hls_url, ad_content, ad_type, custom_sponsor_name, custom_sponsor_handle, custom_sponsor_logo, post_style, custom_brand_name, custom_logo_url, product_name, product_price, product_cta_type, product_cta_link, action_phone, action_whatsapp, action_email, action_website, action_ios, action_android, action_watch_now, ad_action_buttons, poll_question, poll_options, poll_vote_counts, poll_total_votes, clicks_poll, allow_bookmark, cost_per_impression, bid_price, is_bidded, is_boosted, boosted_amount, boosted_at, display_mutual_button, mutual_targets, mutual_adds_count, mutual_impression_count, interest, industry, behavior, lifestyle, personality, country, state, province, gender, employment_status, age_range, targeting_all, is_paused, is_admin_post, user_frequency_cap, campaign_days, impressions, impression_count, completed_at, created_at, approved_at, scheduled_start_at, scheduled_end_at, is_rollover, rollover_started_at, broadening_stage, rollover_balance, daily_impression_cap, daily_impression_count, last_reset_date, is_ai_content, target_behavior_segments, target_user_emails, retarget_spec, saved_audience_enrolled, extension_days_used, allow_new_signups, allow_smart_broadening, broadening_control_updated_at";
 
 export const AD_SELECT_FIELDS_FALLBACK =
   "id, user_email, ad_media, ad_media_type, ad_content, ad_type, custom_sponsor_name, custom_sponsor_handle, custom_sponsor_logo, post_style, custom_brand_name, custom_logo_url, product_name, product_price, product_cta_type, product_cta_link, action_phone, action_whatsapp, action_email, action_website, action_ios, action_android, action_watch_now, ad_action_buttons, poll_question, poll_options, poll_vote_counts, poll_total_votes, clicks_poll, cost_per_impression, display_mutual_button, mutual_targets, mutual_adds_count, interest, industry, behavior, lifestyle, personality, country, state, province, gender, employment_status, age_range, targeting_all, is_paused, is_admin_post, user_frequency_cap, campaign_days, impressions, impression_count, completed_at, created_at, approved_at, is_rollover, rollover_started_at, broadening_stage, rollover_balance, daily_impression_cap, daily_impression_count, last_reset_date, is_ai_content, bid_price, is_bidded";
@@ -24,6 +36,7 @@ export const AD_SELECT_FIELDS_MINIMAL =
 export interface L1UserFeedEntry {
   adIds: string[];
   profilesMap: Record<string, AdvertiserProfile>;
+  poolVersion?: string;
   expiresAt: number;
 }
 
@@ -90,7 +103,8 @@ export function evictUserFromL1FeedCache(email: string): void {
 export function setL1UserFeed(
   emailKey: string,
   adIds: string[],
-  profilesMap: Record<string, AdvertiserProfile>
+  profilesMap: Record<string, AdvertiserProfile>,
+  poolVersion = "0"
 ) {
   if (l1UserFeedCache.size >= MAX_L1_USER_FEEDS && !l1UserFeedCache.has(emailKey)) {
     const firstKey = l1UserFeedCache.keys().next().value;
@@ -99,6 +113,7 @@ export function setL1UserFeed(
   l1UserFeedCache.set(emailKey, {
     adIds,
     profilesMap,
+    poolVersion,
     expiresAt: Date.now() + L1_USER_FEED_TTL_MS,
   });
 }

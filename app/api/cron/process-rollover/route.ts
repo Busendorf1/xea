@@ -36,6 +36,16 @@ async function handleCron(req: NextRequest) {
     const maxBatches = Math.min(25, Math.max(1, parseInt(url.searchParams.get("maxBatches") || "10", 10) || 10));
 
     const result = await runRolloverSweep({ batchSize, maxBatches });
+    try {
+      const [{ refreshDirtyNewSignupSupplyCache }, { default: supabaseAdmin }] = await Promise.all([
+        import("../../../../lib/ads/newSignupSupply"),
+        import("../../../../lib/utils/dbAdmin"),
+      ]);
+      await refreshDirtyNewSignupSupplyCache(supabaseAdmin, {
+        maxAds: 50,
+        includeProactiveActive: true,
+      }).catch(() => null);
+    } catch {}
     return NextResponse.json(result);
   } catch (err: any) {
     console.error("❌ Cron process-rollover failed:", err?.message || err);

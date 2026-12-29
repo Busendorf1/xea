@@ -1,6 +1,7 @@
 import { Ad } from "@/types/ads";
 import {
   computeCampaignBroadeningPlan,
+  evaluateAdTargeting,
   rankAndFilterTargetedAds,
   ViewerTargetingProfile,
 } from "@/lib/targetingEngine";
@@ -10,6 +11,15 @@ import {
   resolveAdPoolCategory,
 } from "./categoryPoolKeys";
 import { evaluateFreshCohortEnrollment } from "@/lib/ads/retargetCohort";
+import {
+  hasSufficientNewSignupSupply,
+  isNewSignupViewer,
+} from "@/lib/ads/deliveryControl";
+import {
+  type SavedAudienceMatchRow,
+  evaluateSavedAudienceDelivery,
+  extractRetargetAdvertiserId,
+} from "@/lib/ads/savedAudience";
 
 export interface UserImpressionInfo {
   view_count: number;
@@ -30,6 +40,10 @@ export interface BuildFeedCandidatesParams {
   todayDate: string;
   nowMs: number;
   reservedSlotsByAdId?: Record<string, number>;
+  savedAudienceMatches?: Map<string, SavedAudienceMatchRow>;
+  savedEnrolledByAdId?: Record<string, number>;
+  recentNewSignupCount?: number | null;
+  recentNewSignupCountByAdId?: Record<string, number | null>;
 }
 
 export function buildOrderedCandidateFeed(params: BuildFeedCandidatesParams): {
@@ -49,22 +63,78 @@ export function buildOrderedCandidateFeed(params: BuildFeedCandidatesParams): {
     todayDate,
     nowMs,
     reservedSlotsByAdId,
+    savedAudienceMatches,
+    savedEnrolledByAdId,
+    recentNewSignupCount = null,
+    recentNewSignupCountByAdId,
   } = params;
+  const viewerIsNewSignup = isNewSignupViewer(viewerProfile?.created_at, nowMs);
 
   const userViewCounts = new Map<string, number>();
   userImpressionMap.forEach((info, id) => {
     userViewCounts.set(id, Number(info?.view_count || 0));
   });
 
+  // Separate saved-audience bypass candidates so matched retarget viewers are never
+  // dropped by strict psychographic/geo filtering in `rankAndFilterTargetedAds`.
+  const savedBypassIds = new Set<string>();
+  const savedDecisionByAdId = new Map<
+    string,
+    ReturnType<typeof evaluateSavedAudienceDelivery>
+  >();
+  if (savedAudienceMatches || (rawAds || []).some((a: any) => a?.retarget_spec)) {
+    for (const ad of rawAds || []) {
+      if (!ad || !ad.id || !ad.retarget_spec) continue;
+      const advId = extractRetargetAdvertiserId(ad);
+      const viewerMatch = advId ? savedAudienceMatches?.get(advId) ?? null : null;
+      const imp = userImpressionMap.get(ad.id);
+      const plan = computeCampaignBroadeningPlan(ad, nowMs);
+      const decision = evaluateSavedAudienceDelivery({
+        rawSpec: ad.retarget_spec,
+        viewerMatch,
+        alreadyEnrolledViews: Math.max(0, Number(imp?.view_count || 0)),
+        savedEnrolledCount: Math.max(
+          0,
+          Number(savedEnrolledByAdId?.[ad.id] ?? ad.saved_audience_enrolled ?? 0)
+        ),
+        broadeningStage: plan.broadeningStage,
+        nowMs,
+        adCreatedAt: ad.created_at ?? null,
+      });
+      savedDecisionByAdId.set(String(ad.id), decision);
+      if (decision.eligible && decision.bypassTargeting) {
+        savedBypassIds.add(String(ad.id));
+      }
+    }
+  }
+
   // Enforce strict demographic/geo/psychographic targeting WITHOUT unconditional Pass 3 fallback bypass
-  const ads = rankAndFilterTargetedAds(rawAds, { ...viewerProfile, email: emailKey }, {
+  const regularAdsInput = (rawAds || []).filter((ad: any) => {
+    if (!ad || !ad.id) return false;
+    const id = String(ad.id);
+    if (savedBypassIds.has(id)) return false;
+    const decision = savedDecisionByAdId.get(id);
+    if (decision && !decision.eligible) return false;
+    return true;
+  });
+  const savedBypassAds = (rawAds || []).filter((ad: any) => {
+    if (!ad || !ad.id) return false;
+    if (!savedBypassIds.has(String(ad.id))) return false;
+    const ownerEmail = String(ad.user_email || ad.email || "").toLowerCase().trim();
+    if (!ad.is_admin_post && emailKey && ownerEmail && ownerEmail === emailKey) return false;
+    return true;
+  });
+
+  const rankedRegularAds = rankAndFilterTargetedAds(regularAdsInput, { ...viewerProfile, email: emailKey }, {
     minResults: 15,
     seenAdIds: seenAdIdsSet,
     userViewCounts,
     allowNearestFallback: false,
   });
+  const ads = [...savedBypassAds, ...rankedRegularAds];
 
   const freshAdsList: Ad[] = [];
+  const newSignupsAdsList: Ad[] = [];
   const retargetedAdsList: Ad[] = [];
   const seenCandidateIds = new Set<string>();
   const completedOrCappedAdIds: string[] = [];
@@ -77,7 +147,7 @@ export function buildOrderedCandidateFeed(params: BuildFeedCandidatesParams): {
 
     const impressionsTarget = Number(ad.impressions || 0);
     const impressionCount = Number(ad.impression_count ?? ad.view_count ?? 0);
-    if (impressionsTarget > 0 && impressionCount >= impressionsTarget) return;
+    if (!ad.is_admin_post && impressionsTarget > 0 && impressionCount >= impressionsTarget) return;
 
     const plan = computeCampaignBroadeningPlan(ad, nowMs);
     if (plan.isScheduledFuture || plan.isExpiredPlatformPost) return;
@@ -95,6 +165,22 @@ export function buildOrderedCandidateFeed(params: BuildFeedCandidatesParams): {
     }
 
     const imp = userImpressionMap.get(ad.id);
+    const savedDecision = savedDecisionByAdId.get(String(ad.id));
+    const effectiveUserCap = savedDecision?.effectiveCapOverride ?? plan.effectiveUserCap;
+    const effectiveMaxPossibleCap = savedDecision?.effectiveCapOverride
+      ? Math.max(plan.maxPossibleUserCap, savedDecision.effectiveCapOverride)
+      : plan.maxPossibleUserCap;
+    const effectiveDailyUserCap = savedDecision?.effectiveCapOverride
+      ? Math.max(1, Math.ceil(effectiveUserCap / Math.max(1, Number(ad.campaign_days || 1))))
+      : plan.dailyUserCap;
+    const effectiveMinSpacingMs = savedDecision?.effectiveCapOverride
+      ? effectiveUserCap <= 1
+        ? plan.durationMs * 2
+        : effectiveDailyUserCap > 12
+        ? Math.max(5 * 60_000, Math.floor(86_400_000 / Math.max(1, effectiveDailyUserCap)))
+        : Math.max(2 * 3600_000, Math.min(86_400_000, Math.floor(86_400_000 / Math.max(1, effectiveDailyUserCap))))
+      : plan.minSpacingMs;
+
     const isToday = imp?.last_viewed_at && imp.last_viewed_at.slice(0, 10) === todayDate;
     const viewsToday = Math.max(
       Number(todayPacingMap[ad.id] || 0),
@@ -102,47 +188,42 @@ export function buildOrderedCandidateFeed(params: BuildFeedCandidatesParams): {
     );
     const rawTotalViews = imp
       ? imp.view_count || 0
-      : seenAdIdsSet.has(ad.id)
+      : !ad.is_admin_post && seenAdIdsSet.has(ad.id)
       ? plan.baseUserCap
       : 0;
     const totalViews = Math.max(rawTotalViews, viewsToday);
-
-    const explicitAdminCap =
-      ad.is_admin_post && Number(ad.user_frequency_cap) > 0
-        ? Math.max(1, Math.floor(Number(ad.user_frequency_cap)))
-        : null;
 
     if (isMutualTargetViewer && totalViews >= 1) {
       completedOrCappedAdIds.push(ad.id);
       return;
     }
 
-    if (!isMutualTargetViewer && !ad.is_admin_post && totalViews >= plan.effectiveUserCap) {
+    if (!isMutualTargetViewer && !ad.is_admin_post && totalViews >= effectiveUserCap) {
       // Only add to long-lived seen:ads Redis set once user reaches maximum possible rollover cap
-      if (totalViews >= plan.maxPossibleUserCap) {
+      if (totalViews >= effectiveMaxPossibleCap) {
         completedOrCappedAdIds.push(ad.id);
       }
       return;
     }
-    if (explicitAdminCap !== null && totalViews >= explicitAdminCap) {
-      completedOrCappedAdIds.push(ad.id);
+    if (!isMutualTargetViewer && ad.is_admin_post && totalViews >= effectiveUserCap) {
+      // Never write editable platform/admin posts to the long-lived seen:ads set so raising user_frequency_cap unlocks prior viewers
       return;
     }
 
     if (totalViews > 0) {
-      if (!ad.is_admin_post && viewsToday >= plan.dailyUserCap) return;
+      if (viewsToday >= effectiveDailyUserCap) return;
       if (imp?.last_viewed_at) {
         const lastViewedMs = new Date(imp.last_viewed_at).getTime();
-        if (!isNaN(lastViewedMs) && nowMs - lastViewedMs < plan.minSpacingMs) return;
+        if (!isNaN(lastViewedMs) && nowMs - lastViewedMs < effectiveMinSpacingMs) return;
       }
-    } else if (!isMutualTargetViewer && !ad.is_admin_post && plan.effectiveUserCap > 1) {
+    } else if (!isMutualTargetViewer && !ad.is_admin_post && !savedDecision?.isSavedViewer && effectiveUserCap > 1) {
       // Cohort lock-in: block fresh enrollment when remaining budget is reserved for enrolled viewers
       const reservedSlots = Number(reservedSlotsByAdId?.[ad.id] ?? (ad as any).reserved_slots ?? 0);
-      if (reservedSlots > 0 || (impressionsTarget > 0 && impressionsTarget - impressionCount < plan.effectiveUserCap)) {
+      if (reservedSlots > 0 || (impressionsTarget > 0 && impressionsTarget - impressionCount < effectiveUserCap)) {
         const cohortCheck = evaluateFreshCohortEnrollment({
           impressionsTarget,
           impressionCount,
-          effectiveUserCap: plan.effectiveUserCap,
+          effectiveUserCap,
           broadeningStage: plan.broadeningStage,
           reservedSlots,
           isPlatformPost: plan.isPlatformPost,
@@ -154,9 +235,45 @@ export function buildOrderedCandidateFeed(params: BuildFeedCandidatesParams): {
     ad.is_rollover = plan.isRollover;
     ad.broadening_stage = plan.broadeningStage;
 
+    // Advertiser delivery control: "allow new sign-ups first" (smart broadening opted out during Stage 1).
+    // If niche-matched new sign-up supply is available, hold Stage 1 broadening so new sign-ups
+    // see the ad first (still subject to retarget cohort lock-in above).
+    // If there are no/few/exhausted new sign-ups, proceed straight to smart broadening.
+    const isStrictNicheForViewer = (() => {
+      if (!plan.allowNewSignups) return false;
+      const strictCheck = evaluateAdTargeting(ad, { ...viewerProfile, email: emailKey }, {
+        broadeningStage: 0,
+      });
+      return strictCheck.matches;
+    })();
+
+    if (
+      !isMutualTargetViewer &&
+      !savedDecision?.isSavedViewer &&
+      totalViews === 0 &&
+      plan.broadeningStage === 1 &&
+      plan.allowNewSignups &&
+      !plan.allowSmartBroadening
+    ) {
+      const availableNewSignups =
+        recentNewSignupCountByAdId && Object.prototype.hasOwnProperty.call(recentNewSignupCountByAdId, ad.id)
+          ? recentNewSignupCountByAdId[ad.id]
+          : recentNewSignupCount;
+      const supplyReady = hasSufficientNewSignupSupply({
+        availableNewSignups,
+        remainingImpressions: plan.remainingImpressions ?? Math.max(0, impressionsTarget - impressionCount),
+        effectiveUserCap,
+      });
+      if (supplyReady && !(viewerIsNewSignup && isStrictNicheForViewer)) {
+        return;
+      }
+    }
+
     seenCandidateIds.add(ad.id);
-    if (totalViews > 0) {
+    if (totalViews > 0 || savedDecision?.prioritize) {
       retargetedAdsList.push(ad);
+    } else if (plan.prioritizeNewSignups && viewerIsNewSignup && isStrictNicheForViewer) {
+      newSignupsAdsList.push(ad);
     } else {
       freshAdsList.push(ad);
     }
@@ -331,12 +448,14 @@ export function buildOrderedCandidateFeed(params: BuildFeedCandidatesParams): {
   };
 
   // Retarget-completion-first prioritization:
-  // Due enrolled retargeted ads (`0 < view_count < effectiveUserCap`, past spacing & daily cap)
-  // are served FIRST ahead of fresh ads so advertisers complete their full target frequency.
+  // 1) Due enrolled retargeted ads (`0 < view_count < effectiveUserCap`, past spacing & daily cap)
+  // 2) Eligible niche-matched new sign-ups when advertiser enabled `allow_new_signups`
+  // 3) Remaining fresh / smart-broadened ads
   // Within each tier, per-category 3:1 auction interleaving & cross-category round-robin apply.
   const orderedRetargeted = interleaveBiddedAndFloorByCategory(retargetedAdsList);
+  const orderedNewSignups = interleaveBiddedAndFloorByCategory(newSignupsAdsList);
   const orderedFresh = interleaveBiddedAndFloorByCategory(freshAdsList);
-  const orderedCandidateAds = [...orderedRetargeted, ...orderedFresh].map((ad) => {
+  const orderedCandidateAds = [...orderedRetargeted, ...orderedNewSignups, ...orderedFresh].map((ad) => {
     if ("_relevanceScore" in (ad as any)) {
       const cleaned = { ...(ad as any) };
       delete cleaned._relevanceScore;

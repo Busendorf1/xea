@@ -12,6 +12,7 @@ import {
 import { clearUserCampaignsCache } from "@/lib/campaignsClient";
 import { NoticeModalData } from "./NoticeModal";
 import { parseNormalizedSearchParams } from "@/lib/utils/searchParams";
+import { aggregateGeoAcrossAds } from "@/lib/ads/geoDistribution";
 import type { FilterTab, SortOption } from "./useMyAdsDashboard";
 
 interface UseMyAdsDerivedAndRealtimeArgs {
@@ -312,6 +313,7 @@ export function useMyAdsDerivedAndRealtime({
     }
     const seenIds = new Set<string>();
     let sum = 0;
+    // Note: KPI totals reflect currently loaded campaign pages (matches totalBookmarked/totalPitchRequests).
     for (const ad of [...activeAds, ...reviewAds]) {
       const id = String(ad.id || "");
       if (id && seenIds.has(id)) continue;
@@ -320,6 +322,52 @@ export function useMyAdsDerivedAndRealtime({
     }
     return sum;
   }, [activeAds, reviewAds, apiAnalyticsSummary?.totalFraudIntercepted]);
+
+  const {
+    totalBookmarked,
+    totalPitched,
+    totalPitchRequests,
+    totalPendingPitches,
+    totalRemindersSent,
+    totalPinnedBookmarks,
+  } = useMemo(() => {
+    const seenIds = new Set<string>();
+    let bookmarked = 0;
+    let pitched = 0;
+    let pitchRequests = 0;
+    let pendingPitches = 0;
+    let remindersSent = 0;
+    let pinnedBookmarks = 0;
+
+    // Note: KPI totals reflect currently loaded campaign pages (matches totalBookmarked/totalPitchRequests).
+    for (const ad of [...activeAds, ...reviewAds]) {
+      const id = String(ad.id || "");
+      if (id && seenIds.has(id)) continue;
+      if (id) seenIds.add(id);
+
+      if (ad.allow_bookmark !== false) {
+        bookmarked += Math.max(0, Number(ad.bookmark_count ?? 0));
+        pinnedBookmarks += Math.max(0, Number(ad.pin_count ?? 0));
+      }
+
+      const adPitchRequests = Math.max(0, Number(ad.pitch_request_count ?? 0));
+      const adPendingPitches = Math.max(0, Number(ad.pending_pitch_count ?? 0));
+      pitchRequests += adPitchRequests;
+      pendingPitches += adPendingPitches;
+      pitched += Math.max(0, adPitchRequests - adPendingPitches);
+
+      remindersSent += Math.max(0, Number(ad.reminder_sent_count ?? 0));
+    }
+
+    return {
+      totalBookmarked: bookmarked,
+      totalPitched: pitched,
+      totalPitchRequests: pitchRequests,
+      totalPendingPitches: pendingPitches,
+      totalRemindersSent: remindersSent,
+      totalPinnedBookmarks: pinnedBookmarks,
+    };
+  }, [activeAds, reviewAds]);
 
   const analyticsSeries = useMemo(
     () =>
@@ -379,6 +427,11 @@ export function useMyAdsDerivedAndRealtime({
     };
   }, [apiAnalyticsSummary, activeAds, totalImpressionsDelivered, totalClicksCount, totalFraudIntercepted]);
 
+  const geoDistribution = useMemo(
+    () => aggregateGeoAcrossAds([...activeAds, ...reviewAds]),
+    [activeAds, reviewAds]
+  );
+
   return {
     filteredReview,
     filteredActive,
@@ -389,7 +442,14 @@ export function useMyAdsDerivedAndRealtime({
     totalClicksCount,
     totalMutualsGained,
     totalFraudIntercepted,
+    totalBookmarked,
+    totalPitched,
+    totalPitchRequests,
+    totalPendingPitches,
+    totalRemindersSent,
+    totalPinnedBookmarks,
     analyticsSeries,
     analyticsSummary,
+    geoDistribution,
   };
 }

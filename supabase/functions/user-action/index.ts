@@ -92,6 +92,11 @@ const ALLOWED_USER_ACTIONS = new Set([
   "get_language_requests",
   "request_language",
   "withdraw_language_request",
+  "get_help_tickets",
+  "get_help_ticket_detail",
+  "create_help_ticket",
+  "reply_help_ticket",
+  "reopen_help_ticket",
 ]);
 
 const USER_ACTION_RL_ALIASES: Record<string, string> = {
@@ -115,6 +120,8 @@ const USER_READ_OR_SIGNOUT_ACTIONS = new Set([
   "get_session_history",
   "get_monetization_analytics",
   "get_language_requests",
+  "get_help_tickets",
+  "get_help_ticket_detail",
 ]);
 
 const USER_SELF_REJOIN_OR_SIGNOUT_ACTIONS = new Set([
@@ -122,6 +129,14 @@ const USER_SELF_REJOIN_OR_SIGNOUT_ACTIONS = new Set([
   "sign_out",
   "get_profile",
   "boot_bundle",
+]);
+
+const USER_HELP_CENTER_ACTIONS = new Set([
+  "get_help_tickets",
+  "get_help_ticket_detail",
+  "create_help_ticket",
+  "reply_help_ticket",
+  "reopen_help_ticket",
 ]);
 
 function isMissingRejoinedAtError(err: unknown): boolean {
@@ -189,6 +204,13 @@ import {
   handleRequestLanguageEdge,
   handleWithdrawLanguageRequestEdge,
 } from "./languageRequests.ts";
+import {
+  handleCreateHelpTicketEdge,
+  handleGetHelpTicketDetailEdge,
+  handleGetHelpTicketsEdge,
+  handleReopenHelpTicketEdge,
+  handleReplyHelpTicketEdge,
+} from "./helpCenter.ts";
 import {
   fetchProfileData,
   handleCheckUsername,
@@ -326,7 +348,13 @@ serve(async (req: Request) => {
           req,
         );
       }
-      if (!skipPreBlockCheck && blockStatus.blocked) {
+      const isHelpCenterAction = USER_HELP_CENTER_ACTIONS.has(action);
+      const allowBlockedForHelpCenterAppeal =
+        isHelpCenterAction &&
+        blockStatus.blocked &&
+        (blockStatus.accountState === "temp_blocked" ||
+          blockStatus.accountState === "perm_banned");
+      if (!skipPreBlockCheck && blockStatus.blocked && !allowBlockedForHelpCenterAppeal) {
         return withCors(
           errorResponse(
             blockStatus.message || "Your account is currently blocked from accessing Paayh.",
@@ -350,7 +378,10 @@ serve(async (req: Request) => {
           req,
         );
       }
-      if (!secGuard.allowed) {
+      if (
+        !secGuard.allowed &&
+        !(isHelpCenterAction && secGuard.code === "USER_FROZEN")
+      ) {
         return withCors(
           errorResponse(
             secGuard.error || "Service temporarily restricted.",
@@ -602,6 +633,21 @@ serve(async (req: Request) => {
     }
     if (action === "withdraw_language_request") {
       return withCors(await handleWithdrawLanguageRequestEdge(supabase, cleanEmail, body), req);
+    }
+    if (action === "get_help_tickets") {
+      return withCors(await handleGetHelpTicketsEdge(supabase, cleanEmail, body), req);
+    }
+    if (action === "get_help_ticket_detail") {
+      return withCors(await handleGetHelpTicketDetailEdge(supabase, cleanEmail, body), req);
+    }
+    if (action === "create_help_ticket") {
+      return withCors(await handleCreateHelpTicketEdge(supabase, cleanEmail, req, body), req);
+    }
+    if (action === "reply_help_ticket") {
+      return withCors(await handleReplyHelpTicketEdge(supabase, cleanEmail, body), req);
+    }
+    if (action === "reopen_help_ticket") {
+      return withCors(await handleReopenHelpTicketEdge(supabase, cleanEmail, body), req);
     }
 
     return withCors(errorResponse("Unsupported user action.", 400), req);

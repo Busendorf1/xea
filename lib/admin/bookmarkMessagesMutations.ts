@@ -306,20 +306,34 @@ export async function deleteBookmarkMessageAndSyncLatest(params: {
 
   let remainingLatestAt: string | null = null;
   if (targetAdId) {
-    const { data: latestRemaining } = await supabaseAdmin
-      .from("ad_bookmark_messages")
-      .select("ad_id, advertiser_email, message, created_at")
-      .eq("ad_id", targetAdId)
-      .order("created_at", { ascending: false })
-      .order("id", { ascending: false })
-      .limit(1)
-      .maybeSingle();
+    const [{ data: latestRemaining }, remainingCountRes] = await Promise.all([
+      supabaseAdmin
+        .from("ad_bookmark_messages")
+        .select("ad_id, advertiser_email, message, created_at")
+        .eq("ad_id", targetAdId)
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+      Promise.resolve(
+        supabaseAdmin
+          .from("ad_bookmark_messages")
+          .select("id", { count: "exact", head: true })
+          .eq("ad_id", targetAdId)
+      ).catch(() => null),
+    ]);
 
     const latestRow = latestRemaining as
       | { ad_id: string; advertiser_email?: string; message?: string; created_at?: string }
       | null;
 
-    const adPatch = latestRow?.message
+    const hasExactRemainingCount =
+      remainingCountRes &&
+      !remainingCountRes.error &&
+      typeof remainingCountRes.count === "number" &&
+      Number.isFinite(remainingCountRes.count);
+
+    const baseAdPatch: Record<string, any> = latestRow?.message
       ? {
           last_bookmark_message: latestRow.message,
           last_bookmark_message_at: latestRow.created_at || null,
@@ -329,13 +343,47 @@ export async function deleteBookmarkMessageAndSyncLatest(params: {
           last_bookmark_message_at: null,
         };
 
+    const adPatch: Record<string, any> = hasExactRemainingCount
+      ? {
+          ...baseAdPatch,
+          reminder_sent_count: Math.max(0, Math.floor(remainingCountRes.count!)),
+        }
+      : baseAdPatch;
+
+    const isMissingReminderCountCol = (err: unknown): boolean => {
+      if (!err || typeof err !== "object") return false;
+      const code = String((err as any)?.code || "");
+      const msg = String((err as any)?.message || "").toLowerCase();
+      return (
+        msg.includes("reminder_sent_count") &&
+        (code === "42703" || code === "PGRST204" || msg.includes("does not exist") || msg.includes("could not find"))
+      );
+    };
+
+    const updateAdTableSafe = async (tableName: string) => {
+      const first = await Promise.resolve(
+        supabaseAdmin.from(tableName).update(adPatch).eq("id", targetAdId)
+      );
+      if (
+        hasExactRemainingCount &&
+        first &&
+        typeof first === "object" &&
+        isMissingReminderCountCol((first as any).error)
+      ) {
+        return await Promise.resolve(
+          supabaseAdmin.from(tableName).update(baseAdPatch).eq("id", targetAdId)
+        );
+      }
+      return first;
+    };
+
     remainingLatestAt = latestRow?.created_at || null;
 
     const syncTasks: Promise<unknown>[] = [
-      Promise.resolve(supabaseAdmin.from("addsactive").update(adPatch).eq("id", targetAdId)),
-      Promise.resolve(supabaseAdmin.from("completed_ads").update(adPatch).eq("id", targetAdId)),
-      Promise.resolve(supabaseAdmin.from("adds").update(adPatch).eq("id", targetAdId)),
-      Promise.resolve(supabaseAdmin.from("addscompleted").update(adPatch).eq("id", targetAdId)),
+      updateAdTableSafe("addsactive"),
+      updateAdTableSafe("completed_ads"),
+      updateAdTableSafe("adds"),
+      updateAdTableSafe("addscompleted"),
     ];
 
     if (latestRow?.message && latestRow?.created_at) {

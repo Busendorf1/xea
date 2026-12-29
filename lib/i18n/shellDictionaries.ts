@@ -253,6 +253,12 @@ export const SHELL_BETA_DICTIONARIES: Partial<
     "goodwill.subtitle": "Fi àfiyèsí gidi hàn láìlo bọ́ọ̀tì kí èrè lè wà ní títọ́.",
     "goodwill.pledge": "Mo ṣèlérí àfiyèsí gidi",
   },
+  ig: {
+    "header.helpCenter": "Ebe Enyemaka",
+  },
+  ha: {
+    "header.helpCenter": "Cibiyar Taimako",
+  },
   fr: {
     "header.tagline": "Vos fils sont des annonces",
     "header.about": "À propos",
@@ -525,5 +531,8 @@ export const SHELL_BETA_DICTIONARIES: Partial<
     "goodwill.subtitle":
       "امنح تركيزاً حقيقياً دون برامج أو بوتات للحفاظ على عدالة المكافآت.",
     "goodwill.pledge": "أتعهد بانتباه حقيقي",
+  },
+  sw: {
+    "header.helpCenter": "Kituo cha Msaada",
   },
 };

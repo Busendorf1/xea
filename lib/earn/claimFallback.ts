@@ -15,6 +15,15 @@ import {
   loadReservedSlotsByAdIds,
 } from "@/lib/ads/retargetCohort";
 import { isEmailInMutualTargets } from "@/lib/ads/mutualTargets";
+import {
+  evaluateSavedAudienceDelivery,
+  extractRetargetAdvertiserId,
+  normalizeSavedAudienceSpec,
+} from "@/lib/ads/savedAudience";
+import {
+  loadSavedAudienceEnrolledCounts,
+  matchViewerSavedAudiences,
+} from "@/lib/ads/savedAudienceServer";
 
 export interface EarnClaimFallbackInput {
   adId: string;
@@ -36,6 +45,7 @@ export interface EarnClaimFallbackResult {
   atomicViews: number;
   atomicCap: number;
   maxCap: number;
+  dailyUserCap?: number;
   attentionWorthScore?: number | null;
   isEarnerNowMonetized: boolean;
   milestoneNotified: boolean;
@@ -175,7 +185,7 @@ export async function runEarnClaimFallback(
   let { data: adRow, error: adFetchErr } = await supabaseAdmin
     .from("addsactive")
     .select(
-      "cost_per_impression, user_frequency_cap, impressions, impression_count, completed_at, is_paused, is_admin_post, user_email, mutual_targets, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at, ad_type, is_bidded, poll_options, custom_brand_name, custom_sponsor_name, product_name"
+      "user_id, cost_per_impression, user_frequency_cap, impressions, impression_count, completed_at, is_paused, is_admin_post, user_email, mutual_targets, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at, ad_type, is_bidded, poll_options, custom_brand_name, custom_sponsor_name, product_name, retarget_spec"
     )
     .eq("id", adId)
     .maybeSingle();
@@ -259,8 +269,8 @@ export async function runEarnClaimFallback(
 
   const adCpi = Number(adRow.cost_per_impression) || 0;
   const plan = computeCampaignBroadeningPlan(adRow as any);
-  const userFreqCap = plan.effectiveUserCap;
-  const maxCap = plan.maxPossibleUserCap ?? userFreqCap;
+  let userFreqCap = plan.effectiveUserCap;
+  let maxCap = plan.maxPossibleUserCap ?? userFreqCap;
   const impressionsTarget = Number(adRow.impressions || 0);
   const impressionCount = Number(adRow.impression_count || 0);
   const completedAtMs = adRow.completed_at ? new Date(String(adRow.completed_at)).getTime() : NaN;
@@ -348,6 +358,71 @@ export async function runEarnClaimFallback(
       ? Math.max(1, existingViews)
       : 0;
 
+  let savedViewerMatched = false;
+  let savedCapBoosted = false;
+  if ((adRow as any)?.retarget_spec) {
+    const normalizedSpec = normalizeSavedAudienceSpec((adRow as any).retarget_spec, {
+      preserveStoredAdvertiserId: true,
+    });
+    const retargetAdvId = extractRetargetAdvertiserId(adRow as Record<string, unknown>);
+    const cleanOwnerEmail = adOwnerEmail ? adOwnerEmail.toLowerCase().trim() : "";
+    const adOwnerUserId =
+      typeof (adRow as any).user_id === "string" && UUID_RE.test((adRow as any).user_id.trim())
+        ? (adRow as any).user_id.trim().toLowerCase()
+        : cleanOwnerEmail
+        ? await resolveUserIdByEmail(cleanOwnerEmail).catch(() => null)
+        : null;
+    const ownerMatchesRetarget = Boolean(retargetAdvId && adOwnerUserId && adOwnerUserId === retargetAdvId);
+    const validViewerId =
+      ownerMatchesRetarget && earnerUserId && retargetAdvId && earnerUserId !== retargetAdvId
+        ? earnerUserId
+        : null;
+    const [savedMatches, savedEnrolledMap] =
+      validViewerId && retargetAdvId
+        ? await Promise.all([
+            matchViewerSavedAudiences(validViewerId, [retargetAdvId], supabaseAdmin),
+            normalizedSpec?.mode === "custom" && existingViews === 0
+              ? loadSavedAudienceEnrolledCounts([adId], supabaseAdmin)
+              : Promise.resolve({} as Record<string, number>),
+          ])
+        : [new Map(), {} as Record<string, number>];
+    const savedDecision = evaluateSavedAudienceDelivery({
+      rawSpec: (adRow as any).retarget_spec,
+      viewerMatch: retargetAdvId ? savedMatches.get(retargetAdvId) ?? null : null,
+      alreadyEnrolledViews: existingViews,
+      savedEnrolledCount: Math.max(0, Number(savedEnrolledMap[adId] || 0)),
+      broadeningStage: plan.broadeningStage,
+      nowMs: now,
+      adCreatedAt: (adRow as any).created_at ?? null,
+    });
+    if (!savedDecision.eligible) {
+      return emptyFailure(
+        NextResponse.json(
+          {
+            success: false,
+            code: "RETARGET_ONLY",
+            error: "This campaign is restricted to saved audience matches.",
+          },
+          { status: 403 }
+        ),
+        userFreqCap,
+        maxCap,
+      );
+    }
+    savedViewerMatched = savedDecision.isSavedViewer;
+    if (savedDecision.effectiveCapOverride !== null) {
+      const nextCap = Math.min(
+        5_000_000,
+        Math.max(userFreqCap, savedDecision.effectiveCapOverride)
+      );
+      if (nextCap > userFreqCap) {
+        savedCapBoosted = true;
+      }
+      userFreqCap = nextCap;
+      maxCap = Math.max(maxCap, nextCap);
+    }
+  }
+
   if (effectiveEarnedCount >= userFreqCap) {
     if (isRedisReady() && effectiveEarnedCount >= maxCap) {
       await redisConnection.sadd(earnedSetKey, adId).catch(() => {});
@@ -369,7 +444,7 @@ export async function runEarnClaimFallback(
   }
 
   // Cohort lock-in: fresh viewers cannot consume slots reserved for enrolled retarget viewers
-  if (existingViews === 0 && userFreqCap > 1) {
+  if (existingViews === 0 && !savedViewerMatched && userFreqCap > 1) {
     const reservedMap = await loadReservedSlotsByAdIds([adId], supabaseAdmin);
     const reservedSlots = Number(reservedMap[adId] || 0);
     const cohortCheck = evaluateFreshCohortEnrollment({
@@ -411,7 +486,17 @@ export async function runEarnClaimFallback(
         ? Number(existingImp?.today_earned_count || 0)
         : Number(existingImp?.today_view_count || 0)
       : 0;
-  const dailyUserCap = Math.max(1, Math.floor(Number(plan?.dailyUserCap || 1)));
+  const safeCampaignDays = Math.max(
+    1,
+    Math.min(365, Math.floor(Number((adRow as any).campaign_days || 1) || 1))
+  );
+  const dailyUserCap = savedCapBoosted
+    ? Math.max(
+        1,
+        Math.floor(Number(plan?.dailyUserCap || 1)),
+        Math.ceil(userFreqCap / safeCampaignDays)
+      )
+    : Math.max(1, Math.floor(Number(plan?.dailyUserCap || 1)));
 
   if (hasPriorEarn && existingTodayEarns >= dailyUserCap) {
     return emptyFailure(
@@ -1095,6 +1180,12 @@ export async function runEarnClaimFallback(
             .update({ completed_at: completedIso, impression_count: nextImpCount })
             .eq("id", adId);
           await evictExhaustedAdCaches(adId);
+          const ownerForReveal = updatedAdRow?.user_email || adOwnerEmail;
+          if (ownerForReveal && !updatedAdRow?.is_admin_post && Number(updatedAdRow?.cost_per_impression ?? 1) > 0) {
+            await import("@/lib/ads/savedAudienceServer")
+              .then((m) => m.invalidateSavedAudienceCacheByEmail?.(String(ownerForReveal)))
+              .catch(() => {});
+          }
         }
       } catch {}
     }
@@ -1141,6 +1232,7 @@ export async function runEarnClaimFallback(
     atomicViews,
     atomicCap,
     maxCap,
+    dailyUserCap,
     attentionWorthScore,
     isEarnerNowMonetized: isMonetized,
     milestoneNotified,

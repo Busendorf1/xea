@@ -9,6 +9,8 @@ export interface DirectAdFormState {
   interest: string[];
   impressions: number;
   campaignDays: number;
+  scheduledStartAt: string;
+  scheduledEndAt: string;
   userFrequencyCap: number;
   country: string;
   state: string;

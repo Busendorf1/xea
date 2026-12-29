@@ -7,6 +7,7 @@ import { useI18n } from "@/lib/i18n/I18nProvider";
 import type { AdCapacityAssessment } from "@/lib/hooks/useAdCapacityCheck";
 import { computeAudienceDailyViewSummary } from "@/lib/ads/frequencyCap";
 import { isCtaButtonAllowedForCategory } from "@/lib/ads/ctaRestrictions";
+import { formatSavedAudienceLabel } from "@/lib/ads/savedAudience";
 import { AdFormSelections, normalizePrivacySafeCapacity } from "./types";
 import baseStyles from "./page.module.css";
 import summaryStyles from "./Step4And5SummaryLaunch.module.css";
@@ -33,6 +34,7 @@ interface Step4SummaryProps {
   bidPrice: number;
   setBidPrice: (val: number) => void;
   capacity?: AdCapacityAssessment | null;
+  showSavedAudience?: boolean;
 }
 
 export default function Step4Summary({
@@ -48,6 +50,7 @@ export default function Step4Summary({
   bidPrice,
   setBidPrice,
   capacity,
+  showSavedAudience = true,
 }: Step4SummaryProps) {
   const { t } = useI18n();
   const effectiveTargetAttentions =
@@ -75,6 +78,14 @@ export default function Step4Summary({
               <span className={styles.detailsKey}>{t("ad.reviewAudience", "Audience")}</span>
               <span className={styles.detailsVal}>{t("ad.reviewTargeted", "Targeted")}</span>
             </div>
+            {showSavedAudience && formSelections.retargetSpec && (
+              <div className={styles.detailsRow}>
+                <span className={styles.detailsKey}>Saved audience</span>
+                <span className={styles.detailsVal}>
+                  {formatSavedAudienceLabel(formSelections.retargetSpec)}
+                </span>
+              </div>
+            )}
 
             {formSelections.gender && (
               <div className={styles.detailsRow}>

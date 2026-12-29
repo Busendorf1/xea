@@ -11,13 +11,28 @@ export const metadata = {
   },
 };
 
-export default async function HelpCenterPage() {
+export default async function HelpCenterPage({
+  searchParams,
+}: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}) {
   let session: Awaited<ReturnType<typeof auth0.getSession>> = null;
   try {
     session = await auth0.getSession();
   } catch {
     session = null;
   }
+  const resolvedParams = searchParams ? await searchParams.catch(() => ({})) : {};
+  const qs = new URLSearchParams();
+  const initialQuery: Record<string, string> = {};
+  for (const [key, raw] of Object.entries(resolvedParams || {})) {
+    const val = Array.isArray(raw) ? raw[0] : raw;
+    if (typeof val === "string") {
+      qs.set(key, val);
+      initialQuery[key] = val;
+    }
+  }
+  const initialReturnTo = qs.toString() ? `/help?${qs.toString()}` : "/help";
   const clientSafeSession = session?.user
     ? {
         user: {
@@ -32,7 +47,11 @@ export default async function HelpCenterPage() {
   return (
     <>
       <Header />
-      <HelpCenter session={clientSafeSession} />
+      <HelpCenter
+        session={clientSafeSession}
+        initialReturnTo={initialReturnTo}
+        initialQuery={initialQuery}
+      />
       <Footer />
     </>
   );

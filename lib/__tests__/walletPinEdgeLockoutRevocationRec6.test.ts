@@ -246,9 +246,11 @@ describe("Recommendation #6 — Edge reset lockout atomicity, mutex TTL parity, 
     expect(resetEvalCall![0][4]).toBe("5");
     expect(resetEvalCall![0][5]).toBe("2700");
 
-    // Ensure no separate INCR or EXPIRE commands were emitted anywhere
+    // Ensure no separate INCR or EXPIRE commands were emitted for PIN lockout buckets
+    // (Admin Security Watch secsig:v1:* counters are non-lockout telemetry).
     for (const cmds of pipelineCalls) {
       for (const cmd of cmds) {
+        if (String(cmd[1] || "").startsWith("secsig:v1:")) continue;
         expect(cmd[0]).not.toBe("INCR");
         expect(cmd[0]).not.toBe("EXPIRE");
       }

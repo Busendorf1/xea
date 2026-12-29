@@ -410,6 +410,35 @@ export class KoraService {
     }
   }
 
+  private static parseRetryAfterMs(response: Response): number | undefined {
+    const raw = response?.headers?.get?.("retry-after");
+    if (!raw) return undefined;
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    const asSeconds = Number(trimmed);
+    if (Number.isFinite(asSeconds) && asSeconds >= 0) {
+      return Math.min(Math.round(asSeconds * 1000), 10 * 60 * 1000);
+    }
+    const asDateMs = Date.parse(trimmed);
+    if (Number.isFinite(asDateMs)) {
+      const delta = asDateMs - Date.now();
+      return delta > 0 ? Math.min(delta, 10 * 60 * 1000) : 0;
+    }
+    return undefined;
+  }
+
+  private static attachHttpErrorMeta(
+    err: Error & { status?: number; retryAfterMs?: number },
+    response: Response
+  ): Error & { status?: number; retryAfterMs?: number } {
+    err.status = response.status;
+    const retryAfterMs = this.parseRetryAfterMs(response);
+    if (retryAfterMs !== undefined) {
+      err.retryAfterMs = retryAfterMs;
+    }
+    return err;
+  }
+
   /**
    * Check your current positive merchant balance on Kora
    */
@@ -432,11 +461,10 @@ export class KoraService {
 
     const result = await response.json().catch(() => ({}));
     if (!response.ok || !result.status) {
-      const err: Error & { status?: number } = new Error(
-        result.message || "Failed to fetch balances from Kora"
+      throw this.attachHttpErrorMeta(
+        new Error(result.message || "Failed to fetch balances from Kora"),
+        response
       );
-      err.status = response.status;
-      throw err;
     }
 
     const data = result.data;
@@ -590,11 +618,10 @@ export class KoraService {
 
     const result = await response.json().catch(() => ({}));
     if (!response.ok || !result.status) {
-      const err: Error & { status?: number } = new Error(
-        result.message || "Failed to initiate payout on Kora"
+      throw this.attachHttpErrorMeta(
+        new Error(result.message || "Failed to initiate payout on Kora"),
+        response
       );
-      err.status = response.status;
-      throw err;
     }
 
     return {
@@ -666,11 +693,10 @@ export class KoraService {
 
     const result = await response.json().catch(() => ({}));
     if (!response.ok || !result.status) {
-      const err: Error & { status?: number } = new Error(
-        result.message || "Failed to initiate bulk payout on Kora"
+      throw this.attachHttpErrorMeta(
+        new Error(result.message || "Failed to initiate bulk payout on Kora"),
+        response
       );
-      err.status = response.status;
-      throw err;
     }
 
     return {
@@ -717,9 +743,7 @@ export class KoraService {
         (response.status === 404
           ? "Transaction not found on Kora (404)"
           : `Failed to verify transaction on Kora (${response.status})`);
-      const err: Error & { status?: number } = new Error(msg);
-      err.status = response.status;
-      throw err;
+      throw this.attachHttpErrorMeta(new Error(msg), response);
     }
 
     return result.data;

@@ -6,7 +6,7 @@
 }
 
 .subheading {
-  font-size: 1.15rem;
+  font-size: var(--font-size-lg, 1.375rem);
   font-weight: 600;
   color: var(--foreground);
   margin-top: 2.5rem;
@@ -57,7 +57,7 @@
 
 .card:hover {
   transform: translateY(-2px);
-  box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.05), 0 4px 6px -4px rgba(0, 0, 0, 0.05);
+  box-shadow: none;
   border-color: var(--card-border); /* Slate 300 */
 }
 
@@ -125,7 +125,7 @@
   color: var(--text-muted);
   border-radius: 4px;
   padding: 0.2rem 0.45rem;
-  font-size: 0.65rem;
+  font-size: var(--font-size-2xs, 0.6875rem);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
@@ -134,7 +134,7 @@
 }
 
 .adTitle {
-  font-size: 1.05rem;
+  font-size: var(--font-size-md, 1.0625rem);
   font-weight: 600;
   color: var(--foreground); /* Slate 900 */
   margin: 0 0 0.5rem 0;
@@ -253,7 +253,7 @@
   background-color: var(--primary) !important;
   color: var(--background) !important;
   border-color: var(--primary) !important;
-  box-shadow: 0 0 10px var(--primary-glow);
+  box-shadow: none;
 }
 
 .pageBtn:disabled {
@@ -365,7 +365,7 @@
 }
 
 .biddedBadge {
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs, 0.75rem);
   padding: 2px 6px;
   border-radius: 4px;
   background-color: var(--primary-glow);
@@ -377,7 +377,7 @@
 }
 
 .metaBadge {
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs, 0.75rem);
   padding: 2px 6px;
   border-radius: 4px;
   background-color: var(--sidebar-bg);

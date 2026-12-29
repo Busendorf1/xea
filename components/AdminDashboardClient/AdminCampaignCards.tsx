@@ -96,6 +96,17 @@ export function renderAdDetails(ad: any) {
           </span>
         </div>
         <div><strong>Campaign Duration:</strong> <span className={styles.textForeground}>{ad.campaign_days || 5} Days</span></div>
+        {!styleInfo.isAdminPost && Number(ad.impressions || 0) > 0 && Number(ad.cost_per_impression || 0) > 0 && (
+          <div>
+            <strong>Delivery Controls:</strong>{" "}
+            <span className={styles.textForeground}>
+              Ext {Math.max(0, Math.min(30, Number(ad.extension_days_used || 0)))}/30d • New Sign-ups:{" "}
+              {ad.allow_new_signups ? "On" : "Off"} • Smart Broadening:{" "}
+              {ad.allow_smart_broadening === false ? "Off" : "On"} • Stage{" "}
+              {Math.max(0, Math.min(2, Number(ad.broadening_stage || 0)))}
+            </span>
+          </div>
+        )}
         <div><strong>Cost/Impression:</strong> <span className={styles.textForeground}>{styleInfo.isAdminPost ? "₦0 (Free Admin)" : formatCurrency(ad.cost_per_impression || ad.impression || 0)}</span></div>
         <div>
           <strong>Total Spend / Budget:</strong>{" "}
@@ -114,6 +125,15 @@ export function renderAdDetails(ad: any) {
           </span>{" "}
           <span className={campaignStyles.helperCaption}>
             (users that saved to take action later)
+          </span>
+        </div>
+        <div>
+          <strong>Pinned Bookmarks:</strong>{" "}
+          <span className={styles.textForeground}>
+            {ad.allow_bookmark === false ? "Disabled" : Math.max(0, Number(ad.pin_count ?? 0)).toLocaleString()}
+          </span>{" "}
+          <span className={campaignStyles.helperCaption}>
+            (users who pinned this ad to the top)
           </span>
         </div>
         <div><strong>Target Gender:</strong> <span className={styles.textForeground}>{ad.gender || "Both"}</span></div>
@@ -147,6 +167,9 @@ export interface AdminAdCardProps {
   handleDeactivateAd: (ad: any) => void;
   setEditAdData: (ad: any) => void;
   onInspectAdDetails?: (ad: any) => void;
+  onOpenDeliveryControl?: (ad: any) => void;
+  isSelected?: boolean;
+  onToggleSelect?: (adId: string) => void;
 }
 
 export const AdminAdCard = React.memo(function AdminAdCard({
@@ -160,6 +183,9 @@ export const AdminAdCard = React.memo(function AdminAdCard({
   handleDeactivateAd,
   setEditAdData,
   onInspectAdDetails,
+  onOpenDeliveryControl,
+  isSelected = false,
+  onToggleSelect,
 }: AdminAdCardProps) {
   const seenCount = getAdSeenCount(ad);
   const targetImpressions = getAdTargetImpressions(ad);
@@ -190,6 +216,25 @@ export const AdminAdCard = React.memo(function AdminAdCard({
 
       <div className={styles.adminCls_6}>
         <div className={styles.adminCls_7}>
+          {!isQueue &&
+            onToggleSelect &&
+            !isCompleted &&
+            !styleInfo.isAdminPost &&
+            Number(ad.cost_per_impression || 0) > 0 &&
+            Number(ad.impressions || 0) > 0 && (
+              <label
+                className={`${campaignStyles.adSelectCheckboxLabel} ${isSelected ? campaignStyles.adSelectCheckboxLabelActive : ""}`}
+              >
+                <input
+                  type="checkbox"
+                  checked={isSelected}
+                  onChange={() => onToggleSelect(String(ad.id))}
+                  aria-label={`Select campaign ${ad.product_name?.trim() || String(ad.id).slice(0, 8)} for bulk action`}
+                  className={campaignStyles.adSelectCheckboxInput}
+                />
+                <span>Select</span>
+              </label>
+            )}
           <span className={styles.adminCls_8}>
             {hasMedia ? (isVideo ? <Video size={13} /> : <ImageIcon size={13} />) : <Megaphone size={13} />}
             {hasMedia ? (isVideo ? "Video Ad" : "Image Ad") : "Text Only Ad"}
@@ -215,13 +260,23 @@ export const AdminAdCard = React.memo(function AdminAdCard({
             </span>
           ) : ad.is_paused ? (
             <span className={styles.badgePaused}>
-              {styleInfo.isAdminPost ? "Admin Free • Paused" : "Approved • Paid • Paused"}
+              {styleInfo.isAdminPost
+                ? "Admin Free • Paused"
+                : ad.is_rollover
+                  ? "Approved • Paid • Paused (Overdue)"
+                  : "Approved • Paid • Paused"}
+            </span>
+          ) : ad.is_rollover && !styleInfo.isAdminPost ? (
+            <span className={styles.badgeApprovedPending}>
+              <Clock size={13} /> Approved • Paid • Rollover (Stage 2)
             </span>
           ) : (
             <span className={styles.badgeLiveDelivering}>
               {styleInfo.isAdminPost
                 ? "Admin Free • Live • Delivering"
-                : "Approved • Paid & Live • Delivering"}
+                : Number(ad.broadening_stage || 0) === 1
+                  ? "Approved • Paid • Live (Stage 1)"
+                  : "Approved • Paid & Live • Delivering"}
             </span>
           )}
 
@@ -321,6 +376,14 @@ export const AdminAdCard = React.memo(function AdminAdCard({
                 {ad.allow_bookmark === false
                   ? "Off"
                   : Math.max(0, Number(ad.bookmark_count ?? 0)).toLocaleString()}
+              </strong>
+            </div>
+            <div className={styles.scheduleItem} title="users who pinned this bookmark to the top">
+              <span>Pinned:</span>
+              <strong>
+                {ad.allow_bookmark === false
+                  ? "Off"
+                  : Math.max(0, Number(ad.pin_count ?? 0)).toLocaleString()}
               </strong>
             </div>
           </div>
@@ -458,6 +521,24 @@ export const AdminAdCard = React.memo(function AdminAdCard({
                   Details &amp; Audience
                 </Button>
               )}
+
+              {onOpenDeliveryControl &&
+                !isCompleted &&
+                !styleInfo.isAdminPost &&
+                Number(ad.cost_per_impression || 0) > 0 &&
+                Number(ad.impressions || 0) > 0 && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={!!campaignActionLoading}
+                    icon={<Clock size={14} />}
+                    onClick={() => onOpenDeliveryControl(ad)}
+                    title="Extend campaign days (1–3d step, 30d max) or manage new sign-ups & smart broadening"
+                  >
+                    Extend / Broaden
+                  </Button>
+                )}
 
               <Button
                 type="button"

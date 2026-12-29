@@ -56,6 +56,30 @@ const JOBS: Record<string, JobDefinition> = {
         supabaseAdmin
           .rpc("flush_affiliate_yield_shards_atomic", { p_target_email: null })
           .then(() => {}, () => {}),
+        supabaseAdmin
+          .rpc("flush_ad_pitch_shards_batch", { p_max_ads: 500 })
+          .then(() => {}, () => {}),
+        import("@/lib/bookmarks/pinShardDeltas")
+          .then(({ flushAdPinShardsWithLock }) => flushAdPinShardsWithLock({ maxAds: 500, maxBatches: 4 }))
+          .then(() => {}, () => {}),
+        Promise.all([
+          import("@/lib/ads/adGeoBuffer"),
+          import("@/lib/redis/fencedLock"),
+        ])
+          .then(([{ AD_GEO_FLUSH_LOCK_KEY, flushAdGeoBuffersToDB }, { runWithFencedDistributedLock }]) =>
+            runWithFencedDistributedLock(
+              AD_GEO_FLUSH_LOCK_KEY,
+              (ctx) => flushAdGeoBuffersToDB({ shouldAbort: ctx.isLockLost }),
+              {
+                ttlMs: 30_000,
+                renewIntervalMs: 10_000,
+                failClosedInProd: false,
+                allowWhenRedisUnavailable: false,
+                eventPrefix: "flush_ad_geo_lock",
+              }
+            )
+          )
+          .then(() => {}, () => {}),
       ]);
       return { impRes, atwRes, bookmarkRes };
     },
@@ -78,6 +102,30 @@ const JOBS: Record<string, JobDefinition> = {
       return runRolloverSweep({ batchSize: 200, maxBatches: 5 });
     },
   },
+  "reconcile-missing-boost-payments": {
+    name: "reconcile-missing-boost-payments",
+    maxIntervalSeconds: 300, // 5 minutes fail-safe replay (single LLEN when empty)
+    lockTtlMs: 60_000,
+    run: async () => {
+      const { drainMissingBoostPaymentsQueue } = await import("@/lib/ads/missingBoostPaymentReconciler");
+      return drainMissingBoostPaymentsQueue({ maxItems: 100 });
+    },
+  },
+  "new-signup-supply": {
+    name: "new-signup-supply",
+    maxIntervalSeconds: 120, // 2 minutes fail-safe (single SCARD when idle)
+    lockTtlMs: 30_000,
+    run: async () => {
+      const [{ refreshDirtyNewSignupSupplyCache }, { default: supabaseAdmin }] = await Promise.all([
+        import("@/lib/ads/newSignupSupply"),
+        import("@/lib/utils/dbAdmin"),
+      ]);
+      return refreshDirtyNewSignupSupplyCache(supabaseAdmin, {
+        maxAds: 50,
+        includeProactiveActive: true,
+      });
+    },
+  },
   "database-cleanup": {
     name: "database-cleanup",
     maxIntervalSeconds: 43200, // 12 hours
@@ -88,11 +136,14 @@ const JOBS: Record<string, JobDefinition> = {
       const { cleanupExpiredApprovedCampaigns } = await import("./cleanupService");
       const { flushAtwScoreBufferToDB } = await import("@/lib/atwBuffer");
       const { flushBookmarkBuffersToDB } = await import("@/lib/bookmarks/bookmarkBuffers");
+      const { flushAdPinShardsWithLock } = await import("@/lib/bookmarks/pinShardDeltas");
       await Promise.allSettled([
         flushAtwScoreBufferToDB(),
         flushBookmarkBuffersToDB(),
         supabaseAdmin.rpc("flush_agent_commission_shards_atomic", { p_target_email: null, p_limit: 500 }),
         supabaseAdmin.rpc("flush_affiliate_yield_shards_atomic", { p_target_email: null }),
+        supabaseAdmin.rpc("flush_ad_pitch_shards_batch", { p_max_ads: 500 }),
+        flushAdPinShardsWithLock({ maxAds: 500, maxBatches: 4 }),
       ]);
       await runRolloverSweep({ batchSize: 200, maxBatches: 10 }).catch(() => {});
       // Archive expired platform ads
@@ -150,8 +201,26 @@ export async function triggerSelfHealingJobsIfDue(): Promise<void> {
           scheduleBackgroundTask(async () => {
             try {
               console.log(`⚡ Self-healing Cron Orchestrator: Running overdue job [${jobKey}]...`);
-              await job.run();
-              await redisConnection.set(lastRunKey, now.toString(), "EX", 86400 * 7).catch(() => {});
+              const jobRes = await job.run();
+              const skippedDueToContention = Boolean(
+                jobRes &&
+                  typeof jobRes === "object" &&
+                  jobRes.skipped === true &&
+                  jobRes.reason &&
+                  jobRes.reason !== "queue_empty" &&
+                  jobRes.reason !== "idle"
+              );
+              const hasHealthyBacklog = Boolean(
+                jobRes &&
+                  typeof jobRes === "object" &&
+                  typeof jobRes.remainingEstimate === "number" &&
+                  jobRes.remainingEstimate > 0 &&
+                  Number(jobRes.requeued || 0) === 0 &&
+                  (Number(jobRes.replayed || 0) > 0 || Number(jobRes.deduped || 0) > 0)
+              );
+              if (!skippedDueToContention && !hasHealthyBacklog) {
+                await redisConnection.set(lastRunKey, now.toString(), "EX", 86400 * 7).catch(() => {});
+              }
               console.log(`✅ Self-healing Cron Orchestrator: Completed job [${jobKey}] successfully.`);
             } catch (err: any) {
               console.error(`❌ Self-healing job [${jobKey}] failed:`, err);

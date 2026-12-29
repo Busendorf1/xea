@@ -4,6 +4,7 @@ import { getAuthenticatedEmail } from "@/lib/authHelper";
 import { resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
 import { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import redisConnection from "@/lib/redis";
+import { deleteRedisKeysClusterSafe } from "@/lib/redis/clusterKeys";
 import { computeWeakEtag, isIfNoneMatchHit } from "@/lib/notifications/notificationCache";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 import {
@@ -81,14 +82,12 @@ export async function GET(req: NextRequest) {
     const versionKey = `statement:ver:${emailLower}`;
     if (forceRefresh) {
       const ops: Promise<unknown>[] = [
-        redisConnection
-          .del(
-            `statement:${typeParam}:${emailLower}`,
-            `statement:all:${emailLower}`,
-            `statement:payments:${emailLower}`,
-            `statement:withdrawals:${emailLower}`
-          )
-          .catch(() => {}),
+        deleteRedisKeysClusterSafe(redisConnection, [
+          `statement:${typeParam}:${emailLower}`,
+          `statement:all:${emailLower}`,
+          `statement:payments:${emailLower}`,
+          `statement:withdrawals:${emailLower}`,
+        ]),
       ];
       if (typeof (redisConnection as any).incr === "function") {
         ops.push(redisConnection.incr(versionKey).catch(() => {}));

@@ -540,6 +540,7 @@ export async function POST(req: NextRequest) {
       typeof userProfile?.profileImage === "string" && userProfile.profileImage.trim()
         ? userProfile.profileImage.trim()
         : null;
+    let hadActiveAds = false;
     try {
       const [userAds, userActiveAds, userNews, userActiveNews] = await Promise.all([
         supabaseAdmin.from("adds").select("ad_media, custom_sponsor_logo").eq("user_email", emailLower),
@@ -547,6 +548,7 @@ export async function POST(req: NextRequest) {
         supabaseAdmin.from("news").select("image_url").eq("user_email", emailLower),
         supabaseAdmin.from("newsactive").select("image_url").eq("user_email", emailLower),
       ]);
+      hadActiveAds = Array.isArray(userActiveAds.data) && userActiveAds.data.length > 0;
 
       [...(userAds.data || []), ...(userActiveAds.data || [])].forEach((ad: any) => {
         if (ad?.ad_media) adUrlsToPurge.push(String(ad.ad_media));
@@ -564,6 +566,8 @@ export async function POST(req: NextRequest) {
 
     // 2. High-Speed Atomic Deletion: Try single-transaction PostgreSQL stored procedure first (~10ms)
     let rpcSucceeded = false;
+    let rpcSavedAudienceCleaned = false;
+    let rpcHasMoreSavedAudience = false;
     let rpcLedgerPseudonym: string | null = null;
     let rpcPreviousBalance: number | null = null;
     let graph: { referrerEmail: string | null; refereeEmails: string[]; mutualHolderEmails: string[] } = {
@@ -617,6 +621,8 @@ export async function POST(req: NextRequest) {
       if (!rpcErr && rpcResult && (rpcResult as any).success === true) {
         rpcSucceeded = true;
         const r = rpcResult as any;
+        rpcSavedAudienceCleaned = r.saved_audience_cleaned === true;
+        rpcHasMoreSavedAudience = r.has_more_saved_audience === true;
         rpcLedgerPseudonym =
           typeof r.ledger_pseudonym === "string" && r.ledger_pseudonym.trim()
             ? r.ledger_pseudonym.trim()
@@ -958,6 +964,22 @@ export async function POST(req: NextRequest) {
     await Promise.allSettled([
       ...storageCleanupTasks,
       purgeDeletedUserFromAgentCaches({ email: emailLower, ...graph }),
+      hadActiveAds
+        ? import("@/lib/ads/savedAudienceServer")
+            .then((m) => m.invalidateActiveRetargetAdvertisersCache?.())
+            .catch(() => {})
+        : Promise.resolve(),
+      // GDPR erasure of compact Saved Audience history (decrements stats shards safely; non-fatal if pending migration)
+      !(rpcSucceeded && rpcSavedAudienceCleaned && !rpcHasMoreSavedAudience) && ownerUserId
+        ? (async () => {
+            try {
+              const { deleteSavedAudienceForUserBounded } = await import("@/lib/ads/savedAudienceServer");
+              await deleteSavedAudienceForUserBounded(ownerUserId, supabaseAdmin);
+            } catch (audErr) {
+              console.warn("⚠️ Saved audience GDPR cleanup warning:", audErr);
+            }
+          })()
+        : Promise.resolve(),
       // Delete the sign-in identity too (Apple 5.1.1(v) / Google Play account deletion policy)
       deleteAuth0IdentitiesByEmail(emailLower).then((ok) => {
         if (!ok) console.warn("⚠️ Auth0 identity was not deleted (configure AUTH0_MGMT_CLIENT_ID/SECRET).");
@@ -1064,9 +1086,18 @@ export async function POST(req: NextRequest) {
       redisConnection.del(`user:recipient:email:${emailLower}`),
       ...(cleanUsername ? [redisConnection.del(`user:recipient:username:${cleanUsername}`)] : []),
       redisConnection.del(`campaigns:${emailLower}`),
-      redisConnection.del(`feed:ad_ids:${emailLower}`),
-      redisConnection.del(`feed:ads:${emailLower}`),
-      redisConnection.del(`feed:profiles:${emailLower}`),
+      (async () => {
+        let feedKeys = [
+          `feed:ad_ids:${emailLower}`,
+          `feed:ads:${emailLower}`,
+          `feed:profiles:${emailLower}`,
+        ];
+        try {
+          const { resolveUserFeedCacheKeys } = await import("@/lib/feed/categoryPoolKeys");
+          feedKeys = await resolveUserFeedCacheKeys(redisConnection as any, emailLower);
+        } catch {}
+        await Promise.all(feedKeys.map((k) => redisConnection.del(k)));
+      })(),
       redisConnection.del(`feed:impressions:${emailLower}`),
       redisConnection.del(`seen:ads:${emailLower}`),
       redisConnection.del(`statement:payments:${emailLower}`),

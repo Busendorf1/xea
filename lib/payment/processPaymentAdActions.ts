@@ -1,19 +1,23 @@
 // lib/payment/processPaymentAdActions.ts
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady, scanDeletePattern } from "@/lib/redis";
+import { deleteRedisKeysClusterSafe } from "../redis/clusterKeys";
 import { syncBiddedAdActivation } from "../ads/biddedAdsSync";
 import { validateAdCtasForCategory } from "../ads/ctaRestrictions";
 import { invalidateAdBudgetCache } from "../impressions/budgetReservation";
 import { sendIdempotentNotification } from "./processPaymentHighlights";
 import { resolveUserIdByEmail } from "../auth/userIdResolver";
 import { isMissingRpcFunctionError } from "../ads/activeEditMerge";
+import { invalidateActiveRetargetAdvertisersCache } from "../ads/savedAudienceServer";
 
 export function verifyModerationWindowAndBuildActiveAd(
   adToPublish: Record<string, any>,
   isContinue: boolean,
-  preservedBookmarkCount: number
+  preservedBookmarkCount: number,
+  preservedPinCount?: number
 ): Record<string, any> {
-  let approvedIso = adToPublish.approved_at || new Date().toISOString();
+  const nowIso = new Date().toISOString();
+  let approvedIso = isContinue ? nowIso : adToPublish.approved_at || nowIso;
   if (!isContinue) {
     // Security (C-07): Re-verify moderation approval & 72h window before moving to active feed
     const adStmt = String(adToPublish.admin_statement || "");
@@ -43,16 +47,38 @@ export function verifyModerationWindowAndBuildActiveAd(
     ...cleanAd
   } = adToPublish;
 
+  const prevExtUsed = isContinue
+    ? Math.max(0, Math.min(30, Math.floor(Number(cleanAd.extension_days_used || 0))))
+    : 0;
+  const baseContinueDays = isContinue
+    ? prevExtUsed > 0
+      ? Math.max(1, Math.min(90, Math.floor(Number(cleanAd.campaign_days || 1)) - prevExtUsed))
+      : Math.max(1, Number(cleanAd.campaign_days || 1))
+    : undefined;
+
   return {
     ...cleanAd,
     approved_at: approvedIso,
     admin_statement: null,
     is_paused: false,
     completed_at: null,
-    created_at: new Date().toISOString(),
+    created_at: nowIso,
     ...(isContinue
       ? {
+          campaign_days: baseContinueDays,
+          scheduled_start_at: null,
+          scheduled_end_at: null,
+          extension_days_used: 0,
+          allow_new_signups: false,
+          allow_smart_broadening: true,
+          broadening_control_updated_at: null,
+          rollover_balance: 0,
+          daily_impression_count: 0,
+          last_reset_date: null,
           bookmark_count: preservedBookmarkCount,
+          ...("pin_count" in cleanAd && preservedPinCount !== undefined
+            ? { pin_count: preservedPinCount }
+            : {}),
           is_rollover: false,
           broadening_stage: 0,
           rollover_started_at: null,
@@ -125,6 +151,9 @@ export async function finalizePublishedAdActivation(
     },
     { redis: redisConnection }
   );
+  if (publishedAd?.retarget_spec) {
+    invalidateActiveRetargetAdvertisersCache();
+  }
   try {
     const cacheMod = await import("@/lib/utils/cache");
     if (typeof (cacheMod as any).evictAdFromL1FeedCaches === "function") {
@@ -144,14 +173,13 @@ export async function finalizePublishedAdActivation(
       .flatMap((extraId) => [`ad:detail:${extraId}`, `ad:public:status:${extraId}`]);
     await Promise.all([
       invalidateAdBudgetCache(String(adId)),
-      redisConnection
-        .del(
-          `ad:detail:${adId}`,
-          `ad:public:status:${adId}`,
-          ...extraDelKeys,
-          "campaigns:shared_pool:v1"
-        )
-        .catch(() => {}),
+      deleteRedisKeysClusterSafe(redisConnection, [
+        `ad:detail:${adId}`,
+        `ad:public:status:${adId}`,
+        `rollover:notified:${adId}`,
+        ...extraDelKeys,
+        "campaigns:shared_pool:v1",
+      ]),
       scanDeletePattern("feed:ads:*").catch(() => {}),
       scanDeletePattern("feed:ad_ids:*").catch(() => {}),
     ]);
@@ -202,6 +230,7 @@ export async function persistBoostedAdAndSync(params: {
   let authoritativeIsBidded = isBiddedBoost;
   let authoritativeIsAdmin = Boolean(ad.is_admin_post || updatePayload.is_admin_post);
   let authoritativeCountry = updatePayload.country ?? ad.country;
+  let exitedRollover = Boolean(ad?.is_rollover) && updatePayload.is_rollover === false;
   let usedAtomicRpc = false;
 
   if (typeof (supabaseAdmin as any)?.rpc === "function") {
@@ -231,6 +260,7 @@ export async function persistBoostedAdAndSync(params: {
         if (rpcRes.data.is_bidded !== undefined) authoritativeIsBidded = Boolean(rpcRes.data.is_bidded);
         if (rpcRes.data.is_admin_post !== undefined) authoritativeIsAdmin = Boolean(rpcRes.data.is_admin_post);
         if (rpcRes.data.country !== undefined) authoritativeCountry = rpcRes.data.country;
+        if (rpcRes.data.exited_rollover === true) exitedRollover = true;
       }
     } else if (!isMissingRpcFunctionError(rpcRes.error, "apply_ad_boost_atomic")) {
       throw rpcRes.error;
@@ -240,17 +270,43 @@ export async function persistBoostedAdAndSync(params: {
   if (!usedAtomicRpc) {
     if (isCompletedTable) {
       const ownerUserId = await resolveUserIdByEmail(user_email);
-      const reactivatedAd = {
-        ...ad,
-        ...updatePayload,
-        ...(ownerUserId ? { user_id: ownerUserId } : {}),
+      const nowReactivateIso = new Date().toISOString();
+      const prevExtUsed = Math.max(0, Math.min(30, Math.floor(Number(ad?.extension_days_used || 0))));
+      const rawBaseDays = Math.max(1, Math.floor(Number(ad?.campaign_days || 1)));
+      const baseReactivateDays =
+        prevExtUsed > 0
+          ? Math.max(1, Math.min(90, rawBaseDays - prevExtUsed))
+          : Math.min(365, rawBaseDays);
+      const reactivateAddDays = Math.max(0, Math.floor(Number(addDaysNum || 0)));
+      const reactivateDays =
+        reactivateAddDays > 0
+          ? Math.min(prevExtUsed > 0 ? 90 : 365, baseReactivateDays + reactivateAddDays)
+          : baseReactivateDays;
+      const resetFields = {
+        campaign_days: reactivateDays,
+        scheduled_start_at: null,
+        scheduled_end_at: new Date(Date.now() + reactivateDays * 86_400_000).toISOString(),
+        extension_days_used: 0,
+        allow_new_signups: false,
+        allow_smart_broadening: true,
+        broadening_control_updated_at: null,
+        rollover_balance: 0,
+        daily_impression_count: 0,
+        last_reset_date: null,
         completed_at: null,
         is_paused: false,
         is_rollover: false,
         broadening_stage: 0,
         rollover_started_at: null,
         rollover_notified_at: null,
-        created_at: new Date().toISOString(),
+        approved_at: nowReactivateIso,
+        created_at: nowReactivateIso,
+      };
+      const reactivatedAd = {
+        ...ad,
+        ...updatePayload,
+        ...(ownerUserId ? { user_id: ownerUserId } : {}),
+        ...resetFields,
       };
       const { error: upsertErr } = await supabaseAdmin.from("addsactive").upsert([reactivatedAd]);
       if (upsertErr) {
@@ -258,7 +314,11 @@ export async function persistBoostedAdAndSync(params: {
       }
       const [addsSettled, delCompletedSettled, delLegacyCompletedSettled] = await Promise.allSettled([
         Promise.resolve().then(() =>
-          supabaseAdmin.from("adds").update(updatePayload).eq("id", ad_id).eq("user_email", user_email)
+          supabaseAdmin
+            .from("adds")
+            .update({ ...updatePayload, ...resetFields })
+            .eq("id", ad_id)
+            .eq("user_email", user_email)
         ),
         Promise.resolve().then(() =>
           supabaseAdmin.from("completed_ads").delete().eq("id", ad_id).eq("user_email", user_email)
@@ -350,6 +410,10 @@ export async function persistBoostedAdAndSync(params: {
     }
   }
 
+  if (isCompletedTable && (ad?.retarget_spec || updatePayload?.retarget_spec)) {
+    invalidateActiveRetargetAdvertisersCache();
+  }
+
   // Evict stale L1/Redis caches, ad:budget_rem, ad:unavailable, ad:detail, and category pools
   // BEFORE re-ZADDing authoritative bid so boosted ads immediately resume delivering.
   try {
@@ -370,9 +434,18 @@ export async function persistBoostedAdAndSync(params: {
     const { evictAdFromRedisCategoryPools } = await import("@/lib/feed/categoryPoolKeys");
     await Promise.all([
       invalidateAdBudgetCache(String(ad_id)),
-      redisConnection
-        .del(`ad:detail:${ad_id}`, `ad:public:status:${ad_id}`, "campaigns:shared_pool:v1")
-        .catch(() => {}),
+      deleteRedisKeysClusterSafe(redisConnection, [
+        `ad:detail:${ad_id}`,
+        `ad:public:status:${ad_id}`,
+        ...(exitedRollover ? [`rollover:notified:${ad_id}`] : []),
+        "campaigns:shared_pool:v1",
+      ]),
+      typeof (redisConnection as any).incr === "function"
+        ? redisConnection.incr("feed:pool:version").catch(() => {})
+        : Promise.resolve(),
+      typeof (redisConnection as any).incr === "function"
+        ? redisConnection.incr("admin:campaigns:version").catch(() => {})
+        : Promise.resolve(),
       evictAdFromRedisCategoryPools(redisConnection, String(ad_id), {
         adType: ad.ad_type,
         isAdminPost: authoritativeIsAdmin,
@@ -522,9 +595,10 @@ export async function invalidatePostPaymentCaches(user_email: string) {
       invalidateCachedProfile(emailKey),
       invalidateCachedUserCampaigns(emailKey).catch(() => {}),
       redisConnection.incr(`statement:ver:${emailKey}`).catch(() => {}),
-      redisConnection
-        .del(`statement:payments:${emailKey}`, `statement:all:${emailKey}`)
-        .catch(() => {}),
+      deleteRedisKeysClusterSafe(redisConnection, [
+        `statement:payments:${emailKey}`,
+        `statement:all:${emailKey}`,
+      ]),
     ]);
   } catch (cacheErr) {
     console.warn("⚠️ Cache invalidation notice in processPayment:", cacheErr);

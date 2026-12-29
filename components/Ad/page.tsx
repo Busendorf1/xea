@@ -13,6 +13,10 @@ import { useI18n } from "@/lib/i18n/I18nProvider";
 import NoticeModal from "@/components/MyAds/NoticeModal";
 
 import {
+  AUTO_BROADEN_REQUIRED_MESSAGE,
+  isAutoBroadenDeclined,
+} from "@/lib/ads/savedAudience";
+import {
   Session,
   MultiStepAdFormProps,
   steps,
@@ -209,6 +213,7 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
   };
 
   const [hasSetAttentions, setHasSetAttentions] = useState<boolean>(false);
+  const [savedAudienceVisible, setSavedAudienceVisible] = useState<boolean>(false);
   const prevEditingIdRef = useRef<string | null>(editingId);
 
   useEffect(() => {
@@ -273,6 +278,7 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
     isAdmin,
     editingId,
     isDeliveringActive,
+    savedAudienceVisible,
     originalTotalCost,
     formSelections,
     adType,
@@ -421,6 +427,16 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
             capacity={isAdmin || !hasSetAttentions ? null : capacity}
             checkingCapacity={isAdmin || !hasSetAttentions ? false : checkingCapacity}
             hasSetAttentions={hasSetAttentions}
+            isEditingActive={Boolean(editingId && isDeliveringActive)}
+            onSavedAudienceVisibilityChange={setSavedAudienceVisible}
+            onRetargetSpecChange={(next) => {
+              setFormSelections((prev) => ({ ...prev, retargetSpec: next }));
+              if (!next || !isAutoBroadenDeclined(next)) {
+                setStepError((prev) =>
+                  prev === AUTO_BROADEN_REQUIRED_MESSAGE ? "" : prev
+                );
+              }
+            }}
           />
         )}
 
@@ -464,6 +480,7 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
             bidPrice={bidPrice}
             setBidPrice={setBidPrice}
             capacity={isAdmin ? null : capacity}
+            showSavedAudience={savedAudienceVisible || Boolean(editingId && isDeliveringActive)}
           />
         )}
 
@@ -520,6 +537,14 @@ export default function MultiStepAdForm({ session, initialProfile }: MultiStepAd
               loading={step >= 2 && !isAdmin && checkingCapacity}
               disabled={isSubmitting}
               onClick={() => {
+                if (
+                  step === 1 &&
+                  (savedAudienceVisible || Boolean(editingId && isDeliveringActive)) &&
+                  isAutoBroadenDeclined(formSelections.retargetSpec)
+                ) {
+                  setStepError(AUTO_BROADEN_REQUIRED_MESSAGE);
+                  return;
+                }
                 if (step === 2) {
                   setHasSetAttentions(true);
                   if (!validateStep2()) return;

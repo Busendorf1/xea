@@ -163,6 +163,22 @@ function logWalletPinVerifyDiagnostic(params: {
     if (primaryKidMatches !== undefined) payload.primaryKidMatches = primaryKidMatches;
 
     console.warn("[piiCrypto] wallet_pin_verify_diagnostic", JSON.stringify(payload));
+
+    const detailParts = [
+      "runtime=web",
+      `reason=${params.reason}`,
+      `format=${params.hashFormat}`,
+      `candidates=${candidateCount}`,
+    ];
+    if (safeStoredKid) detailParts.push(`storedKid=${safeStoredKid}`);
+    if (activePrimaryKid) detailParts.push(`activePrimaryKid=${activePrimaryKid}`);
+    void import("./securitySignals")
+      .then((mod) =>
+        mod.recordSecuritySignal("wallet_pin_config_error", {
+          detail: detailParts.join(" "),
+        })
+      )
+      .catch(() => {});
   } catch {
     // Diagnostics must never break PIN verification flow
   }

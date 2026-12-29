@@ -148,7 +148,7 @@ async function handleCron(req: NextRequest) {
     // 4.5. Advance active highlight broadening_stage (0 -> 1 at >=50%, 1 -> 2 at >=80%)
     await advanceHighlightBroadeningStagesTask();
 
-    // 5. Purge resolved help tickets older than 24 hours
+    // 5. Archive closed help tickets older than 365 days (preserving history)
     await purgeResolvedHelpTicketsTask(ctx);
 
     // 6. Purge notifications older than 15 days & read_announcements older than 16 days

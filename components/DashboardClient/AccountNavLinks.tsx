@@ -19,6 +19,7 @@ import {
   ScrollText,
   ChevronDown,
   LogOut,
+  MessageCircle,
   Trash2,
 } from "lucide-react";
 import styles from "./page.module.css";
@@ -138,6 +139,14 @@ export default function AccountNavLinks({
           </div>
         )}
       </div>
+      <Link
+        href="/logged-in?view=help"
+        onClick={(e) => handleMenuLinkClick(e, "help")}
+        className={styles.menuButton}
+      >
+        <MessageCircle size={20} strokeWidth={2} />
+        <span>{t("header.helpCenter")}</span>
+      </Link>
       <Link href="/user/logout?scope=device&reason=signout" className={styles.menuButton}>
         <LogOut size={20} strokeWidth={2} />
         <span>{t("nav.logout")}</span>

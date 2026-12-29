@@ -126,7 +126,7 @@ export function rankAndFilterTargetedAds<T extends TargetableAd>(
     const plan = computeCampaignBroadeningPlan(ad, nowMs);
     if (plan.isScheduledFuture || plan.isExpiredPlatformPost) continue;
 
-    if (seenAdIds && seenAdIds.has(String(ad.id))) {
+    if (!ad.is_admin_post && seenAdIds && seenAdIds.has(String(ad.id))) {
       const knownViews = userViewCounts?.get(String(ad.id));
       if (plan.broadeningStage === 0) continue;
       if (knownViews !== undefined) {

@@ -214,11 +214,14 @@ export default function AdvertiserHoverCard({
   // Determine display values (never expose lastName, email addresses, or leading '@' on bold name)
   const displayName = resolvePublisherDisplayName({
     customName,
-    profile,
+    profile: isPlatformPost ? null : profile,
     fallbackName: isPlatformPost ? "Paayh" : t("advertiser.fallbackName", "Advertiser"),
   });
 
   const handleText = (() => {
+    if (isPlatformPost) {
+      return resolvePublisherHandle(customHandle, null) || "@paayh";
+    }
     const resolved = resolvePublisherHandle(customHandle, profile);
     if (resolved) return resolved;
     if (
@@ -231,15 +234,15 @@ export default function AdvertiserHoverCard({
         return `@${cleanFirst}`;
       }
     }
-    if (isPlatformPost) return "@paayh";
     return "";
   })();
 
-  const avatarSrc = customLogo || profile?.profileImage || null;
+  const cleanCustomLogo = typeof customLogo === "string" ? customLogo.trim() : "";
+  const avatarSrc = cleanCustomLogo || (isPlatformPost ? null : profile?.profileImage || null);
 
   const rawUserBio = (() => {
     if (customBio && customBio.trim() !== "") return customBio.trim();
-    if (profile?.bio && profile.bio.trim() !== "") return profile.bio.trim();
+    if (!isPlatformPost && profile?.bio && profile.bio.trim() !== "") return profile.bio.trim();
     return "";
   })();
 
@@ -263,15 +266,18 @@ export default function AdvertiserHoverCard({
     ? t("translate.showOriginal", "Show original text")
     : t("translate.highlight", "Translate");
 
+  const effectiveProfile = isPlatformPost ? null : profile;
+
   const locationText = (() => {
-    const parts = [profile?.location, profile?.country].filter(Boolean);
+    if (!effectiveProfile) return null;
+    const parts = [effectiveProfile.location, effectiveProfile.country].filter(Boolean);
     return parts.length > 0 ? parts.join(", ") : null;
   })();
 
   const joinedText = (() => {
-    if (profile?.created_at) {
+    if (effectiveProfile?.created_at) {
       try {
-        const d = new Date(profile.created_at);
+        const d = new Date(effectiveProfile.created_at);
         return `${t("advertiser.joined", "Joined")} ${d.toLocaleString("default", { month: "short", year: "numeric" })}`;
       } catch {}
     }
@@ -335,10 +341,10 @@ export default function AdvertiserHoverCard({
                 <Avatar
                   src={avatarSrc}
                   name={displayName}
-                  email={profile?.email}
+                  email={effectiveProfile?.email}
                   size={88}
                   alt={displayName}
-                  gender={profile?.gender}
+                  gender={effectiveProfile?.gender}
                   shape="rounded-rect"
                 />
               </div>
@@ -351,16 +357,18 @@ export default function AdvertiserHoverCard({
                       title={t("advertiser.verifiedAccount", "Verified Account")}
                     />
                   )}
-                  <RoleStarBadges
-                    email={profile?.email}
-                    isCareer={profile?.is_career}
-                    isAffiliate={profile?.is_affiliate}
-                    affiliateRole={profile?.affiliate_role}
-                    size={14}
-                    variant="compact"
-                    suppressTooltip
-                    onBadgeClick={handleRoleBadgeClick}
-                  />
+                  {effectiveProfile && (
+                    <RoleStarBadges
+                      email={effectiveProfile.email}
+                      isCareer={effectiveProfile.is_career}
+                      isAffiliate={effectiveProfile.is_affiliate}
+                      affiliateRole={effectiveProfile.affiliate_role}
+                      size={14}
+                      variant="compact"
+                      suppressTooltip
+                      onBadgeClick={handleRoleBadgeClick}
+                    />
+                  )}
                 </div>
                 <div className={styles.popoverHandle} dir="ltr">{handleText}</div>
               </div>

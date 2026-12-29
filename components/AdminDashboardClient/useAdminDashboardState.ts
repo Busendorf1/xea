@@ -11,6 +11,8 @@ import { useAdminCampaignAndUserActions } from "./useAdminCampaignAndUserActions
 import { useAdminDialog } from "@/components/ui/AdminDialog";
 import { useAdminDataAndSupport } from "./useAdminDataAndSupport";
 import type { AdminNotificationTarget } from "@/lib/targeting/behavioralSegmentDefs";
+import type { Ad } from "@/components/MyAds/types";
+import { getAdPostStyleLabel } from "./adminMetricsHelpers";
 
 export function useAdminDashboardState() {
   const { theme, setTheme } = useTheme();
@@ -45,13 +47,10 @@ export function useAdminDashboardState() {
   // Help Center Tickets State
   const [helpTickets, setHelpTickets] = useState<any[]>([]);
   const [helpTicketsCount, setHelpTicketsCount] = useState(0);
+  const [helpTicketsHasMore, setHelpTicketsHasMore] = useState<boolean | undefined>(undefined);
+  const [openHelpTicketsCount, setOpenHelpTicketsCount] = useState<number | null>(null);
   const [helpTicketsPage, setHelpTicketsPage] = useState(0);
   const [helpTicketSearch, setHelpTicketSearch] = useState("");
-  const [replyingTicket, setReplyingTicket] = useState<any | null>(null);
-
-  // Help ticket reply state
-  const [replyText, setReplyText] = useState("");
-  const [replyLoading, setReplyLoading] = useState(false);
 
   // Reported Ads State
   const [reportedAds, setReportedAds] = useState<any[]>([]);
@@ -79,6 +78,15 @@ export function useAdminDashboardState() {
   // Search Filters
   const [searchQuery, setSearchQuery] = useState("");
   const [usersFilter, setUsersFilter] = useState("");
+  const [activeAdsFilter, setActiveAdsFilter] = useState("all");
+  const [deliveryControlAd, setDeliveryControlAd] = useState<any | null>(null);
+  const [rolloverSweepLoading, setRolloverSweepLoading] = useState(false);
+  const [selectedActiveAdIds, setSelectedActiveAdIds] = useState<string[]>([]);
+  const [bulkDeliveryLoading, setBulkDeliveryLoading] = useState(false);
+
+  useEffect(() => {
+    setSelectedActiveAdIds([]);
+  }, [activeTab, activeAdsPage, activeAdsFilter, searchQuery]);
 
   // Modal / Detail States
   const [selectedUser, setSelectedUser] = useState<any | null>(null);
@@ -239,6 +247,7 @@ export function useAdminDashboardState() {
     setAdActionLoading,
     searchQuery,
     setSearchQuery,
+    activeAdsFilter,
     setDlqLoading,
     setDlqJobs,
     setDlqCount,
@@ -250,10 +259,7 @@ export function useAdminDashboardState() {
     helpTicketSearch,
     setHelpTicketSearch,
     setHelpTicketsCount,
-    replyText,
-    setReplyText,
-    setReplyingTicket,
-    setReplyLoading,
+    setHelpTicketsHasMore,
     notificationTarget,
     notificationTargetEmail,
     setNotificationTargetEmail,
@@ -416,15 +422,14 @@ export function useAdminDashboardState() {
     activeHighlightsCount,
     helpTickets,
     helpTicketsCount,
+    setHelpTicketsCount,
+    helpTicketsHasMore,
+    openHelpTicketsCount,
+    setOpenHelpTicketsCount,
     helpTicketsPage,
     setHelpTicketsPage,
     helpTicketSearch,
     setHelpTicketSearch,
-    replyingTicket,
-    setReplyingTicket,
-    replyText,
-    setReplyText,
-    replyLoading,
     reportedAds,
     reportedAdsCount,
     reportedAdsPage,
@@ -453,6 +458,98 @@ export function useAdminDashboardState() {
     setSearchQuery,
     usersFilter,
     setUsersFilter,
+    activeAdsFilter,
+    setActiveAdsFilter,
+    deliveryControlAd,
+    setDeliveryControlAd,
+    rolloverSweepLoading,
+    handleRunRolloverSweep: async () => {
+      if (rolloverSweepLoading) return;
+      setRolloverSweepLoading(true);
+      try {
+        const res = await fetch("/api/admin/campaigns", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "run_rollover_sweep", payload: {} }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data?.error || "Rollover sweep failed");
+        await alertDialog(data?.message || "Rollover sweep finished.", "Rollover Batch");
+        if (activeTab === "active-ads") {
+          dataAndSupport.handleRefresh();
+        }
+      } catch (err: unknown) {
+        await alertDialog(err instanceof Error ? err.message : "Rollover sweep failed.", "Error");
+      } finally {
+        setRolloverSweepLoading(false);
+      }
+    },
+    handleAdminDeliveryControlUpdated: async (adId: string, updated: Partial<Ad>, message: string) => {
+      setActiveAds((prev) =>
+        prev.map((a) => (String(a.id) === String(adId) ? { ...a, ...updated } : a))
+      );
+      await alertDialog(message, "Delivery Settings Updated");
+      if (activeTab === "active-ads") {
+        dataAndSupport.handleRefresh();
+      }
+    },
+    selectedActiveAdIds,
+    bulkDeliveryLoading,
+    toggleSelectActiveAd: (adId: string) => {
+      setSelectedActiveAdIds((prev) => {
+        if (prev.includes(adId)) return prev.filter((id) => id !== adId);
+        if (prev.length >= 50) return prev;
+        return [...prev, adId];
+      });
+    },
+    selectAllVisibleActiveAds: () => {
+      const eligible = activeAds
+        .filter((a) => {
+          const target = Math.max(0, Number(a?.impressions || 0));
+          const seen = Math.max(0, Number(a?.impression_count || 0));
+          const completed = Boolean(a?.completed_at) || (target > 0 && seen >= target);
+          const styleInfo = getAdPostStyleLabel(a);
+          return !completed && !styleInfo.isAdminPost && Number(a?.cost_per_impression || 0) > 0 && target > 0;
+        })
+        .map((a) => String(a.id));
+      setSelectedActiveAdIds(Array.from(new Set(eligible)).slice(0, 50));
+    },
+    clearSelectedActiveAds: () => setSelectedActiveAdIds([]),
+    handleBulkDeliveryControl: async (payload: {
+      extendDays?: number;
+      allowNewSignups?: boolean;
+      allowSmartBroadening?: boolean;
+      applyAll?: boolean;
+    }) => {
+      if (bulkDeliveryLoading || selectedActiveAdIds.length === 0) return;
+      setBulkDeliveryLoading(true);
+      try {
+        const res = await fetch("/api/admin/campaigns", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "bulk_update_delivery_control",
+            payload: {
+              adIds: selectedActiveAdIds.slice(0, 50),
+              ...payload,
+            },
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data?.error || "Bulk delivery control update failed");
+        if (data?.success !== false) {
+          setSelectedActiveAdIds([]);
+        }
+        await alertDialog(data?.message || "Bulk delivery update completed.", "Bulk Update");
+        if (activeTab === "active-ads") {
+          dataAndSupport.handleRefresh();
+        }
+      } catch (err: unknown) {
+        await alertDialog(err instanceof Error ? err.message : "Bulk delivery update failed.", "Error");
+      } finally {
+        setBulkDeliveryLoading(false);
+      }
+    },
     selectedUser,
     setSelectedUser,
     userActionSubmitting,

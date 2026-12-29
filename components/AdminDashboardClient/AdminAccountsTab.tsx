@@ -77,7 +77,7 @@ export const AdminAccountsTab = React.memo(function AdminAccountsTab({
         <button
           type="button"
           onClick={() => {
-            setUsersFilter && setUsersFilter("");
+            setUsersFilter?.("");
             setUsersPage(0);
           }}
           className={`${styles.btnAction} ${!usersFilter ? styles.btnSuccess : ""} ${styles.subTabActionBtn}`}
@@ -87,7 +87,7 @@ export const AdminAccountsTab = React.memo(function AdminAccountsTab({
         <button
           type="button"
           onClick={() => {
-            setUsersFilter && setUsersFilter("affiliates");
+            setUsersFilter?.("affiliates");
             setUsersPage(0);
           }}
           className={`${styles.btnAction} ${usersFilter === "affiliates" ? styles.btnSuccess : ""} ${styles.subTabActionBtn}`}
@@ -97,7 +97,7 @@ export const AdminAccountsTab = React.memo(function AdminAccountsTab({
         <button
           type="button"
           onClick={() => {
-            setUsersFilter && setUsersFilter("career");
+            setUsersFilter?.("career");
             setUsersPage(0);
           }}
           className={`${styles.btnAction} ${usersFilter === "career" ? styles.btnSuccess : ""} ${styles.subTabActionBtn}`}
@@ -107,7 +107,7 @@ export const AdminAccountsTab = React.memo(function AdminAccountsTab({
         <button
           type="button"
           onClick={() => {
-            setUsersFilter && setUsersFilter("monetized");
+            setUsersFilter?.("monetized");
             setUsersPage(0);
           }}
           className={`${styles.btnAction} ${usersFilter === "monetized" ? styles.btnSuccess : ""} ${styles.subTabActionBtn}`}
@@ -410,7 +410,7 @@ export const AdminAccountsTab = React.memo(function AdminAccountsTab({
                               disabled={userActionSubmitting}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                handleToggleAgent && handleToggleAgent(user, false);
+                                handleToggleAgent?.(user, false);
                               }}
                               title="Revoke official agent status"
                             >
@@ -425,7 +425,7 @@ export const AdminAccountsTab = React.memo(function AdminAccountsTab({
                               disabled={userActionSubmitting}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                handleToggleAgent && handleToggleAgent(user, true);
+                                handleToggleAgent?.(user, true);
                               }}
                               title="Make this user an official Agent"
                             >

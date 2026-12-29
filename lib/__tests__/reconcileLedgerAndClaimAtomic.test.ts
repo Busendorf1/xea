@@ -1,3 +1,4 @@
+import { resolveNewEdgeSharedFallback } from "./helpers/edgeNewSharedMocks";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -63,6 +64,8 @@ function loadEdgeModule(
     if (specifier === "../_shared/bufferShards.ts") {
       return loadRealSharedBufferShards();
     }
+    const sharedFallback = resolveNewEdgeSharedFallback(relPath, specifier, moduleExports);
+    if (sharedFallback) return sharedFallback;
     throw new Error(`Unexpected import in ${relPath}: ${specifier}`);
   };
 

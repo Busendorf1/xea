@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import redisConnection, { isRedisReady } from "@/lib/redis";
+import { deleteRedisKeysClusterSafe } from "@/lib/redis/clusterKeys";
 import * as redisMod from "@/lib/redis";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
@@ -94,11 +95,12 @@ export async function invalidateWithdrawalSyncCaches(emailLower: string): Promis
   if (typeof (redisConnection as any).incr === "function") {
     ops.push(redisConnection.incr(`statement:ver:${emailLower}`).catch(() => {}));
   }
-  if (typeof (redisConnection as any).del === "function") {
+  if (typeof (redisConnection as any).del === "function" || typeof (redisConnection as any).pipeline === "function") {
     ops.push(
-      redisConnection
-        .del(`statement:withdrawals:${emailLower}`, `statement:all:${emailLower}`)
-        .catch(() => {})
+      deleteRedisKeysClusterSafe(redisConnection, [
+        `statement:withdrawals:${emailLower}`,
+        `statement:all:${emailLower}`,
+      ])
     );
   }
   await Promise.all(ops);

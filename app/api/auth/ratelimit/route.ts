@@ -24,7 +24,35 @@ async function clearRateLimitKeys(): Promise<number> {
       );
       cursor = nextCursor;
       if (keys.length > 0) {
-        deletedCount += await redisConnection.del(...keys);
+        const uniqueKeys: string[] = Array.from(new Set(keys.filter(Boolean)));
+        if (typeof (redisConnection as any).pipeline === "function") {
+          const pipe = (redisConnection as any).pipeline();
+          if (pipe && typeof pipe.del === "function" && typeof pipe.exec === "function") {
+            for (const key of uniqueKeys) {
+              pipe.del(key);
+            }
+            const execRes = await pipe.exec();
+            if (Array.isArray(execRes)) {
+              for (const entry of execRes) {
+                if (Array.isArray(entry)) {
+                  const [err, val] = entry;
+                  if (!err && Number.isFinite(Number(val))) deletedCount += Number(val);
+                } else if (Number.isFinite(Number(entry))) {
+                  deletedCount += Number(entry);
+                }
+              }
+            }
+            continue;
+          }
+        }
+        const settled = await Promise.allSettled(
+          uniqueKeys.map((k) => Promise.resolve().then(() => redisConnection.del(k)))
+        );
+        for (const res of settled) {
+          if (res.status === "fulfilled" && Number.isFinite(Number(res.value))) {
+            deletedCount += Number(res.value);
+          }
+        }
       }
     } while (cursor !== "0");
   } catch {}

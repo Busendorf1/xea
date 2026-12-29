@@ -683,7 +683,9 @@ describe("Step 6 — P1 Payments, Webhooks, Seals, Pause/Lockdown, PII Stripping
 
   describe("4. Hardcoded - 35 Removal, Dropped Refunds & Settlement Checks", () => {
     it("cron/process-payouts contains zero hardcoded '- 35' fallbacks", () => {
-      const cronSrc = readRepoFile("app/api/cron/process-payouts/route.ts");
+      const cronRouteSrc = readRepoFile("app/api/cron/process-payouts/route.ts");
+      const cronSrc = `${cronRouteSrc}\n${readRepoFile("lib/services/payoutDispatcherService.ts")}`;
+      expect(cronRouteSrc).toContain("runPayoutDispatchCycle");
       expect(cronSrc).not.toMatch(/-\s*35\b/);
       expect(cronSrc).toContain("resolveCanonicalPayoutNetAmount");
       expect(cronSrc).toContain("PayoutProvider.calculateTransferFee");
@@ -1466,7 +1468,9 @@ describe("Step 6 — P1 Payments, Webhooks, Seals, Pause/Lockdown, PII Stripping
       expect(procSrc).toContain('.eq("is_active", true)');
       expect(procSrc).toContain("adminRoleRow?.is_active === true");
 
-      const cronSrc = readRepoFile("app/api/cron/process-payouts/route.ts");
+      const cronRouteSrc = readRepoFile("app/api/cron/process-payouts/route.ts");
+      const cronSrc = `${cronRouteSrc}\n${readRepoFile("lib/services/payoutDispatcherService.ts")}`;
+      expect(cronRouteSrc).toContain("runPayoutDispatchCycle");
       expect(cronSrc).toContain("email, country, ad_account_status");
       expect(cronSrc).toContain("userCountryByEmail");
 

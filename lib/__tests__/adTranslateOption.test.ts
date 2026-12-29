@@ -251,8 +251,20 @@ describe("On-demand Translate Ad option (web)", () => {
     const bmItemSrc = read("components/Feed/BookmarkFeedItem.tsx");
     expect(bmItemSrc).toContain("useInlineTranslation");
     expect(bmItemSrc).toContain('scope: "pitch_message"');
+    expect(bmItemSrc).toContain('scope: "bookmark_message"');
+    expect(bmItemSrc).toContain("bookmarkTranslation.toggleTranslate()");
     expect(bmItemSrc).toContain("PitchOptionsMenu");
     expect(bmItemSrc).toContain("allowReport={true}");
+
+    const bmNudgeSrc = read("components/Feed/BookmarkNudgeStrip.tsx");
+    expect(bmNudgeSrc).toContain("useInlineTranslation");
+    expect(bmNudgeSrc).toContain('scope: "bookmark_message"');
+    expect(bmNudgeSrc).toContain("reminderTranslation.toggleTranslate()");
+
+    const bmModalSrc = read("components/MyAds/BookmarkReminderModal.tsx");
+    expect(bmModalSrc).toContain("useInlineTranslation");
+    expect(bmModalSrc).toContain('scope: "bookmark_message"');
+    expect(bmModalSrc).toContain("lastMsgTranslation.toggleTranslate()");
 
     const pitchPageSrc = read("components/PitchRequests/PitchRequestsPage.tsx");
     expect(pitchPageSrc).toContain("useInlineTranslation");

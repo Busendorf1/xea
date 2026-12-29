@@ -1,3 +1,4 @@
+import { resolveNewEdgeSharedFallback } from "./helpers/edgeNewSharedMocks";
 import fs from "node:fs";
 import path from "node:path";
 import ts from "typescript";
@@ -95,6 +96,14 @@ function loadEdgeServeHandler(
         env: mocks.env,
       });
     }
+    if (specifier === "./savedAudience.ts") {
+      return {
+        handleSavedAudienceSummaryEdge: async () => new Response(JSON.stringify({ success: true })),
+        handleSavedAudienceCountEdge: async () => new Response(JSON.stringify({ success: true })),
+      };
+    }
+    const sharedFallback = resolveNewEdgeSharedFallback(relPath, specifier, mocks.moduleExports);
+    if (sharedFallback) return sharedFallback;
     throw new Error(`Unexpected import in ${relPath}: ${specifier}`);
   };
 
@@ -157,6 +166,14 @@ function loadEdgeModule(
         env: mocks.env,
       });
     }
+    if (specifier === "./savedAudience.ts") {
+      return {
+        handleSavedAudienceSummaryEdge: async () => new Response(JSON.stringify({ success: true })),
+        handleSavedAudienceCountEdge: async () => new Response(JSON.stringify({ success: true })),
+      };
+    }
+    const sharedFallback = resolveNewEdgeSharedFallback(relPath, specifier, mocks.moduleExports);
+    if (sharedFallback) return sharedFallback;
     throw new Error(`Unexpected import in ${relPath}: ${specifier}`);
   };
 
@@ -2049,6 +2066,13 @@ describe("Recommendation #1: Edge earn-payout & campaigns-action action allowlis
             handleRequestLanguageEdge: makeStub("request_language"),
             handleWithdrawLanguageRequestEdge: makeStub("withdraw_language_request"),
           },
+          "./helpCenter.ts": {
+            handleCreateHelpTicketEdge: makeStub("create_help_ticket"),
+            handleGetHelpTicketDetailEdge: makeStub("get_help_ticket_detail"),
+            handleGetHelpTicketsEdge: makeStub("get_help_tickets"),
+            handleReopenHelpTicketEdge: makeStub("reopen_help_ticket"),
+            handleReplyHelpTicketEdge: makeStub("reply_help_ticket"),
+          },
           "./profile.ts": {
             fetchProfileData: vi.fn(async () => ({ ok: true, data: {}, rawUserRow: null })),
             handleCheckUsername: makeStub("check_username"),
@@ -2135,6 +2159,11 @@ describe("Recommendation #1: Edge earn-payout & campaigns-action action allowlis
         ["get_profile", "get_profile"],
         ["lock", "lock"],
         ["request_language", "request_language"],
+        ["get_help_tickets", "get_help_tickets"],
+        ["get_help_ticket_detail", "get_help_ticket_detail"],
+        ["create_help_ticket", "create_help_ticket"],
+        ["reply_help_ticket", "reply_help_ticket"],
+        ["reopen_help_ticket", "reopen_help_ticket"],
       ];
       for (const [action, expectedRl] of aliasCases) {
         ctx.checkEdgeRateLimit.mockClear();
@@ -2156,6 +2185,521 @@ describe("Recommendation #1: Edge earn-payout & campaigns-action action allowlis
       );
       expect(res.status).toBe(403);
       expect((await res.json()).code).toBe("IP_BLOCKED");
+    });
+
+    it("routes all 5 Help Center actions through real helpCenter.ts handlers and validates input before DB writes", async () => {
+      const validTicketId = "11111111-1111-4111-8111-111111111111";
+      const checkHelpRl = vi.fn(async () => ({ allowed: true, remaining: 5, retryAfter: 0 }));
+      const rpcSpy = vi.fn(async (fnName: string): Promise<{ data: unknown; error: unknown }> => {
+        if (fnName === "create_help_ticket_atomic") {
+          return {
+            data: {
+              success: true,
+              deduplicated: false,
+              ticket: {
+                id: validTicketId,
+                category: "Payments",
+                subject: "Delayed payout",
+                message: "My withdrawal has been pending for over an hour now.",
+                status: "open",
+                created_at: "2026-12-28T10:00:00.000Z",
+              },
+            },
+            error: null,
+          };
+        }
+        if (fnName === "append_help_ticket_reply_atomic") {
+          return {
+            data: {
+              success: true,
+              ticket: {
+                id: validTicketId,
+                category: "Payments",
+                subject: "Delayed payout",
+                message: "My withdrawal has been pending for over an hour now.",
+                status: "open",
+                reply_count: 1,
+                created_at: "2026-12-28T10:00:00.000Z",
+              },
+              event: { id: "ev-reply-1", event_type: "user_reply" },
+            },
+            error: null,
+          };
+        }
+        if (fnName === "update_help_ticket_status_atomic") {
+          return {
+            data: {
+              success: true,
+              ticket: {
+                id: validTicketId,
+                category: "Payments",
+                subject: "Delayed payout",
+                message: "My withdrawal has been pending for over an hour now.",
+                status: "reopened",
+                created_at: "2026-12-28T10:00:00.000Z",
+              },
+            },
+            error: null,
+          };
+        }
+        return { data: null, error: null };
+      });
+      const maybeSingleResults: Array<{ data: unknown; error: unknown }> = [];
+      const eventRowsByCall: Array<Array<Record<string, unknown>>> = [];
+      const sb = {
+        rpc: rpcSpy,
+        from: (table: string) => {
+          const chain: Record<string, unknown> = {};
+          for (const m of ["select", "eq", "or", "order", "gte"]) {
+            chain[m] = () => chain;
+          }
+          chain.limit = async () => ({
+            data:
+              table === "help_tickets"
+                ? [
+                    {
+                      id: validTicketId,
+                      category: "Payments",
+                      subject: "Help check",
+                      message: "Checking help ticket listing normalization.",
+                      status: "open",
+                      created_at: "2026-12-28T10:00:00.000Z",
+                    },
+                  ]
+                : table === "help_ticket_events"
+                ? eventRowsByCall.shift() ?? []
+                : [],
+            error: null,
+          });
+          chain.maybeSingle = async () => maybeSingleResults.shift() ?? { data: null, error: null };
+          return chain;
+        },
+      };
+      const helpCenterMod = loadEdgeModule("supabase/functions/user-action/helpCenter.ts", {
+        moduleExports: {
+          "../_shared/cors.ts": {
+            errorResponse: makeErrorResponse,
+            jsonResponse: makeJsonResponse,
+          },
+          "../_shared/rateLimit.ts": {
+            checkEdgeRateLimit: checkHelpRl,
+            upstashPipeline: vi.fn(async () => null),
+          },
+        },
+      });
+      const makeNoopStub = (name: string) => vi.fn(async () => makeJsonResponse({ handler: name }));
+      const handler = loadEdgeServeHandler("supabase/functions/user-action/index.ts", {
+        moduleExports: {
+          "https://esm.sh/@supabase/supabase-js@2": { createClient: vi.fn(() => sb) },
+          "../_shared/auth.ts": {
+            checkAccountBlockedEdge: vi.fn(async () => ({ blocked: false })),
+            getVerifiedUserEmail: vi.fn(async () => "user@test.com"),
+            getVerifiedUserIdentity: vi.fn(async () => ({ email: "user@test.com" })),
+            invalidateEdgeAuthCacheForUser: vi.fn(),
+          },
+          "../_shared/cors.ts": {
+            errorResponse: makeErrorResponse,
+            handleCorsOptions: () => new Response(null, { status: 204 }),
+            jsonResponse: makeJsonResponse,
+            withCors: (res: Response) => res,
+          },
+          "../_shared/rateLimit.ts": {
+            checkEdgeRateLimit: vi.fn(async () => ({ allowed: true, blockedIp: false, remaining: 89, retryAfter: 0 })),
+            upstashPipeline: vi.fn(async () => null),
+          },
+          "../_shared/securityControls.ts": {
+            checkEdgeSecurityControls: vi.fn(async () => ({ allowed: true, statusCode: 200 })),
+          },
+          "../_shared/walletPin.ts": { recordLocalWalletRevocationEdge: vi.fn() },
+          "../_shared/trafficTelemetry.ts": { scheduleEdgeTrafficRecord: vi.fn() },
+          "./agent.ts": {
+            handleAgentNetwork: makeNoopStub("agent_network"),
+            handleAgentOptOut: makeNoopStub("agent_opt_out"),
+            handleAgentRegister: makeNoopStub("agent_register"),
+          },
+          "./deactivation.ts": { handleDeactivateAccount: makeNoopStub("deactivate_account") },
+          "./monetization.ts": {
+            fetchMonetizationData: vi.fn(async () => ({ ok: true, data: {} })),
+            handleCancelMonetization: makeNoopStub("cancel_monetization"),
+            handleGetMonetization: makeNoopStub("get_monetization"),
+            handleResumeMonetization: makeNoopStub("resume_monetization"),
+          },
+          "./notificationsStatement.ts": {
+            fetchUnreadNotificationsCount: vi.fn(async () => 0),
+            handleDeleteNotifications: makeNoopStub("delete_notifications"),
+            handleGetNotifications: makeNoopStub("get_notifications"),
+            handleGetStatement: makeNoopStub("get_statement"),
+            handleMarkNotificationsRead: makeNoopStub("mark_notifications_read"),
+          },
+          "./pin.ts": {
+            handleWalletPinAction: makeNoopStub("wallet_pin_action"),
+            handleWalletPinStatus: makeNoopStub("wallet_pin_status"),
+          },
+          "./syncState.ts": { handleGetSyncStateEdge: makeNoopStub("get_sync_state") },
+          "./sessions.ts": {
+            handleListSessionsEdge: makeNoopStub("list_sessions"),
+            handleRevokeSessionEdge: makeNoopStub("revoke_session"),
+            extractDeviceIdEdge: vi.fn(() => ""),
+            hashDeviceIdEdge: vi.fn(async () => ""),
+          },
+          "./sessionHistory.ts": {
+            handleGetSessionHistoryEdge: makeNoopStub("get_session_history"),
+            handleSessionHeartbeatEdge: makeNoopStub("session_heartbeat"),
+          },
+          "./monetizeAnalytics.ts": {
+            handleGetMonetizationAnalyticsEdge: makeNoopStub("get_monetization_analytics"),
+          },
+          "./languageRequests.ts": {
+            handleGetLanguageRequestsEdge: makeNoopStub("get_language_requests"),
+            handleRequestLanguageEdge: makeNoopStub("request_language"),
+            handleWithdrawLanguageRequestEdge: makeNoopStub("withdraw_language_request"),
+          },
+          "./helpCenter.ts": helpCenterMod,
+          "./profile.ts": {
+            fetchProfileData: vi.fn(async () => ({ ok: true, data: {}, rawUserRow: null })),
+            handleCheckUsername: makeNoopStub("check_username"),
+            handleGetProfile: makeNoopStub("get_profile"),
+            handleRecalibrateLocation: makeNoopStub("recalibrate_location"),
+            handleUpdateProfile: makeNoopStub("update_profile"),
+          },
+        },
+      });
+
+      // get_help_tickets: invalid cursor -> 400; valid -> 200 normalized list
+      expect((await handler(makePostRequest({ action: "get_help_tickets", cursor: "bad-cursor" }))).status).toBe(400);
+      const listRes = await handler(makePostRequest({ action: "get_help_tickets", limit: 10 }));
+      expect(listRes.status).toBe(200);
+      const listJson = await listRes.json();
+      expect(listJson.tickets[0].reference_code).toBe("SUP-11111111");
+
+      // get_help_ticket_detail: invalid UUID -> 400; missing/unowned -> 404; valid filters out internal events
+      expect((await handler(makePostRequest({ action: "get_help_ticket_detail", ticketId: "not-a-uuid" }))).status).toBe(400);
+      maybeSingleResults.push({ data: null, error: null });
+      expect((await handler(makePostRequest({ action: "get_help_ticket_detail", ticketId: validTicketId }))).status).toBe(404);
+      maybeSingleResults.push({
+        data: {
+          id: validTicketId,
+          category: "Payments",
+          subject: "Delayed payout",
+          message: "My withdrawal has been pending for over an hour now.",
+          status: "replied",
+          created_at: "2026-12-28T10:00:00.000Z",
+        },
+        error: null,
+      });
+      eventRowsByCall.push([
+        { id: "ev-pub", ticket_id: validTicketId, actor_type: "admin", event_type: "admin_reply", message: "Looking into it", is_internal: false, created_at: "2026-12-28T10:05:00.000Z" },
+        { id: "ev-priv", ticket_id: validTicketId, actor_type: "admin", event_type: "note", message: "Internal fraud note", is_internal: true, created_at: "2026-12-28T10:04:00.000Z" },
+      ]);
+      const detailRes = await handler(makePostRequest({ action: "get_help_ticket_detail", ticketId: validTicketId }));
+      expect(detailRes.status).toBe(200);
+      const detailJson = await detailRes.json();
+      expect(detailJson.events).toHaveLength(1);
+      expect(detailJson.events[0].id).toBe("ev-pub");
+      expect(detailJson.events[0].actor_label).toBe("Support Team");
+
+      // create_help_ticket: disallowed markup (including username) & short subject rejected before RPC;
+      // spoofed IP sanitizes to "unknown"; valid -> 201
+      const badCreate = await handler(
+        makePostRequest({
+          action: "create_help_ticket",
+          category: "Payment / Earnings",
+          subject: "<script>alert(1)</script>",
+          message: "This message is definitely longer than twenty characters.",
+        })
+      );
+      expect(badCreate.status).toBe(400);
+      const badUsernameCreate = await handler(
+        makePostRequest({
+          action: "create_help_ticket",
+          username: "<script>alert(1)</script>",
+          category: "Payment / Earnings",
+          subject: "Valid subject",
+          message: "This message is definitely longer than twenty characters.",
+        })
+      );
+      expect(badUsernameCreate.status).toBe(400);
+      const shortCreate = await handler(
+        makePostRequest({
+          action: "create_help_ticket",
+          category: "Payment / Earnings",
+          subject: "Hi",
+          message: "This message is definitely longer than twenty characters.",
+        })
+      );
+      expect(shortCreate.status).toBe(400);
+      expect(rpcSpy).not.toHaveBeenCalled();
+
+      checkHelpRl.mockClear();
+      const okCreate = await handler(
+        makePostRequest(
+          {
+            action: "create_help_ticket",
+            category: "Payment / Earnings",
+            subject: "Delayed payout",
+            message: "My withdrawal has been pending for over an hour now.",
+          },
+          { "cf-connecting-ip": "spoofed_junk_key" }
+        )
+      );
+      expect(okCreate.status).toBe(201);
+      expect(checkHelpRl).toHaveBeenCalledWith("helpcenter:create_ip:unknown", 20, 3600, {
+        clientIp: "unknown",
+      });
+      expect(rpcSpy).toHaveBeenCalledWith("create_help_ticket_atomic", expect.objectContaining({ p_user_email: "user@test.com" }));
+
+      // reply_help_ticket & reopen_help_ticket reject bad UUID / empty message / disallowed markup before RPC;
+      // valid calls invoke their atomic RPCs
+      rpcSpy.mockClear();
+      expect((await handler(makePostRequest({ action: "reply_help_ticket", ticketId: "bad", message: "hello" }))).status).toBe(400);
+      expect((await handler(makePostRequest({ action: "reply_help_ticket", ticketId: validTicketId, message: "   " }))).status).toBe(400);
+      expect((await handler(makePostRequest({ action: "reply_help_ticket", ticketId: validTicketId, message: "<img src=x onerror=alert(1)>" }))).status).toBe(400);
+      expect((await handler(makePostRequest({ action: "reopen_help_ticket", ticketId: "bad", reason: "still broken" }))).status).toBe(400);
+      expect((await handler(makePostRequest({ action: "reopen_help_ticket", ticketId: validTicketId, reason: "javascript:alert(1)" }))).status).toBe(400);
+      expect(rpcSpy).not.toHaveBeenCalled();
+
+      const okReply = await handler(
+        makePostRequest({ action: "reply_help_ticket", ticketId: validTicketId, message: "Here is my bank reference." })
+      );
+      expect(okReply.status).toBe(200);
+      expect(rpcSpy).toHaveBeenCalledWith(
+        "append_help_ticket_reply_atomic",
+        expect.objectContaining({ p_ticket_id: validTicketId, p_actor_email: "user@test.com", p_is_internal: false })
+      );
+
+      const okReopen = await handler(
+        makePostRequest({ action: "reopen_help_ticket", ticketId: validTicketId, reason: "Issue came back." })
+      );
+      expect(okReopen.status).toBe(200);
+      expect(rpcSpy).toHaveBeenCalledWith(
+        "update_help_ticket_status_atomic",
+        expect.objectContaining({ p_ticket_id: validTicketId, p_actor_email: "user@test.com", p_new_status: "reopened" })
+      );
+
+      // Non-string status/priority objects with broken toString must not throw 500
+      const weirdListRes = await handler(
+        new Request("https://example.supabase.co/functions/v1/test", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: '{"action":"get_help_tickets","status":{"toString":null}}',
+        })
+      );
+      expect(weirdListRes.status).toBe(200);
+      const weirdCreateRes = await handler(
+        new Request("https://example.supabase.co/functions/v1/test", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "create_help_ticket",
+            category: "Payment / Earnings",
+            subject: "Valid priority fallback",
+            message: "This message is definitely longer than twenty characters.",
+            priority: { toString: null },
+          }).replace('"priority":{}', '"priority":{"toString":null}'),
+        })
+      );
+      expect(weirdCreateRes.status).toBe(201);
+
+      // create_help_ticket enforces 429 when user or IP rate limit rejects
+      checkHelpRl.mockResolvedValueOnce({ allowed: false, remaining: 0, retryAfter: 55 });
+      const user429 = await handler(
+        makePostRequest({
+          action: "create_help_ticket",
+          category: "Payment / Earnings",
+          subject: "Rate limited ticket",
+          message: "This message is definitely longer than twenty characters.",
+        })
+      );
+      expect(user429.status).toBe(429);
+      expect((await user429.json()).retryAfter).toBe(55);
+
+      checkHelpRl
+        .mockResolvedValueOnce({ allowed: true, remaining: 4, retryAfter: 0 })
+        .mockResolvedValueOnce({ allowed: false, remaining: 0, retryAfter: 77 });
+      const ip429 = await handler(
+        makePostRequest({
+          action: "create_help_ticket",
+          category: "Payment / Earnings",
+          subject: "IP limited ticket",
+          message: "This message is definitely longer than twenty characters.",
+        })
+      );
+      expect(ip429.status).toBe(429);
+      expect((await ip429.json()).retryAfter).toBe(77);
+
+      // RPC success:false code mapping & non-compat RPC 500
+      rpcSpy.mockResolvedValueOnce({
+        data: { success: false, code: "RATE_LIMIT", error: "Daily cap hit" },
+        error: null,
+      });
+      expect(
+        (
+          await handler(
+            makePostRequest({
+              action: "create_help_ticket",
+              category: "Payment / Earnings",
+              subject: "RPC capped ticket",
+              message: "This message is definitely longer than twenty characters.",
+            })
+          )
+        ).status
+      ).toBe(429);
+      rpcSpy.mockResolvedValueOnce({
+        data: { success: false, code: "NOT_FOUND", error: "Missing" },
+        error: null,
+      });
+      expect(
+        (
+          await handler(
+            makePostRequest({ action: "reply_help_ticket", ticketId: validTicketId, message: "Hello" })
+          )
+        ).status
+      ).toBe(404);
+      rpcSpy.mockResolvedValueOnce({
+        data: { success: false, code: "FORBIDDEN", error: "Denied" },
+        error: null,
+      });
+      expect(
+        (
+          await handler(
+            makePostRequest({ action: "reopen_help_ticket", ticketId: validTicketId, reason: "Retry" })
+          )
+        ).status
+      ).toBe(403);
+      rpcSpy.mockResolvedValueOnce({
+        data: null,
+        error: { code: "XX000", message: "internal failure" },
+      });
+      expect(
+        (
+          await handler(
+            makePostRequest({
+              action: "create_help_ticket",
+              category: "Payment / Earnings",
+              subject: "RPC 500 test",
+              message: "This message is definitely longer than twenty characters.",
+            })
+          )
+        ).status
+      ).toBe(500);
+
+      // Schema-compatibility fallback paths (PGRST202 / 42703) tested directly on helpCenterMod
+      const createFallbackSb = (mode: "err" | "capped" | "ok") => ({
+        rpc: vi.fn(async () => ({ data: null, error: { code: "PGRST202", message: "Could not find the function" } })),
+        from: () => {
+          const chain: Record<string, unknown> = {};
+          for (const m of ["select", "eq", "gte"]) chain[m] = () => chain;
+          chain.limit = async () =>
+            mode === "err"
+              ? { data: null, error: { message: "db outage" } }
+              : mode === "capped"
+              ? { data: [{ id: "1" }, { id: "2" }, { id: "3" }, { id: "4" }, { id: "5" }], error: null }
+              : { data: [{ id: "1" }], error: null };
+          chain.insert = () => ({
+            select: () => ({
+              maybeSingle: async () => ({
+                data: {
+                  id: validTicketId,
+                  category: "Payments",
+                  subject: "Legacy insert",
+                  message: "Legacy fallback insert path test message.",
+                  status: "open",
+                  created_at: "2026-12-28T10:00:00.000Z",
+                },
+                error: null,
+              }),
+            }),
+          });
+          return chain;
+        },
+      });
+      const createEdge = helpCenterMod.handleCreateHelpTicketEdge as (
+        sbArg: unknown,
+        email: string,
+        req: Request,
+        body: Record<string, unknown>
+      ) => Promise<Response>;
+      const replyEdge = helpCenterMod.handleReplyHelpTicketEdge as (
+        sbArg: unknown,
+        email: string,
+        body: Record<string, unknown>
+      ) => Promise<Response>;
+      const reopenEdge = helpCenterMod.handleReopenHelpTicketEdge as (
+        sbArg: unknown,
+        email: string,
+        body: Record<string, unknown>
+      ) => Promise<Response>;
+      const listEdge = helpCenterMod.handleGetHelpTicketsEdge as (
+        sbArg: unknown,
+        email: string,
+        body: Record<string, unknown>
+      ) => Promise<Response>;
+      const createPayload = {
+        category: "Payment / Earnings",
+        subject: "Legacy fallback test",
+        message: "This message is definitely longer than twenty characters.",
+      };
+      expect((await createEdge(createFallbackSb("err"), "user@test.com", makePostRequest(createPayload), createPayload)).status).toBe(500);
+      expect((await createEdge(createFallbackSb("capped"), "user@test.com", makePostRequest(createPayload), createPayload)).status).toBe(429);
+      expect((await createEdge(createFallbackSb("ok"), "user@test.com", makePostRequest(createPayload), createPayload)).status).toBe(201);
+
+      const legacyStatusSb = (status: string, dbError: unknown = null) => ({
+        rpc: vi.fn(async () => ({ data: null, error: { code: "42883", message: "function does not exist" } })),
+        from: () => {
+          const chain: Record<string, unknown> = {};
+          for (const m of ["select", "eq", "update"]) chain[m] = () => chain;
+          chain.maybeSingle = async () =>
+            dbError
+              ? { data: null, error: dbError }
+              : {
+                  data: {
+                    id: validTicketId,
+                    category: "Payments",
+                    subject: "Legacy ticket",
+                    message: "Legacy ticket message body.",
+                    status,
+                    created_at: "2026-12-28T10:00:00.000Z",
+                  },
+                  error: null,
+                };
+          return chain;
+        },
+      });
+      expect((await replyEdge(legacyStatusSb("closed"), "user@test.com", { ticketId: validTicketId, message: "hi" })).status).toBe(400);
+      expect((await replyEdge(legacyStatusSb("open"), "user@test.com", { ticketId: validTicketId, message: "hi" })).status).toBe(503);
+      expect((await reopenEdge(legacyStatusSb("open"), "user@test.com", { ticketId: validTicketId })).status).toBe(400);
+      expect((await reopenEdge(legacyStatusSb("resolved"), "user@test.com", { ticketId: validTicketId })).status).toBe(200);
+      expect((await reopenEdge(legacyStatusSb("resolved", { message: "boom" }), "user@test.com", { ticketId: validTicketId })).status).toBe(500);
+
+      let listCall = 0;
+      const legacyListSb = {
+        from: () => {
+          const chain: Record<string, unknown> = {};
+          for (const m of ["select", "eq", "or", "order"]) chain[m] = () => chain;
+          chain.limit = async () => {
+            listCall += 1;
+            return listCall === 1
+              ? { data: null, error: { code: "42703", message: "column reference_code does not exist" } }
+              : {
+                  data: [
+                    {
+                      id: validTicketId,
+                      category: "Payments",
+                      subject: "Legacy list",
+                      message: "Legacy list message body.",
+                      status: "open",
+                      created_at: "2026-12-28T10:00:00.000Z",
+                    },
+                  ],
+                  error: null,
+                };
+          };
+          return chain;
+        },
+      };
+      const legacyListRes = await listEdge(legacyListSb, "user@test.com", {});
+      expect(legacyListRes.status).toBe(200);
+      expect(listCall).toBe(2);
     });
 
     it("agentActions handleAgentOptOut rejects unknown optOutAction before Redis and canonicalizes aliases", async () => {

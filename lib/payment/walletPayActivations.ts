@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady, scanDeletePattern } from "@/lib/redis";
+import { deleteRedisKeysClusterSafe } from "@/lib/redis/clusterKeys";
 import { syncBiddedAdActivation } from "@/lib/ads/biddedAdsSync";
 import { assessAdDeliveryCapacity } from "@/lib/ads/capacityEstimator";
 import { invalidateAdBudgetCache } from "@/lib/impressions/budgetReservation";
@@ -23,6 +24,7 @@ import {
   isMissingColumnSelectError,
   mergeActiveAdEditCounters,
 } from "@/lib/ads/activeEditMerge";
+import { invalidateActiveRetargetAdvertisersCache } from "@/lib/ads/savedAudienceServer";
 
 export { isApprovalValidWithin72Hours, type WalletActivationParams };
 
@@ -182,6 +184,7 @@ export async function executeWalletActivation(
       } catch {}
     }
     let preservedBookmarkCount = Math.max(0, Number(cleanAd.bookmark_count || 0));
+    let preservedPinCount = Math.max(0, Number(cleanAd.pin_count || 0));
     if (isContinue) {
       try {
         const { count: liveBmCount } = await supabaseAdmin
@@ -192,18 +195,57 @@ export async function executeWalletActivation(
           preservedBookmarkCount = Math.max(preservedBookmarkCount, liveBmCount);
         }
       } catch {}
+      try {
+        if (typeof (supabaseAdmin as any)?.rpc === "function") {
+          const { data: drainedPin, error: pinDrainErr } = await (supabaseAdmin as any).rpc(
+            "drain_ad_pin_shards_for_ad",
+            { p_ad_id: adId }
+          );
+          if (
+            !pinDrainErr &&
+            drainedPin &&
+            typeof drainedPin === "object" &&
+            (drainedPin as any).success !== false &&
+            (drainedPin as any).found !== false &&
+            typeof (drainedPin as any).pinCount === "number" &&
+            Number.isFinite((drainedPin as any).pinCount)
+          ) {
+            preservedPinCount = Math.max(0, Number((drainedPin as any).pinCount));
+          }
+        }
+      } catch {}
     }
+    const prevExtUsedContinue = isContinue
+      ? Math.max(0, Math.min(30, Math.floor(Number(cleanAd.extension_days_used || 0))))
+      : 0;
+    const baseContinueDays = isContinue
+      ? prevExtUsedContinue > 0
+        ? Math.max(1, Math.min(90, Math.floor(Number(cleanAd.campaign_days || 1)) - prevExtUsedContinue))
+        : Math.max(1, Number(cleanAd.campaign_days || 1))
+      : undefined;
+    const freshContinueApprovedAt = new Date().toISOString();
     const activeAd: Record<string, any> = {
       ...cleanAd,
       mutual_targets: cleanAd.display_mutual_button !== false ? resolvedMutualTargets : [],
-      approved_at: adToPublish.approved_at || new Date().toISOString(),
+      approved_at: isContinue ? freshContinueApprovedAt : adToPublish.approved_at || freshContinueApprovedAt,
       admin_statement: null,
       is_paused: false,
       completed_at: null,
-      created_at: new Date().toISOString(),
+      created_at: freshContinueApprovedAt,
       ...(isContinue
         ? {
+            campaign_days: baseContinueDays,
+            scheduled_start_at: null,
+            scheduled_end_at: null,
+            extension_days_used: 0,
+            allow_new_signups: false,
+            allow_smart_broadening: true,
+            broadening_control_updated_at: null,
+            rollover_balance: 0,
+            daily_impression_count: 0,
+            last_reset_date: null,
             bookmark_count: preservedBookmarkCount,
+            ...("pin_count" in cleanAd ? { pin_count: preservedPinCount } : {}),
             is_rollover: false,
             broadening_stage: 0,
             rollover_started_at: null,
@@ -359,7 +401,7 @@ export async function executeWalletActivation(
             .filter(Boolean)
             .flatMap((em: string) => [`bookmark:summary:${em}`, `bookmark:ids:${em}`]);
           if (bmKeys.length > 0) {
-            await redisConnection.del(...bmKeys).catch(() => {});
+            await deleteRedisKeysClusterSafe(redisConnection, bmKeys, 200);
           }
         }
       } catch {}
@@ -368,6 +410,9 @@ export async function executeWalletActivation(
 
     const publishedAd = insertedRows?.[0] || activeAd;
     const effectiveAdId = String(publishedAd?.id || targetActiveAdId || adId);
+    if (existingActiveAd || publishedAd?.retarget_spec || (activeAd as any)?.retarget_spec) {
+      invalidateActiveRetargetAdvertisersCache();
+    }
     await syncBiddedAdActivation(
       supabaseAdmin,
       {
@@ -406,21 +451,20 @@ export async function executeWalletActivation(
         ? cacheMod.invalidateCachedProfile(emailLower)
         : Promise.resolve(),
       redisConnection.incr(`statement:ver:${emailLower}`).catch(() => {}),
-      redisConnection
-        .del(`statement:payments:${emailLower}`, `statement:all:${emailLower}`)
-        .catch(() => {}),
+      deleteRedisKeysClusterSafe(redisConnection, [
+        `statement:payments:${emailLower}`,
+        `statement:all:${emailLower}`,
+      ]),
       isRedisReady() ? invalidateAdBudgetCache(effectiveAdId) : Promise.resolve(),
       isRedisReady()
-        ? redisConnection
-            .del(
-              `ad:detail:${effectiveAdId}`,
-              `ad:public:status:${effectiveAdId}`,
-              ...(effectiveAdId !== String(adId)
-                ? [`ad:detail:${adId}`, `ad:public:status:${adId}`]
-                : []),
-              "campaigns:shared_pool:v1"
-            )
-            .catch(() => {})
+        ? deleteRedisKeysClusterSafe(redisConnection, [
+            `ad:detail:${effectiveAdId}`,
+            `ad:public:status:${effectiveAdId}`,
+            ...(effectiveAdId !== String(adId)
+              ? [`ad:detail:${adId}`, `ad:public:status:${adId}`]
+              : []),
+            "campaigns:shared_pool:v1",
+          ])
         : Promise.resolve(),
       isRedisReady() && typeof (redisConnection as any).incr === "function"
         ? redisConnection.incr("admin:campaigns:version").catch(() => {})

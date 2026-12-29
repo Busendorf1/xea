@@ -153,6 +153,7 @@ describe("Step 4 (P0-8, P0-9, P0-10) — Wallet PIN Step-Up Auth, Lockout Integr
       }));
       vi.doMock("@/lib/edgeRateLimit", () => ({
         checkRateLimit: vi.fn().mockResolvedValue({ allowed: true }),
+        getClientIp: vi.fn().mockReturnValue("127.0.0.1"),
       }));
       vi.doMock("@/lib/redis", () => ({
         default: {
@@ -397,6 +398,7 @@ describe("Step 4 (P0-8, P0-9, P0-10) — Wallet PIN Step-Up Auth, Lockout Integr
       vi.doMock("@/lib/auth0", () => ({ auth0: { getSession: vi.fn().mockResolvedValue(null) } }));
       vi.doMock("@/lib/edgeRateLimit", () => ({
         checkRateLimit: vi.fn().mockResolvedValue({ allowed: true }),
+        getClientIp: vi.fn().mockReturnValue("127.0.0.1"),
       }));
       vi.doMock("@/lib/redis", () => ({
         default: { set: vi.fn().mockResolvedValue("OK"), del: vi.fn().mockResolvedValue(1) },

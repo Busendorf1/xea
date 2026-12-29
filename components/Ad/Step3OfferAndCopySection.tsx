@@ -1,7 +1,10 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
+import { Upload, X, Loader2 } from "lucide-react";
 import { useI18n } from "@/lib/i18n/I18nProvider";
+import { showAppleAlert } from "@/components/ui/AppleAlert";
+import { uploadAdminMediaAsset } from "@/components/AdminDashboardClient/adminDirectUploadHelper";
 
 import CustomSelect from "@/components/ui/CustomSelect";
 import {
@@ -93,6 +96,40 @@ export default function Step3OfferAndCopySection({
   isAdmin,
 }: Step3OfferAndCopySectionProps) {
   const { t } = useI18n();
+  const [uploadingSponsorLogo, setUploadingSponsorLogo] = useState(false);
+
+  const handleSponsorLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
+    inputEl.value = "";
+    if (!file) return;
+    const isImage =
+      file.type.startsWith("image/") ||
+      /\.(jpg|jpeg|png|webp|gif|svg)$/i.test(file.name);
+    if (!isImage) {
+      showAppleAlert("Please select a valid image file for the logo.", "warning");
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      showAppleAlert("Logo image must be smaller than 8 MB.", "warning");
+      return;
+    }
+    setUploadingSponsorLogo(true);
+    try {
+      const uploadedUrl = await uploadAdminMediaAsset(
+        file,
+        "ad-media",
+        `${Date.now()}_sponsor_logo`
+      );
+      if (!uploadedUrl) throw new Error("Logo upload returned an empty URL.");
+      setFormSelections((prev) => ({ ...prev, customSponsorLogo: uploadedUrl }));
+    } catch (err: any) {
+      showAppleAlert(err?.message || "Failed to upload custom logo.", "warning");
+    } finally {
+      setUploadingSponsorLogo(false);
+    }
+  };
+
   const isWebsiteLinkAllowed = isCtaButtonAllowedForCategory(adType, "website");
   const isLongFormAllowed =
     adType !== "product_sales" &&
@@ -118,10 +155,11 @@ export default function Step3OfferAndCopySection({
           </div>
           <div className={styles.modernSectionBody}>
             <div className={styles.formGroup}>
-              <label className={styles.fieldLabelBold}>Custom Sponsor Name (Optional)</label>
+              <label className={styles.fieldLabelBold}>Custom Brand Name (Optional)</label>
               <input
                 type="text"
-                placeholder="e.g. ABC Ltd (defaults to Sponsored)"
+                maxLength={60}
+                placeholder="e.g. Paayh, Admin, Team (blank = Paayh)"
                 value={formSelections.customSponsorName}
                 onChange={(e) => setFormSelections((prev) => ({ ...prev, customSponsorName: e.target.value }))}
                 className={styles.inputBox}
@@ -131,9 +169,57 @@ export default function Step3OfferAndCopySection({
               <label className={styles.fieldLabelBold}>Custom Handle (Optional)</label>
               <input
                 type="text"
-                placeholder="e.g. @abc_ltd (defaults to @Sponsored)"
+                maxLength={60}
+                placeholder="e.g. @paayh (optional)"
                 value={formSelections.customSponsorHandle}
                 onChange={(e) => setFormSelections((prev) => ({ ...prev, customSponsorHandle: e.target.value }))}
+                className={styles.inputBox}
+              />
+            </div>
+            <div className={styles.formGroup}>
+              <label className={styles.fieldLabelBold}>Custom Logo (Upload or URL)</label>
+              <div className={styles.sponsorLogoRow}>
+                <label
+                  className={`${styles.sponsorLogoUploadBtn} ${
+                    uploadingSponsorLogo ? styles.sponsorLogoUploadBtnDisabled : ""
+                  }`}
+                >
+                  {uploadingSponsorLogo ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <Upload size={14} />
+                  )}
+                  <span>{uploadingSponsorLogo ? "Uploading..." : "Choose Logo Image..."}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    disabled={uploadingSponsorLogo}
+                    onChange={handleSponsorLogoUpload}
+                    className={styles.hiddenFileInput}
+                  />
+                </label>
+                {formSelections.customSponsorLogo?.trim() && (
+                  <div className={styles.sponsorLogoPreviewWrap}>
+                    <img
+                      src={formSelections.customSponsorLogo.trim()}
+                      alt="Custom sponsor logo preview"
+                      className={styles.sponsorLogoPreviewImg}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setFormSelections((prev) => ({ ...prev, customSponsorLogo: "" }))}
+                      className={styles.sponsorLogoClearBtn}
+                    >
+                      <X size={13} /> Clear
+                    </button>
+                  </div>
+                )}
+              </div>
+              <input
+                type="text"
+                placeholder="https://... (or upload image above)"
+                value={formSelections.customSponsorLogo || ""}
+                onChange={(e) => setFormSelections((prev) => ({ ...prev, customSponsorLogo: e.target.value }))}
                 className={styles.inputBox}
               />
             </div>

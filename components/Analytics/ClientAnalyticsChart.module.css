@@ -1,16 +1,16 @@
 /* components/Analytics/ClientAnalyticsChart.module.css */
 
 .chartOuter {
-  --ca-positive: #047857;
-  --ca-positive-bg: rgba(4, 120, 87, 0.11);
+  --ca-positive: var(--foreground);
+  --ca-positive-bg: rgba(0, 0, 0, 0.06);
   --ca-negative: var(--danger, #dc2626);
   --ca-negative-bg: rgba(220, 38, 38, 0.1);
   --ca-neutral-bg: rgba(110, 110, 115, 0.12);
-  --ca-stroke-up: #059669;
+  --ca-stroke-up: var(--foreground);
   --ca-stroke-down: #dc2626;
-  --ca-tag-bg-up: #047857;
+  --ca-tag-bg-up: var(--foreground);
   --ca-tag-bg-down: #dc2626;
-  --ca-tag-fg: #ffffff;
+  --ca-tag-fg: var(--background);
   --ca-surface-top: var(--surface-elevated);
   --ca-surface-bot: var(--card-bg);
   --ca-card-tint: var(--surface-elevated);
@@ -24,16 +24,16 @@
 }
 
 :global([data-theme='dark']) .chartOuter {
-  --ca-positive: #34d399;
-  --ca-positive-bg: rgba(52, 211, 153, 0.14);
+  --ca-positive: var(--foreground);
+  --ca-positive-bg: rgba(255, 255, 255, 0.1);
   --ca-negative: #f87171;
   --ca-negative-bg: rgba(248, 113, 113, 0.14);
   --ca-neutral-bg: rgba(152, 152, 157, 0.16);
-  --ca-stroke-up: #34d399;
+  --ca-stroke-up: var(--foreground);
   --ca-stroke-down: #f87171;
-  --ca-tag-bg-up: #34d399;
+  --ca-tag-bg-up: var(--foreground);
   --ca-tag-bg-down: #f87171;
-  --ca-tag-fg: #000000;
+  --ca-tag-fg: var(--background);
   --ca-surface-top: var(--surface-elevated);
   --ca-surface-bot: var(--card-bg);
   --ca-card-tint: var(--surface-elevated);
@@ -46,16 +46,16 @@
 
 @media (prefers-color-scheme: dark) {
   :global(:root:not([data-theme='white']):not([data-theme='light'])) .chartOuter {
-    --ca-positive: #34d399;
-    --ca-positive-bg: rgba(52, 211, 153, 0.14);
+    --ca-positive: var(--foreground);
+    --ca-positive-bg: rgba(255, 255, 255, 0.1);
     --ca-negative: #f87171;
     --ca-negative-bg: rgba(248, 113, 113, 0.14);
     --ca-neutral-bg: rgba(152, 152, 157, 0.16);
-    --ca-stroke-up: #34d399;
+    --ca-stroke-up: var(--foreground);
     --ca-stroke-down: #f87171;
-    --ca-tag-bg-up: #34d399;
+    --ca-tag-bg-up: var(--foreground);
     --ca-tag-bg-down: #f87171;
-    --ca-tag-fg: #000000;
+    --ca-tag-fg: var(--background);
     --ca-surface-top: var(--surface-elevated);
     --ca-surface-bot: var(--card-bg);
     --ca-card-tint: var(--surface-elevated);

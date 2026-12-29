@@ -42,24 +42,30 @@ export default function AdPerformanceChart({ ad, series, timeNow }: AdPerformanc
     if (metric === "clicks") {
       return {
         label: "Clicks",
-        stroke: "#10b981",
-        fillStart: "rgba(16, 185, 129, 0.30)",
-        fillEnd: "rgba(16, 185, 129, 0.02)",
+        stroke: "var(--foreground)",
+        fillStart: "var(--foreground)",
+        fillStartOpacity: 0.14,
+        fillEndOpacity: 0.01,
+        dash: undefined as string | undefined,
       };
     }
     if (metric === "ctr") {
       return {
         label: "CTR %",
-        stroke: "#f59e0b",
-        fillStart: "rgba(245, 158, 11, 0.30)",
-        fillEnd: "rgba(245, 158, 11, 0.02)",
+        stroke: "var(--foreground)",
+        fillStart: "var(--foreground)",
+        fillStartOpacity: 0.1,
+        fillEndOpacity: 0.0,
+        dash: "4 3" as string | undefined,
       };
     }
     return {
       label: "Views",
-      stroke: "#3b82f6",
-      fillStart: "rgba(59, 130, 246, 0.30)",
-      fillEnd: "rgba(59, 130, 246, 0.02)",
+      stroke: "var(--foreground)",
+      fillStart: "var(--foreground)",
+      fillStartOpacity: 0.18,
+      fillEndOpacity: 0.01,
+      dash: undefined as string | undefined,
     };
   }, [metric]);
 
@@ -148,11 +154,7 @@ export default function AdPerformanceChart({ ad, series, timeNow }: AdPerformanc
             {sparklinePath && (
               <path
                 d={sparklinePath}
-                fill="none"
-                stroke="#3b82f6"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
+                className={styles.perAdSparkPath}
               />
             )}
           </svg>
@@ -205,8 +207,8 @@ export default function AdPerformanceChart({ ad, series, timeNow }: AdPerformanc
             >
               <defs>
                 <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor={metricConfig.fillStart} />
-                  <stop offset="100%" stopColor={metricConfig.fillEnd} />
+                  <stop offset="0%" stopColor={metricConfig.fillStart} stopOpacity={metricConfig.fillStartOpacity} />
+                  <stop offset="100%" stopColor={metricConfig.fillStart} stopOpacity={metricConfig.fillEndOpacity} />
                 </linearGradient>
               </defs>
 
@@ -225,8 +227,9 @@ export default function AdPerformanceChart({ ad, series, timeNow }: AdPerformanc
                     x={chartGeometry.padLeft - 6}
                     y={tick.y + 3}
                     textAnchor="end"
-                    fontSize="9"
-                    fill="var(--text-muted, #94a3b8)"
+                    fontSize="10"
+                    fill="var(--text-muted)"
+                    className={styles.chartAxisText}
                   >
                     {metric === "ctr" ? `${tick.value.toFixed(1)}%` : Math.round(tick.value).toLocaleString()}
                   </text>
@@ -239,7 +242,8 @@ export default function AdPerformanceChart({ ad, series, timeNow }: AdPerformanc
                   d={chartGeometry.linePath}
                   fill="none"
                   stroke={metricConfig.stroke}
-                  strokeWidth={2}
+                  strokeWidth={1.75}
+                  strokeDasharray={metricConfig.dash}
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />
@@ -251,8 +255,8 @@ export default function AdPerformanceChart({ ad, series, timeNow }: AdPerformanc
                   y1={chartGeometry.padTop}
                   x2={activePoint.x}
                   y2={chartGeometry.padTop + chartGeometry.plotH}
-                  stroke={metricConfig.stroke}
-                  strokeOpacity={0.45}
+                  stroke="var(--foreground)"
+                  strokeOpacity={0.28}
                   strokeDasharray="3 3"
                   strokeWidth={1}
                 />
@@ -271,17 +275,18 @@ export default function AdPerformanceChart({ ad, series, timeNow }: AdPerformanc
                       cx={point.x}
                       cy={point.y}
                       r={isSelected ? 4 : 2.25}
-                      fill={isSelected ? metricConfig.stroke : "var(--card-bg, #0d0d0c)"}
-                      stroke={metricConfig.stroke}
-                      strokeWidth={1.75}
+                      fill={isSelected ? "var(--foreground)" : "var(--card-bg)"}
+                      stroke="var(--foreground)"
+                      strokeWidth={isSelected ? 2 : 1.5}
                     />
                     {showXAxisLabel && (
                       <text
                         x={point.x}
                         y={chartGeometry.height - 6}
                         textAnchor="middle"
-                        fontSize="9"
-                        fill={isSelected ? "var(--foreground)" : "var(--text-muted, #94a3b8)"}
+                        fontSize="10"
+                        fill={isSelected ? "var(--foreground)" : "var(--text-muted)"}
+                        className={styles.chartAxisText}
                       >
                         {formatShortDate(point.pt.date)}
                       </text>

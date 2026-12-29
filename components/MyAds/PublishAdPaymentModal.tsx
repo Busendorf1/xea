@@ -253,7 +253,7 @@ export default function PublishAdPaymentModal({
           {/* Modal Header */}
           <div className={styles.modalHeader}>
             <div className={styles.modalHeaderLeft}>
-              <Info size={22} color="var(--primary)" />
+              <Info size={20} className={styles.headerIcon} />
               <h3 className={styles.noticeModalTitle}>
                 {isContinueCampaign
                   ? step === "options" || isFree

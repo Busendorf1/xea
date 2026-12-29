@@ -268,11 +268,17 @@ export async function POST(request: NextRequest) {
       try {
         const { default: redisConnection, isRedisReady } = await import("@/lib/redis");
         if (isRedisReady()) {
-          const { evictAdFromRedisCategoryPools } = await import("@/lib/feed/categoryPoolKeys");
+          const [{ evictAdFromRedisCategoryPools }, { deleteRedisKeysClusterSafe }] =
+            await Promise.all([
+              import("@/lib/feed/categoryPoolKeys"),
+              import("@/lib/redis/clusterKeys"),
+            ]);
           await Promise.allSettled([
-            redisConnection
-              .del(`ad:detail:${adId}`, `ad:public:status:${adId}`, "campaigns:shared_pool:v1")
-              .catch(() => {}),
+            deleteRedisKeysClusterSafe(redisConnection, [
+              `ad:detail:${adId}`,
+              `ad:public:status:${adId}`,
+              "campaigns:shared_pool:v1",
+            ]),
             typeof (redisConnection as any).incr === "function"
               ? redisConnection.incr("admin:campaigns:version").catch(() => {})
               : Promise.resolve(),
@@ -341,11 +347,17 @@ export async function POST(request: NextRequest) {
         try {
           const { default: redisConnection, isRedisReady } = await import("@/lib/redis");
           if (isRedisReady()) {
-            const { evictAdFromRedisCategoryPools } = await import("@/lib/feed/categoryPoolKeys");
+            const [{ evictAdFromRedisCategoryPools }, { deleteRedisKeysClusterSafe }] =
+              await Promise.all([
+                import("@/lib/feed/categoryPoolKeys"),
+                import("@/lib/redis/clusterKeys"),
+              ]);
             await Promise.allSettled([
-              redisConnection
-                .del(`ad:detail:${adId}`, `ad:public:status:${adId}`, "campaigns:shared_pool:v1")
-                .catch(() => {}),
+              deleteRedisKeysClusterSafe(redisConnection, [
+                `ad:detail:${adId}`,
+                `ad:public:status:${adId}`,
+                "campaigns:shared_pool:v1",
+              ]),
               typeof (redisConnection as any).incr === "function"
                 ? redisConnection.incr("admin:campaigns:version").catch(() => {})
                 : Promise.resolve(),

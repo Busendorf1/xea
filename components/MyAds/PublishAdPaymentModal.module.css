@@ -26,17 +26,31 @@
   box-sizing: border-box;
   background: var(--card-bg);
   border: 1px solid var(--card-border);
-  border-radius: var(--radius-card, 22px);
-  padding: 1.5rem;
+  border-radius: 14px;
+  padding: 1.4rem 1.5rem;
   margin: auto;
   position: relative;
   display: flex;
   flex-direction: column;
   font-family: var(--font-geist-sans), "Geist", sans-serif;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.14);
 }
 
 :global([data-theme='dark']) .noticeModal {
   background: var(--surface-elevated, #0c0c0e);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .noticeModal {
+    background: var(--surface-elevated, #0c0c0e);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  }
+}
+
+.headerIcon {
+  color: var(--foreground);
+  flex-shrink: 0;
 }
 
 .modalHeader {
@@ -138,6 +152,12 @@
   background: rgba(255, 255, 255, 0.06);
 }
 
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .paymentOptionActive {
+    background: rgba(255, 255, 255, 0.06);
+  }
+}
+
 .optionLeft {
   display: flex;
   align-items: center;
@@ -219,12 +239,13 @@
   background: transparent;
   color: var(--foreground);
   border: 1px solid var(--card-border);
-  border-radius: 10px;
-  padding: 0.5rem 1.15rem;
-  font-size: 0.85rem;
-  font-weight: 500;
+  border-radius: 6px;
+  padding: 0.48rem 1rem;
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: var(--font-weight-medium, 500);
+  font-family: inherit;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: all 0.14s ease;
 }
 
 .modalCancelBtn:hover:not(:disabled) {
@@ -241,16 +262,17 @@
   background-color: var(--primary);
   border: 1px solid var(--primary);
   color: var(--background);
-  padding: 0.5rem 1.25rem;
-  border-radius: 10px;
-  font-size: 0.85rem;
-  font-weight: 700;
+  padding: 0.48rem 1.15rem;
+  border-radius: 6px;
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: var(--font-weight-semibold, 600);
+  font-family: inherit;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  transition: all 0.15s ease;
+  transition: all 0.14s ease;
 }
 
 .modalPrimaryBtn:hover:not(:disabled) {

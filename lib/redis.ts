@@ -1,17 +1,168 @@
-import Redis, { RedisOptions } from "ioredis";
+import Redis, { type ClusterOptions, type RedisOptions } from "ioredis";
+import {
+  groupRedisKeysByClusterShard,
+  isClusterSlotPipelineError,
+} from "./redis/clusterKeys";
+
+export interface ParsedRedisClusterConfig {
+  nodes: Array<{ host: string; port: number }>;
+  username?: string;
+  password?: string;
+  useTls: boolean;
+}
+
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function parseClusterEntry(entry: string): {
+  node: { host: string; port: number };
+  username?: string;
+  password?: string;
+  useTls: boolean;
+} | null {
+  const trimmed = entry.trim();
+  if (!trimmed) return null;
+
+  if (trimmed.includes("://")) {
+    try {
+      const u = new URL(trimmed);
+      if (u.protocol !== "redis:" && u.protocol !== "rediss:") return null;
+      const host = u.hostname.replace(/^\[|\]$/g, "");
+      if (!host) return null;
+      const rawPort = u.port ? Number(u.port) : 6379;
+      if (!Number.isInteger(rawPort) || rawPort < 1 || rawPort > 65535) return null;
+      return {
+        node: { host, port: rawPort },
+        username: u.username ? safeDecodeURIComponent(u.username) : undefined,
+        password: u.password ? safeDecodeURIComponent(u.password) : undefined,
+        useTls: u.protocol === "rediss:",
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  // Support bracketed IPv6 ([::1]:6379 or [::1]) and standard host[:port]
+  let host = "";
+  let portStr = "";
+  const ipv6Match = trimmed.match(/^\[([^\]]+)\](?::(\d+))?$/);
+  if (ipv6Match) {
+    host = ipv6Match[1].trim();
+    portStr = ipv6Match[2] || "";
+  } else {
+    const firstColon = trimmed.indexOf(":");
+    const lastColon = trimmed.lastIndexOf(":");
+    if (firstColon !== -1 && firstColon === lastColon) {
+      host = trimmed.slice(0, lastColon).trim();
+      portStr = trimmed.slice(lastColon + 1).trim();
+      if (!/^\d+$/.test(portStr)) return null;
+    } else if (firstColon === -1) {
+      host = trimmed;
+    } else {
+      return null;
+    }
+  }
+
+  if (!host) return null;
+  const port = portStr ? Number(portStr) : 6379;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return { node: { host, port }, useTls: false };
+}
+
+/**
+ * Parses opt-in Redis Cluster configuration from environment variables.
+ * Returns `{ nodes: [], useTls: false }` when cluster mode is not enabled so
+ * standalone Redis and Upstash URLs keep their exact default behavior.
+ *
+ * Supported opt-in env vars:
+ * - `REDIS_CLUSTER_URLS`: comma-separated `redis://`, `rediss://`, or `host[:port]` seed nodes
+ * - `REDIS_CLUSTER_MODE`: `"true"` / `"1"` to enable cluster mode from `REDIS_URL` or `REDIS_HOST`
+ *   (setting `"false"` / `"0"` explicitly forces standalone mode even if `REDIS_CLUSTER_URLS` is set)
+ */
+export function parseRedisClusterNodes(
+  env: Record<string, string | undefined> = process.env,
+  fallbackUrl?: string
+): ParsedRedisClusterConfig {
+  const rawMode = String(env.REDIS_CLUSTER_MODE || "").trim().toLowerCase();
+  if (rawMode === "false" || rawMode === "0") {
+    return { nodes: [], useTls: false };
+  }
+
+  const modeEnabled = rawMode === "true" || rawMode === "1";
+  const rawUrls = String(env.REDIS_CLUSTER_URLS || "").trim();
+
+  if (!rawUrls && !modeEnabled) {
+    return { nodes: [], useTls: false };
+  }
+
+  const candidates: string[] = rawUrls
+    ? rawUrls.split(",").map((s) => s.trim()).filter(Boolean)
+    : [];
+
+  if (candidates.length === 0 && modeEnabled) {
+    const singleUrl = String(env.REDIS_URL || fallbackUrl || "").trim();
+    if (singleUrl) {
+      candidates.push(singleUrl);
+    } else if (env.REDIS_HOST) {
+      const envPort = parseInt(env.REDIS_PORT || "6379", 10);
+      const validPort = Number.isInteger(envPort) && envPort >= 1 && envPort <= 65535 ? envPort : 6379;
+      candidates.push(`${env.REDIS_HOST}:${validPort}`);
+    }
+  }
+
+  const nodes: Array<{ host: string; port: number }> = [];
+  const seenNodes = new Set<string>();
+  let username: string | undefined;
+  let password: string | undefined;
+  let useTls = env.REDIS_TLS === "true" || env.REDIS_TLS === "1";
+
+  for (const entry of candidates) {
+    const parsed = parseClusterEntry(entry);
+    if (!parsed) continue;
+    const dedupeKey = `${parsed.node.host}:${parsed.node.port}`;
+    if (!seenNodes.has(dedupeKey)) {
+      seenNodes.add(dedupeKey);
+      nodes.push(parsed.node);
+    }
+    if (!username && parsed.username) username = parsed.username;
+    if (!password && parsed.password) password = parsed.password;
+    if (parsed.useTls) useTls = true;
+  }
+
+  if (nodes.length === 0) {
+    return { nodes: [], useTls: false };
+  }
+
+  if (!password && env.REDIS_PASSWORD) {
+    password = env.REDIS_PASSWORD;
+  }
+
+  return { nodes, username, password, useTls };
+}
 
 const redisHost = process.env.REDIS_HOST;
 const redisPort = parseInt(process.env.REDIS_PORT || "6379", 10);
 const redisPassword = process.env.REDIS_PASSWORD;
 const redisTls = process.env.REDIS_TLS === "true" || process.env.REDIS_TLS === "1";
 
-const hasExplicitRedisConfig = Boolean(process.env.REDIS_URL || redisHost);
+const isNextBuildPhase = (): boolean => process.env.NEXT_PHASE === "phase-production-build";
 
 const redisUrl = process.env.REDIS_URL || (redisHost && redisPassword
   ? `${redisTls ? "rediss" : "redis"}://:${encodeURIComponent(redisPassword)}@${redisHost}:${redisPort}`
   : (redisHost
     ? `${redisTls ? "rediss" : "redis"}://${redisHost}:${redisPort}`
     : (process.env.NODE_ENV === "production" ? "" : "redis://127.0.0.1:6379")));
+
+const clusterConfig = parseRedisClusterNodes(process.env, redisUrl);
+const isClusterMode = clusterConfig.nodes.length > 0;
+const hasExplicitRedisConfig = Boolean(process.env.REDIS_URL || redisHost || isClusterMode);
+
+export const isRedisClusterConfigured = (): boolean => isClusterMode;
 
 const globalForRedis = global as unknown as {
   redisRaw: Redis | undefined;
@@ -51,7 +202,7 @@ const redisOptions: RedisOptions = {
   keepAlive: 15000,      // Keep TCP socket alive over NAT firewalls and idle connections
   autoResubscribe: true,
   enableOfflineQueue: false, // Handled via safe proxy below so offline calls fail fast without queuing
-  lazyConnect: !process.env.RENDER, // Eager on persistent Render workers, lazy on serverless functions
+  lazyConnect: !process.env.RENDER || isNextBuildPhase(), // Eager on persistent Render workers, lazy on serverless/build
   retryStrategy(times: number) {
     // Continual exponential backoff with max 3s delay - NEVER stop reconnecting
     return Math.min(times * 250, 3000);
@@ -72,46 +223,108 @@ if (useTls) {
 }
 
 function createRawRedisClient(): Redis {
-  const client = new Redis(redisUrl, redisOptions);
+  let client: Redis;
+
+  if (isClusterMode) {
+    const ClusterCtor = (Redis as unknown as {
+      Cluster?: new (nodes: Array<{ host: string; port: number }>, options?: ClusterOptions) => unknown;
+    }).Cluster;
+    if (typeof ClusterCtor !== "function") {
+      throw new Error("Redis Cluster mode is enabled, but ioredis Cluster constructor is unavailable.");
+    }
+
+    const {
+      retryStrategy: _omitRetry,
+      enableOfflineQueue: _omitOfflineQueue,
+      tls: _omitStandaloneTls,
+      ...sharedClusterRedisOptions
+    } = redisOptions;
+
+    const clusterRedisOptions: NonNullable<ClusterOptions["redisOptions"]> = {
+      ...sharedClusterRedisOptions,
+    };
+    if (clusterConfig.username && !clusterRedisOptions.username) {
+      clusterRedisOptions.username = clusterConfig.username;
+    }
+    if (clusterConfig.password && !clusterRedisOptions.password) {
+      clusterRedisOptions.password = clusterConfig.password;
+    }
+    if (clusterConfig.useTls) {
+      clusterRedisOptions.tls = {
+        rejectUnauthorized: process.env.REDIS_TLS_REJECT_UNAUTHORIZED === "false" ? false : true,
+      };
+    }
+
+    const clusterOptions: ClusterOptions = {
+      redisOptions: clusterRedisOptions,
+      lazyConnect: redisOptions.lazyConnect,
+      enableOfflineQueue: false,
+      enableReadyCheck: true,
+      scaleReads: "master",
+      slotsRefreshTimeout: 2500,
+      clusterRetryStrategy(times: number) {
+        return Math.min(times * 250, 3000);
+      },
+    };
+
+    client = new ClusterCtor(clusterConfig.nodes, clusterOptions) as Redis;
+  } else {
+    client = new Redis(redisUrl, redisOptions);
+  }
 
   let lastWarnTime = 0;
-  client.on("error", (err: any) => {
-    const errMsg = String(err?.message || err || "");
+  const handleRedisError = (err: unknown) => {
+    const errObj = err as { code?: string; message?: string } | null | undefined;
+    const errMsg = String(errObj?.message || err || "");
     if (isQuotaError(errMsg)) {
       markQuotaExceeded(errMsg);
       return;
     }
     // Only log actionable network errors, not transient expected closed states or DNS lookups during reconnect
     const isTransient =
-      err?.code === "ECONNREFUSED" ||
-      err?.code === "ENOTFOUND" ||
-      err?.code === "EAI_AGAIN" ||
-      err?.code === "ETIMEDOUT" ||
-      err?.message === "Connection is closed." ||
-      err?.message?.includes("ETIMEDOUT") ||
-      err?.message?.includes("ENOTFOUND");
+      errObj?.code === "ECONNREFUSED" ||
+      errObj?.code === "ENOTFOUND" ||
+      errObj?.code === "EAI_AGAIN" ||
+      errObj?.code === "ETIMEDOUT" ||
+      errObj?.message === "Connection is closed." ||
+      errObj?.message?.includes("ETIMEDOUT") ||
+      errObj?.message?.includes("ENOTFOUND");
 
     if (!isTransient) {
-      console.warn("⚠️ Redis Connection Alert:", err.message || err);
+      console.warn("⚠️ Redis Connection Alert:", errObj?.message || err);
     } else {
       // Throttle transient warnings to once every 30 seconds
       const now = Date.now();
       if (now - lastWarnTime > 30000) {
         lastWarnTime = now;
-        console.warn("⚠️ Redis offline / unreachable (transient):", err?.message || err?.code);
+        console.warn("⚠️ Redis offline / unreachable (transient):", errObj?.message || errObj?.code);
       }
     }
-  });
+  };
+
+  client.on("error", handleRedisError);
+  if (isClusterMode) {
+    client.on("node error", (err: unknown) => handleRedisError(err));
+  }
 
   client.on("ready", () => {
-    console.log("⚡ Upstash Redis connected & ready");
+    console.log(
+      isClusterMode
+        ? `⚡ Redis Cluster connected & ready (${clusterConfig.nodes.length} seed node${clusterConfig.nodes.length === 1 ? "" : "s"})`
+        : "⚡ Upstash Redis connected & ready"
+    );
     enforceRedisMemoryPolicy(client).catch(() => {});
   });
 
   // Warm the TCP/TLS handshake immediately on serverless cold starts whenever Redis is
   // explicitly configured, while keeping enableOfflineQueue: false and zero connect attempts
   // in environments/unit tests where REDIS_URL & REDIS_HOST are absent.
-  if (hasExplicitRedisConfig && redisOptions.lazyConnect && Date.now() >= quotaExceededUntil) {
+  if (
+    hasExplicitRedisConfig &&
+    !isNextBuildPhase() &&
+    redisOptions.lazyConnect &&
+    Date.now() >= quotaExceededUntil
+  ) {
     try {
       const connectPromise = client.connect();
       if (connectPromise && typeof connectPromise.catch === "function") {
@@ -128,7 +341,7 @@ function createRawRedisClient(): Redis {
  * Enforces 'volatile-lru' or 'noeviction' (never 'allkeys-lru') so persistent
  * financial audit keys and idempotency locks are NEVER evicted under memory pressure.
  */
-export async function enforceRedisMemoryPolicy(client: Redis): Promise<void> {
+async function enforceSingleNodeMemoryPolicy(client: Pick<Redis, "config">): Promise<void> {
   try {
     const rawPolicy = await client.config("GET", "maxmemory-policy");
     let currentPolicy = "";
@@ -177,6 +390,25 @@ export async function enforceRedisMemoryPolicy(client: Redis): Promise<void> {
   }
 }
 
+export async function enforceRedisMemoryPolicy(client: Redis): Promise<void> {
+  if (typeof (client as unknown as { nodes?: unknown }).nodes === "function") {
+    try {
+      const masters = (client as unknown as { nodes: (role: string) => Redis[] }).nodes("master");
+      if (Array.isArray(masters) && masters.length > 0) {
+        await Promise.allSettled(
+          masters
+            .filter((node) => node && typeof node.config === "function")
+            .map((node) => enforceSingleNodeMemoryPolicy(node))
+        );
+      }
+    } catch {
+      // Avoid falling back to Cluster#config() on a random/unready node
+    }
+    return;
+  }
+  await enforceSingleNodeMemoryPolicy(client);
+}
+
 const rawClient: Redis = globalForRedis.redisRaw ?? createRawRedisClient();
 
 if (process.env.NODE_ENV !== "production") {
@@ -197,6 +429,18 @@ function createSafeRedisProxy(client: Redis): Redis {
 
       if (typeof orig === "function") {
         const method = String(prop).toLowerCase();
+
+        // Preserve synchronous Cluster#nodes(role) return value instead of wrapping in a Promise
+        if (method === "nodes") {
+          return (...args: any[]) => {
+            try {
+              const nodes = orig.apply(target, args);
+              return Array.isArray(nodes) ? nodes : [];
+            } catch {
+              return [];
+            }
+          };
+        }
 
         // Handle multi and pipeline chaining safely
         if (method === "multi" || method === "pipeline") {
@@ -234,7 +478,10 @@ function createSafeRedisProxy(client: Redis): Redis {
                     msg.includes("Command timed out") ||
                     msg.includes("enableOfflineQueue")
                   ) {
-                  if (target.status === "wait" || target.status === "close" || target.status === "end") {
+                  if (
+                    !isNextBuildPhase() &&
+                    (target.status === "wait" || target.status === "close" || target.status === "end")
+                  ) {
                     if (Date.now() >= quotaExceededUntil) {
                       try { target.connect().catch(() => {}); } catch {}
                     }
@@ -252,10 +499,11 @@ function createSafeRedisProxy(client: Redis): Redis {
         // Intercept async redis commands
         return async (...args: any[]) => {
           const status = target.status;
-          const isReady = status === "ready" && Date.now() >= quotaExceededUntil;
+          const isReady =
+            !isNextBuildPhase() && status === "ready" && Date.now() >= quotaExceededUntil;
 
           // If client was uninitialized/closed/ended, automatically initiate reconnection
-          if (status === "wait" || status === "close" || status === "end") {
+          if (!isNextBuildPhase() && (status === "wait" || status === "close" || status === "end")) {
             if (Date.now() >= quotaExceededUntil) {
               try {
                 target.connect().catch(() => {});
@@ -360,7 +608,12 @@ function createSafeRedisProxy(client: Redis): Redis {
 export const redisConnection: Redis = createSafeRedisProxy(rawClient);
 
 export const isRedisReady = (): boolean => {
-  return !!rawClient && rawClient.status === "ready" && Date.now() >= quotaExceededUntil;
+  return (
+    !isNextBuildPhase() &&
+    !!rawClient &&
+    rawClient.status === "ready" &&
+    Date.now() >= quotaExceededUntil
+  );
 };
 
 export const isRedisQuotaExceeded = (): boolean => {
@@ -379,7 +632,7 @@ export const isRedisDegradedOrCooldown = (): boolean => {
  *   handshake to reach `"ready"`, preserving `enableOfflineQueue: false` safety.
  */
 export async function ensureRedisConnected(timeoutMs = 300): Promise<boolean> {
-  if (!rawClient || Date.now() < quotaExceededUntil) return false;
+  if (isNextBuildPhase() || !rawClient || Date.now() < quotaExceededUntil) return false;
   if (rawClient.status === "ready") return true;
   if (!hasExplicitRedisConfig && !process.env.RENDER) return false;
 
@@ -450,50 +703,136 @@ export async function ensureRedisConnected(timeoutMs = 300): Promise<boolean> {
   });
 }
 
-/**
- * Non-blocking cursor-based SCAN replacement for Redis `KEYS`.
- * Prevents O(N) global event-loop stalls at 100M+ scale.
- */
-export async function scanKeys(pattern: string, maxKeys = 2000): Promise<string[]> {
-  if (!isRedisReady()) return [];
-  const collected: string[] = [];
+async function scanSingleNode(
+  node: Pick<Redis, "scan">,
+  pattern: string,
+  maxKeys: number,
+  seen: Set<string>,
+  collected: string[]
+): Promise<void> {
   let cursor = "0";
   let iterations = 0;
   const maxIterations = 50;
 
   try {
     do {
-      const res = await rawClient.scan(cursor, "MATCH", pattern, "COUNT", 250);
+      const res = await node.scan(cursor, "MATCH", pattern, "COUNT", 250);
       if (!res || !Array.isArray(res)) break;
       cursor = String(res[0] || "0");
       const batch = Array.isArray(res[1]) ? res[1] : [];
       for (const k of batch) {
+        if (typeof k !== "string" || seen.has(k)) continue;
+        seen.add(k);
         collected.push(k);
-        if (collected.length >= maxKeys) return collected;
+        if (collected.length >= maxKeys) return;
       }
       iterations++;
     } while (cursor !== "0" && iterations < maxIterations);
   } catch {}
+}
 
+/**
+ * Non-blocking cursor-based SCAN replacement for Redis `KEYS`.
+ * Prevents O(N) global event-loop stalls at 100M+ scale.
+ * When connected to a Redis Cluster, scans every master node sequentially and deduplicates keys.
+ */
+export async function scanKeys(pattern: string, maxKeys = 2000): Promise<string[]> {
+  if (!isRedisReady() || maxKeys <= 0) return [];
+  const collected: string[] = [];
+  const seen = new Set<string>();
+
+  let masterNodes: Redis[] = [];
+  if (typeof (rawClient as unknown as { nodes?: unknown }).nodes === "function") {
+    try {
+      const nodes = (rawClient as unknown as { nodes: (role: string) => Redis[] }).nodes("master");
+      if (Array.isArray(nodes)) {
+        masterNodes = nodes;
+      }
+    } catch {
+      masterNodes = [];
+    }
+  }
+
+  if (masterNodes.length > 0) {
+    for (const node of masterNodes) {
+      if (collected.length >= maxKeys) break;
+      if (!node || typeof node.scan !== "function") continue;
+      await scanSingleNode(node, pattern, maxKeys, seen, collected);
+    }
+    return collected;
+  }
+
+  await scanSingleNode(rawClient, pattern, maxKeys, seen, collected);
   return collected;
 }
 
 /**
- * Non-blocking pattern invalidation using cursor-based SCAN + UNLINK/DEL in chunks.
+ * Non-blocking pattern invalidation using cursor-based SCAN + cluster-safe per-shard pipelined
+ * single-key DEL in chunks (falls back to single-key DEL if a pipeline rejects mid-reshard).
  */
 export async function scanDeletePattern(pattern: string): Promise<number> {
   if (!isRedisReady()) return 0;
-  const keys = await scanKeys(pattern, 2000);
+  const keys = Array.from(new Set((await scanKeys(pattern, 2000)).filter(Boolean)));
   if (keys.length === 0) return 0;
 
   let deleted = 0;
   const chunkSize = 200;
-  for (let i = 0; i < keys.length; i += chunkSize) {
-    const slice = keys.slice(i, i + chunkSize);
-    try {
-      const count = await redisConnection.del(...slice);
-      deleted += Number(count || 0);
-    } catch {}
+  const shardGroups = groupRedisKeysByClusterShard(redisConnection, keys);
+
+  for (const groupKeys of shardGroups) {
+    for (let i = 0; i < groupKeys.length; i += chunkSize) {
+      const slice = groupKeys.slice(i, i + chunkSize);
+      try {
+        if (typeof (redisConnection as any).pipeline === "function") {
+          let pipe: any = null;
+          try {
+            pipe = (redisConnection as any).pipeline();
+          } catch {
+            pipe = null;
+          }
+          if (pipe && typeof pipe.del === "function" && typeof pipe.exec === "function") {
+            let queued = true;
+            try {
+              for (const key of slice) {
+                pipe.del(key);
+              }
+            } catch {
+              queued = false;
+            }
+            if (queued) {
+              let execRes: unknown;
+              let shouldFallbackToSingleDel = false;
+              try {
+                execRes = await pipe.exec();
+              } catch (err) {
+                shouldFallbackToSingleDel = isClusterSlotPipelineError(err);
+              }
+              if (!shouldFallbackToSingleDel) {
+                if (Array.isArray(execRes)) {
+                  for (const entry of execRes) {
+                    if (Array.isArray(entry)) {
+                      const [err, val] = entry;
+                      if (!err && Number.isFinite(Number(val))) deleted += Number(val);
+                    } else if (Number.isFinite(Number(entry))) {
+                      deleted += Number(entry);
+                    }
+                  }
+                }
+                continue;
+              }
+            }
+          }
+        }
+        const settled = await Promise.allSettled(
+          slice.map((k) => Promise.resolve().then(() => redisConnection.del(k)))
+        );
+        for (const res of settled) {
+          if (res.status === "fulfilled" && Number.isFinite(Number(res.value))) {
+            deleted += Number(res.value);
+          }
+        }
+      } catch {}
+    }
   }
   return deleted;
 }

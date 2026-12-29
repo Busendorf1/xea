@@ -416,6 +416,9 @@ export async function handleSuspendUser(
         cleanupAdvertiserActiveBiddedAds(emailLower),
         revokeSessionsAndUnlockTokens(emailLower, revokedAtMs),
       ]);
+      await import("../ads/savedAudienceServer")
+        .then((m) => m.invalidateActiveRetargetAdvertisersCache?.())
+        .catch(() => {});
       if (isRedisReady()) {
         await Promise.allSettled([
           redisConnection.set(`perm_banned:${emailLower}`, "1", "EX", 315360000),
@@ -795,6 +798,9 @@ export async function handleAdAccountAction(
           .update({ is_paused: true, completed_at: new Date(revokedAtMs).toISOString() })
           .eq("user_email", emailLower),
       ]);
+      await import("../ads/savedAudienceServer")
+        .then((m) => m.invalidateActiveRetargetAdvertisersCache?.())
+        .catch(() => {});
       if (isRedisReady()) {
         await Promise.allSettled([
           redisConnection.set(`perm_banned:${emailLower}`, "1", "EX", 315360000),
@@ -816,6 +822,9 @@ export async function handleAdAccountAction(
           .update({ is_paused: true })
           .eq("user_email", emailLower),
       ]);
+      await import("../ads/savedAudienceServer")
+        .then((m) => m.invalidateActiveRetargetAdvertisersCache?.())
+        .catch(() => {});
       if (isRedisReady()) {
         await redisConnection.set(`deactivated:${emailLower}`, "1", "EX", 2592000).catch(() => {});
         if (typeof (redisConnection as any).sadd === "function") {
@@ -1005,6 +1014,9 @@ export async function handleDeactivateAccount(
         cleanupAdvertiserActiveBiddedAds(emailLower),
         revokeSessionsAndUnlockTokens(emailLower, revokedAtMs),
       ]);
+      await import("../ads/savedAudienceServer")
+        .then((m) => m.invalidateActiveRetargetAdvertisersCache?.())
+        .catch(() => {});
       if (isRedisReady()) {
         await redisConnection.set(`deactivated:${emailLower}`, "1", "EX", 2592000).catch(() => {});
         if (typeof (redisConnection as any).sadd === "function") {

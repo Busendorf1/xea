@@ -41,42 +41,42 @@
 
 /* Cards & Surfaces */
 .heroCard {
-  border-radius: 16px;
-  padding: 1.5rem;
+  border-radius: 12px;
+  padding: 1.35rem 1.4rem;
   border: 1px solid var(--card-border);
-  background-color: var(--card-bg);
-  margin-bottom: 1.25rem;
+  background-color: var(--surface-elevated, var(--card-bg));
+  margin-bottom: 1rem;
 }
 
 .policyCard {
-  border-radius: 16px;
+  border-radius: 12px;
   padding: 1.25rem;
   border: 1px solid var(--card-border);
-  background-color: var(--card-bg);
+  background-color: var(--surface-elevated, var(--card-bg));
 }
 
 .publicationCard {
-  border-radius: 14px;
-  padding: 1.25rem;
+  border-radius: 12px;
+  padding: 1.2rem;
   border: 1px solid var(--card-border);
-  background-color: var(--card-bg);
+  background-color: var(--surface-elevated, var(--card-bg));
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 
 .statCard {
-  border-radius: 14px;
-  padding: 1.1rem;
+  border-radius: 12px;
+  padding: 1.05rem 1.15rem;
   border: 1px solid var(--card-border);
-  background-color: var(--card-bg);
+  background-color: var(--surface-elevated, var(--card-bg));
 }
 
 .statementRowCard {
-  border-radius: 12px;
-  padding: 1rem 1.25rem;
+  border-radius: 10px;
+  padding: 0.9rem 1.15rem;
   border: 1px solid var(--card-border);
-  background-color: var(--card-bg);
+  background-color: var(--surface-elevated, var(--card-bg));
   display: flex;
   justify-content: space-between;
   align-items: center;

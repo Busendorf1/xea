@@ -126,6 +126,8 @@ function makeReq(ip: string, ua = "UA-1", path = "/api/admin/x"): any {
 
 import {
   recordSecuritySignal,
+  recordAuthBurstAndMaybeStuffing,
+  checkAndRecordSessionGeoJump,
   getSecuritySignalsSnapshot,
   markUserOnline,
   getOnlineUserCounts,
@@ -156,7 +158,7 @@ beforeEach(() => {
 
 describe("securitySignals definitions", () => {
   it("every signal has accurate codebase playbooks and sane thresholds", () => {
-    expect(SECURITY_SIGNAL_TYPES.length).toBe(25);
+    expect(SECURITY_SIGNAL_TYPES.length).toBe(26);
     for (const type of SECURITY_SIGNAL_TYPES) {
       const def = SECURITY_SIGNAL_DEFINITIONS[type];
       expect(def.action.length).toBeGreaterThan(20);
@@ -454,5 +456,92 @@ describe("admin fingerprinting", () => {
     const ev = snap.recentEvents.find((e) => e.type === "admin_new_device")!;
     expect(ev.email).toBe("admin@x.com");
     expect(ev.ip).toBe("41.58.1.2");
+  });
+});
+
+describe("hardening & 500M+ optimizations", () => {
+  it("fires credential_stuffing_burst at 5 auth bursts from one IP and throttles repeats", async () => {
+    for (let i = 0; i < 6; i++) {
+      recordAuthBurstAndMaybeStuffing({
+        ip: "198.51.100.25",
+        path: "/api/wallet/pin",
+        detail: "limiter=wallet_pin_action",
+      });
+    }
+    await new Promise((r) => setTimeout(r, 10));
+    const snap = await getSecuritySignalsSnapshot({ fresh: true });
+    const sig = snap.signals.find((s) => s.type === "credential_stuffing_burst")!;
+    expect(sig.lastHour).toBe(1);
+    expect(sig.topIps[0]).toEqual({ ip: "198.51.100.25", count: 1 });
+  });
+
+  it("detects session_geo_jump via checkAndRecordSessionGeoJump and throttles repeat checks in L1", async () => {
+    const kv = new Map<string, string>();
+    fake.get = async (k: string) => kv.get(k) ?? null;
+    fake.set = async (k: string, v: string) => {
+      kv.set(k, v);
+      return "OK";
+    };
+    try {
+      const email = "traveler@example.com";
+      kv.set(`secsig:v1:last_geo:${email}`, JSON.stringify({ c: "NG", ts: Date.now() - 5 * 60_000 }));
+      const jumped = await checkAndRecordSessionGeoJump({
+        email,
+        country: "GB",
+        ip: "203.0.113.55",
+        path: "/api/feed",
+      });
+      expect(jumped).toBe(true);
+      // Repeat call within 5m is suppressed by L1 throttle
+      const repeat = await checkAndRecordSessionGeoJump({
+        email,
+        country: "US",
+        ip: "203.0.113.56",
+        path: "/api/feed",
+      });
+      expect(repeat).toBe(false);
+      await new Promise((r) => setTimeout(r, 10));
+      const snap = await getSecuritySignalsSnapshot({ fresh: true });
+      const sig = snap.signals.find((s) => s.type === "session_geo_jump")!;
+      expect(sig.lastHour).toBe(1);
+    } finally {
+      delete fake.get;
+      delete fake.set;
+    }
+  });
+
+  it("deduplicates merged memRecent vs Redis recentEvents and throttles shard EXPIRE writes", async () => {
+    const expireSpy = vi.spyOn(fake, "expire");
+    const users = ["s1@x.com", "s2@x.com", "s3@x.com", "s4@x.com", "s5@x.com", "s6@x.com", "s7@x.com", "s8@x.com", "s9@x.com", "s10@x.com"];
+    const firstShard = getPresenceShardKey(presenceMemberForEmail(users[0]));
+    // Pick two distinct users that map to the same shard
+    let pair: [string, string] | null = null;
+    for (let i = 0; i < 64 && !pair; i++) {
+      const a = `p${i}@example.com`;
+      const sA = getPresenceShardKey(presenceMemberForEmail(a));
+      for (let j = i + 1; j < 64; j++) {
+        const b = `p${j}@example.com`;
+        if (getPresenceShardKey(presenceMemberForEmail(b)) === sA) {
+          pair = [a, b];
+          break;
+        }
+      }
+    }
+    expect(pair).not.toBeNull();
+    expect(firstShard).toBeTruthy();
+    expireSpy.mockClear();
+    markUserOnline(pair![0]);
+    markUserOnline(pair![1]);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(expireSpy).toHaveBeenCalledTimes(1);
+
+    // Duplicate recent event in Redis + memory must appear only once in snapshot
+    const dupIso = new Date().toISOString();
+    const dupEntry = { type: "rate_limit_exceeded" as const, at: dupIso, ip: "198.51.100.88", detail: "dup" };
+    store.lists.set("secsig:v1:recent", [JSON.stringify(dupEntry)]);
+    (globalThis as any).__xeaSecuritySignalsMemStore.recent.unshift({ ...dupEntry, ts: Date.now() });
+    const snap = await getSecuritySignalsSnapshot({ fresh: true });
+    expect(snap.recentEvents.filter((e) => e.ip === "198.51.100.88").length).toBe(1);
+    expireSpy.mockRestore();
   });
 });

@@ -109,7 +109,7 @@ export function DirectHighlightForm({
             <input
               type="text"
               maxLength={60}
-              placeholder="e.g. Paayh Spotlight"
+              placeholder="e.g. Paayh, Admin, Team (blank = Paayh)"
               value={highlightForm.customBrandName}
               onChange={(e) =>
                 setHighlightForm({
@@ -175,8 +175,7 @@ export function DirectHighlightForm({
                 className={styles.adminBrandLogoThumb}
               />
               <span className={styles.adminBrandNameText}>
-                {highlightForm.customBrandName.trim().replace(/^@+/, "") ||
-                  "Highlight Brand Preview"}
+                {highlightForm.customBrandName.trim().replace(/^@+/, "") || "Paayh"}
               </span>
             </div>
           )}

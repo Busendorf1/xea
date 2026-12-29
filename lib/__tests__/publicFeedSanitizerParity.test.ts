@@ -57,6 +57,7 @@ const EXPECTED_STRIPPED_FIELDS = [
   "impression_count",
   "clicks_poll",
   "bookmark_count",
+  "pin_count",
   "mutual_adds_count",
   // Highlight alias for impression_count
   "views",
@@ -157,6 +158,7 @@ function buildFullRawAd(overrides: Record<string, unknown> = {}): Record<string,
     impression_count: 842,
     clicks_poll: 27,
     bookmark_count: 64,
+    pin_count: 9,
     mutual_adds_count: 11,
     views: 842,
     is_highest_bidder: true,
@@ -170,20 +172,20 @@ describe("P0 #4: Web & Edge public feed sanitizer parity and metric stripping", 
     vi.clearAllMocks();
   });
 
-  it("keeps exact parity between Web and Edge PUBLIC_FEED_STRIPPED_FIELDS (all 46 fields)", async () => {
+  it("keeps exact parity between Web and Edge PUBLIC_FEED_STRIPPED_FIELDS (all 47 fields)", async () => {
     const edgeMod = await loadEdgeFeedProfiles();
     const expectedSet = new Set<string>(EXPECTED_STRIPPED_FIELDS);
     const webSet = new Set<string>(WEB_STRIPPED_FIELDS);
     const edgeSet = new Set<string>(edgeMod.PUBLIC_FEED_STRIPPED_FIELDS);
 
-    expect(EXPECTED_STRIPPED_FIELDS.length).toBe(46);
-    expect(WEB_STRIPPED_FIELDS.length).toBe(46);
-    expect(edgeMod.PUBLIC_FEED_STRIPPED_FIELDS.length).toBe(46);
+    expect(EXPECTED_STRIPPED_FIELDS.length).toBe(47);
+    expect(WEB_STRIPPED_FIELDS.length).toBe(47);
+    expect(edgeMod.PUBLIC_FEED_STRIPPED_FIELDS.length).toBe(47);
     expect(webSet).toEqual(expectedSet);
     expect(edgeSet).toEqual(expectedSet);
   });
 
-  it("strips all 46 internal fields on BOTH Web and Edge while preserving safe UX fields", async () => {
+  it("strips all 47 internal fields on BOTH Web and Edge while preserving safe UX fields", async () => {
     const edgeMod = await loadEdgeFeedProfiles();
     const rawAd = buildFullRawAd();
     const pubKey = getOpaquePublisherKey("brand@secret-adv.example");

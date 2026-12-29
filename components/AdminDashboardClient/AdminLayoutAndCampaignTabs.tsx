@@ -2,7 +2,7 @@
 
 import React from "react";
 import Link from "next/link";
-import { Sun, Moon, LogOut, LayoutGrid, Users, FileCheck2, TrendingUp, Compass, PlusCircle, MessageCircle, Radio, AlertCircle, Wallet, BarChart3, FolderLock, RefreshCw, CheckCircle, Network, Bookmark, RotateCcw, Globe } from "lucide-react";
+import { Sun, Moon, LogOut, LayoutGrid, Users, FileCheck2, TrendingUp, Compass, PlusCircle, MessageCircle, Radio, AlertCircle, Wallet, BarChart3, FolderLock, RefreshCw, CheckCircle, Network, Bookmark, RotateCcw, Globe, ShieldAlert, Sparkles } from "lucide-react";
 import styles from "./adminStyles";
 import campaignStyles from "./AdminCampaignsExtras.module.css";
 import type { Theme } from "../ThemeProvider";
@@ -147,7 +147,7 @@ export const AdminSidebar = React.memo(function AdminSidebar({
       </button>
 
       <button onClick={() => handleTabChange("highlight-approvals")} className={`${styles.tabButton} ${activeTab === "highlight-approvals" ? styles.tabButtonActive : ""}`}>
-        
+        <Sparkles size={16} />
         <span suppressHydrationWarning>Highlight Approvals ({stats.pendingHighlightsCount})</span>
       </button>
 
@@ -205,7 +205,7 @@ export const AdminSidebar = React.memo(function AdminSidebar({
       </button>
 
       <button onClick={() => handleTabChange("reported-ads")} className={`${styles.tabButton} ${activeTab === "reported-ads" ? styles.tabButtonActive : ""}`}>
-        
+        <ShieldAlert size={16} />
         <span suppressHydrationWarning>Ad Guard ({reportedAdsCount})</span>
       </button>
 
@@ -243,6 +243,15 @@ export const AdminCampaignQueueOrActiveSection = React.memo(function AdminCampai
   setPage,
   searchQuery,
   setSearchQuery,
+  activeAdsFilter = "all",
+  setActiveAdsFilter,
+  onRunRolloverSweep,
+  rolloverSweepLoading = false,
+  selectedCount = 0,
+  onSelectAllEligible,
+  onClearSelection,
+  onBulkDeliveryAction,
+  bulkDeliveryLoading = false,
   renderCard,
   renderPagination,
 }: {
@@ -254,6 +263,20 @@ export const AdminCampaignQueueOrActiveSection = React.memo(function AdminCampai
   setPage: (p: number) => void;
   searchQuery?: string;
   setSearchQuery?: (q: string) => void;
+  activeAdsFilter?: string;
+  setActiveAdsFilter?: (f: string) => void;
+  onRunRolloverSweep?: () => void;
+  rolloverSweepLoading?: boolean;
+  selectedCount?: number;
+  onSelectAllEligible?: () => void;
+  onClearSelection?: () => void;
+  onBulkDeliveryAction?: (payload: {
+    extendDays?: number;
+    allowNewSignups?: boolean;
+    allowSmartBroadening?: boolean;
+    applyAll?: boolean;
+  }) => void;
+  bulkDeliveryLoading?: boolean;
   renderCard: (item: unknown, isQueue: boolean) => React.ReactNode;
   renderPagination: (page: number, setPage: (p: number) => void, count: number) => React.ReactNode;
 }) {
@@ -298,6 +321,7 @@ export const AdminCampaignQueueOrActiveSection = React.memo(function AdminCampai
         <div className={styles.searchBar}>
           <input
             type="text"
+            aria-label={isHighlight ? "Filter active highlights" : "Filter active ads"}
             placeholder={
               isHighlight
                 ? "Filter active highlights by title, publisher, category..."
@@ -310,6 +334,129 @@ export const AdminCampaignQueueOrActiveSection = React.memo(function AdminCampai
             }}
             className={styles.inputSearch}
           />
+          {mode === "active-ads" && setActiveAdsFilter && (
+            <div
+              role="group"
+              aria-label="Filter active ads by delivery state"
+              className={campaignStyles.filterToolbarRow}
+            >
+              {[
+                { key: "all", label: "All" },
+                { key: "rollover", label: "Rollover" },
+                { key: "stage1", label: "Stage 1" },
+                { key: "new_signups_only", label: "New Sign-ups Only" },
+                { key: "extended", label: "Extended" },
+                { key: "paused", label: "Paused" },
+              ].map((chip) => {
+                const isActive = activeAdsFilter === chip.key;
+                return (
+                  <button
+                    key={chip.key}
+                    type="button"
+                    aria-pressed={isActive}
+                    onClick={() => {
+                      setActiveAdsFilter(chip.key);
+                      setPage(0);
+                    }}
+                    className={`${campaignStyles.filterChipBtn} ${isActive ? campaignStyles.filterChipBtnActive : ""}`}
+                  >
+                    {chip.label}
+                  </button>
+                );
+              })}
+              {onRunRolloverSweep && (
+                <button
+                  type="button"
+                  disabled={rolloverSweepLoading}
+                  aria-label="Run rollover batch sweep for active campaigns"
+                  onClick={onRunRolloverSweep}
+                  className={campaignStyles.sweepActionBtn}
+                >
+                  {rolloverSweepLoading ? "Running Sweep..." : "Run Rollover Batch"}
+                </button>
+              )}
+            </div>
+          )}
+          {mode === "active-ads" && onBulkDeliveryAction && (
+            <div
+              role="region"
+              aria-label="Bulk delivery control actions"
+              className={campaignStyles.bulkToolbar}
+            >
+              {onSelectAllEligible && (
+                <button
+                  type="button"
+                  disabled={bulkDeliveryLoading || items.length === 0}
+                  aria-label="Select all eligible campaigns on this page"
+                  onClick={onSelectAllEligible}
+                  className={campaignStyles.bulkActionBtn}
+                >
+                  Select Page Eligible
+                </button>
+              )}
+              <span
+                aria-live="polite"
+                aria-atomic="true"
+                className={selectedCount > 0 ? campaignStyles.bulkSelectedCount : campaignStyles.srOnly}
+              >
+                {selectedCount > 0 ? `${selectedCount} selected:` : "No campaigns selected"}
+              </span>
+              {selectedCount > 0 && (
+                <>
+                  {[1, 2, 3].map((d) => (
+                    <button
+                      key={`bulk-ext-${d}`}
+                      type="button"
+                      disabled={bulkDeliveryLoading}
+                      aria-label={`Extend ${selectedCount} selected ${selectedCount === 1 ? "campaign" : "campaigns"} by ${d} ${d === 1 ? "day" : "days"}`}
+                      onClick={() => onBulkDeliveryAction({ extendDays: d })}
+                      className={campaignStyles.bulkActionBtn}
+                    >
+                      +{d}d
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    disabled={bulkDeliveryLoading}
+                    aria-label={`Enable new sign-ups for ${selectedCount} selected ${selectedCount === 1 ? "campaign" : "campaigns"}`}
+                    onClick={() => onBulkDeliveryAction({ allowNewSignups: true })}
+                    className={campaignStyles.bulkActionBtn}
+                  >
+                    New Sign-ups ON
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkDeliveryLoading}
+                    aria-label={`Enable smart broadening for ${selectedCount} selected ${selectedCount === 1 ? "campaign" : "campaigns"}`}
+                    onClick={() => onBulkDeliveryAction({ allowSmartBroadening: true })}
+                    className={campaignStyles.bulkActionBtn}
+                  >
+                    Smart Broadening ON
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkDeliveryLoading}
+                    aria-label={`Apply all delivery control optimizations to ${selectedCount} selected ${selectedCount === 1 ? "campaign" : "campaigns"}`}
+                    onClick={() => onBulkDeliveryAction({ applyAll: true })}
+                    className={campaignStyles.bulkActionBtnPrimary}
+                  >
+                    {bulkDeliveryLoading ? "Updating..." : "Apply All"}
+                  </button>
+                  {onClearSelection && (
+                    <button
+                      type="button"
+                      disabled={bulkDeliveryLoading}
+                      aria-label="Clear campaign selection"
+                      onClick={onClearSelection}
+                      className={campaignStyles.bulkActionBtn}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          )}
         </div>
       )}
 

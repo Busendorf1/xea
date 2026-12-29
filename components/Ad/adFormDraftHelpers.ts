@@ -1,5 +1,6 @@
 import { AdFormSelections } from "./types";
 import { sanitizeAdCtasForCategory } from "@/lib/ads/ctaRestrictions";
+import { normalizeSavedAudienceSpec } from "@/lib/ads/savedAudience";
 import { convertNgnToUsd, getUserCurrency } from "@/lib/utils/currency";
 
 export interface StoredAdDraft {
@@ -30,6 +31,7 @@ export function cloneInitialFormSelections(
     adActionButtons: [],
     pollQuestion: "",
     pollOptions: ["", ""],
+    retargetSpec: null,
   };
 }
 
@@ -83,6 +85,7 @@ export function restoreSelectionsFromDraft(
     ...restoredSelections,
     pollQuestion: restoredSelections.pollQuestion ?? "",
     pollOptions: restoredPollOptions,
+    retargetSpec: normalizeSavedAudienceSpec(restoredSelections.retargetSpec),
     actionDetails: {
       ...baseActionDetails,
       ...(restoredSelections.actionDetails || {}),
@@ -192,6 +195,7 @@ export function parseEditAdPayload(
       customSponsorLogo: ad.custom_sponsor_logo || "",
       pollQuestion: ad.poll_question || "",
       pollOptions: normalizedEditPollOptions,
+      retargetSpec: normalizeSavedAudienceSpec(ad.retarget_spec, { preserveStoredAdvertiserId: true }),
     });
 
   return {

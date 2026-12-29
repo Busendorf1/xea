@@ -1,3 +1,4 @@
+import { resolveNewEdgeSharedFallback } from "./helpers/edgeNewSharedMocks";
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
@@ -36,6 +37,8 @@ function loadEdgeModule(
     if (mocks.moduleExports && specifier in mocks.moduleExports) {
       return mocks.moduleExports[specifier];
     }
+    const sharedFallback = resolveNewEdgeSharedFallback(relPath, specifier);
+    if (sharedFallback) return sharedFallback;
     throw new Error(`Unexpected import in ${relPath}: ${specifier}`);
   };
   const denoStub = {

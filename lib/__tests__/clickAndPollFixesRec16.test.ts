@@ -70,6 +70,12 @@ function loadEdgeModule(
     if (specifier === "../_shared/telemetryReplay.ts") {
       return loadEdgeModule("supabase/functions/_shared/telemetryReplay.ts", {});
     }
+    if (specifier === "../_shared/geoDistribution.ts") {
+      return loadEdgeModule("supabase/functions/_shared/geoDistribution.ts", {
+        "./bufferShards.ts": loadRealSharedBufferShards(),
+        "./rateLimit.ts": moduleExports["../_shared/rateLimit.ts"] || { upstashPipeline: async () => [] },
+      });
+    }
     throw new Error(`Unexpected import in ${relPath}: ${specifier}`);
   };
 
@@ -433,7 +439,10 @@ describe("Recommendation #16: /api/campaigns/click mutual, cap, bookmark, share 
       expect(shareJson.success).toBe(true);
       expect(shareJson.clickType).toBe("share");
       // Rec #6: share clicks persist via dedicated `share` bucket (never forging `website`).
-      expect(mocks.recordCoalescedAdClick).toHaveBeenCalledWith(adId, "share", "owner@paayh.com");
+      expect(mocks.recordCoalescedAdClick).toHaveBeenCalledWith(adId, "share", "owner@paayh.com", {
+        country: "XX",
+        region: null,
+      });
       expect(mocks.recordCoalescedAdClick).not.toHaveBeenCalledWith(adId, "website", expect.anything());
       expect(mocks.bufferAdCtaClick).toHaveBeenCalledWith(adId, email, "share");
 
@@ -1427,7 +1436,9 @@ describe("Recommendation #16: /api/campaigns/click mutual, cap, bookmark, share 
       expect(r3.status).toBe(200);
       expect(recordSeen).not.toHaveBeenCalled();
       expect(evictL1).toHaveBeenCalledWith(adId);
-      expect(redisDel).toHaveBeenCalledWith(`ad:detail:${adId}`, `ad:public:status:${adId}`, "campaigns:shared_pool:v1");
+      expect(redisDel).toHaveBeenCalledWith(`ad:detail:${adId}`);
+      expect(redisDel).toHaveBeenCalledWith(`ad:public:status:${adId}`);
+      expect(redisDel).toHaveBeenCalledWith("campaigns:shared_pool:v1");
     });
 
     it("Edge handleRecordClick enforces allow_bookmark=false even on pre-migration fallback missing mutual_impression_count", async () => {

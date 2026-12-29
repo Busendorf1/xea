@@ -34,6 +34,7 @@ const AdminBookmarkMessagesTab = dynamic(() => import("./AdminBookmarkMessagesTa
 const AdminRecoveryTab = dynamic(() => import("./AdminRecoveryTab"), { ssr: false, loading: tabLoading });
 const AdminAdIntelligenceModal = dynamic(() => import("./AdminAdIntelligenceModal"), { ssr: false });
 const AdminMetricChartModal = dynamic(() => import("./AdminMetricChartModal"), { ssr: false });
+const DeliveryControlModal = dynamic(() => import("@/components/MyAds/DeliveryControlModal"), { ssr: false });
 
 interface AdminDashboardClientProps {
   session: {
@@ -85,6 +86,9 @@ export default function AdminDashboardClient({ session, adminRole }: AdminDashbo
       handleDeactivateAd={s.handleDeactivateAd}
       setEditAdData={s.setEditAdData}
       onInspectAdDetails={s.handleOpenMarketAdDetails}
+      onOpenDeliveryControl={isQueue ? undefined : (a) => s.setDeliveryControlAd(a)}
+      isSelected={!isQueue && s.selectedActiveAdIds.includes(String(ad.id))}
+      onToggleSelect={isQueue ? undefined : s.toggleSelectActiveAd}
     />
   );
 
@@ -116,7 +120,7 @@ export default function AdminDashboardClient({ session, adminRole }: AdminDashbo
           activeTab={s.activeTab}
           handleTabChange={s.handleTabChange}
           stats={s.stats}
-          helpTicketsCount={s.helpTicketsCount || s.stats.helpTicketsCount}
+          helpTicketsCount={s.openHelpTicketsCount ?? s.stats.helpTicketsCount}
           reportedAdsCount={s.reportedAdsCount || s.stats.reportedCount}
           handleRefresh={s.handleRefresh}
           refreshing={s.refreshing}
@@ -245,6 +249,15 @@ export default function AdminDashboardClient({ session, adminRole }: AdminDashbo
               }
               searchQuery={s.searchQuery}
               setSearchQuery={s.setSearchQuery}
+              activeAdsFilter={s.activeAdsFilter}
+              setActiveAdsFilter={s.setActiveAdsFilter}
+              onRunRolloverSweep={s.handleRunRolloverSweep}
+              rolloverSweepLoading={s.rolloverSweepLoading}
+              selectedCount={s.selectedActiveAdIds.length}
+              onSelectAllEligible={s.selectAllVisibleActiveAds}
+              onClearSelection={s.clearSelectedActiveAds}
+              onBulkDeliveryAction={s.handleBulkDeliveryControl}
+              bulkDeliveryLoading={s.bulkDeliveryLoading}
               renderCard={
                 s.activeTab === "ad-approvals" || s.activeTab === "active-ads"
                   ? renderAdminAdCard
@@ -284,14 +297,17 @@ export default function AdminDashboardClient({ session, adminRole }: AdminDashbo
               loading={s.loading}
               helpTickets={s.helpTickets}
               helpTicketsCount={s.helpTicketsCount}
+              helpTicketsHasMore={s.helpTicketsHasMore}
               helpTicketsPage={s.helpTicketsPage}
               setHelpTicketsPage={s.setHelpTicketsPage}
               helpTicketSearch={s.helpTicketSearch}
               setHelpTicketSearch={s.setHelpTicketSearch}
-              setReplyingTicket={s.setReplyingTicket}
-              setReplyText={s.setReplyText}
               handleCloseTicket={s.handleCloseTicket}
               handleDeleteTicket={s.handleDeleteTicket}
+              onRefreshTickets={() => void s.handleRefresh()}
+              onTotalCountChange={s.setHelpTicketsCount}
+              onOpenCountChange={s.setOpenHelpTicketsCount}
+              currentAdminEmail={session.user?.email ?? undefined}
             />
           )}
 
@@ -434,12 +450,6 @@ export default function AdminDashboardClient({ session, adminRole }: AdminDashbo
         setEditHighlightData={s.setEditHighlightData}
         handleSaveHighlightEdit={s.handleSaveHighlightEdit}
         interestsList={s.interestsList}
-        replyingTicket={s.replyingTicket}
-        setReplyingTicket={s.setReplyingTicket}
-        replyText={s.replyText}
-        setReplyText={s.setReplyText}
-        replyLoading={s.replyLoading}
-        handleReplyTicket={s.handleReplyTicket}
         inspectingAd={s.inspectingAd}
         setInspectingAd={s.setInspectingAd}
         handleDeactivateReportedAd={s.handleDeactivateReportedAd}
@@ -454,6 +464,16 @@ export default function AdminDashboardClient({ session, adminRole }: AdminDashbo
         banSubmitting={s.banSubmitting}
         handleExecuteAdBan={s.handleExecuteAdBan}
       />
+
+      {s.deliveryControlAd && (
+        <DeliveryControlModal
+          ad={s.deliveryControlAd}
+          endpoint="/api/admin/campaigns"
+          isAdminMode
+          onClose={() => s.setDeliveryControlAd(null)}
+          onUpdated={s.handleAdminDeliveryControlUpdated}
+        />
+      )}
     </div>
   );
 }

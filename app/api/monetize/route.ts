@@ -19,6 +19,7 @@ import {
 } from "@/lib/notifications/milestoneNotifications";
 import { getPendingAtwScoreDelta } from "@/lib/atwBuffer";
 import { recordCoalescedAdSeen } from "@/lib/impressionBuffer";
+import { extractViewerGeoFromHeaders } from "@/lib/ads/geoDistribution";
 import {
   getBufferRoutedAndLegacyKeys,
   REDIS_KEY_ATW_BUFFER,
@@ -992,6 +993,7 @@ return 0
         adOwnerEmail: adRow.user_email || null,
         dbImpressionsTarget: Number(adRow.impressions || 0),
         dbImpressionCount: Number(adRow.impression_count || 0),
+        viewerGeo: extractViewerGeoFromHeaders(req),
       });
     } catch (seenErr) {
       console.error("❌ recordCoalescedAdSeen failed in POST /api/monetize; rolling back burn keys:", {

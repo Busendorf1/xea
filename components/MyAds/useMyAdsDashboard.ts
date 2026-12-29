@@ -75,6 +75,7 @@ export function useMyAdsDashboard(session: Session) {
 
   const [expandedSpecsMap, setExpandedSpecsMap] = useState<Record<string, boolean>>({});
   const [boosterAd, setBoosterAd] = useState<Ad | null>(null);
+  const [deliveryControlAd, setDeliveryControlAd] = useState<Ad | null>(null);
   const [publishingAd, setPublishingAd] = useState<Ad | null>(null);
   const [bookmarkReminderAd, setBookmarkReminderAd] = useState<Ad | null>(null);
   const [userWalletBalance, setUserWalletBalance] = useState<number>(0);
@@ -258,7 +259,7 @@ export function useMyAdsDashboard(session: Session) {
     });
   }, [activeAds.length]);
 
-  const hasOpenModal = Boolean(boosterAd || publishingAd || noticeModal || ratingAdId);
+  const hasOpenModal = Boolean(boosterAd || deliveryControlAd || publishingAd || noticeModal || ratingAdId);
 
   useEffect(() => {
     if (!session?.user?.email || !autoRefreshEnabled || hasOpenModal) return;
@@ -543,6 +544,7 @@ export function useMyAdsDashboard(session: Session) {
                 bookmark_count: Math.max(Number(a.bookmark_count || 0), recipientCount),
                 last_bookmark_message: message,
                 last_bookmark_message_at: sentAt,
+                reminder_sent_count: Math.max(0, Number(a.reminder_sent_count || 0)) + 1,
               }
             : a
         )
@@ -555,6 +557,21 @@ export function useMyAdsDashboard(session: Session) {
       clearUserCampaignsCache(session?.user?.email || "");
     },
     [session?.user?.email]
+  );
+
+  const handleDeliveryControlUpdated = useCallback(
+    (adId: string, updated: Partial<Ad>, message: string) => {
+      setActiveAds((prev) =>
+        prev.map((a) => (String(a.id) === String(adId) ? { ...a, ...updated } : a))
+      );
+      setNoticeModal({
+        title: "Delivery Settings Updated",
+        message,
+      });
+      clearUserCampaignsCache(session?.user?.email || "");
+      void fetchAds(false, true, { revalidate: true });
+    },
+    [session?.user?.email, fetchAds]
   );
 
   return {
@@ -587,6 +604,9 @@ export function useMyAdsDashboard(session: Session) {
     toggleSpecsDrawer,
     boosterAd,
     setBoosterAd,
+    deliveryControlAd,
+    setDeliveryControlAd,
+    handleDeliveryControlUpdated,
     publishingAd,
     setPublishingAd,
     bookmarkReminderAd,

@@ -137,6 +137,14 @@ const ActiveDevicesPage = dynamic(
   }
 );
 
+const HelpCenter = dynamic(
+  () => import("@/components/HelpCenter/page"),
+  {
+    loading: () => <FormSkeleton />,
+    ssr: false,
+  }
+);
+
 interface Props {
   session: any;
   initialMonetized?: boolean;
@@ -346,6 +354,21 @@ export default function LoggedInClientContainer({
         {activeTab === "devices" && (
           <div>
             <ActiveDevicesPage
+              onBackToFeed={() => {
+                try {
+                  sessionStorage.setItem("paayh_active_tab", "feed");
+                } catch {}
+                window.dispatchEvent(new CustomEvent("paayh_tab_change", { detail: { tab: "feed" } }));
+              }}
+            />
+          </div>
+        )}
+
+        {activeTab === "help" && (
+          <div>
+            <HelpCenter
+              session={session}
+              embedded
               onBackToFeed={() => {
                 try {
                   sessionStorage.setItem("paayh_active_tab", "feed");

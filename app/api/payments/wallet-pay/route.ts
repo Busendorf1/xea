@@ -4,6 +4,7 @@ import { getAuthenticatedEmail } from "@/lib/authHelper";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { invalidateCachedProfile } from "@/lib/utils/cache";
 import redisConnection from "@/lib/redis";
+import { deleteRedisKeysClusterSafe } from "@/lib/redis/clusterKeys";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 import {
   spendWalletBalanceAtomic,
@@ -493,7 +494,11 @@ export async function POST(req: NextRequest) {
         if (!pricing.ok) {
           return NextResponse.json({ error: pricing.error }, { status: pricing.status });
         }
-        const capBlock = await checkWalletAdCapacity(compCheck, pricing.impressionsCount, compCheck.campaign_days ?? 1, emailLower);
+        const contExtUsed = Math.max(0, Math.min(30, Math.floor(Number(compCheck.extension_days_used || 0))));
+        const contBaseDays = contExtUsed > 0
+          ? Math.max(1, Math.min(90, Math.floor(Number(compCheck.campaign_days || 1)) - contExtUsed))
+          : Math.max(1, Math.min(90, Math.floor(Number(compCheck.campaign_days || 1))));
+        const capBlock = await checkWalletAdCapacity(compCheck, pricing.impressionsCount, contBaseDays, emailLower);
         if (capBlock) return capBlock;
         amountNum = pricing.canonicalTotalCostNgn;
         amountNumRef = amountNum;
@@ -820,7 +825,10 @@ export async function POST(req: NextRequest) {
     await Promise.all([
       invalidateCachedUserCampaigns(emailLower).catch(() => {}),
       redisConnection.incr(`statement:ver:${emailLower}`).catch(() => {}),
-      redisConnection.del(`statement:payments:${emailLower}`, `statement:all:${emailLower}`).catch(() => {}),
+      deleteRedisKeysClusterSafe(redisConnection, [
+        `statement:payments:${emailLower}`,
+        `statement:all:${emailLower}`,
+      ]),
     ]);
 
     return NextResponse.json({

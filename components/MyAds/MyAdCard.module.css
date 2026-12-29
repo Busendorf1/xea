@@ -1,36 +1,90 @@
-/* MyAdCard & MyHighlightCard â€” Executive Horizontal Campaign Row */
+/* MyAdCard & MyHighlightCard — Geist × Stripe Executive Campaign Row */
 
 .card {
-  background: var(--card-bg);
-  border: 1px solid var(--card-border);
-  border-radius: 18px;
+  /* Local semantic surface & ink tokens (light defaults) */
+  --mc-surface: var(--card-bg, #ffffff);
+  --mc-surface-subtle: var(--sidebar-bg, #f4f4f2);
+  --mc-surface-inset: #fafaf8;
+  --mc-surface-hover: #efefec;
+  --mc-border: var(--card-border, #e6e5e1);
+  --mc-border-strong: var(--card-border-hover, #d6d5cf);
+  --mc-ink: var(--foreground, #000000);
+  --mc-muted: var(--text-muted, #6e6e73);
+  --mc-poll-fill: rgba(0, 0, 0, 0.075);
+  --mc-green: #047857;
+  --mc-green-bg: rgba(16, 185, 129, 0.08);
+  --mc-green-border: rgba(16, 185, 129, 0.28);
+  --mc-amber: #b45309;
+  --mc-amber-bg: rgba(245, 158, 11, 0.08);
+  --mc-amber-border: rgba(245, 158, 11, 0.34);
+  --mc-red: #b91c1c;
+  --mc-red-bg: rgba(239, 68, 68, 0.08);
+  --mc-red-border: rgba(239, 68, 68, 0.32);
+
+  background: var(--mc-surface);
+  border: 1px solid var(--mc-border);
+  border-radius: 12px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  font-family: var(--font-geist-sans), "Geist", sans-serif;
-  transition: border-color 0.2s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)),
-    transform 0.2s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1));
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  color: var(--mc-ink);
+  transition: border-color 0.16s ease;
   position: relative;
 }
 
 .card:hover {
-  transform: translateY(-1px);
-  border-color: var(--card-border-hover, var(--text-muted));
+  border-color: var(--mc-border-strong);
 }
 
 :global([data-theme='dark']) .card {
-  background: var(--surface-elevated, #0c0c0e);
-  border-color: var(--card-border);
+  --mc-surface: var(--surface-elevated, #0c0c0e);
+  --mc-surface-subtle: #141418;
+  --mc-surface-inset: #0a0a0c;
+  --mc-surface-hover: #1c1c22;
+  --mc-border: var(--card-border, #1f1f22);
+  --mc-border-strong: var(--card-border-hover, #2e2e32);
+  --mc-ink: var(--foreground, #ffffff);
+  --mc-muted: var(--text-muted, #98989d);
+  --mc-poll-fill: rgba(255, 255, 255, 0.1);
+  --mc-green: #34d399;
+  --mc-green-bg: rgba(16, 185, 129, 0.1);
+  --mc-green-border: rgba(16, 185, 129, 0.3);
+  --mc-amber: #fbbf24;
+  --mc-amber-bg: rgba(245, 158, 11, 0.12);
+  --mc-amber-border: rgba(245, 158, 11, 0.36);
+  --mc-red: #f87171;
+  --mc-red-bg: rgba(239, 68, 68, 0.12);
+  --mc-red-border: rgba(239, 68, 68, 0.36);
 }
 
-:global([data-theme='dark']) .card:hover {
-  border-color: var(--card-border-hover);
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .card {
+    --mc-surface: var(--surface-elevated, #0c0c0e);
+    --mc-surface-subtle: #141418;
+    --mc-surface-inset: #0a0a0c;
+    --mc-surface-hover: #1c1c22;
+    --mc-border: var(--card-border, #1f1f22);
+    --mc-border-strong: var(--card-border-hover, #2e2e32);
+    --mc-ink: var(--foreground, #ffffff);
+    --mc-muted: var(--text-muted, #98989d);
+    --mc-poll-fill: rgba(255, 255, 255, 0.1);
+    --mc-green: #34d399;
+    --mc-green-bg: rgba(16, 185, 129, 0.1);
+    --mc-green-border: rgba(16, 185, 129, 0.3);
+    --mc-amber: #fbbf24;
+    --mc-amber-bg: rgba(245, 158, 11, 0.12);
+    --mc-amber-border: rgba(245, 158, 11, 0.36);
+    --mc-red: #f87171;
+    --mc-red-bg: rgba(239, 68, 68, 0.12);
+    --mc-red-border: rgba(239, 68, 68, 0.36);
+  }
 }
 
 .rowBody {
   display: flex;
   flex-direction: column;
-  padding: 1.25rem 1.35rem 1rem;
+  padding: 1.15rem 1.25rem 1rem;
   gap: 1.15rem;
 }
 
@@ -44,12 +98,12 @@
 .mediaCol {
   width: 100%;
   height: 196px;
-  border-radius: var(--radius-inner, 12px);
+  border-radius: 8px;
   overflow: hidden;
-  background: var(--sidebar-bg);
+  background: var(--mc-surface-subtle);
   flex-shrink: 0;
   position: relative;
-  border: 1px solid var(--card-border);
+  border: 1px solid var(--mc-border);
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -58,8 +112,8 @@
 
 @media (min-width: 860px) {
   .mediaCol {
-    width: 224px;
-    height: 150px;
+    width: 220px;
+    height: 148px;
   }
 }
 
@@ -67,40 +121,41 @@
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 0.6rem;
+  gap: 0.58rem;
   min-width: 0;
 }
 
 .tagsRow {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-wrap: wrap;
 }
 
 .targetTagsRow {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.35rem;
+  gap: 5px;
 }
 
 .tagPill {
-  font-size: var(--font-size-xs, 0.75rem);
-  font-weight: var(--font-weight-semibold, 600);
-  padding: 0.15rem 0.5rem;
+  font-size: 0.6875rem;
+  font-weight: var(--font-weight-medium, 500);
+  padding: 2px 7px;
   border-radius: 6px;
-  background: var(--sidebar-bg);
-  color: var(--text-muted);
-  border: 1px solid var(--card-border);
-  line-height: var(--line-height-snug, 1.3);
+  background: var(--mc-surface-subtle);
+  color: var(--mc-muted);
+  border: 1px solid var(--mc-border);
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
 }
 
 .tagPillMediaType,
 .tagPillReview {
-  background-color: var(--sidebar-bg);
-  color: var(--text-muted);
-  border-color: var(--card-border);
-  font-weight: var(--font-weight-bold, 700);
+  background-color: var(--mc-surface-subtle);
+  color: var(--mc-muted);
+  border-color: var(--mc-border);
+  font-weight: var(--font-weight-medium, 500);
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -108,37 +163,30 @@
 
 .tagPillApproved,
 .tagPillActive {
-  background-color: rgba(16, 185, 129, 0.12);
-  color: #10b981;
-  border-color: rgba(16, 185, 129, 0.35);
-  font-weight: var(--font-weight-bold, 700);
+  background-color: var(--mc-green-bg);
+  color: var(--mc-green);
+  border-color: var(--mc-green-border);
+  font-weight: var(--font-weight-semibold, 600);
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-}
-
-:global([data-theme='white']) .tagPillApproved,
-:global([data-theme='light']) .tagPillApproved,
-:global([data-theme='white']) .tagPillActive,
-:global([data-theme='light']) .tagPillActive {
-  color: #047857;
+  gap: 5px;
 }
 
 .tagPillRejected {
-  background-color: rgba(239, 68, 68, 0.12);
-  color: var(--danger, #ef4444);
-  border-color: rgba(239, 68, 68, 0.35);
-  font-weight: var(--font-weight-bold, 700);
+  background-color: var(--mc-red-bg);
+  color: var(--mc-red);
+  border-color: var(--mc-red-border);
+  font-weight: var(--font-weight-semibold, 600);
   display: inline-flex;
   align-items: center;
   gap: 4px;
 }
 
 .tagPillBidded {
-  background-color: var(--primary-glow);
-  color: var(--primary);
-  border-color: var(--primary);
-  font-weight: var(--font-weight-bold, 700);
+  background-color: var(--mc-surface);
+  color: var(--mc-ink);
+  border-color: var(--mc-border-strong);
+  font-weight: var(--font-weight-semibold, 600);
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -160,13 +208,18 @@
   align-items: center;
   gap: 4px;
   font-family: inherit;
-  transition: all 0.15s ease;
+  color: var(--mc-ink);
+  transition: border-color 0.14s ease, background-color 0.14s ease;
 }
 
 .tagPillInteractive:hover {
-  border-color: var(--primary);
-  color: var(--primary);
-  background: var(--primary-glow);
+  border-color: var(--mc-ink);
+  background: var(--mc-surface-hover);
+}
+
+.tagPillInteractive:focus-visible {
+  outline: 2px solid var(--mc-ink);
+  outline-offset: 2px;
 }
 
 .liveDot {
@@ -181,16 +234,17 @@
 .highlightTitle {
   margin: 0;
   font-size: var(--font-size-md, 1.0625rem);
-  font-weight: var(--font-weight-bold, 700);
-  color: var(--foreground);
+  font-weight: var(--font-weight-semibold, 600);
+  letter-spacing: -0.02em;
+  color: var(--mc-ink);
   line-height: var(--line-height-snug, 1.3);
 }
 
 .adDescription {
   font-size: var(--font-size-sm, 0.8125rem);
-  font-weight: var(--font-weight-medium, 500);
-  color: var(--foreground);
-  line-height: var(--line-height-normal, 1.5);
+  font-weight: var(--font-weight-regular, 400);
+  color: var(--mc-ink);
+  line-height: 1.5;
   margin: 0;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -201,18 +255,18 @@
 
 .adDescriptionMuted {
   font-weight: var(--font-weight-regular, 400);
-  color: var(--text-muted);
+  color: var(--mc-muted);
 }
 
 .statusReasonBanner {
-  margin: 0.4rem 0;
-  padding: 0.6rem 0.85rem;
-  background: var(--input-bg, var(--card-bg));
-  border: 1px solid var(--card-border);
+  margin: 0.25rem 0;
+  padding: 0.6rem 0.8rem;
+  background: var(--mc-surface-subtle);
+  border: 1px solid var(--mc-border);
   border-radius: 8px;
-  font-size: var(--font-size-sm, 0.8125rem);
-  line-height: var(--line-height-normal, 1.5);
-  color: var(--foreground);
+  font-size: var(--font-size-xs, 0.75rem);
+  line-height: 1.48;
+  color: var(--mc-ink);
   display: flex;
   align-items: flex-start;
   gap: 8px;
@@ -223,34 +277,43 @@
   margin-top: 2px;
 }
 
+.statusReasonIconDanger {
+  color: var(--mc-red);
+}
+
+.statusReasonIconInfo {
+  color: var(--mc-ink);
+}
+
 .statusReasonLabel {
-  color: var(--foreground);
+  color: var(--mc-ink);
+  font-weight: var(--font-weight-semibold, 600);
 }
 
 .statusReasonText {
-  color: var(--text-muted);
+  color: var(--mc-muted);
 }
 
-/* Delivery Progress Bar */
+/* Delivery Progress Bars */
 .deliveryProgressWrapper {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   margin-top: 4px;
 }
 
 .deliveryProgressRow {
   display: flex;
   justify-content: space-between;
-  font-size: var(--font-size-xs, 0.75rem);
-  font-weight: var(--font-weight-semibold, 600);
-  color: var(--text-muted);
+  font-size: 0.6875rem;
+  font-weight: var(--font-weight-medium, 500);
+  color: var(--mc-muted);
   gap: 0.5rem;
   flex-wrap: wrap;
 }
 
 .deliveryLabel {
-  color: var(--foreground);
+  color: var(--mc-ink);
 }
 
 .deliveryCountText {
@@ -259,17 +322,17 @@
 }
 
 .deliveryProgressTrack {
-  height: 6px;
-  background-color: var(--card-border);
-  border-radius: 3px;
+  height: 4px;
+  background-color: var(--mc-border);
+  border-radius: 999px;
   overflow: hidden;
   position: relative;
 }
 
 .deliveryProgressFill {
   height: 100%;
-  background-color: var(--primary);
-  border-radius: 3px;
+  background-color: var(--mc-ink);
+  border-radius: 999px;
   transition: width 0.3s ease;
 }
 
@@ -280,7 +343,7 @@
 .mutualProgressFill {
   height: 100%;
   background-color: #10b981;
-  border-radius: 3px;
+  border-radius: 999px;
   transition: width 0.3s ease;
 }
 
@@ -291,13 +354,14 @@
   flex-wrap: wrap;
   gap: 0.4rem;
   margin-top: 4px;
-  font-size: var(--font-size-2xs, 0.6875rem);
-  color: var(--text-muted);
+  font-size: 0.6875rem;
+  color: var(--mc-muted);
   font-variant-numeric: tabular-nums;
 }
 
 .totalReachSummaryRow strong {
-  color: var(--foreground);
+  color: var(--mc-ink);
+  font-weight: var(--font-weight-semibold, 600);
 }
 
 .totalReachNote {
@@ -306,24 +370,24 @@
 
 /* Completed Campaign Performance Report Box */
 .perfReportCard {
-  margin-top: 0.75rem;
-  padding: 0.85rem 0.95rem;
-  border-radius: 10px;
-  border: 1px solid var(--card-border);
-  background: rgba(59, 130, 246, 0.06);
+  margin-top: 0.5rem;
+  padding: 0.78rem 0.9rem;
+  border-radius: 8px;
+  border: 1px solid var(--mc-border);
+  background: var(--mc-surface-subtle);
   display: flex;
   flex-direction: column;
-  gap: 0.45rem;
+  gap: 0.42rem;
 }
 
 .perfReportSuccess {
-  border-color: rgba(16, 185, 129, 0.35);
-  background: rgba(16, 185, 129, 0.08);
+  border-color: var(--mc-green-border);
+  background: var(--mc-green-bg);
 }
 
 .perfReportUnsuccessful {
-  border-color: rgba(239, 68, 68, 0.35);
-  background: rgba(239, 68, 68, 0.08);
+  border-color: var(--mc-red-border);
+  background: var(--mc-red-bg);
 }
 
 .perfReportHeader {
@@ -335,25 +399,26 @@
 }
 
 .perfReportTitle {
-  font-weight: var(--font-weight-bold, 700);
-  font-size: var(--font-size-sm, 0.8125rem);
-  color: var(--foreground);
+  font-weight: var(--font-weight-semibold, 600);
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--mc-ink);
+  font-variant-numeric: tabular-nums;
 }
 
 .perfRatingPill {
-  font-size: var(--font-size-xs, 0.75rem);
-  font-weight: var(--font-weight-bold, 700);
-  padding: 0.2rem 0.6rem;
-  border-radius: var(--radius-pill, 9999px);
+  font-size: 0.6875rem;
+  font-weight: var(--font-weight-semibold, 600);
+  padding: 1px 7px;
+  border-radius: 5px;
   color: #ffffff;
 }
 
 .perfRatingExcellent {
-  background-color: #10b981;
+  background-color: #059669;
 }
 
 .perfRatingVeryGood {
-  background-color: #3b82f6;
+  background-color: #2563eb;
 }
 
 .perfRatingGood {
@@ -361,67 +426,68 @@
 }
 
 .perfRatingPoor {
-  background-color: #ef4444;
+  background-color: #dc2626;
 }
 
 .perfReportSummary {
   margin: 0;
-  font-size: var(--font-size-sm, 0.8125rem);
-  line-height: var(--line-height-normal, 1.5);
-  color: var(--foreground);
+  font-size: var(--font-size-xs, 0.75rem);
+  line-height: 1.48;
+  color: var(--mc-ink);
 }
 
 .perfReportCtaList {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.4rem;
+  gap: 0.35rem;
 }
 
 .perfReportCtaChip {
-  font-size: var(--font-size-xs, 0.75rem);
-  padding: 0.18rem 0.5rem;
-  border-radius: 6px;
-  background-color: var(--sidebar-bg);
-  border: 1px solid var(--card-border);
-  color: var(--foreground);
+  font-size: 0.6875rem;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background-color: var(--mc-surface);
+  border: 1px solid var(--mc-border);
+  color: var(--mc-ink);
   font-variant-numeric: tabular-nums;
 }
 
 .perfReportAdvice {
-  margin: 0.15rem 0 0;
-  font-size: var(--font-size-sm, 0.8125rem);
-  font-weight: var(--font-weight-semibold, 600);
-  color: var(--danger, #ef4444);
-  line-height: var(--line-height-snug, 1.3);
+  margin: 0.1rem 0 0;
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: var(--font-weight-medium, 500);
+  color: var(--mc-red);
+  line-height: 1.4;
 }
 
-/* Click Breakdown Box */
+/* Click Breakdown Strip — Calm Hairline Ledger */
 .clickBreakdownBox {
-  background: var(--card-bg);
-  padding: 0.55rem 0.7rem;
-  margin-top: 0.4rem;
-  border-radius: 8px;
-  border: 1px solid var(--card-border);
+  background: transparent;
+  padding: 0.55rem 0 0;
+  margin-top: 0.2rem;
+  border-radius: 0;
+  border: none;
+  border-top: 1px solid var(--mc-border);
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
 
 .clickBreakdownTitle {
-  font-size: var(--font-size-xs, 0.75rem);
-  font-weight: var(--font-weight-bold, 700);
-  color: var(--text-muted);
+  font-size: 0.625rem;
+  font-weight: var(--font-weight-semibold, 600);
+  color: var(--mc-muted);
   text-transform: uppercase;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.04em;
 }
 
 .ctaClickRow {
   display: flex;
-  gap: 10px;
+  gap: 6px 14px;
   flex-wrap: wrap;
-  font-size: var(--font-size-xs, 0.75rem);
-  color: var(--text-muted);
-  margin-top: 4px;
+  font-size: 0.72rem;
+  color: var(--mc-muted);
+  margin-top: 2px;
   align-items: center;
 }
 
@@ -433,19 +499,20 @@
 }
 
 .ctaClickItem strong {
-  color: var(--foreground);
+  color: var(--mc-ink);
+  font-weight: var(--font-weight-semibold, 600);
 }
 
 /* Poll Results Breakdown */
 .pollResultsBox {
-  margin-top: 0.7rem;
-  padding: 0.75rem 0.9rem;
-  border-radius: 10px;
-  border: 1px solid var(--card-border);
-  background: var(--sidebar-bg);
+  margin-top: 0.45rem;
+  padding: 0.75rem 0.85rem;
+  border-radius: 8px;
+  border: 1px solid var(--mc-border);
+  background: var(--mc-surface-subtle);
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: 0.45rem;
 }
 
 .pollResultsHeader {
@@ -460,40 +527,40 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: var(--font-size-xs, 0.75rem);
-  font-weight: var(--font-weight-bold, 700);
+  font-size: 0.625rem;
+  font-weight: var(--font-weight-semibold, 600);
   text-transform: uppercase;
-  letter-spacing: 0.03em;
-  color: var(--primary);
+  letter-spacing: 0.04em;
+  color: var(--mc-ink);
 }
 
 .pollResultsTotalBadge {
-  font-size: var(--font-size-xs, 0.75rem);
-  font-weight: var(--font-weight-semibold, 600);
-  color: var(--text-muted);
+  font-size: 0.6875rem;
+  font-weight: var(--font-weight-medium, 500);
+  color: var(--mc-muted);
   font-variant-numeric: tabular-nums;
 }
 
 .pollResultsQuestion {
   margin: 0;
-  font-size: var(--font-size-sm, 0.8125rem);
-  font-weight: var(--font-weight-bold, 700);
-  color: var(--foreground);
-  line-height: var(--line-height-snug, 1.3);
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: var(--font-weight-semibold, 600);
+  color: var(--mc-ink);
+  line-height: var(--line-height-snug, 1.35);
 }
 
 .pollResultsList {
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
+  gap: 0.35rem;
 }
 
 .pollResultsRow {
   position: relative;
-  min-height: 32px;
-  border-radius: 8px;
-  border: 1px solid var(--card-border);
-  background: var(--card-bg);
+  min-height: 30px;
+  border-radius: 6px;
+  border: 1px solid var(--mc-border);
+  background: var(--mc-surface);
   overflow: hidden;
   display: flex;
   align-items: center;
@@ -509,14 +576,14 @@
 }
 
 .pollResultsFillRect {
-  fill: rgba(29, 155, 240, 0.2);
+  fill: var(--mc-poll-fill);
 }
 
 .pollResultsRowContent {
   position: relative;
   z-index: 1;
   width: 100%;
-  padding: 0.35rem 0.65rem;
+  padding: 0.32rem 0.65rem;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -525,31 +592,31 @@
 }
 
 .pollResultsOptionLabel {
-  font-size: var(--font-size-sm, 0.8125rem);
-  font-weight: var(--font-weight-semibold, 600);
-  color: var(--foreground);
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: var(--font-weight-medium, 500);
+  color: var(--mc-ink);
   word-break: break-word;
 }
 
 .pollResultsStat {
-  font-size: var(--font-size-xs, 0.75rem);
-  font-weight: var(--font-weight-bold, 700);
-  color: var(--foreground);
+  font-size: 0.6875rem;
+  font-weight: var(--font-weight-semibold, 600);
+  color: var(--mc-ink);
   font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   flex-shrink: 0;
 }
 
-/* Metrics Grid Column */
+/* Right-Hand Metrics Column — Geist Hairline Stat Ledger (zero orphan border holes) */
 .metricsCol {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.75rem 0.9rem;
-  background: var(--sidebar-bg);
-  border: 1px solid var(--card-border);
-  border-radius: var(--radius-inner, 12px);
-  padding: 0.85rem 1rem;
+  background: var(--mc-surface-inset);
+  border: 1px solid var(--mc-border);
+  border-radius: 10px;
+  overflow: hidden;
+  padding: 0;
   min-width: 0;
   width: 100%;
   flex-shrink: 1;
@@ -558,94 +625,91 @@
 
 @media (min-width: 860px) {
   .metricsCol {
-    width: auto;
-    min-width: 220px;
+    width: 268px;
     flex-shrink: 0;
   }
 }
 
 .metricCell {
+  background: var(--mc-surface-inset);
+  padding: 0.62rem 0.75rem;
   display: flex;
   flex-direction: column;
-  gap: 0.2rem;
+  gap: 0.16rem;
   min-width: 0;
+  box-shadow: inset -1px 0 0 var(--mc-border), inset 0 -1px 0 var(--mc-border);
 }
 
 .metricTitle {
-  font-size: var(--font-size-2xs, 0.6875rem);
-  font-weight: var(--font-weight-semibold, 600);
-  color: var(--text-muted);
+  font-size: 0.625rem;
+  font-weight: var(--font-weight-medium, 500);
+  color: var(--mc-muted);
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
 }
 
 .metricVal {
-  font-size: var(--font-size-base, 0.9375rem);
-  font-weight: var(--font-weight-bold, 700);
-  color: var(--foreground);
-  letter-spacing: -0.01em;
+  font-size: 0.9rem;
+  font-weight: var(--font-weight-semibold, 600);
+  color: var(--mc-ink);
+  letter-spacing: -0.02em;
   overflow-wrap: anywhere;
+  line-height: 1.25;
 }
 
 .metricSubVal {
-  font-size: var(--font-size-xs, 0.75rem);
-  font-weight: var(--font-weight-semibold, 600);
-  color: var(--text-muted);
+  font-size: 0.72rem;
+  font-weight: var(--font-weight-medium, 500);
+  color: var(--mc-muted);
 }
 
 .metricSubValBlock {
   display: block;
-  font-size: var(--font-size-2xs, 0.6875rem);
-  font-weight: var(--font-weight-medium, 500);
-  color: var(--text-muted);
-  line-height: var(--line-height-snug, 1.3);
+  font-size: 0.625rem;
+  font-weight: var(--font-weight-regular, 400);
+  color: var(--mc-muted);
+  line-height: 1.32;
 }
 
 .metricValGreen,
 .metricValRed,
 .metricValAmber {
-  font-size: var(--font-size-sm, 0.8125rem);
+  font-size: var(--font-size-xs, 0.75rem);
   display: inline-flex;
   align-items: center;
   gap: 4px;
 }
 
-.metricValGreen { color: #10b981; }
-.metricValRed { color: var(--danger, #ef4444); }
-.metricValAmber { color: #f59e0b; }
+.metricValGreen { color: var(--mc-green); }
+.metricValRed { color: var(--mc-red); }
+.metricValAmber { color: var(--mc-amber); }
 
-:global([data-theme='white']) .metricValGreen,
-:global([data-theme='light']) .metricValGreen { color: #047857; }
-:global([data-theme='white']) .metricValRed,
-:global([data-theme='light']) .metricValRed { color: #b91c1c; }
-:global([data-theme='white']) .metricValAmber,
-:global([data-theme='light']) .metricValAmber { color: #b45309; }
-:global([data-theme='dark']) .metricValAmber { color: #fbbf24; }
-
-.perAdChartSection { padding: 0 1.25rem 0.85rem; }
+.perAdChartSection {
+  padding: 0 1.25rem 0.9rem;
+}
 
 .bookmarkModerationBanner {
-  margin: 0.45rem 0;
-  padding: 0.7rem 0.9rem;
-  border-radius: 10px;
-  border: 1px solid var(--card-border);
-  font-size: var(--font-size-sm, 0.8125rem);
-  line-height: var(--line-height-normal, 1.5);
+  margin: 0.35rem 0;
+  padding: 0.68rem 0.85rem;
+  border-radius: 8px;
+  border: 1px solid var(--mc-border);
+  font-size: var(--font-size-xs, 0.75rem);
+  line-height: 1.48;
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
+  gap: 0.3rem;
 }
 
 .bookmarkModerationBannerDanger {
-  background: rgba(239, 68, 68, 0.09);
-  border-color: rgba(239, 68, 68, 0.38);
-  color: var(--foreground);
+  background: var(--mc-red-bg);
+  border-color: var(--mc-red-border);
+  color: var(--mc-ink);
 }
 
 .bookmarkModerationBannerWarning {
-  background: rgba(245, 158, 11, 0.09);
-  border-color: rgba(245, 158, 11, 0.38);
-  color: var(--foreground);
+  background: var(--mc-amber-bg);
+  border-color: var(--mc-amber-border);
+  color: var(--mc-ink);
 }
 
 .bookmarkModerationHeader {
@@ -663,43 +727,43 @@
 }
 
 .bookmarkModerationBannerDanger .statusReasonIcon {
-  color: #ef4444;
+  color: var(--mc-red);
 }
 
 .bookmarkModerationBannerWarning .statusReasonIcon {
-  color: #f59e0b;
+  color: var(--mc-amber);
 }
 
 .bookmarkModerationBadge {
-  font-size: var(--font-size-2xs, 0.6875rem);
-  font-weight: var(--font-weight-bold, 700);
-  padding: 0.15rem 0.55rem;
-  border-radius: var(--radius-pill, 9999px);
+  font-size: 0.625rem;
+  font-weight: var(--font-weight-semibold, 600);
+  padding: 1px 6px;
+  border-radius: 5px;
   border: 1px solid currentColor;
   text-transform: uppercase;
   letter-spacing: 0.03em;
 }
 
 .bookmarkModerationBannerDanger .bookmarkModerationBadge {
-  color: #ef4444;
+  color: var(--mc-red);
 }
 
 .bookmarkModerationBannerWarning .bookmarkModerationBadge {
-  color: #d97706;
+  color: var(--mc-amber);
 }
 
 .bookmarkModerationMeta {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.45rem 0.9rem;
-  font-size: var(--font-size-xs, 0.75rem);
-  font-weight: var(--font-weight-semibold, 600);
-  color: var(--text-muted);
+  gap: 0.4rem 0.9rem;
+  font-size: 0.6875rem;
+  font-weight: var(--font-weight-medium, 500);
+  color: var(--mc-muted);
 }
 
 .bookmarkModerationReason {
   font-size: var(--font-size-xs, 0.75rem);
-  color: var(--foreground);
+  color: var(--mc-ink);
   overflow-wrap: anywhere;
 }
 

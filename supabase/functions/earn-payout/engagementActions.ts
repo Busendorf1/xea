@@ -1,5 +1,12 @@
 import { computeAtwTierDetails } from "../_shared/atwEngine.ts";
 import { resolveBufferShardKeyEdge } from "../_shared/bufferShards.ts";
+import {
+  buildGeoPipelineCommandsEdge,
+  compensateGeoPipelineEdge,
+  extractViewerGeoFromHeadersEdge,
+  reconcileGeoTailEdge,
+  scheduleGeoDeltaEdge,
+} from "../_shared/geoDistribution.ts";
 import { AFFILIATE_EMAILS, errorResponse, jsonResponse } from "../_shared/cors.ts";
 import { checkAndInsertEdgeMilestoneNotifications } from "../_shared/milestoneNotifications.ts";
 import { isUpstashQuotaCircuitOpen, upstashPipeline } from "../_shared/rateLimit.ts";
@@ -159,6 +166,7 @@ export async function handleMutualAction(
   cleanEmail: string,
   requestedEmail: string,
   body: Record<string, unknown>,
+  req?: Request,
 ): Promise<Response> {
   const tokErr = await verifyFeedTokenMandatory({
     adId,
@@ -448,12 +456,30 @@ export async function handleMutualAction(
   // also HINCRBY buffer:{ad_mutual_adds}! Only buffer buffer:{ad_mutual_impressions}
   // when the viewer is actually in mutual_targets AND used:feed_progress was not
   // already burned by /api/seen, click, or poll.
+  let mutualGeo: ReturnType<typeof extractViewerGeoFromHeadersEdge> | null = null;
+  let mutualGeoCmds: Array<Array<string | number>> = [];
+  let mutualGeoStartIdx = -1;
   if (handledByAtomicRpc && recordMutualImpression) {
     mutualSyncCmds.unshift(
       ["HINCRBY", resolveBufferShardKeyEdge("buffer:{ad_mutual_impressions}", adId), adId, 1],
     );
+    mutualGeo = extractViewerGeoFromHeadersEdge(req);
+    mutualGeoCmds = buildGeoPipelineCommandsEdge(adId, mutualGeo, "view", 1);
+    mutualGeoStartIdx = mutualSyncCmds.length;
+    mutualSyncCmds.push(...mutualGeoCmds);
+  } else if (!handledByAtomicRpc && recordMutualImpression) {
+    mutualGeo = extractViewerGeoFromHeadersEdge(req);
+    mutualGeoCmds = buildGeoPipelineCommandsEdge(adId, mutualGeo, "view", 1);
+    mutualGeoStartIdx = mutualSyncCmds.length;
+    mutualSyncCmds.push(...mutualGeoCmds);
   }
-  await upstashPipeline(mutualSyncCmds).catch(() => {});
+  const mutualPipeRes = await upstashPipeline(mutualSyncCmds).catch(() => null);
+  if (recordMutualImpression && mutualGeo && mutualGeoCmds.length > 0) {
+    const geoEntries = Array.isArray(mutualPipeRes)
+      ? mutualPipeRes.slice(mutualGeoStartIdx, mutualGeoStartIdx + mutualGeoCmds.length)
+      : [];
+    reconcileGeoTailEdge(supabase, adId, mutualGeo, "view", mutualGeoCmds, geoEntries);
+  }
 
   if (typeof rpcRes === "object") {
     return jsonResponse({
@@ -499,6 +525,7 @@ export async function handleSeenAction(
   cleanEmail: string,
   requestedEmail: string,
   body: Record<string, unknown>,
+  req?: Request,
 ): Promise<Response> {
   const tokErr = await verifyFeedTokenMandatory({
     adId,
@@ -649,7 +676,7 @@ export async function handleSeenAction(
     supabase
       .from("addsactive")
       .select(
-        "id, user_email, is_paused, completed_at, is_admin_post, cost_per_impression, impressions, impression_count, mutual_targets, mutual_impression_count, daily_impression_count, last_reset_date, user_frequency_cap, daily_retarget_cap, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at",
+        "id, user_id, user_email, is_paused, completed_at, is_admin_post, cost_per_impression, impressions, impression_count, mutual_targets, mutual_impression_count, daily_impression_count, last_reset_date, user_frequency_cap, daily_retarget_cap, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at, retarget_spec",
       )
       .eq("id", adId)
       .maybeSingle(),
@@ -736,18 +763,145 @@ export async function handleSeenAction(
       ["EXPIRE", `user:freq_lifetime:${cleanEmail}`, 86400 * 60],
     ]).catch(() => {});
   }
-  const capBefore = isMutualView
+  let capBefore = isMutualView
     ? 1
     : Math.max(1, Number(broadeningPlan.effectiveUserCap || activeAd.user_frequency_cap || 1));
-  const maxPossibleCap = isMutualView
+  let maxPossibleCap = isMutualView
     ? 1
     : Math.max(capBefore, Number(broadeningPlan.maxPossibleUserCap || capBefore));
+  let savedSeenCapBoosted = false;
+  if (!isMutualView && activeAd?.retarget_spec && typeof activeAd.retarget_spec === "object" && !Array.isArray(activeAd.retarget_spec)) {
+    const uuidReEdge = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const rSpec = activeAd.retarget_spec as Record<string, unknown>;
+    const rAdvId = typeof rSpec.advertiserId === "string" ? rSpec.advertiserId.trim().toLowerCase() : "";
+    const rFreq = Math.max(1, Math.min(5_000_000, Math.floor(Number(rSpec.savedFrequencyCap ?? rSpec.saved_frequency_cap ?? 1) || 1)));
+    const adOwnerEmailSeen = activeAd.user_email
+      ? String(activeAd.user_email).toLowerCase().trim()
+      : "";
+    const rMode = String(rSpec.mode || "").trim().toLowerCase();
+    const rIncludeNew = rMode === "all_plus_new" ? true : rMode === "all" ? false : (rSpec.includeNew === true || rSpec.include_new === true);
+    const rTargetCount =
+      rMode === "custom"
+        ? Math.max(1, Math.min(5_000_000, Math.floor(Number(rSpec.targetCount ?? rSpec.target_count ?? 1) || 1)))
+        : null;
+    const rStage = Number((broadeningPlan as { broadeningStage?: number }).broadeningStage || 0);
+    const rAllowAutoBroaden = rSpec.autoBroaden !== false && rSpec.auto_broaden !== false;
+    const rCanBroadenNow = rAllowAutoBroaden && rStage >= 1;
+    const isRetargetOnly =
+      (rMode === "all" || rMode === "all_plus_new" || rMode === "custom") &&
+      !rIncludeNew &&
+      !rCanBroadenNow;
+    const adOwnerUserId =
+      typeof activeAd.user_id === "string" && uuidReEdge.test(activeAd.user_id.trim())
+        ? activeAd.user_id.trim().toLowerCase()
+        : adOwnerEmailSeen && uuidReEdge.test(rAdvId) && (rFreq > capBefore || isRetargetOnly)
+          ? await resolveUserIdByEmailEdge(supabase, adOwnerEmailSeen).catch(() => null)
+          : null;
+    const savedViewerId =
+      typeof userBefore.id === "string" && uuidReEdge.test(userBefore.id.trim())
+        ? userBefore.id.trim().toLowerCase()
+        : seenUserId && uuidReEdge.test(seenUserId.trim())
+          ? seenUserId.trim().toLowerCase()
+          : null;
+    let savedEligible = !isRetargetOnly;
+    if (
+      (rMode === "all" || rMode === "all_plus_new" || rMode === "custom") &&
+      uuidReEdge.test(rAdvId) &&
+      adOwnerUserId &&
+      adOwnerUserId === rAdvId &&
+      savedViewerId &&
+      savedViewerId !== rAdvId &&
+      (rFreq > capBefore || isRetargetOnly) &&
+      typeof supabase?.rpc === "function"
+    ) {
+      try {
+        const [{ data: matchRows, error: matchErr }, enrolledRes] = await Promise.all([
+          supabase.rpc("match_viewer_saved_audiences", {
+            p_viewer_id: savedViewerId,
+            p_advertiser_ids: [rAdvId],
+          }),
+          rMode === "custom" && currentViews === 0
+            ? Promise.resolve(supabase.rpc("get_saved_audience_enrolled_counts", { p_ad_ids: [adId] })).catch(() => ({ data: null, error: null }))
+            : Promise.resolve({ data: null, error: null }),
+        ]);
+        const enrolledRows = Array.isArray((enrolledRes as { data?: unknown })?.data)
+          ? ((enrolledRes as { data: Array<Record<string, unknown>> }).data)
+          : [];
+        const enrolledCount = enrolledRows.length > 0
+          ? Math.max(0, Math.floor(Number(enrolledRows[0]?.enrolled_count || 0) || 0))
+          : 0;
+        const customSlotOk = rTargetCount === null || currentViews > 0 || enrolledCount < rTargetCount;
+        if (!matchErr && Array.isArray(matchRows) && matchRows.length > 0) {
+          const m = matchRows[0] as Record<string, unknown>;
+          const mFlags = Number(m.flags || 0) || 0;
+          const mCta = Number(m.cta_mask || 0) || 0;
+          const mCat = Number(m.category_mask || 0) || 0;
+          const mViews = Number(m.view_count || 0) || 0;
+          const inc = Math.max(0, Math.floor(Number(rSpec.includeMask ?? rSpec.include_mask ?? 0) || 0)) & 2047;
+          const anyM = Math.max(0, Math.floor(Number(rSpec.anyMask ?? rSpec.any_mask ?? 0) || 0)) & 2047;
+          const exc = (Math.max(0, Math.floor(Number(rSpec.excludeMask ?? rSpec.exclude_mask ?? 0) || 0)) & 2047) & ~inc;
+          const ctaM = Math.max(0, Math.floor(Number(rSpec.ctaMask ?? rSpec.cta_mask ?? 0) || 0)) & 2047;
+          const catM = Math.max(0, Math.floor(Number(rSpec.categoryMask ?? rSpec.category_mask ?? 0) || 0)) & 63;
+          const minV = Math.max(1, Math.floor(Number(rSpec.minViews ?? rSpec.min_views ?? 1) || 1));
+          const recD = Number(rSpec.recencyDays ?? rSpec.recency_days ?? 0);
+          const useEng = ((inc & 2046) !== 0) || (anyM > 0 && (anyM & 1) === 0) || ctaM !== 0;
+          const tsRaw = useEng ? (m.last_engaged_at ?? m.last_seen_at) : m.last_seen_at;
+          const recOk = !(Number.isFinite(recD) && recD > 0) || (tsRaw && Date.parse(String(tsRaw)) >= nowMs - Math.min(365, Math.floor(recD)) * 86_400_000);
+          const hasFirstSeen = Object.prototype.hasOwnProperty.call(m, "first_seen_at");
+          const adCreatedRaw = (activeAd as Record<string, unknown>).created_at;
+          const adCutoffMs = adCreatedRaw ? Date.parse(String(adCreatedRaw)) : NaN;
+          const firstSeenOk =
+            !hasFirstSeen || !Number.isFinite(adCutoffMs)
+              ? true
+              : m.first_seen_at
+                ? Date.parse(String(m.first_seen_at)) < adCutoffMs
+                : false;
+          const matched =
+            customSlotOk &&
+            firstSeenOk &&
+            (mFlags & inc) === inc &&
+            (anyM === 0 || (mFlags & anyM) !== 0) &&
+            (exc === 0 || (mFlags & exc) === 0) &&
+            (ctaM === 0 || (mCta & ctaM) !== 0) &&
+            (catM === 0 || (mCat & catM) !== 0) &&
+            (minV <= 1 || mViews >= minV) &&
+            Boolean(recOk);
+          const graceOk =
+            !matched &&
+            firstSeenOk &&
+            currentViews > 0 &&
+            !rIncludeNew &&
+            !rCanBroadenNow &&
+            (exc === 0 || (mFlags & exc) === 0) &&
+            currentViews < rFreq;
+          if (matched || graceOk) {
+            savedEligible = true;
+            const nextCap = Math.min(5_000_000, Math.max(capBefore, rFreq));
+            if (nextCap > capBefore) savedSeenCapBoosted = true;
+            capBefore = nextCap;
+            maxPossibleCap = Math.max(maxPossibleCap, nextCap);
+          }
+        }
+      } catch {}
+    }
+    if (isRetargetOnly && !savedEligible) {
+      await releaseSeenLocks();
+      return jsonResponse(
+        {
+          success: false,
+          code: "RETARGET_ONLY",
+          error: "This campaign is restricted to saved audience matches.",
+        },
+        403,
+      );
+    }
+  }
   if (currentViews >= capBefore) {
     const capCmds: Array<Array<string | number>> = [
       ["HSET", `user:freq_lifetime:${cleanEmail}`, adId, String(currentViews)],
       ["EXPIRE", `user:freq_lifetime:${cleanEmail}`, 86400 * 60],
     ];
-    if (isPlatformPost || isMutualView || currentViews >= maxPossibleCap) {
+    if (isMutualView || (!isPlatformPost && currentViews >= maxPossibleCap)) {
       capCmds.push(
         ["SADD", `seen:ads:${cleanEmail}`, adId],
         ["EXPIRE", `seen:ads:${cleanEmail}`, 86400 * 60],
@@ -768,7 +922,11 @@ export async function handleSeenAction(
   // Enforce 8-hour anti-farming cap (`2 * X` per `(user, ad, "seen")`) matching Web /api/seen & eightHourWindowCap.ts
   const explicitDailyCap = Math.floor(Number((activeAd as Record<string, unknown>).daily_retarget_cap ?? 0) || 0);
   const planDailyCap = Math.max(1, Math.floor(Number(broadeningPlan.dailyUserCap ?? 1) || 1));
-  const dailyMultiplier = Math.max(1, explicitDailyCap > 0 ? Math.max(explicitDailyCap, planDailyCap) : planDailyCap);
+  const safeDaysSeen = Math.max(1, Math.min(365, Math.floor(Number((activeAd as Record<string, unknown>).campaign_days ?? 1) || 1)));
+  const baseDailyMultiplier = Math.max(1, explicitDailyCap > 0 ? Math.max(explicitDailyCap, planDailyCap) : planDailyCap);
+  const dailyMultiplier = savedSeenCapBoosted
+    ? Math.max(baseDailyMultiplier, Math.ceil(capBefore / safeDaysSeen))
+    : baseDailyMultiplier;
   const winLimit = dailyMultiplier * 2;
   const winKey = `ad:8h_win:${cleanEmail}:${adId}:seen`;
   const winEval = await upstashPipeline([
@@ -854,7 +1012,10 @@ export async function handleSeenAction(
           activeAd,
           Math.max(Number(activeAd.impression_count || 0), Number(activeAd.impressions || 0)),
         ),
-        upstashPipeline([["DEL", `ad:detail:${adId}`, "campaigns:shared_pool:v1"]]).catch(() => null),
+        upstashPipeline([
+          ["DEL", `ad:detail:${adId}`],
+          ["DEL", "campaigns:shared_pool:v1"],
+        ]).catch(() => null),
       ]);
       await releaseSeenLocks();
       return errorResponse(
@@ -927,6 +1088,7 @@ export async function handleSeenAction(
   let usedRedisWriteBehind = false;
   let bufferedImpressionCount: number | undefined;
   let bufferedMutualImpressionCount: number | undefined;
+  const seenViewerGeo = extractViewerGeoFromHeadersEdge(req);
 
   if (hasRedisWriteBehindConfig) {
     // Parity with Web recordCoalescedAdSeen (Rec #19 / MAM #10):
@@ -941,16 +1103,21 @@ export async function handleSeenAction(
       adId,
     );
     const userImpKey = resolveBufferShardKeyEdge("buffer:{user_ad_impressions}", userImpField);
+    const seenGeoCmds = buildGeoPipelineCommandsEdge(adId, seenViewerGeo, "view", 1);
     const writeBehindRes = await upstashPipeline([
       ["HINCRBY", adImpKey, adId, 1],
       ["HINCRBY", userImpKey, userImpField, 1],
+      ...seenGeoCmds,
     ]).catch(() => null);
     const writeBehindOk = Boolean(
       Array.isArray(writeBehindRes) &&
-        writeBehindRes.length === 2 &&
-        writeBehindRes.every((entry) => entry && !entry.error),
+        writeBehindRes.length >= 2 &&
+        writeBehindRes.slice(0, 2).every((entry) => entry && !entry.error),
     );
     if (!writeBehindOk) {
+      if (seenGeoCmds.length > 0 && Array.isArray(writeBehindRes) && writeBehindRes.length > 2) {
+        compensateGeoPipelineEdge(seenGeoCmds, writeBehindRes.slice(2, 2 + seenGeoCmds.length));
+      }
       if (budgetReserved) {
         await releaseEdgeAdBudgetSlot(adId);
       }
@@ -970,6 +1137,16 @@ export async function handleSeenAction(
       });
     }
     usedRedisWriteBehind = true;
+    if (seenGeoCmds.length > 0 && Array.isArray(writeBehindRes)) {
+      reconcileGeoTailEdge(
+        supabase,
+        adId,
+        seenViewerGeo,
+        "view",
+        seenGeoCmds,
+        writeBehindRes.slice(2, 2 + seenGeoCmds.length),
+      );
+    }
     if (isMutualView) {
       bufferedImpressionCount = Number(activeAd.impression_count || 0);
       const baseMutual = Number(activeAd.mutual_impression_count || 0);
@@ -984,7 +1161,10 @@ export async function handleSeenAction(
         Number(activeAd.impressions || 0) > 0 &&
         bufferedImpressionCount >= Number(activeAd.impressions || 0)
       ) {
-        await upstashPipeline([["DEL", `ad:detail:${adId}`, "campaigns:shared_pool:v1"]]).catch(() => null);
+        await upstashPipeline([
+          ["DEL", `ad:detail:${adId}`],
+          ["DEL", "campaigns:shared_pool:v1"],
+        ]).catch(() => null);
       }
     }
 
@@ -1047,6 +1227,7 @@ export async function handleSeenAction(
       ? Number((seenRpcRes as { mutual_impression_count: number }).mutual_impression_count)
       : undefined;
 
+  let seenFallbackFailed = false;
   if (!usedRedisWriteBehind && seenFailed) {
     const nowIso = new Date().toISOString();
     const todayUtc = nowIso.slice(0, 10);
@@ -1086,6 +1267,7 @@ export async function handleSeenAction(
           { p_ad_id: adId, p_delta: 1 },
         );
         if (mutualBulkErr) {
+          seenFallbackFailed = true;
           console.error("[handleSeenAction] increment_ad_mutual_impressions_bulk failed:", {
             adId,
             error: mutualBulkErr,
@@ -1106,6 +1288,7 @@ export async function handleSeenAction(
         { p_ad_id: adId, p_delta: 1 },
       );
       if (impBulkErr) {
+        seenFallbackFailed = true;
         console.error("[handleSeenAction] increment_ad_impressions_bulk failed:", {
           adId,
           error: impBulkErr,
@@ -1132,7 +1315,10 @@ export async function handleSeenAction(
               activeAd,
               Number(impressionCount ?? activeAd.impressions ?? 0),
             ),
-            upstashPipeline([["DEL", `ad:detail:${adId}`, "campaigns:shared_pool:v1"]]).catch(() => null),
+            upstashPipeline([
+              ["DEL", `ad:detail:${adId}`],
+              ["DEL", "campaigns:shared_pool:v1"],
+            ]).catch(() => null),
           ]);
         }
       }
@@ -1141,6 +1327,9 @@ export async function handleSeenAction(
     impressionCount = isMutualView
       ? Number(activeAd.impression_count || 0)
       : Number(activeAd.impression_count || 0) + 1;
+  }
+  if (!usedRedisWriteBehind && !seenFallbackFailed) {
+    scheduleGeoDeltaEdge(supabase, adId, seenViewerGeo, "view", false);
   }
 
   if (
@@ -1153,7 +1342,10 @@ export async function handleSeenAction(
   ) {
     await Promise.allSettled([
       archiveExhaustedAd(supabase, activeAd, Number(impressionCount ?? activeAd.impressions ?? 0)),
-      upstashPipeline([["DEL", `ad:detail:${adId}`, "campaigns:shared_pool:v1"]]).catch(() => null),
+      upstashPipeline([
+        ["DEL", `ad:detail:${adId}`],
+        ["DEL", "campaigns:shared_pool:v1"],
+      ]).catch(() => null),
     ]);
   }
 
@@ -1212,7 +1404,8 @@ export async function handleSeenAction(
   const syncNowIso = new Date().toISOString();
   const syncToday = syncNowIso.slice(0, 10);
   const newLifetimeViews = currentViews + 1;
-  const markSeenAds = isPlatformPost || isMutualView || newLifetimeViews >= maxPossibleCap;
+  const markSeenAds =
+    isMutualView || (!isPlatformPost && newLifetimeViews >= maxPossibleCap);
   const seenSyncCmds: Array<Array<string | number>> = [
     ["DEL", `user:profile:${cleanEmail}`],
     ["DEL", `monetize:status:v2:${cleanEmail}`],
