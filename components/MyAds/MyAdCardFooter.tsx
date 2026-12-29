@@ -83,6 +83,11 @@ export default function MyAdCardFooter({
 }: MyAdCardFooterProps) {
   const { t } = useI18n();
   const pendingPitchCount = Math.max(0, Number(ad.pending_pitch_count ?? 0));
+  const reminderSentCount = Math.max(0, Number(ad.reminder_sent_count ?? 0));
+  const remindTitle =
+    reminderSentCount > 0
+      ? `Remind users that saved to take action later (${reminderSentCount.toLocaleString()} sent)`
+      : "Remind users that saved to take action later";
   return (
     <div className={styles.rowFooter}>
       <div className={`${styles.footerLeftGroup} ${styles.footerLeftGroupInner}`}>
@@ -293,7 +298,7 @@ export default function MyAdCardFooter({
                   disabled={actionLoading}
                   onClick={() => onOpenBookmarkReminder(ad)}
                   className={styles.shareAdBtn}
-                  title="Remind users that saved to take action later"
+                  title={remindTitle}
                 >
                   <Bookmark size={12} /> {t("myads.remind", "Remind")} ({Math.max(0, Number(ad.bookmark_count ?? 0))})
                 </button>
@@ -409,7 +414,7 @@ export default function MyAdCardFooter({
                   disabled={actionLoading}
                   onClick={() => onOpenBookmarkReminder(ad)}
                   className={styles.shareAdBtn}
-                  title="Remind users that saved to take action later"
+                  title={remindTitle}
                 >
                   <Bookmark size={12} /> {t("myads.remind", "Remind")} ({Math.max(0, Number(ad.bookmark_count ?? 0))})
                 </button>

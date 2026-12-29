@@ -195,7 +195,7 @@ export default function ConciergeModal({
 
         {/* Modal Choice Dock (50% Split) */}
         <footer className={styles.modalDock}>
-          <div style={{ display: "flex", justifyContent: "flex-start" }}>
+          <div className={styles.memberBadgeRow}>
             <MemberCountBadge active={!isClosing} compact />
           </div>
           {pendingAuth ? (

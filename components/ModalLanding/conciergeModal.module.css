@@ -49,7 +49,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0.65rem 1.15rem;
+  padding: 0.45rem 1.05rem;
   border-bottom: 1px solid var(--modal-hairline, var(--card-border));
   background-color: var(--modal-dialog-bg, var(--card-bg));
   flex-shrink: 0;
@@ -126,18 +126,20 @@
   transform: scale(0.92);
 }
 
-/* Chat Body: Flexible scroll, never clips, smooth conversational flow */
+/* Chat Body (50% up): Strictly contained scroll, no overflow */
 .chatScroll {
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   min-height: 0;
+  min-width: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   scroll-behavior: smooth;
   scrollbar-width: none;
   -ms-overflow-style: none;
-  padding: clamp(1.2rem, 1.9vw, 1.85rem) clamp(1.15rem, 1.8vw, 1.85rem);
+  padding: clamp(0.75rem, 1.4vh, 1.5rem) clamp(1.05rem, 1.6vw, 1.7rem);
   display: flex;
   flex-direction: column;
-  gap: clamp(0.95rem, 1.4vw, 1.35rem);
+  gap: clamp(0.75rem, 1.2vw, 1.2rem);
   box-sizing: border-box;
 }
 
@@ -279,18 +281,19 @@
   animation-delay: 0.36s;
 }
 
-/* Modal Bottom Dock Container */
+/* Modal Bottom Dock Container (50% down): Strictly contained, all choices fit */
 .modalDock {
-  flex: 0 0 auto;
+  flex: 1 1 0%;
   min-height: 0;
-  overflow: visible;
-  padding: clamp(0.65rem, 1vw, 0.92rem) clamp(0.85rem, 1.25vw, 1.35rem) clamp(0.68rem, 1vw, 0.98rem);
+  min-width: 0;
+  overflow: hidden;
+  padding: clamp(0.45rem, 0.78vh, 0.8rem) clamp(0.85rem, 1.25vw, 1.35rem) clamp(0.45rem, 0.78vh, 0.8rem);
   background-color: var(--modal-dialog-bg, var(--card-bg));
   border-top: 1px solid var(--modal-hairline, var(--card-border));
   display: flex;
   flex-direction: column;
-  justify-content: flex-end;
-  gap: clamp(5px, 0.75vw, 8px);
+  justify-content: flex-start;
+  gap: clamp(4px, 0.6vh, 7px);
   box-sizing: border-box;
 }
 

@@ -11,7 +11,7 @@ BEGIN
     WHERE table_schema = 'public' AND table_name = 'user_sessions'
   ) THEN
     -- 1. Allow multiple historical rows per (user_email, device_id); keep at most ONE active row per device.
-    DROP INDEX IF EXISTS public.uq_user_sessions_email_device;
+    DROP INDEX IF EXISTS public.uq_user_sessions_email_device; -- ci:allow-blocking-index (small/new table; cannot run CONCURRENTLY inside DO/transaction)
 
     CREATE UNIQUE INDEX IF NOT EXISTS uq_user_sessions_active_email_device -- ci:allow-blocking-index (small/new table)
       ON public.user_sessions (user_email, device_id)

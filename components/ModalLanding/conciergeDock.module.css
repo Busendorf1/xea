@@ -1,10 +1,22 @@
 /* Modal Bottom Choice Dock & Terms Agreement Styles */
+.memberBadgeRow {
+  display: flex;
+  justify-content: flex-start;
+  flex-shrink: 0;
+}
+
+.memberBadgeRow :global([data-testid="member-count-badge"]) {
+  margin-bottom: 0;
+  padding: 2px 9px 2px 4px;
+}
+
 .choicePrompt {
   font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
-  font-size: clamp(var(--font-size-2xs), 0.68vw, var(--font-size-xs));
+  font-size: clamp(0.625rem, 0.68vw, var(--font-size-xs));
   font-weight: var(--font-weight-medium, 500);
   color: var(--modal-muted, var(--text-muted));
-  margin: 0.15rem 0 0.35rem 2px;
+  margin: 0 0 0 2px;
+  line-height: 1.15;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   flex-shrink: 0;
@@ -13,14 +25,16 @@
 .choiceList {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  flex: 0 0 auto;
-  max-height: 40dvh;
+  gap: clamp(4px, 0.62vh, 8px);
+  flex: 0 1 auto;
+  min-height: 0;
+  min-width: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   scrollbar-width: none;
   -ms-overflow-style: none;
-  padding: 3px 1px;
-  margin: 0.25rem 0;
+  padding: 1px;
+  margin: 0;
 }
 
 .choiceList::-webkit-scrollbar {
@@ -32,11 +46,11 @@
   background-color: var(--modal-choice-bg, var(--sidebar-bg));
   border: 1px solid var(--modal-hairline, var(--card-border));
   border-radius: clamp(8px, 0.9vw, var(--radius-inner, 12px));
-  padding: clamp(0.45rem, 0.67vw, 0.64rem) clamp(0.75rem, 1vw, 1.05rem);
-  margin: 2px 0;
+  padding: clamp(0.36rem, 0.68vh, 0.58rem) clamp(0.75rem, 1vw, 1.05rem);
+  margin: 0;
   font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
-  font-size: clamp(var(--font-size-sm), 0.88vw, var(--font-size-base));
-  line-height: var(--line-height-snug, 1.3);
+  font-size: clamp(0.78rem, 0.86vw, var(--font-size-base));
+  line-height: 1.22;
   color: var(--modal-ink, var(--foreground));
   cursor: pointer;
   display: flex;
@@ -44,6 +58,8 @@
   justify-content: space-between;
   gap: clamp(8px, 1vw, 12px);
   flex-shrink: 0;
+  min-width: 0;
+  word-break: break-word;
   transition: transform 0.18s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)),
               background-color 0.18s ease,
               border-color 0.18s ease,
@@ -102,8 +118,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding-top: 0.6rem;
-  margin-top: 0.25rem;
+  padding-top: clamp(0.15rem, 0.4vh, 0.45rem);
+  margin-top: auto;
   flex-shrink: 0;
 }
 
@@ -167,7 +183,18 @@
   flex-direction: column;
   justify-content: space-between;
   gap: 7px;
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   animation: fadeIn 0.2s ease;
+}
+
+.termsBox::-webkit-scrollbar {
+  display: none;
 }
 
 .termsNotice {

@@ -60,6 +60,9 @@ export default function Header() {
   const pollAbortRef = useRef<AbortController | null>(null);
   const pollBackoffRef = useRef<number>(30000);
   const pollStoppedRef = useRef<boolean>(false);
+  const notifEtagRef = useRef<string | null>(null);
+  const notifMutationEpochRef = useRef<number>(0);
+  const activeUserKeyRef = useRef<string | null>(null);
 
   const isStaticPublicPage = Boolean(pathname && STATIC_PUBLIC_PATHS.has(pathname));
 
@@ -174,18 +177,36 @@ export default function Header() {
     pollAbortRef.current?.abort();
     const controller = new AbortController();
     pollAbortRef.current = controller;
+    const reqEpoch = notifMutationEpochRef.current;
 
     try {
-      const res = await fetch("/api/notifications", { signal: controller.signal });
+      const headers: HeadersInit = notifEtagRef.current
+        ? { "If-None-Match": notifEtagRef.current }
+        : {};
+      const res = await fetch("/api/notifications", {
+        signal: controller.signal,
+        headers,
+      });
+      if (controller.signal.aborted || reqEpoch !== notifMutationEpochRef.current) return;
       if (res.status === 401 || res.status === 403) {
         pollStoppedRef.current = true;
+        notifEtagRef.current = null;
+        return;
+      }
+      if (res.status === 304) {
+        const nextEtag = res.headers.get("etag");
+        if (nextEtag) notifEtagRef.current = nextEtag;
+        pollBackoffRef.current = 30000;
         return;
       }
       if (!res.ok) {
         pollBackoffRef.current = Math.min(pollBackoffRef.current * 2, 120000);
         return;
       }
+      const nextEtag = res.headers.get("etag");
       const data = await res.json();
+      if (controller.signal.aborted || reqEpoch !== notifMutationEpochRef.current) return;
+      notifEtagRef.current = nextEtag || null;
       pollBackoffRef.current = 30000;
       setNotifications(Array.isArray(data) ? data : []);
     } catch (err) {
@@ -195,7 +216,18 @@ export default function Header() {
   }, [user]);
 
   useEffect(() => {
-    if (!user) return;
+    const userKey = user?.sub || user?.email || null;
+    if (activeUserKeyRef.current !== userKey) {
+      activeUserKeyRef.current = userKey;
+      notifMutationEpochRef.current += 1;
+      notifEtagRef.current = null;
+      setNotifications([]);
+      setSelectedNotifs([]);
+      setIsSelectionMode(false);
+    }
+    if (!user) {
+      return;
+    }
     pollStoppedRef.current = false;
     pollBackoffRef.current = 30000;
 
@@ -206,12 +238,24 @@ export default function Header() {
     let timerId: number | null = null;
     let cancelled = false;
 
+    const getJitteredDelay = (baseMs: number) =>
+      Math.max(1000, Math.round(baseMs * (0.85 + Math.random() * 0.3)));
+
+    const clearScheduledTimer = () => {
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+    };
+
     const scheduleNext = () => {
       if (cancelled || pollStoppedRef.current) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      clearScheduledTimer();
       timerId = window.setTimeout(async () => {
         await fetchNotifications();
         scheduleNext();
-      }, pollBackoffRef.current);
+      }, getJitteredDelay(pollBackoffRef.current));
     };
 
     void fetchNotifications().then(() => {
@@ -219,16 +263,37 @@ export default function Header() {
     });
 
     const handleRefresh = () => {
+      clearScheduledTimer();
+      notifMutationEpochRef.current += 1;
+      notifEtagRef.current = null;
       pollBackoffRef.current = 30000;
-      void fetchNotifications();
+      void fetchNotifications().then(() => {
+        scheduleNext();
+      });
     };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        clearScheduledTimer();
+        pollBackoffRef.current = 30000;
+        void fetchNotifications().then(() => {
+          scheduleNext();
+        });
+      } else if (document.visibilityState === "hidden") {
+        clearScheduledTimer();
+        pollAbortRef.current?.abort();
+      }
+    };
+
     window.addEventListener("xea:notifications-refresh", handleRefresh);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
 
     return () => {
       cancelled = true;
-      if (timerId !== null) window.clearTimeout(timerId);
+      clearScheduledTimer();
       pollAbortRef.current?.abort();
       window.removeEventListener("xea:notifications-refresh", handleRefresh);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [user, isStaticPublicPage, showNotifications, fetchNotifications]);
 
@@ -260,6 +325,9 @@ export default function Header() {
         body: JSON.stringify({ notificationId: id }),
       });
       if (res.ok) {
+        notifMutationEpochRef.current += 1;
+        pollAbortRef.current?.abort();
+        notifEtagRef.current = null;
         setNotifications((prev) =>
           prev.map((n) => (n.id === id ? { ...n, read: true } : n))
         );
@@ -277,6 +345,9 @@ export default function Header() {
         body: JSON.stringify({ all: true }),
       });
       if (res.ok) {
+        notifMutationEpochRef.current += 1;
+        pollAbortRef.current?.abort();
+        notifEtagRef.current = null;
         setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
       }
     } catch {
@@ -310,6 +381,9 @@ export default function Header() {
         body: JSON.stringify({ notificationIds: selectedNotifs }),
       });
       if (res.ok) {
+        notifMutationEpochRef.current += 1;
+        pollAbortRef.current?.abort();
+        notifEtagRef.current = null;
         setNotifications((prev) => {
           const remaining = prev.filter((n) => !toDelete.has(n.id));
           if (remaining.length === 0) {
@@ -336,6 +410,9 @@ export default function Header() {
         body: JSON.stringify({ all: true }),
       });
       if (res.ok) {
+        notifMutationEpochRef.current += 1;
+        pollAbortRef.current?.abort();
+        notifEtagRef.current = null;
         setNotifications([]);
         setSelectedNotifs([]);
         setIsSelectionMode(false);
@@ -360,7 +437,11 @@ export default function Header() {
         aria-expanded={showNotifications}
       >
         <Bell size={18} />
-        {unreadCount > 0 && <span className={styles.notificationBadge}>{unreadCount}</span>}
+        {unreadCount > 0 && (
+          <span className={styles.notificationBadge}>
+            {unreadCount > 99 ? "99+" : unreadCount}
+          </span>
+        )}
       </button>
 
       {showNotifications && (

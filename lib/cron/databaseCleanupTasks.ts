@@ -77,7 +77,34 @@ export async function flushRealtimeBuffersAndShards(): Promise<void> {
     flushPendingAffiliateYield(),
     supabaseAdmin.rpc("flush_affiliate_yield_shards_atomic", { p_target_email: null }),
     supabaseAdmin.rpc("flush_agent_commission_shards_atomic", { p_target_email: null, p_limit: 500 }),
-    supabaseAdmin.rpc("flush_ad_pitch_shards_batch", { p_max_ads: 500 }),
+    (async () => {
+      try {
+        for (let i = 0; i < 4; i++) {
+          const res = await supabaseAdmin.rpc("flush_ad_pitch_shards_batch", { p_max_ads: 500 });
+          if (res?.error) {
+            const code = String((res.error as any)?.code || "");
+            if (code !== "42883" && code !== "PGRST202" && code !== "42P01") {
+              console.warn(
+                "⚠️ Cron pitch shard drain warning:",
+                (res.error as any)?.message || res.error
+              );
+            }
+            break;
+          }
+          const payload = res?.data as Record<string, unknown> | null | undefined;
+          if (!payload || typeof payload !== "object" || payload.success === false) break;
+          const madeProgress =
+            (Number(payload.flushed_ads || 0) || 0) > 0 ||
+            (Number(payload.drained_rows || 0) || 0) > 0 ||
+            (Number(payload.dropped_orphans || 0) || 0) > 0;
+          if (typeof payload.has_more === "boolean") {
+            if (!payload.has_more || !madeProgress) break;
+          } else {
+            break;
+          }
+        }
+      } catch {}
+    })(),
     import("@/lib/bookmarks/pinShardDeltas").then(({ flushAdPinShardsWithLock }) =>
       flushAdPinShardsWithLock({ maxAds: 500, maxBatches: 4 })
     ),

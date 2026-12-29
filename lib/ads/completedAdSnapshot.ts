@@ -114,6 +114,9 @@ export function buildCompletedAdSnapshot(
     allow_bookmark: row.allow_bookmark !== false,
     bookmark_count: Number(row.bookmark_count ?? 0),
     ...("pin_count" in row ? { pin_count: Math.max(0, Number(row.pin_count ?? 0)) } : {}),
+    ...("reminder_sent_count" in row
+      ? { reminder_sent_count: Math.max(0, Number(row.reminder_sent_count ?? 0)) }
+      : {}),
     last_bookmark_message: row.last_bookmark_message ?? null,
     last_bookmark_message_at: row.last_bookmark_message_at ?? null,
     bookmark_moderation_notice: row.bookmark_moderation_notice ?? null,

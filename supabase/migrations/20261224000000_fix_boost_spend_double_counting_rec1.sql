@@ -266,6 +266,9 @@ BEGIN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public.archive_completed_ad(UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.archive_completed_ad(UUID) TO service_role;
+
 -- ----------------------------------------------------------------------------
 -- 4. Ensure campaign_insights supports boosted_amount
 -- ----------------------------------------------------------------------------

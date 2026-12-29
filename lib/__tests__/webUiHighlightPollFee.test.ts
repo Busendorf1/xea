@@ -649,7 +649,6 @@ describe("Web UI: Unmonetized Earn Removal, Poll Styling, Highlight Labels & 15%
       "components/AffiliateSystem/AffiliateCommissionBreakdown.tsx",
       "components/AffiliateSystem/AffiliateYieldCard.tsx",
       "components/AffiliateSystem/AffiliateRoleEditorModal.tsx",
-      "components/ModalLanding/flowPromoterNodes.ts",
       "components/faqData.ts",
       "components/ui/RoleStarBadges.tsx",
     ];
@@ -678,6 +677,10 @@ describe("Web UI: Unmonetized Earn Removal, Poll Styling, Highlight Labels & 15%
       expect(readRepoFile("components/AffiliateSystem/AffiliateCommissionBreakdown.tsx")).toContain("1.8%");
       expect(readRepoFile("components/AffiliateSystem/AffiliateYieldCard.tsx")).toContain("1.8%");
       expect(readRepoFile("components/AffiliateSystem/AffiliateRoleEditorModal.tsx")).toContain("1.8%");
+
+      const promoterFlowSrc = readRepoFile("components/ModalLanding/flowPromoterNodes.ts");
+      expect(promoterFlowSrc.toLowerCase()).not.toContain("platform fee");
+      expect(promoterFlowSrc).not.toContain("18%");
     });
 
     it("renders RoleStarBadges affiliate title with 18% charge on value created framing", async () => {

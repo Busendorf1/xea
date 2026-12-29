@@ -1,5 +1,7 @@
+import crypto from "crypto";
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
 import redisConnection, { isRedisReady } from "@/lib/redis";
+import { resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
 import { hydratePublisherProfiles, sanitizePublicPublisherProfile } from "@/lib/feed/publisherProfiles";
 import { isEmailLikeString } from "@/lib/utils/profileDisplay";
 import { getBookmarkRestrictionStatus } from "./bookmarkRestrictionGuard";
@@ -9,6 +11,10 @@ import { dispatchNotificationWebhook } from "@/lib/webhookDispatcher";
 
 const PITCH_LIST_CACHE_TTL_SEC = 20;
 const PITCH_CACHE_KEY = (adId: string) => `pitch:list:v1:${adId}`;
+
+function hashPitchOwner(emailLower: string): string {
+  return crypto.createHash("sha256").update(emailLower).digest("hex").slice(0, 32);
+}
 
 function sanitizePublicTextField(raw: unknown, maxLen: number): string {
   if (typeof raw !== "string") return "";
@@ -410,6 +416,34 @@ export async function listPitchRequestsForAdvertiser(
     return { success: false, status: 400, error: "Valid adId is required." };
   }
 
+  const limit = Math.max(1, Math.min(50, Math.floor(Number(options?.limit) || 30)));
+  const cursorRaw = typeof options?.cursor === "string" ? options.cursor.trim() : "";
+  const cursor = decodePitchCursor(cursorRaw);
+
+  const isCacheablePage1 = !cursor && !cursorRaw && limit === 30 && isRedisReady();
+  const cacheKey = PITCH_CACHE_KEY(cleanAdId);
+  const ownerHash = hashPitchOwner(cleanAdv);
+  let legacyCachedPayload: Record<string, any> | null = null;
+
+  // Check page-1 cache before DB ownership/meta lookups; verify opaque owner hash to prevent IDOR.
+  if (isCacheablePage1) {
+    try {
+      const cached = await redisConnection.get(cacheKey);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (parsed && parsed.success) {
+          const { _ownerHash, ...safeCached } = parsed as Record<string, any>;
+          if (ownerHash && typeof _ownerHash === "string" && _ownerHash === ownerHash) {
+            return { ...safeCached, success: true, status: 200 };
+          }
+          if (!_ownerHash) {
+            legacyCachedPayload = safeCached;
+          }
+        }
+      }
+    } catch {}
+  }
+
   const adMeta = await resolveAdvertiserAdMeta(cleanAdv, cleanAdId);
   if (!adMeta.found) {
     return { success: false, status: 404, error: "Ad not found." };
@@ -417,20 +451,8 @@ export async function listPitchRequestsForAdvertiser(
   if (!adMeta.authorized) {
     return { success: false, status: 403, error: "Not authorized to view pitch requests for this ad." };
   }
-
-  const limit = Math.max(1, Math.min(50, Math.floor(Number(options?.limit) || 30)));
-  const cursor = decodePitchCursor(options?.cursor);
-
-  const isCacheablePage1 = !cursor && limit === 30 && isRedisReady();
-  const cacheKey = PITCH_CACHE_KEY(cleanAdId);
-  if (isCacheablePage1) {
-    try {
-      const cached = await redisConnection.get(cacheKey);
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        if (parsed && parsed.success) return { ...parsed, status: 200 };
-      }
-    } catch {}
+  if (legacyCachedPayload) {
+    return { ...legacyCachedPayload, success: true, status: 200 };
   }
 
   const db = supabaseReadOnly || supabaseAdmin;
@@ -540,7 +562,12 @@ export async function listPitchRequestsForAdvertiser(
   };
   if (isCacheablePage1) {
     redisConnection
-      .set(cacheKey, JSON.stringify(responsePayload), "EX", PITCH_LIST_CACHE_TTL_SEC)
+      .set(
+        cacheKey,
+        JSON.stringify({ ...responsePayload, _ownerHash: ownerHash }),
+        "EX",
+        PITCH_LIST_CACHE_TTL_SEC
+      )
       .catch(() => {});
   }
   return responsePayload;
@@ -632,15 +659,28 @@ export async function sendPitchForAdvertiser(
       if (candidateBrand && candidateBrand !== "Member") {
         brandLabel = candidateBrand;
       }
+      const buyerUserId = await resolveUserIdByEmail(buyerEmail).catch(() => null);
       const notifRow = {
         user_email: buyerEmail,
+        ...(buyerUserId ? { user_id: buyerUserId } : {}),
         title: "You have been pitched",
         message: `${brandLabel} sent you a personal pitch on a bookmarked ad. Open Bookmarks to read it.`,
       };
-      await Promise.resolve(supabaseAdmin.from("notifications").insert([notifRow])).catch(() => {});
-      await invalidateUserNotificationCaches(buyerEmail).catch(() => {});
-      dispatchNotificationWebhook(notifRow).catch(() => {});
-    } catch {}
+      const insertRes = (await Promise.resolve(
+        supabaseAdmin.from("notifications").insert([notifRow])
+      )) as { error?: { message?: string } | null } | undefined;
+      if (insertRes?.error) {
+        console.warn(
+          "⚠️ Failed to insert pitch notification:",
+          insertRes.error.message || insertRes.error
+        );
+      } else {
+        await invalidateUserNotificationCaches(buyerEmail).catch(() => {});
+        dispatchNotificationWebhook(notifRow).catch(() => {});
+      }
+    } catch (err: any) {
+      console.warn("⚠️ Pitch buyer notification warning:", err?.message || err);
+    }
   }
 
   return {

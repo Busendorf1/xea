@@ -88,6 +88,15 @@ async function getUserRealtimeTopicEdge(emailKey: string): Promise<string> {
   return `realtime:user:${hex}`;
 }
 
+async function hashPitchOwnerEdge(emailLower: string): Promise<string> {
+  const data = new TextEncoder().encode(emailLower);
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("")
+    .slice(0, 32);
+}
+
 async function dispatchNotificationWebhookEdge(notification: {
   id?: string;
   user_email: string;
@@ -114,13 +123,17 @@ async function dispatchNotificationWebhookEdge(notification: {
   await upstashPipeline([
     ["DEL", `notifications:user:${emailKey}`],
     ["DEL", `notifications:${emailKey}`],
+    ["INCR", `notifications:ver:${emailKey}`],
     ["PUBLISH", "live:notifications", payloadString],
     ["PUBLISH", `live:notifications:${emailKey}`, payloadString],
   ]).catch(() => null);
 
+  // Optional Supabase Realtime broadcast (gated behind opt-in flag to preserve Realtime quota)
+  const realtimeEnabled =
+    (Deno.env.get("ENABLE_SUPABASE_REALTIME_BROADCAST") || "").trim() === "true";
   const supabaseUrl = (Deno.env.get("SUPABASE_URL") || Deno.env.get("NEXT_PUBLIC_SUPABASE_URL") || "").trim();
   const serviceKey = (Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "").trim();
-  if (supabaseUrl && serviceKey) {
+  if (realtimeEnabled && supabaseUrl && serviceKey) {
     try {
       const userTopic = await getUserRealtimeTopicEdge(emailKey);
       const controller = new AbortController();
@@ -350,6 +363,42 @@ export async function handleListPitchRequestsEdge(
   const adId = String(body?.adId || "").trim();
   if (!UUID_REGEX.test(adId)) return errorResponse("Valid adId is required.", 400);
 
+  const rawLimit = Number(body?.limit);
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0
+    ? Math.max(1, Math.min(50, Math.floor(rawLimit)))
+    : 30;
+  const cursorRaw = typeof body?.cursor === "string" ? body.cursor.trim() : "";
+  const cursor = decodePitchCursorEdge(cursorRaw);
+
+  const isCacheablePage1 = !cursor && !cursorRaw && limit === 30;
+  const cacheKey = PITCH_CACHE_KEY(adId);
+  const ownerHash = await hashPitchOwnerEdge(cleanAdv).catch(() => "");
+  let legacyCachedBody: Record<string, unknown> | null = null;
+
+  // Check page-1 cache before DB ownership queries; verify opaque owner hash to prevent IDOR.
+  if (isCacheablePage1) {
+    try {
+      const cachedPipe = await upstashPipeline([["GET", cacheKey]], 600).catch(() => null);
+      const cachedStr = cachedPipe?.[0]?.result;
+      if (typeof cachedStr === "string" && cachedStr) {
+        const parsed = JSON.parse(cachedStr);
+        if (parsed && parsed.success) {
+          const {
+            status: _ignoredStatus,
+            _ownerHash: cachedOwnerHash,
+            ...cachedBody
+          } = parsed as Record<string, unknown>;
+          if (ownerHash && typeof cachedOwnerHash === "string" && cachedOwnerHash === ownerHash) {
+            return jsonResponse(cachedBody);
+          }
+          if (!cachedOwnerHash) {
+            legacyCachedBody = cachedBody;
+          }
+        }
+      }
+    } catch {}
+  }
+
   const tables = ["addsactive", "completed_ads", "addscompleted"];
   let adRow: Record<string, unknown> | null = null;
   for (const tbl of tables) {
@@ -367,28 +416,8 @@ export async function handleListPitchRequestsEdge(
   if (String(adRow.user_email || "").toLowerCase().trim() !== cleanAdv) {
     return errorResponse("Not authorized to view pitch requests for this ad.", 403);
   }
-
-  const rawLimit = Number(body?.limit);
-  const limit = Number.isFinite(rawLimit) && rawLimit > 0
-    ? Math.max(1, Math.min(50, Math.floor(rawLimit)))
-    : 30;
-  const cursorRaw = typeof body?.cursor === "string" ? body.cursor.trim() : "";
-  const cursor = decodePitchCursorEdge(cursorRaw);
-
-  const isCacheablePage1 = !cursor && !cursorRaw && limit === 30;
-  const cacheKey = PITCH_CACHE_KEY(adId);
-  if (isCacheablePage1) {
-    try {
-      const cachedPipe = await upstashPipeline([["GET", cacheKey]], 600).catch(() => null);
-      const cachedStr = cachedPipe?.[0]?.result;
-      if (typeof cachedStr === "string" && cachedStr) {
-        const parsed = JSON.parse(cachedStr);
-        if (parsed && parsed.success) {
-          const { status: _ignoredStatus, ...cachedBody } = parsed as Record<string, unknown>;
-          return jsonResponse(cachedBody);
-        }
-      }
-    } catch {}
+  if (legacyCachedBody) {
+    return jsonResponse(legacyCachedBody);
   }
 
   let query = supabaseRead
@@ -511,7 +540,15 @@ export async function handleListPitchRequestsEdge(
   };
   if (isCacheablePage1) {
     upstashPipeline(
-      [["SET", cacheKey, JSON.stringify(responsePayload), "EX", PITCH_LIST_CACHE_TTL_SEC]],
+      [
+        [
+          "SET",
+          cacheKey,
+          JSON.stringify(ownerHash ? { ...responsePayload, _ownerHash: ownerHash } : responsePayload),
+          "EX",
+          PITCH_LIST_CACHE_TTL_SEC,
+        ],
+      ],
       600,
     ).catch(() => null);
   }
@@ -603,15 +640,27 @@ export async function handleSendPitchEdge(
         title: "You have been pitched",
         message: `${brandLabel} sent you a personal pitch on a bookmarked ad. Open Bookmarks to read it.`,
       };
-      await Promise.resolve(supabase.from("notifications").insert([notifRow])).catch(() => {});
-      await invalidateUserNotificationCachesEdge(buyerEmail).catch(() => {});
-      const webhookTask = dispatchNotificationWebhookEdge(notifRow).catch(() => {});
-      const runtime = (globalThis as { EdgeRuntime?: { waitUntil?: (p: Promise<unknown>) => void } })
-        .EdgeRuntime;
-      if (runtime && typeof runtime.waitUntil === "function") {
-        runtime.waitUntil(webhookTask);
+      const insertRes = await Promise.resolve(
+        supabase.from("notifications").insert([notifRow]),
+      ).catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        return { error: { message: msg } };
+      }) as { error?: { message?: string } | null } | undefined;
+      if (insertRes?.error) {
+        console.warn(
+          "⚠️ Failed to insert pitch notification:",
+          insertRes.error.message || insertRes.error,
+        );
       } else {
-        await webhookTask;
+        await invalidateUserNotificationCachesEdge(buyerEmail).catch(() => {});
+        const webhookTask = dispatchNotificationWebhookEdge(notifRow).catch(() => {});
+        const runtime = (globalThis as { EdgeRuntime?: { waitUntil?: (p: Promise<unknown>) => void } })
+          .EdgeRuntime;
+        if (runtime && typeof runtime.waitUntil === "function") {
+          runtime.waitUntil(webhookTask);
+        } else {
+          await webhookTask;
+        }
       }
     } catch {}
   }

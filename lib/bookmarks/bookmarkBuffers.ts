@@ -1316,6 +1316,7 @@ export async function flushBookmarkMessageShardDetailed(
       }
 
       let dbFailed = false;
+      let hadBusyRequeue = false;
       try {
         let batchToSend = parsedMessages;
         let { data, error } = await supabaseAdmin.rpc("flush_bookmark_messages_batch", {
@@ -1382,6 +1383,83 @@ export async function flushBookmarkMessageShardDetailed(
           }
         } else {
           recordBookmarkDbSuccess();
+          const rawBusyIds = Array.isArray((data as any)?.busy_ad_ids)
+            ? ((data as any).busy_ad_ids as unknown[])
+            : [];
+          const busySet = new Set(
+            rawBusyIds.map((id) => String(id || "").toLowerCase().trim()).filter(Boolean)
+          );
+          const busyEntries =
+            busySet.size > 0
+              ? batchToSend.filter((m) => busySet.has(m.adId.toLowerCase()))
+              : [];
+
+          let requeueFailed = false;
+          if (busyEntries.length > 0 && isRedisAvailable()) {
+            try {
+              const packedBusy = busyEntries.map((m) => packBookmarkQueueEntry(m));
+              let usedPipeline = false;
+              if (typeof (redisConnection as any).pipeline === "function") {
+                const pipe = (redisConnection as any).pipeline();
+                if (pipe && typeof pipe.rpush === "function" && typeof pipe.exec === "function") {
+                  usedPipeline = true;
+                  for (const entry of packedBusy) {
+                    pipe.rpush(listKey, entry);
+                  }
+                  if (typeof pipe.hincrby === "function") {
+                    pipe.hincrby(
+                      REDIS_KEY_BOOKMARK_MSG_ACTIVE_SHARDS,
+                      String(shard),
+                      packedBusy.length
+                    );
+                  }
+                  const res = await pipe.exec();
+                  // Treat requeue as failed only if an RPUSH failed; hincrby is a best-effort active-shard hint
+                  // recovered by the periodic full sweep so a hint error never re-queues committed sibling rows.
+                  if (
+                    !Array.isArray(res) ||
+                    res.length < packedBusy.length ||
+                    res
+                      .slice(0, packedBusy.length)
+                      .some((r) => Array.isArray(r) && Boolean(r[0]))
+                  ) {
+                    requeueFailed = true;
+                  }
+                }
+              }
+              if (!usedPipeline) {
+                for (const entry of packedBusy) {
+                  await redisConnection.rpush(listKey, entry);
+                }
+                if (typeof (redisConnection as any).hincrby === "function") {
+                  await (redisConnection as any)
+                    .hincrby(REDIS_KEY_BOOKMARK_MSG_ACTIVE_SHARDS, String(shard), packedBusy.length)
+                    .catch(() => {});
+                }
+              }
+            } catch {
+              requeueFailed = true;
+            }
+          } else if (busyEntries.length > 0) {
+            requeueFailed = true;
+          }
+
+          if (requeueFailed) {
+            // Preserve processingKey in index so orphan recovery retries contended rows safely.
+            dbError = true;
+            hasMore = true;
+            console.error(
+              JSON.stringify({
+                level: "error",
+                event: "bookmark_msg_busy_requeue_failed",
+                shard,
+                busyCount: busyEntries.length,
+                timestamp: new Date().toISOString(),
+              })
+            );
+            break;
+          }
+
           let deleted = false;
           await redisConnection
             .del(processingKey)
@@ -1394,7 +1472,11 @@ export async function flushBookmarkMessageShardDetailed(
           }
 
           const uniqueAdDetailKeys = Array.from(
-            new Set(batchToSend.map((m) => `ad:detail:${m.adId}`))
+            new Set(
+              batchToSend
+                .filter((m) => !busySet.has(m.adId.toLowerCase()))
+                .map((m) => `ad:detail:${m.adId}`)
+            )
           );
           if (uniqueAdDetailKeys.length > 0 && isRedisAvailable()) {
             await deleteKeysClusterSafe(uniqueAdDetailKeys);
@@ -1404,6 +1486,11 @@ export async function flushBookmarkMessageShardDetailed(
           const rpcSkipped = Math.max(0, Number((data as any)?.skipped ?? 0));
           totalFlushed += inserted;
           totalSkipped += parseSkipped + rpcSkipped;
+
+          if (busyEntries.length > 0) {
+            hadBusyRequeue = true;
+            hasMore = true;
+          }
         }
       } catch (transportErr) {
         dbFailed = true;
@@ -1433,6 +1520,10 @@ export async function flushBookmarkMessageShardDetailed(
       }
 
       if (dbFailed) {
+        hasMore = true;
+        break;
+      }
+      if (hadBusyRequeue) {
         hasMore = true;
         break;
       }

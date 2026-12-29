@@ -355,6 +355,12 @@ export default function BookmarkReminderModal({
                   <dd className={styles.bookmarkSpecValue}>1 reminder every 24h</dd>
                 </div>
                 <div className={styles.bookmarkSpecRow}>
+                  <dt className={styles.bookmarkSpecLabel}>Reminders sent</dt>
+                  <dd className={styles.bookmarkSpecValue}>
+                    {Math.max(0, Number(ad?.reminder_sent_count ?? 0)).toLocaleString()}
+                  </dd>
+                </div>
+                <div className={styles.bookmarkSpecRow}>
                   <dt className={styles.bookmarkSpecLabel}>Placement</dt>
                   <dd className={styles.bookmarkSpecValue}>
                     Pinned comment beneath your ad

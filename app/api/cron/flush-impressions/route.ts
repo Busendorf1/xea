@@ -304,38 +304,57 @@ async function handleFlushImpressions(request: NextRequest, allowAdminSession: b
       runRpcShardJob("affiliate_yield_shards", FLUSH_CRON_LOCK_KEYS.yield_shards, () =>
         supabaseAdmin.rpc("flush_affiliate_yield_shards_atomic", { p_target_email: null })
       ),
-      runRpcShardJob("ad_pitch_shards", FLUSH_CRON_LOCK_KEYS.pitch_shards, async () => {
-        const res = await supabaseAdmin.rpc("flush_ad_pitch_shards_batch", { p_max_ads: 500 });
-        if (res?.error) {
-          const code = String((res.error as any)?.code || "");
-          if (code === "42883" || code === "PGRST202" || code === "42P01") {
+      runRpcShardJob("ad_pitch_shards", FLUSH_CRON_LOCK_KEYS.pitch_shards, async (ctx) => {
+        // Mirror ad_pin_shards: loop up to 5 batches (<= 2,500 ads) under the pitch shard lock
+        const maxBatches = 5;
+        for (let i = 0; i < maxBatches; i++) {
+          if (ctx.isLockLost()) {
             return { error: null };
           }
-          return res;
-        }
-        const payload = res?.data as Record<string, unknown> | null | undefined;
-        if (payload && typeof payload === "object" && payload.success === false) {
-          const code = String(payload.code || "");
-          if (code === "BUSY") {
-            console.warn(
-              JSON.stringify({
-                event: "flush_impressions_shard_busy",
-                job: "ad_pitch_shards",
-                code,
-                error: String(payload.error || "Pitch shard flush deferred due to lock contention."),
-                timestamp: new Date().toISOString(),
-              })
-            );
-            return { error: null };
+          const res = await supabaseAdmin.rpc("flush_ad_pitch_shards_batch", { p_max_ads: 500 });
+          if (res?.error) {
+            const code = String((res.error as any)?.code || "");
+            if (code === "42883" || code === "PGRST202" || code === "42P01") {
+              return { error: null };
+            }
+            return res;
           }
-          return {
-            error: {
-              code: code || "RPC_FAILED",
-              message: String(payload.error || "flush_ad_pitch_shards_batch returned success=false"),
-            },
-          };
+          const payload = res?.data as Record<string, unknown> | null | undefined;
+          if (payload && typeof payload === "object" && payload.success === false) {
+            const code = String(payload.code || "");
+            if (code === "BUSY") {
+              console.warn(
+                JSON.stringify({
+                  event: "flush_impressions_shard_busy",
+                  job: "ad_pitch_shards",
+                  code,
+                  error: String(payload.error || "Pitch shard flush deferred due to lock contention."),
+                  timestamp: new Date().toISOString(),
+                })
+              );
+              return { error: null };
+            }
+            return {
+              error: {
+                code: code || "RPC_FAILED",
+                message: String(payload.error || "flush_ad_pitch_shards_batch returned success=false"),
+              },
+            };
+          }
+          if (!payload || typeof payload !== "object") {
+            break;
+          }
+          const flushedAds = Number(payload.flushed_ads || 0) || 0;
+          const drainedRows = Number(payload.drained_rows || 0) || 0;
+          const droppedOrphans = Number(payload.dropped_orphans || 0) || 0;
+          const madeProgress = flushedAds > 0 || drainedRows > 0 || droppedOrphans > 0;
+          if (typeof payload.has_more === "boolean") {
+            if (!payload.has_more || !madeProgress) break;
+          } else {
+            break;
+          }
         }
-        return res;
+        return { error: null };
       }),
       runRpcShardJob("ad_pin_shards", FLUSH_CRON_LOCK_KEYS.pin_shards, async (ctx) => {
         // Loops up to 5 batches (<= 2,500 ads) under the shared pin shard lock

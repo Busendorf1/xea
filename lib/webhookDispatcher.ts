@@ -1,7 +1,12 @@
 import crypto from "crypto";
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import { supabaseReadOnly } from "@/lib/utils/dbAdmin";
-import { invalidateL1UserNotif, getUserNotifCacheKey } from "./notifications/notificationCache";
+import {
+  invalidateL1UserNotif,
+  invalidateL1PrivateUserNotif,
+  getUserNotifCacheKey,
+  getUserNotifVersionKey,
+} from "./notifications/notificationCache";
 
 export interface EarningWebhookPayload {
   event: "ad.earned" | "balance.updated" | "monetization.achieved" | "ad.seen" | "ad.mutual_added";
@@ -448,48 +453,54 @@ export async function dispatchNotificationWebhook(notification: {
   const payloadString = JSON.stringify(payload);
 
   invalidateL1UserNotif(emailKey);
+  invalidateL1PrivateUserNotif(emailKey);
 
   try {
     if (isRedisReady()) {
       const pipe = redisConnection.pipeline();
       pipe.del(getUserNotifCacheKey(emailKey));
       pipe.del(`notifications:${emailKey}`);
+      if (typeof (pipe as any).incr === "function") {
+        pipe.incr(getUserNotifVersionKey(emailKey));
+      }
       pipe.publish(LIVE_NOTIFICATION_CHANNEL, payloadString);
       pipe.publish(`${LIVE_NOTIFICATION_CHANNEL}:${emailKey}`, payloadString);
       await pipe.exec().catch(() => {});
     }
   } catch {}
 
-  // Push zero-latency Supabase Realtime webhook broadcast to connected mobile/web clients
+  // Optional Supabase Realtime broadcast (gated behind opt-in flag; fire-and-forget so callers never block up to 3s)
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  if (supabaseUrl && serviceKey) {
+  if (process.env.ENABLE_SUPABASE_REALTIME_BROADCAST === "true" && supabaseUrl && serviceKey) {
     const userTopic = getUserRealtimeTopic(emailKey);
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 3000);
-      await fetch(`${supabaseUrl}/realtime/v1/api/broadcast`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          apikey: serviceKey,
-          Authorization: `Bearer ${serviceKey}`,
-        },
-        body: JSON.stringify({
-          messages: [
-            {
-              topic: userTopic,
-              event: "notification",
-              payload: {
-                ...payload.data,
-                read: false,
+    (async () => {
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 3000);
+        await fetch(`${supabaseUrl}/realtime/v1/api/broadcast`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            apikey: serviceKey,
+            Authorization: `Bearer ${serviceKey}`,
+          },
+          body: JSON.stringify({
+            messages: [
+              {
+                topic: userTopic,
+                event: "notification",
+                payload: {
+                  ...payload.data,
+                  read: false,
+                },
               },
-            },
-          ],
-        }),
-        signal: controller.signal,
-      }).finally(() => clearTimeout(timeout));
-    } catch {}
+            ],
+          }),
+          signal: controller.signal,
+        }).finally(() => clearTimeout(timeout));
+      } catch {}
+    })();
   }
 
   const webhookUrl =

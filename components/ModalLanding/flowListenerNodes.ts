@@ -172,7 +172,7 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
   listener_l3: {
     id: 'listener_l3',
     aiMessage:
-      'You earn 49.2% to 82% of the campaign impression rate depending on your verified focus time and Promoter bids. Over time, your focus becomes extra cash you can withdraw or spend on offers you actually want.',
+      'You earn 49.2% to 82% of the campaign attention rate depending on your verified focus time. When Promoters bid higher to reach your niche faster, you earn even more from each view. Over time, your focus becomes extra cash you can withdraw or spend on offers you actually want.',
     referralLink: {
       label: 'Read Payout Rules in Terms',
       url: '/terms',
@@ -180,8 +180,8 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
     choices: [
       {
         id: 'c_l3_next',
-        text: 'How and when do I withdraw my rewards?',
-        nextNodeId: 'listener_l4',
+        text: 'How do bookmarks and pitch work?',
+        nextNodeId: 'listener_l3_discover',
       },
       {
         id: 'c_l3_google',
@@ -191,6 +191,36 @@ export const listenerFlowNodes: Record<string, FlowNode> = {
       },
       {
         id: 'c_l3_apple',
+        text: 'Continue with Apple',
+        action: 'auth_apple',
+        href: '/auth/login?connection=apple',
+      },
+    ],
+  },
+
+  // L3a. Discovering Offers, Bookmarks, Pinning, Reminders & Pitch
+  listener_l3_discover: {
+    id: 'listener_l3_discover',
+    aiMessage:
+      'As you discover offers in your chosen topics, you can bookmark the ones you like and pin your favorites to the top so they are easy to find later. You can get helpful reminders on saved offers and request a private pitch directly from the advertiser without sharing your email or phone number.',
+    referralLink: {
+      label: 'Read Bookmarks and Pitch FAQs',
+      url: '/faq',
+    },
+    choices: [
+      {
+        id: 'c_l3_discover_next',
+        text: 'When can I withdraw my rewards?',
+        nextNodeId: 'listener_l4',
+      },
+      {
+        id: 'c_l3_discover_google',
+        text: 'Continue with Google',
+        action: 'auth_google',
+        href: '/auth/login?connection=google-oauth2',
+      },
+      {
+        id: 'c_l3_discover_apple',
         text: 'Continue with Apple',
         action: 'auth_apple',
         href: '/auth/login?connection=apple',

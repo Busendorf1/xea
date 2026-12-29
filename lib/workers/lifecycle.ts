@@ -489,7 +489,12 @@ export async function runBookmarkMsgAdaptiveDrainCycle(): Promise<BookmarkMsgDra
   } else if (hasMore) {
     bookmarkMsgIdleBackoffIndex = 0;
     bookmarkMsgErrorBackoffIndex = 0;
-    nextDelayMs = BOOKMARK_MSG_DRAIN_BUSY_DELAY_MS;
+    // Back off to 1s when remaining items made zero progress (e.g. locked viral ad requeued)
+    // to avoid 10 RPCs/sec spinning against Postgres.
+    nextDelayMs =
+      flushed > 0 || skipped > 0
+        ? BOOKMARK_MSG_DRAIN_BUSY_DELAY_MS
+        : BOOKMARK_MSG_DRAIN_ACTIVE_DELAY_MS;
   } else if (flushed > 0 || skipped > 0) {
     bookmarkMsgIdleBackoffIndex = 0;
     bookmarkMsgErrorBackoffIndex = 0;
@@ -714,11 +719,19 @@ export async function flushPendingAdPitchShards(): Promise<void> {
         );
         break;
       }
-      const processed =
-        (Number(payload?.flushed_ads ?? 0) || 0) +
-        (Number(payload?.dropped_orphans ?? 0) || 0);
-      if (processed < PITCH_SHARD_FLUSH_BATCH_SIZE) {
-        break;
+      const flushedAds = Number(payload?.flushed_ads ?? 0) || 0;
+      const drainedRows = Number(payload?.drained_rows ?? 0) || 0;
+      const droppedOrphans = Number(payload?.dropped_orphans ?? 0) || 0;
+      const madeProgress = flushedAds > 0 || drainedRows > 0 || droppedOrphans > 0;
+      if (typeof payload?.has_more === "boolean") {
+        if (!payload.has_more || !madeProgress) {
+          break;
+        }
+      } else {
+        const processed = flushedAds + droppedOrphans;
+        if (processed < PITCH_SHARD_FLUSH_BATCH_SIZE) {
+          break;
+        }
       }
     }
   } catch (err: any) {

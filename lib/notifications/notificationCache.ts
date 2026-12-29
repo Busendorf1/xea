@@ -21,11 +21,29 @@ interface L1NotifEntry {
   expiresAt: number;
 }
 
+export interface PrivateUserNotifBundle<T = unknown> {
+  privateItems: T[];
+  readAnnIds: string[];
+  userSignupTime: number;
+  isMonetized: boolean;
+}
+
+interface L1PrivateNotifEntry {
+  bundle: PrivateUserNotifBundle<unknown>;
+  version?: string;
+  expiresAt: number;
+}
+
 const l1UserNotifCache = new Map<string, L1NotifEntry>();
+const l1PrivateNotifCache = new Map<string, L1PrivateNotifEntry>();
 let l1GlobalAnnCache: { data: unknown[]; version?: string; expiresAt: number } | null = null;
 
 export function getUserNotifCacheKey(emailLower: string): string {
   return `notifications:user:${emailLower}`;
+}
+
+export function getUserPrivateNotifCacheKey(emailLower: string): string {
+  return `notifications:priv:${emailLower}`;
 }
 
 export function getUserNotifVersionKey(emailLower: string): string {
@@ -110,6 +128,49 @@ export function invalidateL1UserNotif(emailLower: string): void {
   l1UserNotifCache.delete(clean);
 }
 
+export function getL1PrivateUserNotif<T = unknown>(
+  emailLower: string,
+  expectedUserVer?: string
+): PrivateUserNotifBundle<T> | null {
+  const clean = String(emailLower || "").toLowerCase().trim();
+  if (!clean) return null;
+  const hit = l1PrivateNotifCache.get(clean);
+  if (!hit) return null;
+  if (Date.now() >= hit.expiresAt) {
+    l1PrivateNotifCache.delete(clean);
+    return null;
+  }
+  if (expectedUserVer !== undefined && hit.version !== expectedUserVer) {
+    l1PrivateNotifCache.delete(clean);
+    return null;
+  }
+  return hit.bundle as PrivateUserNotifBundle<T>;
+}
+
+export function setL1PrivateUserNotif<T = unknown>(
+  emailLower: string,
+  bundle: PrivateUserNotifBundle<T>,
+  userVer?: string
+): void {
+  const clean = String(emailLower || "").toLowerCase().trim();
+  if (!clean) return;
+  if (l1PrivateNotifCache.size >= MAX_L1_NOTIF_USERS && !l1PrivateNotifCache.has(clean)) {
+    const firstKey = l1PrivateNotifCache.keys().next().value;
+    if (firstKey) l1PrivateNotifCache.delete(firstKey);
+  }
+  l1PrivateNotifCache.set(clean, {
+    bundle: bundle as PrivateUserNotifBundle<unknown>,
+    version: userVer,
+    expiresAt: Date.now() + USER_NOTIF_L1_TTL_MS,
+  });
+}
+
+export function invalidateL1PrivateUserNotif(emailLower: string): void {
+  const clean = String(emailLower || "").toLowerCase().trim();
+  if (!clean) return;
+  l1PrivateNotifCache.delete(clean);
+}
+
 export function getL1GlobalAnnouncements<T = unknown>(expectedVersion?: string): T[] | null {
   if (!l1GlobalAnnCache) return null;
   if (Date.now() >= l1GlobalAnnCache.expiresAt) {
@@ -139,6 +200,7 @@ export async function invalidateUserNotificationCaches(email: string): Promise<v
   const clean = String(email || "").toLowerCase().trim();
   if (!clean) return;
   invalidateL1UserNotif(clean);
+  invalidateL1PrivateUserNotif(clean);
   try {
     const { default: redisConnection, isRedisReady } = await import("../redis");
     if (!isRedisReady()) return;
@@ -156,6 +218,9 @@ export async function invalidateUserNotificationCaches(email: string): Promise<v
 }
 
 export async function invalidateGlobalAnnouncementsCaches(): Promise<void> {
+  // Only invalidate global announcements and merged ETag shortcuts; keep per-user
+  // private notification caches (l1PrivateNotifCache & Redis :priv:u<ver>) warm so
+  // global broadcasts never trigger a thundering herd against Postgres.
   invalidateL1GlobalAnnouncements();
   l1UserNotifCache.clear();
   try {

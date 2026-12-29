@@ -3270,6 +3270,17 @@ $$;
 REVOKE ALL ON FUNCTION public.claim_ad_earning_atomic(UUID, TEXT, NUMERIC, TEXT, BOOLEAN, INT, BOOLEAN) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.claim_ad_earning_atomic(UUID, TEXT, NUMERIC, TEXT, BOOLEAN, INT, BOOLEAN) TO service_role;
 
+-- Repeat explicit service_role lockdown for re-declared SECURITY DEFINER functions (matches 20261229000000)
+REVOKE ALL ON FUNCTION public.apply_advertiser_audience_event(UUID, UUID, SMALLINT, SMALLINT, SMALLINT, SMALLINT, INTEGER, TIMESTAMPTZ, BOOLEAN) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.get_advertiser_audience_summary(UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.get_advertiser_audience_count(UUID, INT, INT, INT, INT, INT, INT, INT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.match_viewer_saved_audiences(UUID, UUID[]) FROM PUBLIC, anon, authenticated;
+
+GRANT EXECUTE ON FUNCTION public.apply_advertiser_audience_event(UUID, UUID, SMALLINT, SMALLINT, SMALLINT, SMALLINT, INTEGER, TIMESTAMPTZ, BOOLEAN) TO service_role;
+GRANT EXECUTE ON FUNCTION public.get_advertiser_audience_summary(UUID) TO service_role;
+GRANT EXECUTE ON FUNCTION public.get_advertiser_audience_count(UUID, INT, INT, INT, INT, INT, INT, INT) TO service_role;
+GRANT EXECUTE ON FUNCTION public.match_viewer_saved_audiences(UUID, UUID[]) TO service_role;
+
 NOTIFY pgrst, 'reload schema';
 
 COMMIT;

@@ -137,8 +137,8 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
     choices: [
       {
         id: 'c_p5_next',
-        text: 'How do I know bots or click farms are not draining my budget?',
-        nextNodeId: 'promoter_p6_bot',
+        text: 'Can I retarget past viewers?',
+        nextNodeId: 'promoter_p5_retarget',
       },
       {
         id: 'c_p5_google',
@@ -148,6 +148,96 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
       },
       {
         id: 'c_p5_apple',
+        text: 'Continue with Apple',
+        action: 'auth_apple',
+        href: '/auth/login?connection=apple',
+      },
+    ],
+  },
+
+  // P5a. Saved Audience & Retargeting
+  promoter_p5_retarget: {
+    id: 'promoter_p5_retarget',
+    aiMessage:
+      'Yes. When your campaign ends, you never start from scratch. You can bring back the exact people who viewed, clicked, saved, or interacted with your ad, or skip those who already bought, so every new offer reaches warmer interest.',
+    referralLink: {
+      label: 'Read Targeting and Rollover Rules',
+      url: '/advertiser-guidelines',
+    },
+    choices: [
+      {
+        id: 'c_p5_retarget_next',
+        text: 'How are repeat views protected?',
+        nextNodeId: 'promoter_p5_cohort',
+      },
+      {
+        id: 'c_p5_retarget_google',
+        text: 'Continue with Google',
+        action: 'auth_google',
+        href: '/auth/login?connection=google-oauth2',
+      },
+      {
+        id: 'c_p5_retarget_apple',
+        text: 'Continue with Apple',
+        action: 'auth_apple',
+        href: '/auth/login?connection=apple',
+      },
+    ],
+  },
+
+  // P5b. Retarget Cohort Slot Protection
+  promoter_p5_cohort: {
+    id: 'promoter_p5_cohort',
+    aiMessage:
+      'When you want the same buyers to see your offer more than once, we hold their spot for you so new viewers do not take it. Your message stays in front of them until they get the full story.',
+    referralLink: {
+      label: 'Read Targeting and Rollover Rules',
+      url: '/advertiser-guidelines',
+    },
+    choices: [
+      {
+        id: 'c_p5_cohort_next',
+        text: 'Bookmarks, Pitch and Polls?',
+        nextNodeId: 'promoter_p5_bookmarks_pitch',
+      },
+      {
+        id: 'c_p5_cohort_google',
+        text: 'Continue with Google',
+        action: 'auth_google',
+        href: '/auth/login?connection=google-oauth2',
+      },
+      {
+        id: 'c_p5_cohort_apple',
+        text: 'Continue with Apple',
+        action: 'auth_apple',
+        href: '/auth/login?connection=apple',
+      },
+    ],
+  },
+
+  // P5c. Bookmarks, Pitch & Polls
+  promoter_p5_bookmarks_pitch: {
+    id: 'promoter_p5_bookmarks_pitch',
+    aiMessage:
+      'Interested buyers can bookmark your offer and get free reminders so they do not forget you. They can ask for a direct pitch right inside the app without sharing personal details, while polls help you hear what they actually want.',
+    referralLink: {
+      label: 'How Bookmarks and Pitch Work',
+      url: '/faq',
+    },
+    choices: [
+      {
+        id: 'c_p5_bp_next',
+        text: 'Are bots blocked?',
+        nextNodeId: 'promoter_p6_bot',
+      },
+      {
+        id: 'c_p5_bp_google',
+        text: 'Continue with Google',
+        action: 'auth_google',
+        href: '/auth/login?connection=google-oauth2',
+      },
+      {
+        id: 'c_p5_bp_apple',
         text: 'Continue with Apple',
         action: 'auth_apple',
         href: '/auth/login?connection=apple',
@@ -219,7 +309,7 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
   promoter_p8_budget: {
     id: 'promoter_p8_budget',
     aiMessage:
-      'Start affordably with as few as 100 verified attentions at your category floor rate (1 to 90 day duration). Watch how your offer and creative land, then scale at your own pace.',
+      'Start affordably with as few as 100 verified attentions for ₦2,500. Watch how your offer and creative land, then scale at your own pace.',
     referralLink: {
       label: 'Read Campaign Funding Terms',
       url: '/terms',
@@ -279,7 +369,7 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
   promoter_p10_fairer: {
     id: 'promoter_p10_fairer',
     aiMessage:
-      'Instead of paying for skipped impressions and bot waste, you pay for guaranteed watch time in front of interested humans, while Listeners earn up to 82% of the impression rate and Paayh takes an 18% charge on the value created for you. Both sides win.',
+      'Instead of paying for skipped impressions and bot waste, you pay for guaranteed watch time in front of interested humans, while Listeners earn up to 82% of the impression rate. Both sides win.',
     referralLink: {
       label: 'Read Platform Mission on About Page',
       url: '/about',

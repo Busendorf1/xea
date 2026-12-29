@@ -24,6 +24,37 @@ export interface JobDefinition {
   run: () => Promise<any>;
 }
 
+async function drainAdPitchShardsBounded(
+  supabaseAdmin: { rpc: (fn: string, args: Record<string, unknown>) => PromiseLike<any> },
+  maxBatches = 4,
+  maxAds = 500
+): Promise<void> {
+  try {
+    for (let i = 0; i < maxBatches; i++) {
+      const res = await supabaseAdmin.rpc("flush_ad_pitch_shards_batch", { p_max_ads: maxAds });
+      if (res?.error) {
+        const code = String(res.error?.code || "");
+        if (code !== "42883" && code !== "PGRST202" && code !== "42P01") {
+          console.warn("⚠️ Pitch shard drain warning:", res.error?.message || res.error);
+        }
+        break;
+      }
+      const payload = res?.data as Record<string, unknown> | null | undefined;
+      if (!payload || typeof payload !== "object") break;
+      if (payload.success === false) break;
+      const madeProgress =
+        (Number(payload.flushed_ads || 0) || 0) > 0 ||
+        (Number(payload.drained_rows || 0) || 0) > 0 ||
+        (Number(payload.dropped_orphans || 0) || 0) > 0;
+      if (typeof payload.has_more === "boolean") {
+        if (!payload.has_more || !madeProgress) break;
+      } else {
+        break;
+      }
+    }
+  } catch {}
+}
+
 const JOBS: Record<string, JobDefinition> = {
   "impressions": {
     name: "impressions",
@@ -56,9 +87,7 @@ const JOBS: Record<string, JobDefinition> = {
         supabaseAdmin
           .rpc("flush_affiliate_yield_shards_atomic", { p_target_email: null })
           .then(() => {}, () => {}),
-        supabaseAdmin
-          .rpc("flush_ad_pitch_shards_batch", { p_max_ads: 500 })
-          .then(() => {}, () => {}),
+        drainAdPitchShardsBounded(supabaseAdmin, 4, 500),
         import("@/lib/bookmarks/pinShardDeltas")
           .then(({ flushAdPinShardsWithLock }) => flushAdPinShardsWithLock({ maxAds: 500, maxBatches: 4 }))
           .then(() => {}, () => {}),
@@ -142,7 +171,7 @@ const JOBS: Record<string, JobDefinition> = {
         flushBookmarkBuffersToDB(),
         supabaseAdmin.rpc("flush_agent_commission_shards_atomic", { p_target_email: null, p_limit: 500 }),
         supabaseAdmin.rpc("flush_affiliate_yield_shards_atomic", { p_target_email: null }),
-        supabaseAdmin.rpc("flush_ad_pitch_shards_batch", { p_max_ads: 500 }),
+        drainAdPitchShardsBounded(supabaseAdmin, 4, 500), // flush_ad_pitch_shards_batch (<= 2,000 ads)
         flushAdPinShardsWithLock({ maxAds: 500, maxBatches: 4 }),
       ]);
       await runRolloverSweep({ batchSize: 200, maxBatches: 10 }).catch(() => {});

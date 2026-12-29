@@ -7,8 +7,10 @@ import { getCachedProfile } from "@/lib/utils/cache";
 import {
   getL1UserNotifWithEtag,
   setL1UserNotif,
+  getL1PrivateUserNotif,
+  setL1PrivateUserNotif,
   invalidateUserNotificationCaches,
-  getUserNotifCacheKey,
+  getUserPrivateNotifCacheKey,
   getUserNotifVersionKey,
   computeWeakEtag,
   isIfNoneMatchHit,
@@ -16,6 +18,7 @@ import {
   GLOBAL_ANN_VER_KEY,
   getL1GlobalAnnouncements,
   setL1GlobalAnnouncements,
+  type PrivateUserNotifBundle,
 } from "@/lib/notifications/notificationCache";
 import {
   getUserBehavioralSnapshot,
@@ -65,8 +68,8 @@ export const dynamic = "force-dynamic";
 const USER_NOTIF_TTL_SECONDS = 25;
 const GLOBAL_ANN_TTL_SECONDS = 60;
 
-// Coalesce concurrent global announcement DB loads across simultaneous requests
-let inFlightGlobalAnnPromise: Promise<any[]> | null = null;
+// Coalesce concurrent global announcement DB loads per version across simultaneous requests
+const inFlightGlobalAnnPromises = new Map<string, Promise<any[]>>();
 
 function buildNotifResponse(
   req: NextRequest,
@@ -86,15 +89,17 @@ function buildNotifResponse(
 }
 
 async function resolveNotifVersions(emailLower: string): Promise<{
-  userVer: string;
+  rawUserVer: string;
   globalVer: string;
-  userCacheKey: string;
+  mergedVer: string;
+  privateCacheKey: string;
 }> {
   if (!isRedisReady() || typeof (redisConnection as any).get !== "function") {
     return {
-      userVer: "0:0",
+      rawUserVer: "0",
       globalVer: "0",
-      userCacheKey: getUserNotifCacheKey(emailLower),
+      mergedVer: "0:0",
+      privateCacheKey: `${getUserPrivateNotifCacheKey(emailLower)}:u0`,
     };
   }
   try {
@@ -105,15 +110,17 @@ async function resolveNotifVersions(emailLower: string): Promise<{
     const uVer = String(uVerRaw || "0");
     const gVer = String(gVerRaw || "0");
     return {
-      userVer: `${uVer}:${gVer}`,
+      rawUserVer: uVer,
       globalVer: gVer,
-      userCacheKey: `${getUserNotifCacheKey(emailLower)}:u${uVer}:g${gVer}`,
+      mergedVer: `${uVer}:${gVer}`,
+      privateCacheKey: `${getUserPrivateNotifCacheKey(emailLower)}:u${uVer}`,
     };
   } catch {
     return {
-      userVer: "0:0",
+      rawUserVer: "0",
       globalVer: "0",
-      userCacheKey: getUserNotifCacheKey(emailLower),
+      mergedVer: "0:0",
+      privateCacheKey: `${getUserPrivateNotifCacheKey(emailLower)}:u0`,
     };
   }
 }
@@ -123,54 +130,179 @@ async function loadGlobalAnnouncements(fifteenDaysAgo: string, globalVer = "0"):
   if (l1Global) {
     return l1Global;
   }
-  if (inFlightGlobalAnnPromise) {
-    return inFlightGlobalAnnPromise;
+  const existing = inFlightGlobalAnnPromises.get(globalVer);
+  if (existing) {
+    return existing;
   }
 
   const versionedGlobalKey = `${GLOBAL_ANN_CACHE_KEY}:g${globalVer}`;
 
-  inFlightGlobalAnnPromise = (async () => {
-    try {
-      if (isRedisReady()) {
-        try {
-          const cachedGlobalStr = await redisConnection.get(versionedGlobalKey);
-          if (cachedGlobalStr) {
-            const parsed = JSON.parse(cachedGlobalStr);
-            if (Array.isArray(parsed)) {
-              setL1GlobalAnnouncements(parsed, globalVer);
-              return parsed;
-            }
+  const loadPromise: Promise<any[]> = (async () => {
+    if (isRedisReady()) {
+      try {
+        const cachedGlobalStr = await redisConnection.get(versionedGlobalKey);
+        if (cachedGlobalStr) {
+          const parsed = JSON.parse(cachedGlobalStr);
+          if (Array.isArray(parsed)) {
+            setL1GlobalAnnouncements(parsed, globalVer);
+            return parsed;
           }
-        } catch {}
-      }
-
-      const { data: dbGlobalAnns, error: annErr } = await supabaseReadOnly
-        .from("global_announcements")
-        .select("*")
-        .gte("created_at", fifteenDaysAgo)
-        .order("created_at", { ascending: false })
-        .limit(50);
-
-      if (annErr) {
-        console.error("❌ Error fetching global announcements:", annErr);
-        return getL1GlobalAnnouncements<any>(globalVer) || [];
-      }
-
-      const rows = dbGlobalAnns || [];
-      setL1GlobalAnnouncements(rows, globalVer);
-
-      if (isRedisReady()) {
-        redisConnection
-          .set(versionedGlobalKey, JSON.stringify(rows), "EX", GLOBAL_ANN_TTL_SECONDS)
-          .catch(() => {});
-      }
-      return rows;
-    } finally {
-      inFlightGlobalAnnPromise = null;
+        }
+      } catch {}
     }
+
+    const { data: dbGlobalAnns, error: annErr } = await supabaseReadOnly
+      .from("global_announcements")
+      .select("*")
+      .gte("created_at", fifteenDaysAgo)
+      .order("created_at", { ascending: false })
+      .limit(50);
+
+    if (annErr) {
+      console.error("❌ Error fetching global announcements:", annErr);
+      return getL1GlobalAnnouncements<any>(globalVer) || [];
+    }
+
+    const rows = dbGlobalAnns || [];
+    setL1GlobalAnnouncements(rows, globalVer);
+
+    if (isRedisReady()) {
+      redisConnection
+        .set(versionedGlobalKey, JSON.stringify(rows), "EX", GLOBAL_ANN_TTL_SECONDS)
+        .catch(() => {});
+    }
+    return rows;
   })();
 
-  return inFlightGlobalAnnPromise;
+  const trackedPromise = loadPromise.finally(() => {
+    if (inFlightGlobalAnnPromises.get(globalVer) === trackedPromise) {
+      inFlightGlobalAnnPromises.delete(globalVer);
+    }
+  });
+
+  inFlightGlobalAnnPromises.set(globalVer, trackedPromise);
+  return trackedPromise;
+}
+
+type PrivateNotifLoadResult =
+  | { status: "ok"; bundle: PrivateUserNotifBundle<any>; cacheState: "HIT-PRIV-L1" | "HIT-PRIV-L2" | "MISS" }
+  | { status: "empty" }
+  | { status: "error" };
+
+async function loadPrivateUserNotifBundle(
+  emailLower: string,
+  rawUserVer: string,
+  privateCacheKey: string,
+  fifteenDaysAgo: string
+): Promise<PrivateNotifLoadResult> {
+  // 1. L1 private bundle (keyed strictly by uVer — survives global announcement bumps)
+  const l1Priv = getL1PrivateUserNotif<any>(emailLower, rawUserVer);
+  if (l1Priv) {
+    return { status: "ok", bundle: l1Priv, cacheState: "HIT-PRIV-L1" };
+  }
+
+  // 2. L2 Redis private bundle (keyed strictly by uVer — survives global announcement bumps)
+  if (isRedisReady()) {
+    try {
+      const cachedPrivStr = await redisConnection.get(privateCacheKey);
+      if (cachedPrivStr) {
+        const parsed = JSON.parse(cachedPrivStr);
+        if (
+          parsed &&
+          Array.isArray(parsed.privateItems) &&
+          Array.isArray(parsed.readAnnIds)
+        ) {
+          const bundle: PrivateUserNotifBundle<any> = {
+            privateItems: parsed.privateItems,
+            readAnnIds: parsed.readAnnIds.map((id: unknown) => String(id)),
+            userSignupTime: Number(parsed.userSignupTime || 0) || 0,
+            isMonetized: Boolean(parsed.isMonetized),
+          };
+          setL1PrivateUserNotif(emailLower, bundle, rawUserVer);
+          return { status: "ok", bundle, cacheState: "HIT-PRIV-L2" };
+        }
+      }
+    } catch {}
+  }
+
+  // 3. DB fallback (only when this user's private cache missed or uVer bumped)
+  const cachedProf = await getCachedProfile<any>(emailLower);
+  if (cachedProf?.id) {
+    primeUserIdCache(emailLower, String(cachedProf.id));
+  }
+  const userId = await resolveUserIdByEmail(emailLower);
+
+  let privQuery = supabaseReadOnly
+    .from("notifications")
+    .select("*");
+  privQuery = userId
+    ? privQuery.eq("user_id", userId)
+    : privQuery.eq("user_email", emailLower);
+
+  const [user, privRes, readLogsRes] = await Promise.all([
+    (async () => {
+      if (cachedProf && (cachedProf.created_at !== undefined || cachedProf.monetized !== undefined)) {
+        return cachedProf;
+      }
+      const { data } = await supabaseReadOnly
+        .from("users")
+        .select("id, created_at, monetized")
+        .eq("email", emailLower)
+        .maybeSingle();
+      if (data?.id) {
+        primeUserIdCache(emailLower, String(data.id));
+      }
+      return data;
+    })(),
+    privQuery
+      .gte("created_at", fifteenDaysAgo)
+      .order("created_at", { ascending: false })
+      .limit(100),
+    supabaseReadOnly
+      .from("read_announcements")
+      .select("announcement_id")
+      .eq("user_email", emailLower)
+      .limit(200),
+  ]);
+
+  if (!user) {
+    return { status: "empty" };
+  }
+
+  if (privRes.error) {
+    console.error("❌ Error fetching private notifications:", privRes.error);
+    return { status: "error" };
+  }
+
+  if (readLogsRes.error) {
+    console.error("❌ Error fetching read announcements logs:", readLogsRes.error);
+    return { status: "error" };
+  }
+
+  const bundle: PrivateUserNotifBundle<any> = {
+    privateItems: (privRes.data || []).map((n: any) => ({
+      id: n.id,
+      user_email: n.user_email,
+      title: n.title,
+      message: n.message,
+      read: n.read,
+      created_at: n.created_at,
+      is_global: false,
+    })),
+    readAnnIds: (readLogsRes.data || []).map((log: any) => String(log.announcement_id)),
+    userSignupTime: user.created_at ? new Date(user.created_at).getTime() : 0,
+    isMonetized: user.monetized === "yes" || user.monetized === "true" || user.monetized === true,
+  };
+
+  setL1PrivateUserNotif(emailLower, bundle, rawUserVer);
+
+  if (isRedisReady()) {
+    redisConnection
+      .set(privateCacheKey, JSON.stringify(bundle), "EX", USER_NOTIF_TTL_SECONDS)
+      .catch(() => {});
+  }
+
+  return { status: "ok", bundle, cacheState: "MISS" };
 }
 
 export async function GET(req: NextRequest) {
@@ -181,126 +313,53 @@ export async function GET(req: NextRequest) {
     }
 
     const emailLower = email.toLowerCase().trim();
-    const { userVer, globalVer, userCacheKey } = await resolveNotifVersions(emailLower);
+    const { rawUserVer, globalVer, mergedVer, privateCacheKey } =
+      await resolveNotifVersions(emailLower);
 
-    // 0a. Ultra-fast L1 In-Memory cache hit (<0.1ms) with version + ETag / 304 support
-    const l1Hit = getL1UserNotifWithEtag<any>(emailLower, userVer);
+    // 0. Ultra-fast merged L1 In-Memory cache hit (<0.1ms) with version + ETag / 304 support
+    const l1Hit = getL1UserNotifWithEtag<any>(emailLower, mergedVer);
     if (l1Hit) {
       return buildNotifResponse(req, l1Hit.data, l1Hit.etag, "HIT-L1");
     }
 
-    // 0b. Fast-path L2 Redis cache hit
-    if (isRedisReady()) {
-      try {
-        const cachedPayload = await redisConnection.get(userCacheKey);
-        if (cachedPayload) {
-          const parsed = JSON.parse(cachedPayload);
-          const items = Array.isArray(parsed)
-            ? parsed
-            : Array.isArray(parsed?.items)
-            ? parsed.items
-            : null;
-          if (items) {
-            const etag =
-              typeof parsed?.etag === "string" && parsed.etag
-                ? parsed.etag
-                : computeWeakEtag(items);
-            setL1UserNotif(emailLower, items, etag, userVer);
-            return buildNotifResponse(req, items, etag, "HIT-L2");
-          }
-        }
-      } catch {}
-    }
-
     const fifteenDaysAgo = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000).toISOString();
 
-    // 1. Resolve user profile from L1/L2 cache first before touching Supabase
-    const cachedProf = await getCachedProfile<any>(emailLower);
-    if (cachedProf?.id) {
-      primeUserIdCache(emailLower, String(cachedProf.id));
-    }
-    const userId = await resolveUserIdByEmail(emailLower);
-
-    let privQuery = supabaseReadOnly
-      .from("notifications")
-      .select("*");
-    privQuery = userId
-      ? privQuery.eq("user_id", userId)
-      : privQuery.eq("user_email", emailLower);
-
-    const [user, privRes, readLogsRes, rawGlobalAnnouncements] = await Promise.all([
-      (async () => {
-        if (cachedProf && (cachedProf.created_at !== undefined || cachedProf.monetized !== undefined)) {
-          return cachedProf;
-        }
-        const { data } = await supabaseReadOnly
-          .from("users")
-          .select("id, created_at, monetized")
-          .eq("email", emailLower)
-          .maybeSingle();
-        if (data?.id) {
-          primeUserIdCache(emailLower, String(data.id));
-        }
-        return data;
-      })(),
-      privQuery
-        .gte("created_at", fifteenDaysAgo)
-        .order("created_at", { ascending: false })
-        .limit(100),
-      supabaseReadOnly
-        .from("read_announcements")
-        .select("announcement_id")
-        .eq("user_email", emailLower)
-        .limit(200),
+    // Load private user bundle (uVer) and global announcements (gVer) independently so a
+    // global announcement never invalidates private notification caches across active users.
+    const [privResult, rawGlobalAnnouncements] = await Promise.all([
+      loadPrivateUserNotifBundle(emailLower, rawUserVer, privateCacheKey, fifteenDaysAgo),
       loadGlobalAnnouncements(fifteenDaysAgo, globalVer),
     ]);
 
-    if (!user) {
+    if (privResult.status === "empty") {
       return buildNotifResponse(req, [], computeWeakEtag([]), "EMPTY");
     }
 
-    if (privRes.error) {
-      console.error("❌ Error fetching private notifications:", privRes.error);
+    if (privResult.status === "error") {
       return NextResponse.json({ error: "Failed to fetch notifications" }, { status: 500 });
     }
 
-    if (readLogsRes.error) {
-      console.error("❌ Error fetching read announcements logs:", readLogsRes.error);
-      return NextResponse.json({ error: "Failed to fetch notifications" }, { status: 500 });
-    }
-
-    const userSignupTime = user.created_at ? new Date(user.created_at).getTime() : 0;
-    const isMonetized = user.monetized === "yes" || user.monetized === "true" || user.monetized === true;
+    const { privateItems, readAnnIds, userSignupTime, isMonetized } = privResult.bundle;
 
     const globalAnnouncements = await filterAnnouncementsForViewer(
       rawGlobalAnnouncements || [],
       { emailLower, isMonetized, userSignupTime }
     );
 
-    const readAnnIds = new Set((readLogsRes.data || []).map((log) => log.announcement_id));
-
-    // 3. Merge and format results
-    const formattedPrivate = (privRes.data || []).map((n) => ({
-      id: n.id,
-      user_email: n.user_email,
-      title: n.title,
-      message: n.message,
-      read: n.read,
-      created_at: n.created_at,
-      is_global: false,
-    }));
+    const readAnnIdSet = new Set(readAnnIds.map(String));
 
     const formattedGlobal = globalAnnouncements.map((ga) => ({
       id: ga.id,
       user_email: emailLower,
       title: ga.title,
       message: ga.message,
-      read: readAnnIds.has(ga.id),
+      read: readAnnIdSet.has(String(ga.id)),
       created_at: ga.created_at,
       is_global: true,
     }));
 
-    const merged = [...formattedPrivate, ...formattedGlobal].sort(
+    // Merge and deduplicate in memory
+    const merged = [...privateItems, ...formattedGlobal].sort(
       (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
     );
 
@@ -327,20 +386,9 @@ export async function GET(req: NextRequest) {
       deduplicated.push(item);
     }
 
-    const etag = setL1UserNotif(emailLower, deduplicated, undefined, userVer);
+    const etag = setL1UserNotif(emailLower, deduplicated, undefined, mergedVer);
 
-    if (isRedisReady()) {
-      redisConnection
-        .set(
-          userCacheKey,
-          JSON.stringify({ items: deduplicated, etag }),
-          "EX",
-          USER_NOTIF_TTL_SECONDS
-        )
-        .catch(() => {});
-    }
-
-    return buildNotifResponse(req, deduplicated, etag, "MISS");
+    return buildNotifResponse(req, deduplicated, etag, privResult.cacheState);
   } catch (err: any) {
     console.warn("⚠️ Error in GET /api/notifications:", err?.message || err);
     return NextResponse.json([]);
