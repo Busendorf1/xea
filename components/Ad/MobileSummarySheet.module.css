@@ -1,0 +1,79 @@
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  backdrop-filter: blur(4px);
+}
+
+.sheet {
+  width: 100%;
+  max-width: 560px;
+  max-height: 86dvh;
+  background: var(--surface-elevated, var(--card-bg));
+  border-top-left-radius: 20px;
+  border-top-right-radius: 20px;
+  border: 1px solid var(--divider-hairline, var(--card-border));
+  border-bottom: none;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-bottom: var(--safe-bottom, env(safe-area-inset-bottom, 0px));
+}
+
+.handleWrap {
+  display: flex;
+  justify-content: center;
+  padding: 8px 0 2px;
+}
+
+.handle {
+  width: 36px;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--card-border-hover, var(--card-border));
+}
+
+.sheetHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 16px 10px;
+  border-bottom: 1px solid var(--divider-hairline, var(--card-border));
+}
+
+.sheetTitle {
+  margin: 0;
+  font-size: var(--font-size-md, 1.0625rem);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--foreground);
+}
+
+.closeBtn {
+  appearance: none;
+  border: 1px solid var(--divider-hairline, var(--card-border));
+  background: transparent;
+  color: var(--foreground);
+  width: 32px;
+  height: 32px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.sheetBody {
+  overflow-y: auto;
+  min-height: 0;
+}
+
+@media (min-width: 1024px) {
+  .overlay {
+    display: none;
+  }
+}

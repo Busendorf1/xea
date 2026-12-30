@@ -153,7 +153,7 @@ export function AdminUserSuiteCampaignInspectorModal({
                 <div><strong>Fraud Intercepted:</strong> <span className={adFraud > 0 ? suiteStyles.fraudPositive : undefined}>{adFraud.toLocaleString()} blocked</span></div>
                 <div><strong>Total Spend / Budget:</strong> <span>{styleInfo.isAdminPost ? "₦0 (Free Admin)" : globalFormatCurrency(adSpend)}</span></div>
                 <div><strong>Mutual Attention:</strong> <span>{(item.mutual_adds_count || 0).toLocaleString()}</span></div>
-                <div><strong>Bid / Cost:</strong> <span>{styleInfo.isAdminPost ? "₦0 / view" : `₦${item.cost_per_impression || 25} / view`}</span></div>
+                <div><strong>Bid / Cost:</strong> <span>{styleInfo.isAdminPost ? "₦0 / view" : `₦${item.cost_per_impression || 35} / view`}</span></div>
                 <div><strong>Duration:</strong> <span>{item.campaign_days || 5} Days</span></div>
                 <div><strong>Frequency Cap:</strong> <span>{item.user_frequency_cap || 1} view(s)/user</span></div>
               </>

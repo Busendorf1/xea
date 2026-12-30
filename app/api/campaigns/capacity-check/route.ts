@@ -27,6 +27,11 @@ function sanitizeForNonAdmin(assessment: any) {
       ? "Audience is tight for this target. Rollover will help deliver your campaign, or you can broaden targeting or increase frequency."
       : "Audience available — ready to publish.";
 
+  const safeAdvice =
+    typeof assessment?.locationAdvice === "string" && !/\d/.test(assessment.locationAdvice)
+      ? assessment.locationAdvice
+      : null;
+
   return {
     telemetryAvailable: Boolean(assessment?.telemetryAvailable),
     allowed: canPublish,
@@ -37,6 +42,11 @@ function sanitizeForNonAdmin(assessment: any) {
     suggestIncreaseFrequency: Boolean(
       assessment?.suggestIncreaseFrequency ?? (!canPublish || availability === "tight")
     ),
+    ...(assessment?.suggestChangeLocation !== undefined
+      ? { suggestChangeLocation: Boolean(assessment.suggestChangeLocation) }
+      : {}),
+    ...(assessment?.locationPrecision ? { locationPrecision: assessment.locationPrecision } : {}),
+    ...(safeAdvice ? { locationAdvice: safeAdvice } : {}),
     message: safeMessage,
   };
 }
@@ -104,6 +114,7 @@ export async function POST(req: NextRequest) {
       behavior: body?.behavior ?? null,
       personality: body?.personality ?? null,
       advertiserEmail: emailLower,
+      unmonetizedOnly: Boolean(body?.unmonetizedOnly ?? body?.unmonetized_only),
     });
 
     if (isAdmin && body?.includeInternalMetrics === true) {

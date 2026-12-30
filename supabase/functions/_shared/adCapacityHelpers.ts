@@ -15,9 +15,12 @@ export interface EdgeAdCapacityInput {
   behavior?: string[] | string | null;
   personality?: string[] | string | null;
   advertiserEmail?: string | null;
+  unmonetizedOnly?: boolean | null;
 }
 
 export type EdgePublicCapacityAvailability = "available" | "tight" | "unavailable";
+
+export type EdgeLocationPrecisionLevel = "none" | "country" | "state" | "city";
 
 export interface EdgePublicAdCapacityResponse {
   telemetryAvailable: boolean;
@@ -27,6 +30,9 @@ export interface EdgePublicAdCapacityResponse {
   status: EdgePublicCapacityAvailability;
   suggestBroadenTarget: boolean;
   suggestIncreaseFrequency: boolean;
+  suggestChangeLocation?: boolean;
+  locationPrecision?: EdgeLocationPrecisionLevel;
+  locationAdvice?: string | null;
   message: string;
 }
 
@@ -42,6 +48,9 @@ export interface EdgeAdCapacityAssessment {
   broadeningApplied: boolean;
   suggestBroadenTarget: boolean;
   suggestIncreaseFrequency: boolean;
+  suggestChangeLocation?: boolean;
+  locationPrecision?: EdgeLocationPrecisionLevel;
+  locationAdvice?: string | null;
   message: string;
 }
 
@@ -68,6 +77,11 @@ export function toPublicEdgeCapacityResponse(
       ? "Audience is tight for this target. Rollover will help deliver your campaign, or you can broaden targeting or increase frequency."
       : "Audience available — ready to publish.";
 
+  const safeAdvice =
+    typeof assessment.locationAdvice === "string" && !/\d/.test(assessment.locationAdvice)
+      ? assessment.locationAdvice
+      : null;
+
   return {
     telemetryAvailable: Boolean(assessment.telemetryAvailable),
     allowed: canPublish,
@@ -78,6 +92,11 @@ export function toPublicEdgeCapacityResponse(
     suggestIncreaseFrequency: Boolean(
       assessment.suggestIncreaseFrequency ?? (!canPublish || availability === "tight"),
     ),
+    ...(assessment.suggestChangeLocation !== undefined
+      ? { suggestChangeLocation: Boolean(assessment.suggestChangeLocation) }
+      : {}),
+    ...(assessment.locationPrecision ? { locationPrecision: assessment.locationPrecision } : {}),
+    ...(safeAdvice ? { locationAdvice: safeAdvice } : {}),
     message: safeMessage,
   };
 }
@@ -108,6 +127,23 @@ const MAX_TOKENS_PER_DIM = 10;
 
 export function normalizeCapacityToken(val: unknown): string {
   return String(val ?? "").trim().toLowerCase().slice(0, MAX_CAPACITY_TOKEN_LEN);
+}
+
+export function classifyEdgeLocationPrecision(input: {
+  targetingAll?: boolean | null;
+  country?: string | string[] | null;
+  state?: string | string[] | null;
+  province?: string | string[] | null;
+}): EdgeLocationPrecisionLevel {
+  if (input.targetingAll) return "none";
+  const provRaw = typeof input.province === "string" ? input.province.trim() : "";
+  const firstEntry = provRaw ? provRaw.split(";")[0].trim() : "";
+  if (firstEntry && isConcreteTargetingValue(firstEntry)) {
+    return "city";
+  }
+  if (isConcreteTargetingValue(input.state)) return "state";
+  if (isConcreteTargetingValue(input.country)) return "country";
+  return "none";
 }
 
 export function isConcreteTargetingValue(val: unknown): boolean {

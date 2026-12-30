@@ -335,7 +335,7 @@ export async function handleEarnClaim(
     reasons: string[],
     botScore: number,
   ): Promise<Response> => {
-    const retryAttempt = await incrementEdgePerAdPohRetry(cleanEmail, adId);
+    const retryAttempt = await incrementEdgePerAdPohRetry(cleanEmail, adId, supabase);
     if (retryAttempt > MAX_POH_RETRIES) {
       await Promise.resolve(
         supabase.rpc("increment_ad_fraud_intercepted_atomic", {
@@ -405,6 +405,7 @@ export async function handleEarnClaim(
     telemetryReplayKey,
     telemetryReplayCoarseKey,
     telemetryExtraKeys,
+    supabase,
   );
   if (!replayPrecheck.ok) {
     if (replayPrecheck.code === "TELEMETRY_REPLAY") {
@@ -479,6 +480,101 @@ export async function handleEarnClaim(
       },
       400,
     );
+  }
+
+  if (adRow.is_ad_credit_campaign === true || adRow.unmonetized_only === true) {
+    if (replayPrecheck.progressAlreadyCounted) {
+      await commitEdgeEarnTokens(
+        cleanEmail,
+        replayPrecheck.tokenHash,
+        "",
+        telemetryReplayKey,
+        telemetryReplayCoarseKey,
+        telemetryExtraKeys,
+        supabase,
+        Boolean(replayPrecheck.usedDb),
+      ).catch(() => {});
+      return jsonResponse({
+        success: true,
+        result: 0,
+        amount: 0,
+        earnedAmount: 0,
+        clicks: Math.max(0, Number(preUserRow?.monetization_clicks || 0)),
+        clicksCount: Math.max(0, Number(preUserRow?.monetization_clicks || 0)),
+        views: 1,
+        cap: Math.max(1, Number(adRow.user_frequency_cap || 1)),
+        isAdCreditCampaign: true,
+        duplicate: true,
+        monetizationUnlocked: false,
+      });
+    }
+    let { data: cRes, error: cErr } = await supabase.rpc(
+      "record_unmonetized_credit_ad_view_atomic",
+      { p_ad_id: adId, p_viewer_email: cleanEmail, p_use_shards: true },
+    );
+    if (
+      cErr &&
+      (String(cErr.code || "") === "PGRST202" ||
+        String(cErr.code || "") === "42883" ||
+        String(cErr.message || "").toLowerCase().includes("p_use_shards"))
+    ) {
+      const retry = await supabase.rpc("record_unmonetized_credit_ad_view_atomic", {
+        p_ad_id: adId,
+        p_viewer_email: cleanEmail,
+      });
+      cRes = retry.data;
+      cErr = retry.error;
+    }
+    if (cErr || !cRes || cRes.success === false) {
+      const code = String(cRes?.code || "AD_CREDIT_UNMONETIZED_ONLY");
+      const status =
+        code === "AD_CREDIT_UNMONETIZED_ONLY" || code === "ACCOUNT_DEACTIVATED"
+          ? 403
+          : code === "AD_NOT_FOUND"
+          ? 404
+          : code === "CAMPAIGN_EXPIRED" || code === "CAMPAIGN_COMPLETED"
+          ? 400
+          : 500;
+      return jsonResponse(
+        {
+          success: false,
+          code,
+          error: String(cRes?.error || "Unable to record ad-credit view."),
+        },
+        status,
+      );
+    }
+    await commitEdgeEarnTokens(
+      cleanEmail,
+      replayPrecheck.tokenHash,
+      "",
+      telemetryReplayKey,
+      telemetryReplayCoarseKey,
+      telemetryExtraKeys,
+      supabase,
+      Boolean(replayPrecheck.usedDb),
+    ).catch(() => {});
+    if (cRes.campaignCompleted) {
+      // Do NOT call archiveExhaustedAd before shards drain; rollover/expiry batch drains shards,
+      // writes ad_credit_summary, notifies advertiser once, and archives cleanly.
+      await upstashPipeline([
+        ["DEL", `ad:detail:${adId}`],
+        ["DEL", `ad:public:status:${adId}`],
+        ["INCR", "feed:pool:version"],
+      ]).catch(() => {});
+    }
+    return jsonResponse({
+      success: true,
+      result: 0,
+      amount: 0,
+      earnedAmount: 0,
+      clicks: Number(cRes.liveClicks || 0),
+      clicksCount: Number(cRes.liveClicks || 0),
+      views: Number(cRes.atomicViews || 1),
+      cap: Number(cRes.atomicCap || 1),
+      isAdCreditCampaign: true,
+      monetizationUnlocked: Boolean(cRes.monetizationUnlocked),
+    });
   }
 
   if (
@@ -968,6 +1064,7 @@ export async function handleEarnClaim(
       telemetryReplayKey,
       telemetryReplayCoarseKey,
       telemetryExtraKeys,
+      supabase,
     ),
   ]);
 
@@ -983,7 +1080,7 @@ export async function handleEarnClaim(
   }
 
   if (budgetSlot.exhausted) {
-    if (lockRes.lockedInRedis) {
+    if (lockRes.lockedInRedis || lockRes.lockedInDb) {
       await releaseEdgeEarnClaimLockAndPace(
         cleanEmail,
         replayPrecheck.tokenHash,
@@ -991,6 +1088,8 @@ export async function handleEarnClaim(
         telemetryReplayKey,
         telemetryReplayCoarseKey,
         telemetryExtraKeys,
+        supabase,
+        Boolean(lockRes.lockedInDb),
       );
     }
     await archiveExhaustedAd(supabase, adRow, Math.max(currentImpCount, targetImpressions));
@@ -1092,8 +1191,10 @@ export async function handleEarnClaim(
           telemetryReplayKey,
           telemetryReplayCoarseKey,
           telemetryExtraKeys,
+          supabase,
+          Boolean(lockRes.lockedInDb),
         );
-      } else if (lockRes.lockedInRedis) {
+      } else if (lockRes.lockedInRedis || lockRes.lockedInDb) {
         await releaseEdgeEarnClaimLockAndPace(
           cleanEmail,
           replayPrecheck.tokenHash,
@@ -1101,6 +1202,8 @@ export async function handleEarnClaim(
           telemetryReplayKey,
           telemetryReplayCoarseKey,
           telemetryExtraKeys,
+          supabase,
+          Boolean(lockRes.lockedInDb),
         );
       }
       const status =
@@ -1138,6 +1241,8 @@ export async function handleEarnClaim(
       telemetryReplayKey,
       telemetryReplayCoarseKey,
       telemetryExtraKeys,
+      supabase,
+      Boolean(lockRes.lockedInDb),
     );
 
     const rawRpcImpVal = rpcResult.impression_count ?? rpcResult.new_impression_count;
@@ -1476,7 +1581,7 @@ export async function handleEarnClaim(
 
   if (!isMissingRpcFn) {
     if (budgetSlot.reserved) await releaseEdgeAdBudgetSlot(adId);
-    if (lockRes.lockedInRedis) {
+    if (lockRes.lockedInRedis || lockRes.lockedInDb) {
       await releaseEdgeEarnClaimLockAndPace(
         cleanEmail,
         replayPrecheck.tokenHash,
@@ -1484,6 +1589,8 @@ export async function handleEarnClaim(
         telemetryReplayKey,
         telemetryReplayCoarseKey,
         telemetryExtraKeys,
+        supabase,
+        Boolean(lockRes.lockedInDb),
       );
     }
     console.error("claim_ad_earning_atomic transient failure (failing closed):", rpcErrMsg || "no result");
@@ -1509,7 +1616,7 @@ export async function handleEarnClaim(
       .maybeSingle();
     if (freshErr || !freshAd || freshAd.completed_at || freshAd.is_paused === true) {
       if (budgetSlot.reserved) await releaseEdgeAdBudgetSlot(adId);
-      if (lockRes.lockedInRedis) {
+      if (lockRes.lockedInRedis || lockRes.lockedInDb) {
         await releaseEdgeEarnClaimLockAndPace(
           cleanEmail,
           replayPrecheck.tokenHash,
@@ -1517,6 +1624,8 @@ export async function handleEarnClaim(
           telemetryReplayKey,
           telemetryReplayCoarseKey,
           telemetryExtraKeys,
+          supabase,
+          Boolean(lockRes.lockedInDb),
         );
       }
       return jsonResponse(
@@ -1559,6 +1668,8 @@ export async function handleEarnClaim(
       telemetryReplayKey,
       telemetryReplayCoarseKey,
       telemetryExtraKeys,
+      supabase,
+      Boolean(lockRes.lockedInDb),
     );
     const fbJson = await fallbackRes.clone().json().catch(() => ({} as Record<string, unknown>));
     const fbClicks = Number(fbJson?.clicks ?? 0);
@@ -1638,7 +1749,7 @@ export async function handleEarnClaim(
     await upstashPipeline(fbCmds).catch(() => {});
   } else {
     if (budgetSlot.reserved) await releaseEdgeAdBudgetSlot(adId);
-    if (lockRes.lockedInRedis) {
+    if (lockRes.lockedInRedis || lockRes.lockedInDb) {
       await releaseEdgeEarnClaimLockAndPace(
         cleanEmail,
         replayPrecheck.tokenHash,
@@ -1646,6 +1757,8 @@ export async function handleEarnClaim(
         telemetryReplayKey,
         telemetryReplayCoarseKey,
         telemetryExtraKeys,
+        supabase,
+        Boolean(lockRes.lockedInDb),
       );
     }
   }

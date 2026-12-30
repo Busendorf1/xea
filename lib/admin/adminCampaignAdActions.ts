@@ -310,8 +310,24 @@ export async function handleAdminAdCampaignAction(
           editing_id: _eid,
           ...publishPayload
         } = pendingAd;
+        const isCreditCampaign =
+          pendingAd.is_ad_credit_campaign === true || pendingAd.unmonetized_only === true;
+        const creditDays = Math.max(1, Math.min(90, Math.floor(Number(pendingAd.campaign_days || 1))));
+        const creditEndIso = new Date(Date.parse(now) + creditDays * 86_400_000).toISOString();
         const basePublishRow: Record<string, any> = {
           ...publishPayload,
+          ...(isCreditCampaign
+            ? {
+                is_ad_credit_campaign: true,
+                unmonetized_only: true,
+                approved_at: now,
+                scheduled_end_at: creditEndIso,
+                is_rollover: false,
+                broadening_stage: 0,
+                allow_smart_broadening: false,
+                allow_new_signups: false,
+              }
+            : {}),
           admin_statement: parentActiveAd ? null : approvedStatement,
           is_paused: false,
         };
@@ -362,8 +378,10 @@ export async function handleAdminAdCampaignAction(
 
         const notifRow = {
           user_email: String(pendingAd.user_email || "").toLowerCase().trim(),
-          title: "Ad Approved & Live",
-          message: "Your paid ad campaign was approved and is now live!",
+          title: isCreditCampaign ? "Ad Credit Campaign Live" : "Ad Approved & Live",
+          message: isCreditCampaign
+            ? "Your free ad credit campaign was approved and is now live exclusively to unmonetized users!"
+            : "Your paid ad campaign was approved and is now live!",
         };
         await supabaseAdmin.from("notifications").insert([notifRow]);
         await invalidateUserNotificationCaches(notifRow.user_email);

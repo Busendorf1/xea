@@ -45,6 +45,8 @@ export interface RolloverSweepResult {
   dailyRolledCount: number;
   notifiedCount: number;
   archivedPlatformCount: number;
+  adCreditShardsFlushed?: number;
+  adCreditSummariesFinalized?: number;
   nextCursorId: string | null;
   hasMore: boolean;
 }
@@ -239,7 +241,7 @@ async function runFallbackKeysetBatch(cursorId: string | null, batchSize: number
     };
 
     const primaryBatchQ = buildBatchQuery(
-      "id, user_email, ad_type, country, product_name, ad_content, impressions, impression_count, cost_per_impression, is_admin_post, is_paused, completed_at, is_rollover, rollover_notified_at, broadening_stage, created_at, approved_at, scheduled_start_at, scheduled_end_at, campaign_days, user_frequency_cap, extension_days_used, allow_new_signups, allow_smart_broadening, broadening_control_updated_at"
+      "id, user_email, ad_type, country, product_name, ad_content, impressions, impression_count, cost_per_impression, is_admin_post, is_paused, completed_at, is_rollover, rollover_notified_at, broadening_stage, created_at, approved_at, scheduled_start_at, scheduled_end_at, campaign_days, user_frequency_cap, extension_days_used, allow_new_signups, allow_smart_broadening, broadening_control_updated_at, is_ad_credit_campaign, unmonetized_only"
     );
     if (!primaryBatchQ) return emptyResult;
 
@@ -265,7 +267,7 @@ async function runFallbackKeysetBatch(cursorId: string | null, batchSize: number
     const stage0ResetRows: any[] = [];
 
     for (const row of rows) {
-      if (row.is_admin_post) continue;
+      if (row.is_admin_post || row.is_ad_credit_campaign === true || row.unmonetized_only === true) continue;
       const plan = computeCampaignBroadeningPlan(row, nowMs);
       if (plan.isRollover && !row.is_rollover) {
         rolloverRows.push(row);
@@ -473,6 +475,44 @@ export async function runRolloverSweep(options?: {
       archivedPlatformCount = archivedRes;
     }
 
+    // Drain sharded ad-credit counters & finalize expired/exhausted ad-credit achievement summaries
+    let adCreditShardsFlushed = 0;
+    let adCreditSummariesFinalized = 0;
+    try {
+      const { data: shardRes, error: shardErr } = await supabaseAdmin.rpc(
+        "flush_ad_credit_impression_shards_atomic",
+        { p_batch_size: batchSize }
+      );
+      if (!shardErr && shardRes) {
+        adCreditShardsFlushed = Number(shardRes.flushedAds || 0);
+      }
+      const { data: expRes, error: expErr } = await supabaseAdmin.rpc(
+        "process_ad_credit_expiry_batch",
+        { p_batch_size: batchSize }
+      );
+      if (!expErr && expRes) {
+        adCreditSummariesFinalized = Number(expRes.finalizedCount || 0);
+        const finIds: string[] = Array.isArray(expRes.finalizedAdIds)
+          ? expRes.finalizedAdIds.map((id: unknown) => String(id)).filter(Boolean)
+          : [];
+        const finOwners: string[] = Array.isArray(expRes.ownerEmails)
+          ? Array.from(new Set(expRes.ownerEmails.map((e: unknown) => String(e).toLowerCase().trim()).filter(Boolean)))
+          : [];
+        if (finIds.length > 0) {
+          await evictCachesForTransitionedAds(
+            finIds.map((id) => ({ id, is_admin_post: false }))
+          ).catch(() => {});
+        }
+        if (finOwners.length > 0) {
+          const { invalidateUserNotificationCaches } = await import("../notifications/notificationCache");
+          await Promise.allSettled([
+            ...finOwners.map((email) => invalidateCachedUserCampaigns(email)),
+            ...finOwners.map((email) => invalidateUserNotificationCaches(email)),
+          ]);
+        }
+      }
+    } catch {}
+
     if (safeIsRedisReady()) {
       if (cursorId) {
         await redisConnection.set(ROLLOVER_CURSOR_KEY, cursorId, "EX", 3600).catch(() => {});
@@ -490,6 +530,8 @@ export async function runRolloverSweep(options?: {
       dailyRolledCount,
       notifiedCount,
       archivedPlatformCount,
+      adCreditShardsFlushed,
+      adCreditSummariesFinalized,
       nextCursorId: cursorId,
       hasMore,
     };

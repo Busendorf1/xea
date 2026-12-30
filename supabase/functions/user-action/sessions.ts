@@ -154,7 +154,7 @@ export async function handleListSessionsEdge(
       p_reactivate: false,
       p_session_epoch: Date.now(),
       p_max_age_seconds: 86400,
-      p_idle_timeout_seconds: meta.clientType === "web" ? 3600 : null,
+      p_idle_timeout_seconds: null,
       p_force_new: true,
     });
     if (upsertRes?.revoked === true) {
@@ -182,7 +182,7 @@ export async function handleListSessionsEdge(
             ? Math.floor(tokenIatMs)
             : null,
         p_max_age_seconds: 86400,
-        p_idle_timeout_seconds: meta.clientType === "web" ? 3600 : null,
+        p_idle_timeout_seconds: null,
         p_force_new: false,
       });
       if (upsertRes?.revoked === true) {

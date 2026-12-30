@@ -44,6 +44,8 @@ import {
   type HelpCenterUiDictionary,
 } from "./helpCenterDict";
 import { HELP_CENTER_EXTRA_DICTIONARIES } from "./helpCenterExtra";
+import { PIN_EXTEND_BETA_DICTIONARIES } from "./pinAndExtendDict";
+import { PIN_EXTEND_EXTRA_DICTIONARIES } from "./pinAndExtendExtra";
 
 export interface UiDictionary
   extends SecondaryUiDictionary,
@@ -1022,12 +1024,14 @@ export function translateUiKey(
     (DEEP_FR_BETA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key] ??
     (DEEP_PG_BETA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key] ??
     (HELP_CENTER_BETA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key] ??
+    (PIN_EXTEND_BETA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key] ??
     EXTRA_BETA_DICTIONARIES[lang]?.[key] ??
     COMMERCE_EXTRA_DICTIONARIES[lang]?.[key] ??
     (DEEP_MA_EXTRA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key] ??
     (DEEP_FR_EXTRA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key] ??
     (DEEP_PG_EXTRA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key] ??
-    (HELP_CENTER_EXTRA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key];
+    (HELP_CENTER_EXTRA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key] ??
+    (PIN_EXTEND_EXTRA_DICTIONARIES[lang] as Partial<UiDictionary> | undefined)?.[key];
   if (localized && localized.trim()) return localized;
   return ENGLISH_DICTIONARY[key] ?? fallback ?? key;
 }

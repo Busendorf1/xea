@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import redisConnection, * as redisModule from "@/lib/redis";
+import { dbAcquireReplayGuard, dbReleaseReplayGuard } from "@/lib/security/replayGuardDb";
 import {
   archiveRowsToRecoveryTrash,
   purgeExpiredRecoveryTrash,
@@ -16,7 +17,9 @@ import {
   inspectAutoPartitionThresholdTask,
   logDbGrowthSnapshotTask,
   pruneEphemeralOperationalTablesTask,
+  pruneExpiredReplayGuardKeysTask,
   pruneExpiredSessionDataTask,
+  pruneOldTrafficFallbackShardsTask,
   pruneTransferIdempotencyKeysTask,
   purgeExpiredApprovedCampaignsTask,
   purgeExpiredHighlightsTask,
@@ -61,6 +64,7 @@ async function handleCron(req: NextRequest) {
   const lockKey = "lock:flush:database-cleanup";
   const lockOwner = crypto.randomUUID();
   let lockAcquired = false;
+  let lockInDb = false;
 
   try {
     // 1. Authenticate the request using constant-time comparison
@@ -76,22 +80,49 @@ async function handleCron(req: NextRequest) {
     }
 
     if (isRedisAvailable() && typeof (redisConnection as any)?.set === "function") {
-      const acquired = await redisConnection
-        .set(lockKey, lockOwner, "PX", 300_000, "NX")
-        .catch(() => null);
-      if (!acquired) {
+      try {
+        let strictRunner: (<R>(cb: () => Promise<R>) => Promise<R>) | undefined;
+        try {
+          strictRunner = (
+            redisModule as { runWithRedisErrorsThrown?: <R>(cb: () => Promise<R>) => Promise<R> }
+          ).runWithRedisErrorsThrown;
+        } catch {
+          strictRunner = undefined;
+        }
+        const doSet = () => redisConnection.set(lockKey, lockOwner, "PX", 300_000, "NX");
+        const acquired = await (typeof strictRunner === "function" ? strictRunner(doSet) : doSet());
+        if (acquired) {
+          lockAcquired = true;
+        } else if (isRedisAvailable()) {
+          return NextResponse.json({
+            success: true,
+            skipped: true,
+            reason: "lock_held",
+          });
+        }
+      } catch {
+        // Transient Redis error/timeout: fall through to PostgreSQL distributed lock fallback below
+      }
+    }
+    if (!lockAcquired && process.env.NODE_ENV === "production" && !process.env.VITEST) {
+      const dbLock = await dbAcquireReplayGuard({
+        setNx: [{ key: lockKey, value: lockOwner, ttlSeconds: 300 }],
+      });
+      if (dbLock.ok) {
+        lockAcquired = true;
+        lockInDb = true;
+      } else if (!dbLock.unavailable) {
         return NextResponse.json({
           success: true,
           skipped: true,
           reason: "lock_held",
         });
+      } else {
+        return NextResponse.json(
+          { error: "Distributed cleanup lock unavailable." },
+          { status: 503 }
+        );
       }
-      lockAcquired = true;
-    } else if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
-      return NextResponse.json(
-        { error: "Distributed cleanup lock unavailable." },
-        { status: 503 }
-      );
     }
 
     const cronBatchId = crypto.randomUUID();
@@ -182,6 +213,12 @@ async function handleCron(req: NextRequest) {
     // 11c. Prune ephemeral operational tables (8h windows >48h, bm dedup >95d, webhooks >60d, completed CTA >90d)
     await pruneEphemeralOperationalTablesTask();
 
+    // 11c1. Prune expired PostgreSQL replay_guard_keys fallback rows in bounded batches
+    await pruneExpiredReplayGuardKeysTask();
+
+    // 11c1b. Prune old sharded traffic fallback rows (>120d) independently in bounded batches
+    await pruneOldTrafficFallbackShardsTask();
+
     // 11c2. Drain queued mega-agent deactivation downlines (has_more_downlines > 5,000) in bounded batches
     try {
       await supabaseAdmin.rpc("drain_deactivated_downlines_batch", {
@@ -226,17 +263,21 @@ async function handleCron(req: NextRequest) {
     console.error("❌ Cron: Unexpected crash in database-cleanup:", err);
     return NextResponse.json({ error: err.message || "Cron task failed" }, { status: 500 });
   } finally {
-    if (lockAcquired && isRedisAvailable()) {
-      try {
-        if (typeof (redisConnection as any)?.eval === "function") {
-          await (redisConnection as any).eval(RELEASE_CLEANUP_LOCK_LUA, 1, lockKey, lockOwner);
-        } else if (typeof (redisConnection as any)?.get === "function") {
-          const cur = await redisConnection.get(lockKey).catch(() => null);
-          if (cur === lockOwner && typeof (redisConnection as any)?.del === "function") {
-            await redisConnection.del(lockKey).catch(() => {});
+    if (lockAcquired) {
+      if (lockInDb) {
+        await dbReleaseReplayGuard([lockKey], lockOwner);
+      } else if (isRedisAvailable()) {
+        try {
+          if (typeof (redisConnection as any)?.eval === "function") {
+            await (redisConnection as any).eval(RELEASE_CLEANUP_LOCK_LUA, 1, lockKey, lockOwner);
+          } else if (typeof (redisConnection as any)?.get === "function") {
+            const cur = await redisConnection.get(lockKey).catch(() => null);
+            if (cur === lockOwner && typeof (redisConnection as any)?.del === "function") {
+              await redisConnection.del(lockKey).catch(() => {});
+            }
           }
-        }
-      } catch {}
+        } catch {}
+      }
     }
   }
 }

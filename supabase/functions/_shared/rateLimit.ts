@@ -345,6 +345,7 @@ function emitBlockedIpHitEdge(canonIp: string, key: string): void {
 export async function upstashPipeline(
   commands: Array<Array<string | number>>,
   timeoutMs = 1500,
+  options?: { returnPartialOnQuota?: boolean },
 ): Promise<Array<{ result?: unknown; error?: string }> | null> {
   if (!Array.isArray(commands) || commands.length === 0) return [];
   const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim();
@@ -377,7 +378,9 @@ export async function upstashPipeline(
     const quotaErr = data.find((item) => item?.error && isUpstashQuotaErrorMessage(item.error));
     if (quotaErr) {
       tripUpstashQuotaCircuit(quotaErr.error);
-      return null;
+      if (!options?.returnPartialOnQuota) {
+        return null;
+      }
     }
     return data;
   } catch {

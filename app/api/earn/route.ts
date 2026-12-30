@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth0 } from "@/lib/auth0";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import { isExemptFromBarriersAndInactivity } from "../../../lib/adminHelper";
-import redisConnection, { isRedisReady } from "@/lib/redis";
+import redisConnection, * as redisModule from "@/lib/redis";
+import { isRedisReady } from "@/lib/redis";
 import { releaseEarnLock } from "@/lib/utils/cache";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 import { computeAtwTierDetails } from "@/lib/attentionTierEngine";
@@ -98,8 +99,17 @@ export async function POST(request: NextRequest) {
 
     if (isRedisReady()) {
       try {
-        const rapidAcquired = await redisConnection.set(rapidClickLockKey, "1", "EX", 3, "NX");
-        if (!rapidAcquired) {
+        let strictRunner: (<R>(cb: () => Promise<R>) => Promise<R>) | undefined;
+        try {
+          strictRunner = (
+            redisModule as { runWithRedisErrorsThrown?: <R>(cb: () => Promise<R>) => Promise<R> }
+          ).runWithRedisErrorsThrown;
+        } catch {
+          strictRunner = undefined;
+        }
+        const doSet = () => redisConnection.set(rapidClickLockKey, "1", "EX", 3, "NX");
+        const rapidAcquired = await (typeof strictRunner === "function" ? strictRunner(doSet) : doSet());
+        if (!rapidAcquired && isRedisReady()) {
           return NextResponse.json({ error: "Duplicate action detected. Please wait." }, { status: 429 });
         }
       } catch {}
@@ -143,8 +153,12 @@ export async function POST(request: NextRequest) {
       return velocityResult.errorResponse;
     }
 
+    const isCreditAdReq =
+      velocityResult.adDetail?.is_ad_credit_campaign === true ||
+      velocityResult.adDetail?.unmonetized_only === true;
+
     if (type === "earn") {
-      if (velocityResult.isPlatformPost) {
+      if (velocityResult.isPlatformPost && !isCreditAdReq) {
         return NextResponse.json(
           {
             success: false,
@@ -195,8 +209,9 @@ export async function POST(request: NextRequest) {
           monetizedStr === "t" ||
           effectiveClicks >= 500;
         if (
-          hasCancelled ||
-          (cp.monetized !== undefined && cp.monetized !== null && !isMonetizedVal)
+          !isCreditAdReq &&
+          (hasCancelled ||
+            (cp.monetized !== undefined && cp.monetized !== null && !isMonetizedVal))
         ) {
           return NextResponse.json(
             {
@@ -247,6 +262,7 @@ export async function POST(request: NextRequest) {
         mutualOnlyProgress: Boolean(securityResult.mutualOnlyProgress),
         progressBurnedWithoutViewTelemetry: Boolean(securityResult.progressBurnedWithoutViewTelemetry),
         tokenHash: securityResult.burnContext?.tokenHash,
+        burnContext: securityResult.burnContext,
       });
       adIdToUnlock = claimResult.adIdToUnlock;
       if (claimResult.errorResponse) {
@@ -287,7 +303,8 @@ export async function POST(request: NextRequest) {
         await releaseMutualTokensAndProgress(
           securityResult.burnContext?.tokenHash,
           securityResult.burnContext?.lockOwner,
-          Boolean(securityResult.burnContext?.progWasNew)
+          Boolean(securityResult.burnContext?.progWasNew),
+          Boolean(securityResult.burnContext?.lockedInDb)
         );
         return mutualResult.errorResponse;
       }

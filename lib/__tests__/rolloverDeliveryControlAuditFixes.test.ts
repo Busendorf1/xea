@@ -37,6 +37,16 @@ function loadEdgeSharedModule(
   fn(
     (id: string) => {
       if (id in mocks) return mocks[id];
+      if (id === "../_shared/replayGuardDb.ts") {
+        return {
+          dbCheckReplayGuardKeys: async () => ({ ok: false }),
+          dbAcquireReplayGuard: async () => ({ ok: false, unavailable: true }),
+          dbReleaseReplayGuard: async () => true,
+          dbSetReplayGuardKey: async () => false,
+          dbAcquireNamedLock: async () => ({ ok: false, unavailable: true }),
+          dbReleaseNamedLock: async () => false,
+        };
+      }
       throw new Error(`Unexpected Edge import in ${relPath}: ${id}`);
     },
     mod,

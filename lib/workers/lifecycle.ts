@@ -58,6 +58,7 @@ const ATW_FLUSH_INTERVAL_MS = 10 * 1000;
 const IMPRESSION_FLUSH_INTERVAL_MS = 10 * 1000;
 const SHARD_FLUSH_INTERVAL_MS = 15 * 1000;
 const BOOKMARK_STATE_FLUSH_INTERVAL_MS = 15 * 1000;
+const TRAFFIC_ROLLUP_FLUSH_INTERVAL_MS = 5 * 60 * 1000;
 
 const BOOKMARK_MSG_DRAIN_BUSY_DELAY_MS = 100;
 const BOOKMARK_MSG_DRAIN_ACTIVE_DELAY_MS = 1_000;
@@ -821,6 +822,7 @@ let impressionFlushTimer: NodeJS.Timeout | null = null;
 let shardFlushTimer: NodeJS.Timeout | null = null;
 let bookmarkMsgFlushTimer: NodeJS.Timeout | null = null;
 let bookmarkStateFlushTimer: NodeJS.Timeout | null = null;
+let trafficRollupFlushTimer: NodeJS.Timeout | null = null;
 let payoutDrainTimer: NodeJS.Timeout | null = null;
 let timersStarted = false;
 
@@ -1054,6 +1056,16 @@ function startCorePeriodicTimers(): void {
     });
   }, BOOKMARK_STATE_FLUSH_INTERVAL_MS);
 
+  trafficRollupFlushTimer = setInterval(() => {
+    if (!isRedisAvailableForBookmarkDrain()) return;
+    runWithDistributedFlushLock("traffic_rollups", async () => {
+      const { flushTrafficRollupsToDB } = await import("../analytics/trafficRollupService");
+      await flushTrafficRollupsToDB(3);
+    }).catch((err) => {
+      console.warn("⚠️ [Write-Behind] Traffic rollup flush interval warning:", err?.message || err);
+    });
+  }, TRAFFIC_ROLLUP_FLUSH_INTERVAL_MS);
+
   for (const t of [
     clickhouseWarmupTimer,
     clickhouseHeartbeatTimer,
@@ -1063,6 +1075,7 @@ function startCorePeriodicTimers(): void {
     impressionFlushTimer,
     shardFlushTimer,
     bookmarkStateFlushTimer,
+    trafficRollupFlushTimer,
   ]) {
     if (t && typeof t.unref === "function") {
       t.unref();
@@ -1110,6 +1123,10 @@ function stopCorePeriodicTimers(): void {
   if (bookmarkStateFlushTimer) {
     clearInterval(bookmarkStateFlushTimer);
     bookmarkStateFlushTimer = null;
+  }
+  if (trafficRollupFlushTimer) {
+    clearInterval(trafficRollupFlushTimer);
+    trafficRollupFlushTimer = null;
   }
   payoutDrainAbortRequested = true;
   if (payoutDrainTimer) {
@@ -1224,6 +1241,9 @@ export async function shutdownWorkers(): Promise<void> {
       flushPendingAdPitchShards().catch(() => {}),
       flushBookmarkMessageQueueToDB().catch(() => {}),
       flushBookmarkStateBuffersToDB().catch(() => {}),
+      import("../analytics/trafficRollupService")
+        .then((m) => m.flushTrafficRollupsToDB(3))
+        .catch(() => {}),
     ]);
   }
 

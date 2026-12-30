@@ -1,7 +1,7 @@
 "use client";
 
-import React from "react";
-import { FileText, Image as ImageIcon, Video, Layers } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { FileText, Image as ImageIcon, Video, Layers, UploadCloud, X } from "lucide-react";
 import { useI18n } from "@/lib/i18n/I18nProvider";
 import { formatUiTemplate } from "@/lib/i18n/dictionaries";
 import { showAppleAlert } from "@/components/ui/AppleAlert";
@@ -79,10 +79,38 @@ export default function Step3MediaSection({
   setFormSelections,
 }: Step3MediaSectionProps) {
   const { t } = useI18n();
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
-    const newlyPicked = Array.from(files);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+
+  const filePreviews = useMemo(() => {
+    if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+      return formSelections.adMediaFiles.map(() => "");
+    }
+    return formSelections.adMediaFiles.map((f) => URL.createObjectURL(f));
+  }, [formSelections.adMediaFiles]);
+
+  useEffect(() => {
+    return () => {
+      if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+        filePreviews.forEach((url) => {
+          if (url) URL.revokeObjectURL(url);
+        });
+      }
+    };
+  }, [filePreviews]);
+
+  const existingMediaUrls = useMemo(() => {
+    if (!formSelections.existingMedia || formSelections.existingMedia.toLowerCase() === "text") {
+      return [];
+    }
+    return formSelections.existingMedia
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }, [formSelections.existingMedia]);
+
+  const processSelectedFiles = async (newlyPicked: File[]): Promise<boolean> => {
+    if (!newlyPicked.length) return false;
     const combinedFiles = [...formSelections.adMediaFiles, ...newlyPicked];
 
     const images = combinedFiles.filter(isImageFile);
@@ -90,8 +118,7 @@ export default function Step3MediaSection({
 
     if (combinedFiles.length > 4) {
       showAppleAlert("Total media files cannot exceed 4 combinations.", "warning");
-      e.target.value = "";
-      return;
+      return false;
     }
 
     if (formSelections.adMediaType === "image") {
@@ -100,13 +127,11 @@ export default function Step3MediaSection({
           "Only images are allowed for Image(s) mode. Switch to Mixed Media to combine images and videos.",
           "warning"
         );
-        e.target.value = "";
-        return;
+        return false;
       }
       if (images.length > 4) {
         showAppleAlert("You can select up to 4 images only.", "warning");
-        e.target.value = "";
-        return;
+        return false;
       }
     } else if (formSelections.adMediaType === "video") {
       if (images.length > 0) {
@@ -114,35 +139,30 @@ export default function Step3MediaSection({
           "Only videos are allowed for Video(s) mode. Switch to Mixed Media to combine images and videos.",
           "warning"
         );
-        e.target.value = "";
-        return;
+        return false;
       }
       if (videos.length > 2) {
         showAppleAlert("You can upload at most 2 videos (up to 3 minutes / 180 seconds each).", "warning");
-        e.target.value = "";
-        return;
+        return false;
       }
     } else if (formSelections.adMediaType === "mixed") {
       if (videos.length > 2) {
         showAppleAlert("You can upload at most 2 videos (up to 3 minutes / 180 seconds each).", "warning");
-        e.target.value = "";
-        return;
+        return false;
       }
       if (images.length > 3) {
         showAppleAlert(
           "In Mixed Media mode, you can select at most 3 images (with 1 video) or 2 images (with 2 videos), up to 4 files total.",
           "warning"
         );
-        e.target.value = "";
-        return;
+        return false;
       }
       if (images.length + videos.length > 4) {
         showAppleAlert(
           "Total number of media files cannot exceed 4 (e.g., 1 img + 2 vid, 2 img + 1 vid, 2 img + 2 vid, or 3 img + 1 vid).",
           "warning"
         );
-        e.target.value = "";
-        return;
+        return false;
       }
     }
 
@@ -150,20 +170,20 @@ export default function Step3MediaSection({
       if (isImageFile(file)) {
         if (file.size > 5 * 1024 * 1024) {
           showAppleAlert(`Image ${file.name} exceeds 5MB limit.`, "warning");
-          e.target.value = "";
-          return;
+          return false;
         }
       } else if (isVideoFile(file)) {
         if (file.size > MAX_VIDEO_BYTES) {
           showAppleAlert(`Video ${file.name} exceeds 50MB limit.`, "warning");
-          e.target.value = "";
-          return;
+          return false;
         }
         const durationCheck = await checkVideoDuration(file);
         if (!durationCheck.ok) {
-          showAppleAlert(durationCheck.reason || `Video ${file.name} must be 3 minutes (180 seconds) or less.`, "warning");
-          e.target.value = "";
-          return;
+          showAppleAlert(
+            durationCheck.reason || `Video ${file.name} must be 3 minutes (180 seconds) or less.`,
+            "warning"
+          );
+          return false;
         }
       }
     }
@@ -172,7 +192,22 @@ export default function Step3MediaSection({
       ...prev,
       adMediaFiles: combinedFiles,
     }));
+    return true;
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    await processSelectedFiles(Array.from(files));
     e.target.value = "";
+  };
+
+  const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+    const dropped = Array.from(e.dataTransfer.files || []);
+    await processSelectedFiles(dropped);
   };
 
   const mediaFormats = [
@@ -216,12 +251,19 @@ export default function Step3MediaSection({
       </div>
       <div className={styles.modernSectionBody}>
         <div className={styles.formGroup}>
-          <div className={step3Styles.mediaTypeGrid}>
+          <div
+            className={step3Styles.mediaTypeGrid}
+            role="radiogroup"
+            aria-label={t("ad.selectFormat", "Select Media Format")}
+          >
             {mediaFormats.map((format) => {
               const isSelected = formSelections.adMediaType === format.value;
               return (
-                <div
+                <button
                   key={format.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={isSelected}
                   onClick={() =>
                     setFormSelections((prev) => ({
                       ...prev,
@@ -237,7 +279,7 @@ export default function Step3MediaSection({
                   </div>
                   <h4 className={step3Styles.mediaTypeCardTitle}>{format.title}</h4>
                   <p className={step3Styles.mediaTypeCardDesc}>{format.desc}</p>
-                </div>
+                </button>
               );
             })}
           </div>
@@ -245,58 +287,117 @@ export default function Step3MediaSection({
 
         {formSelections.adMediaType && formSelections.adMediaType !== "text" && (
           <div className={styles.formGroup}>
-            <label className={styles.fieldLabelBold}>
-              {t("ad.uploadFiles", "Upload Files")}{" "}
+            <div className={step3Styles.dropzoneLabelRow}>
+              <label htmlFor="ad-media-file-input" className={styles.fieldLabelBold}>
+                {t("ad.uploadFiles", "Upload Files")}
+              </label>
               <span className={styles.charCount}>
                 {formatUiTemplate(
                   t("ad.uploadHint", "({count}/4 selected • max 2 videos, up to 3 mins / 180s each)"),
                   { count: formSelections.adMediaFiles.length }
                 )}
               </span>
-            </label>
-            <input
-              type="file"
-              multiple
-              accept={
-                formSelections.adMediaType === "video"
-                  ? "video/*"
-                  : formSelections.adMediaType === "image"
-                  ? "image/*"
-                  : "image/*,video/*"
-              }
-              onChange={handleFileChange}
-              className={styles.inputBox}
-            />
+            </div>
+
+            <div
+              className={`${step3Styles.dropzone} ${isDragging ? step3Styles.dropzoneDragging : ""}`}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDragging(true);
+              }}
+              onDragLeave={() => setIsDragging(false)}
+              onDrop={handleDrop}
+              onClick={() => fileInputRef.current?.click()}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  fileInputRef.current?.click();
+                }
+              }}
+              aria-label="Drop media files or click to browse"
+            >
+              <UploadCloud size={20} className={step3Styles.dropzoneIcon} aria-hidden="true" />
+              <div className={step3Styles.dropzoneText}>
+                <span className={step3Styles.dropzonePrimary}>
+                  {isDragging ? "Drop files to attach" : "Click to upload or drag & drop"}
+                </span>
+                <span className={step3Styles.dropzoneHint}>
+                  {formSelections.adMediaType === "video"
+                    ? "MP4 or MOV · up to 2 videos (max 180s / 50MB each)"
+                    : formSelections.adMediaType === "image"
+                    ? "JPG, PNG, or WebP · up to 4 images (max 5MB each)"
+                    : "Up to 4 files · max 2 videos (180s / 50MB) + images (5MB)"}
+                </span>
+              </div>
+              <input
+                ref={fileInputRef}
+                id="ad-media-file-input"
+                type="file"
+                multiple
+                accept={
+                  formSelections.adMediaType === "video"
+                    ? "video/*"
+                    : formSelections.adMediaType === "image"
+                    ? "image/*"
+                    : "image/*,video/*"
+                }
+                onChange={handleFileChange}
+                className={step3Styles.hiddenFileInput}
+                onClick={(e) => e.stopPropagation()}
+              />
+            </div>
+
             {formSelections.adMediaFiles.length > 0 && (
-              <div className={`${step3Styles.selectedFilesHint} ${step3Styles.selectedFilesRow}`}>
-                {formSelections.adMediaFiles.map((f, idx) => {
-                  const isVid = isVideoFile(f);
-                  return (
-                    <span
-                      key={`${f.name}-${idx}`}
-                      className={step3Styles.selectedFileChip}
-                    >
-                      <span className={step3Styles.selectedFileChipKind}>
-                        {isVid ? <Video size={13} /> : <ImageIcon size={13} />}
-                        {isVid ? "Video:" : "Image:"}
-                      </span>{" "}
-                      {f.name}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setFormSelections((prev) => ({
-                            ...prev,
-                            adMediaFiles: prev.adMediaFiles.filter((_, i) => i !== idx),
-                          }))
-                        }
-                        className={step3Styles.selectedFileRemoveBtn}
-                        title={t("form.removeFile", "Remove file")}
-                      >
-                        ×
-                      </button>
-                    </span>
-                  );
-                })}
+              <>
+                <div className={step3Styles.thumbGrid}>
+                  {formSelections.adMediaFiles.map((f, idx) => {
+                    const isVid = isVideoFile(f);
+                    const url = filePreviews[idx];
+                    return (
+                      <div key={`${f.name}-${idx}`} className={step3Styles.thumbCard}>
+                        {url ? (
+                          isVid ? (
+                            <video
+                              src={url}
+                              muted
+                              playsInline
+                              className={step3Styles.thumbMedia}
+                            />
+                          ) : (
+                            <img
+                              src={url}
+                              alt={f.name}
+                              className={step3Styles.thumbMedia}
+                            />
+                          )
+                        ) : (
+                          <div className={step3Styles.thumbFallback}>
+                            {isVid ? <Video size={18} /> : <ImageIcon size={18} />}
+                          </div>
+                        )}
+                        <span className={step3Styles.thumbKindBadge}>
+                          {isVid ? "VID" : "IMG"}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFormSelections((prev) => ({
+                              ...prev,
+                              adMediaFiles: prev.adMediaFiles.filter((_, i) => i !== idx),
+                            }))
+                          }
+                          className={step3Styles.thumbRemoveBtn}
+                          aria-label={`Remove ${f.name}`}
+                          title={t("form.removeFile", "Remove file")}
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
                 {formSelections.adMediaFiles.length > 1 && (
                   <button
                     type="button"
@@ -311,14 +412,32 @@ export default function Step3MediaSection({
                     {t("form.clearAll", "Clear all")}
                   </button>
                 )}
-              </div>
+              </>
             )}
-            {formSelections.existingMedia && formSelections.adMediaFiles.length === 0 && (
-              <div className={step3Styles.selectedFilesHint}>
-                {t(
-                  "ad.existingMediaKept",
-                  "Current campaign media preserved. Choose new file(s) above if you wish to replace it."
-                )}
+
+            {existingMediaUrls.length > 0 && formSelections.adMediaFiles.length === 0 && (
+              <div className={step3Styles.existingMediaWrap}>
+                <div className={step3Styles.thumbGrid}>
+                  {existingMediaUrls.map((url, idx) => {
+                    const isVid = /\.(mp4|webm|mov|m3u8)(\?|$)/i.test(url);
+                    return (
+                      <div key={`existing-${idx}`} className={step3Styles.thumbCard}>
+                        {isVid ? (
+                          <video src={url} muted playsInline className={step3Styles.thumbMedia} />
+                        ) : (
+                          <img src={url} alt={`Existing media ${idx + 1}`} className={step3Styles.thumbMedia} />
+                        )}
+                        <span className={step3Styles.thumbKindBadge}>{isVid ? "VID" : "IMG"}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className={step3Styles.selectedFilesHint}>
+                  {t(
+                    "ad.existingMediaKept",
+                    "Current campaign media preserved. Choose new file(s) above if you wish to replace it."
+                  )}
+                </div>
               </div>
             )}
           </div>

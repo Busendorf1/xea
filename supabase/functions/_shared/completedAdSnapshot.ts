@@ -103,6 +103,22 @@ export function buildCompletedAdSnapshot(
     ...("broadening_control_updated_at" in row
       ? { broadening_control_updated_at: row.broadening_control_updated_at ?? null }
       : {}),
+    ...("is_ad_credit_campaign" in row
+      ? { is_ad_credit_campaign: Boolean(row.is_ad_credit_campaign) }
+      : {}),
+    ...("unmonetized_only" in row
+      ? { unmonetized_only: Boolean(row.unmonetized_only) }
+      : {}),
+    ...("ad_credit_id" in row ? { ad_credit_id: row.ad_credit_id ?? null } : {}),
+    ...("unique_viewers" in row
+      ? { unique_viewers: Math.max(0, Number(row.unique_viewers ?? 0)) }
+      : {}),
+    ...("summary_notified_at" in row
+      ? { summary_notified_at: row.summary_notified_at ?? null }
+      : {}),
+    ...("ad_credit_summary" in row
+      ? { ad_credit_summary: row.ad_credit_summary ?? null }
+      : {}),
     allow_bookmark: row.allow_bookmark !== false,
     bookmark_count: Number(row.bookmark_count ?? 0),
     ...("pin_count" in row ? { pin_count: Math.max(0, Number(row.pin_count ?? 0)) } : {}),

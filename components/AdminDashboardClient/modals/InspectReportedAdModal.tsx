@@ -170,7 +170,7 @@ export function InspectReportedAdModal({
               <span>
                 {inspectStyle.isAdminPost
                   ? "₦0 / attention"
-                  : `₦${inspectingAd.cost_per_impression || 25} / attention`}
+                  : `₦${inspectingAd.cost_per_impression || 35} / attention`}
               </span>
             </div>
             <div>

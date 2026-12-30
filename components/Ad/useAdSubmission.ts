@@ -13,6 +13,7 @@ import {
   normalizeSavedAudienceSpec,
 } from "@/lib/ads/savedAudience";
 import { normalizePhoneToE164 } from "@/lib/utils/phoneFormat";
+import type { UserAdCreditRecord } from "@/lib/ads/adCredits";
 import { AdFormSelections, Session } from "./types";
 import {
   AD_DRAFT_STORAGE_PREFIX,
@@ -47,6 +48,7 @@ export interface UseAdSubmissionProps {
   calculateTotalCostPerImpression: () => number;
   formatCurrency: (amount: number | string) => string;
   onDraftClear?: () => void;
+  adCredit?: UserAdCreditRecord | null;
 }
 
 /**
@@ -169,6 +171,7 @@ export function useAdSubmission({
   calculateTotalCostPerImpression,
   formatCurrency,
   onDraftClear,
+  adCredit = null,
 }: UseAdSubmissionProps) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [stepError, setStepError] = useState("");
@@ -478,14 +481,15 @@ export function useAdSubmission({
             .slice(0, 5)
         : [];
 
-      const submitResponse = await fetch("/api/campaigns/submit", {
+    const useCreditNow = Boolean(adCredit && !editingId);
+    const submitResponse = await fetch(useCreditNow ? "/api/ad-credits" : "/api/campaigns/submit", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "x-idempotency-key": idempotencyKey,
         },
         body: JSON.stringify({
-          editingId,
+          ...(useCreditNow ? { creditId: adCredit!.id } : { editingId }),
           idempotencyKey,
           adData: {
             id: adId,
@@ -536,10 +540,10 @@ export function useAdSubmission({
             poll_options: cleanedPollOptions,
             displayMutualButton: formSelections.displayMutualButton ?? true,
             allowBookmark: formSelections.allowBookmark !== false,
-            costPerImpression,
-            totalCost,
-            isBidded: isBiddingEnabled,
-            bidPrice: isBiddingEnabled ? bidPrice : null,
+            costPerImpression: useCreditNow ? 0 : costPerImpression,
+            totalCost: useCreditNow ? 0 : totalCost,
+            isBidded: useCreditNow ? false : isBiddingEnabled,
+            bidPrice: useCreditNow ? null : isBiddingEnabled ? bidPrice : null,
             isAdminPost: isAdmin,
             customSponsorName: isAdmin ? formSelections.customSponsorName?.trim() || null : null,
             customBrandName: isAdmin ? formSelections.customSponsorName?.trim() || null : null,
@@ -609,11 +613,16 @@ export function useAdSubmission({
           detail: { id: adId, type: "ad", wasEditing: !!editingId },
         })
       );
+      if (useCreditNow) {
+        window.dispatchEvent(new CustomEvent("paayh_ad_credit_changed"));
+      }
       window.dispatchEvent(new CustomEvent("paayh_tab_change", { detail: { tab: "myads" } }));
 
       showAppleAlert(
         editingId
           ? "Campaign readjusted and placed back in review! Waiting for approval."
+          : adCredit
+          ? "Campaign submitted with your free ad credit! Once approved, it will go live to unmonetized users."
           : "Campaign submitted for review! You will be notified once approved to publish it from My Ads.",
         "success"
       );

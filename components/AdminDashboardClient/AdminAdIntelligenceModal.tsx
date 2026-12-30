@@ -197,15 +197,15 @@ export default function AdminAdIntelligenceModal({
                       fin.status === "concluded" ? styles.edStatusMuted : ""
                     }`}
                   >
-                    <span
-                      className={`${styles.edStatusDot} ${
-                        fin.status === "active"
-                          ? styles.edStatusDotLive
-                          : fin.status === "paused" || fin.status === "pending"
-                          ? styles.edStatusDotPaused
-                          : ""
-                      }`}
-                    />
+                    {fin.status !== "active" && (
+                      <span
+                        className={`${styles.edStatusDot} ${
+                          fin.status === "paused" || fin.status === "pending"
+                            ? styles.edStatusDotPaused
+                            : ""
+                        }`}
+                      />
+                    )}
                     {formatStatusLabel(fin.status)}
                   </span>
                   <span>·</span>

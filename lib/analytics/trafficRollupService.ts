@@ -2,7 +2,11 @@
 // Combines Redis hot counters (zero DB round trips on reads) with bounded Postgres rollups.
 import redisConnection, { isRedisReady } from "@/lib/redis";
 import supabaseAdmin, { supabaseReadOnly } from "@/lib/utils/dbAdmin";
-import { getUtcDayKey } from "./trafficTelemetry";
+import {
+  getUtcDayKey,
+  isTrafficFallbackActiveInProcess,
+  isUpstashQuotaCircuitOpenInProcess,
+} from "./trafficTelemetry";
 
 export interface DailyTrafficPoint {
   day: string;
@@ -35,6 +39,9 @@ export interface AdminTrafficResponse {
   migrationPending?: boolean;
   degraded?: boolean;
   truncated?: boolean;
+  fallbackActive?: boolean;
+  fallbackCooldownActive?: boolean;
+  fallbackPageViews?: number;
   totals: {
     pageViews: number;
     uniqueVisitorsEst: number;
@@ -52,12 +59,139 @@ export interface AdminTrafficResponse {
 }
 
 const ADMIN_TRAFFIC_CACHE_TTL_SEC = 120;
+const FALLBACK_FLAG_REDIS_KEY = "traffic:fallback:has_data";
+const FALLBACK_FLAG_TTL_SEC = 24 * 60 * 60;
+const FALLBACK_PROBE_INTERVAL_MS = 4 * 60 * 1000;
 const MAX_CITIES_FLUSH_PER_DAY = 200;
 const TRAFFIC_HSCAN_COUNT = 200;
 const TRAFFIC_HSCAN_MAX_ITERATIONS = 25;
 
 // Single-flight deduplication so concurrent admin cache misses share one query pass
 const inFlightTrafficRequests = new Map<string, Promise<AdminTrafficResponse>>();
+let lastFlushedTrafficFingerprint: string | null = null;
+let lastFallbackProbeAt = 0;
+
+export const ADMIN_TRAFFIC_WINDOWS = [7, 30, 90] as const;
+
+export async function invalidateAdminTrafficCaches(): Promise<void> {
+  if (!isRedisReady() || typeof (redisConnection as { del?: unknown })?.del !== "function") {
+    return;
+  }
+  await Promise.all(
+    ADMIN_TRAFFIC_WINDOWS.map((win) =>
+      Promise.resolve(redisConnection.del(`admin:traffic_lang:v1:${win}`)).catch(() => {})
+    )
+  );
+}
+
+export function resetTrafficFlushFingerprintForTest(): void {
+  lastFlushedTrafficFingerprint = null;
+  lastFallbackProbeAt = 0;
+}
+
+function isMissingFallbackRpcError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const e = error as { code?: unknown; message?: unknown };
+  const code = String(e.code || "").toUpperCase();
+  const msg = String(e.message || "").toLowerCase();
+  return (
+    code === "42883" ||
+    code === "PGRST202" ||
+    code === "42P01" ||
+    msg.includes("does not exist") ||
+    msg.includes("could not find the function")
+  );
+}
+
+async function syncFallbackFlagFromSummary(
+  fbData: Record<string, unknown> | null | undefined,
+  canClearFlag: boolean
+): Promise<void> {
+  if (!isRedisReady()) return;
+  if (
+    !fbData ||
+    typeof fbData !== "object" ||
+    fbData.source !== "traffic_fallback_shards" ||
+    !Array.isArray(fbData.daily)
+  ) {
+    return;
+  }
+  const hasRows =
+    fbData.daily.length > 0 ||
+    parseFiniteNonNeg(fbData.totalCountryVisits) > 0 ||
+    parseFiniteNonNeg(fbData.totalCityVisits) > 0;
+  if (hasRows) {
+    let wasSet = false;
+    if (typeof (redisConnection as { get?: unknown })?.get === "function") {
+      wasSet = (await redisConnection.get(FALLBACK_FLAG_REDIS_KEY).catch(() => null)) === "1";
+    }
+    if (typeof (redisConnection as { set?: unknown })?.set === "function") {
+      await redisConnection
+        .set(FALLBACK_FLAG_REDIS_KEY, "1", "EX", FALLBACK_FLAG_TTL_SEC)
+        .catch(() => {});
+    }
+    if (!wasSet && typeof (redisConnection as { get?: unknown })?.get === "function") {
+      await invalidateAdminTrafficCaches();
+    }
+  } else if (canClearFlag && typeof (redisConnection as { del?: unknown })?.del === "function") {
+    await redisConnection.del(FALLBACK_FLAG_REDIS_KEY).catch(() => {});
+  }
+}
+
+async function probeAndSyncFallbackFlag(
+  startDate: string,
+  endDate: string,
+  options?: { force?: boolean; canClearFlag?: boolean }
+): Promise<void> {
+  const nowMs = Date.now();
+  if (!options?.force && nowMs - lastFallbackProbeAt < FALLBACK_PROBE_INTERVAL_MS) {
+    return;
+  }
+  if (typeof supabaseAdmin?.rpc !== "function") return;
+  lastFallbackProbeAt = nowMs;
+  try {
+    const fbProbe = await Promise.resolve(
+      supabaseAdmin.rpc("get_traffic_fallback_summary_atomic", {
+        p_start_date: startDate,
+        p_end_date: endDate,
+        p_limit_countries: 1,
+        p_limit_cities: 1,
+      })
+    );
+    if (!fbProbe?.error) {
+      await syncFallbackFlagFromSummary(
+        fbProbe?.data as Record<string, unknown> | null | undefined,
+        Boolean(options?.canClearFlag)
+      );
+    }
+  } catch {
+    // Non-fatal probe failure
+  }
+}
+
+function buildTrafficFlushFingerprint(
+  dailyRows: Array<Record<string, unknown>>,
+  geoRows: Array<{ day_date: string; country_code: string; city: string; visits: number }>
+): string {
+  const dailySig = dailyRows
+    .map(
+      (r) =>
+        `${String(r.day_date)}:${Number(r.page_views)}:${Number(r.unique_visitors_est)}:${Number(
+          r.web_views
+        )}:${Number(r.ios_views)}:${Number(r.android_views)}`
+    )
+    .join("|");
+  let geoTotal = 0;
+  let geoHash = 0;
+  for (const g of geoRows) {
+    geoTotal += g.visits;
+    const s = `${g.day_date}|${g.country_code}|${g.city}|${g.visits}`;
+    for (let i = 0; i < s.length; i++) {
+      geoHash = (Math.imul(geoHash, 31) + s.charCodeAt(i)) | 0;
+    }
+  }
+  return `${dailySig}#${geoRows.length}:${geoTotal}:${geoHash}`;
+}
 
 function listUtcDays(days: number): string[] {
   const safe = Math.max(1, Math.min(90, Math.floor(days || 30)));
@@ -263,9 +397,13 @@ async function readDayHotFromRedis(day: string): Promise<{
   }
 }
 
-export async function flushTrafficRollupsToDB(daysToFlush = 3): Promise<{
+export async function flushTrafficRollupsToDB(
+  daysToFlush = 3,
+  options?: { force?: boolean }
+): Promise<{
   flushedDays: number;
   flushedGeoRows: number;
+  skippedUnchanged?: boolean;
 }> {
   if (!isRedisReady()) {
     return { flushedDays: 0, flushedGeoRows: 0 };
@@ -308,8 +446,26 @@ export async function flushTrafficRollupsToDB(daysToFlush = 3): Promise<{
     }
   }
 
+  // Use the max 90D Admin Traffic window so probes never falsely clear
+  // traffic:fallback:has_data when fallback data exists between 31 and 90 days ago.
+  const probeDays = listUtcDays(90);
   if (dailyRows.length === 0 && geoRows.length === 0) {
+    // Even when Redis has zero rows (e.g. Upstash REST hit quota while TCP Redis is empty),
+    // periodically probe sharded Postgres fallback so Admin UI discovers fallback traffic.
+    await probeAndSyncFallbackFlag(probeDays[0], probeDays[probeDays.length - 1], {
+      force: Boolean(options?.force),
+      canClearFlag: true,
+    });
     return { flushedDays: 0, flushedGeoRows: 0 };
+  }
+
+  const fingerprint = buildTrafficFlushFingerprint(dailyRows, geoRows);
+  if (!options?.force && daysToFlush <= 3 && fingerprint === lastFlushedTrafficFingerprint) {
+    await probeAndSyncFallbackFlag(probeDays[0], probeDays[probeDays.length - 1], {
+      force: false,
+      canClearFlag: true,
+    });
+    return { flushedDays: 0, flushedGeoRows: 0, skippedUnchanged: true };
   }
 
   try {
@@ -321,6 +477,13 @@ export async function flushTrafficRollupsToDB(daysToFlush = 3): Promise<{
       console.warn("⚠️ Traffic rollup flush skipped:", error.message);
       return { flushedDays: 0, flushedGeoRows: 0 };
     }
+    lastFlushedTrafficFingerprint = fingerprint;
+    // Await fallback probe (bounded to 1 country/city) so serverless flushes persist
+    // `traffic:fallback:has_data` reliably before the invocation exits.
+    await probeAndSyncFallbackFlag(probeDays[0], probeDays[probeDays.length - 1], {
+      force: Boolean(options?.force),
+      canClearFlag: true,
+    });
     // Refresh monthly geo rollups for touched months (idempotent full-month recompute)
     const monthsTouched = Array.from(
       new Set(
@@ -379,7 +542,8 @@ export async function getAdminTrafficAnalytics(
     if (existingFlight) return existingFlight;
   }
 
-  const run = computeAdminTrafficAnalytics(safeDays, cacheKey).finally(() => {
+  const fresh = Boolean(options?.fresh);
+  const run = computeAdminTrafficAnalytics(safeDays, cacheKey, fresh).finally(() => {
     inFlightTrafficRequests.delete(cacheKey);
   });
   if (!options?.fresh) {
@@ -388,10 +552,25 @@ export async function getAdminTrafficAnalytics(
   return run;
 }
 
+function countPositiveDbDaysInRange(
+  dbDailyRows: Array<Record<string, any>>,
+  rangeStart: string,
+  rangeEnd: string
+): number {
+  let count = 0;
+  for (const r of dbDailyRows) {
+    const day = String(r?.day_date || "").slice(0, 10);
+    if (!day || day < rangeStart || day > rangeEnd) continue;
+    if (parseFiniteNonNeg(r?.page_views) > 0) count += 1;
+  }
+  return count;
+}
+
 async function fetchDailyGeoRange(
   db: any,
   rangeStart: string,
-  rangeEnd: string
+  rangeEnd: string,
+  expectedDbDays = 0
 ): Promise<{
   usedRpc: boolean;
   usedClickHouse?: boolean;
@@ -407,12 +586,21 @@ async function fetchDailyGeoRange(
     return { usedRpc: true, failed: false, truncated: false, countries: [], cities: [], rawRows: [] };
   }
 
-  // Prefer ClickHouse rollup when configured for multi-year exact denominators & zero Postgres scan
+  // Prefer ClickHouse rollup when configured for multi-year exact denominators & zero Postgres scan,
+  // but skip if ClickHouse only holds a partial mirror of Postgres days in this range.
   try {
     const chMod = await import("@/lib/clickhouse");
     if (typeof chMod.getTrafficGeoRollupsFromClickHouse === "function") {
       const chSummary = await chMod.getTrafficGeoRollupsFromClickHouse(rangeStart, rangeEnd, 40, 30);
-      if (chSummary && (chSummary.countries.length > 0 || chSummary.cities.length > 0)) {
+      const chCoverageOk =
+        typeof chSummary?.coveredDays !== "number" ||
+        expectedDbDays <= 0 ||
+        chSummary.coveredDays >= expectedDbDays;
+      if (
+        chSummary &&
+        chCoverageOk &&
+        (chSummary.countries.length > 0 || chSummary.cities.length > 0)
+      ) {
         return {
           usedRpc: true,
           usedClickHouse: true,
@@ -499,7 +687,8 @@ async function fetchDailyGeoRange(
 
 async function computeAdminTrafficAnalytics(
   safeDays: 7 | 30 | 90,
-  cacheKey: string
+  cacheKey: string,
+  fresh = false
 ): Promise<AdminTrafficResponse> {
   const dayList = listUtcDays(safeDays);
   const startDate = dayList[0];
@@ -595,10 +784,29 @@ async function computeAdminTrafficAnalytics(
         )
         .catch(() => null)
     : null;
+  const expectedFullMonthDbDays = useMonthlyGeo && fullMonthsEnd >= firstFullMonthStart
+    ? countPositiveDbDaysInRange(dbDailyRows, firstFullMonthStart, fullMonthsEnd)
+    : 0;
+  const chFullMonthsCoverageOk =
+    typeof chFullMonthsSummary?.coveredDays !== "number" ||
+    expectedFullMonthDbDays <= 0 ||
+    chFullMonthsSummary.coveredDays >= expectedFullMonthDbDays;
   const usedClickHouseFullMonths = Boolean(
     chFullMonthsSummary &&
+      chFullMonthsCoverageOk &&
       (chFullMonthsSummary.countries.length > 0 || chFullMonthsSummary.cities.length > 0)
   );
+
+  const todayHasNoPrimaryData =
+    !dbCoveredDays.has(todayUtc) && !todayHot.daily && !todayHasHotGeo;
+  const shouldCheckFallback =
+    !redisUp ||
+    isTrafficFallbackActiveInProcess() ||
+    todayHasNoPrimaryData ||
+    (fresh && !todayHasHotGeo) ||
+    (redisUp && typeof (redisConnection as { get?: unknown })?.get === "function"
+      ? (await redisConnection.get(FALLBACK_FLAG_REDIS_KEY).catch(() => null)) === "1"
+      : false);
 
   const [
     dailyGeoRangeRes,
@@ -608,10 +816,21 @@ async function computeAdminTrafficAnalytics(
     todayDbCountryRes,
     todayDbCityRes,
     yesterdayHot,
+    fallbackSummaryRes,
   ] = await Promise.all([
-    fetchDailyGeoRange(db, geoDailyStart, rpcEndDate),
+    fetchDailyGeoRange(
+      db,
+      geoDailyStart,
+      rpcEndDate,
+      countPositiveDbDaysInRange(dbDailyRows, geoDailyStart, rpcEndDate)
+    ),
     useMonthlyGeo && leadingPartialEnd && leadingPartialEnd >= startDate
-      ? fetchDailyGeoRange(db, startDate, leadingPartialEnd)
+      ? fetchDailyGeoRange(
+          db,
+          startDate,
+          leadingPartialEnd,
+          countPositiveDbDaysInRange(dbDailyRows, startDate, leadingPartialEnd)
+        )
       : Promise.resolve(null),
     useMonthlyGeo && !usedClickHouseFullMonths
       ? Promise.resolve(
@@ -661,6 +880,16 @@ async function computeAdminTrafficAnalytics(
       : Promise.resolve(null),
     shouldFetchYesterdayHot
       ? readDayHotFromRedis(yesterdayUtc)
+      : Promise.resolve(null),
+    shouldCheckFallback && typeof db?.rpc === "function"
+      ? Promise.resolve(
+          db.rpc("get_traffic_fallback_summary_atomic", {
+            p_start_date: startDate,
+            p_end_date: todayUtc,
+            p_limit_countries: 40,
+            p_limit_cities: 30,
+          })
+        ).catch(() => ({ data: null, error: { code: "ERR" } }))
       : Promise.resolve(null),
   ]);
 
@@ -868,11 +1097,21 @@ async function computeAdminTrafficAnalytics(
       }
     }
 
+    let todayCountrySum = 0;
+    let todayCitySum = 0;
     for (const [cc, visits] of todayCountryMap.entries()) {
       countryTotals.set(cc, (countryTotals.get(cc) || 0) + visits);
+      todayCountrySum += visits;
     }
     for (const [pairKey, visits] of todayCityMap.entries()) {
       cityTotals.set(pairKey, (cityTotals.get(pairKey) || 0) + visits);
+      todayCitySum += visits;
+    }
+    if (authoritativeCountryDenom > 0 && todayCountrySum > 0) {
+      authoritativeCountryDenom += todayCountrySum;
+    }
+    if (authoritativeCityDenom > 0 && todayCitySum > 0) {
+      authoritativeCityDenom += todayCitySum;
     }
   }
 
@@ -896,12 +1135,15 @@ async function computeAdminTrafficAnalytics(
         androidViews: Math.max(existing.androidViews, yesterdayHot.daily.androidViews),
       });
     }
+    let yesterdayCountryAdded = 0;
+    let yesterdayCityAdded = 0;
     for (const [ccRaw, visits] of Object.entries(yesterdayHot.countries)) {
       const cc = ccRaw.trim().toUpperCase();
       const n = parseFiniteNonNeg(visits);
       if (!cc || n <= 0) continue;
       if (usedAggRpc) {
         countryTotals.set(cc, (countryTotals.get(cc) || 0) + n);
+        yesterdayCountryAdded += n;
       } else {
         const k = `${yesterdayUtc}|${cc}`;
         geoMaxByDayCountry.set(k, Math.max(geoMaxByDayCountry.get(k) || 0, n));
@@ -911,14 +1153,22 @@ async function computeAdminTrafficAnalytics(
       const sep = pair.indexOf("|");
       const cc = (sep > 0 ? pair.slice(0, sep) : "XX").trim().toUpperCase();
       const city = (sep > 0 ? pair.slice(sep + 1) : pair).trim();
-      if (!city) continue;
+      const n = parseFiniteNonNeg(visits);
+      if (!city || n <= 0) continue;
       if (usedAggRpc) {
         const pairKey = `${cc}|${city}`;
-        cityTotals.set(pairKey, (cityTotals.get(pairKey) || 0) + visits);
+        cityTotals.set(pairKey, (cityTotals.get(pairKey) || 0) + n);
+        yesterdayCityAdded += n;
       } else {
         const k = `${yesterdayUtc}|${cc}|${city}`;
-        geoMaxByDayCity.set(k, Math.max(geoMaxByDayCity.get(k) || 0, visits));
+        geoMaxByDayCity.set(k, Math.max(geoMaxByDayCity.get(k) || 0, n));
       }
+    }
+    if (authoritativeCountryDenom > 0 && yesterdayCountryAdded > 0) {
+      authoritativeCountryDenom += yesterdayCountryAdded;
+    }
+    if (authoritativeCityDenom > 0 && yesterdayCityAdded > 0) {
+      authoritativeCityDenom += yesterdayCityAdded;
     }
   }
 
@@ -930,6 +1180,81 @@ async function computeAdminTrafficAnalytics(
     const parts = k.split("|");
     const pairKey = `${parts[1] || "XX"}|${parts.slice(2).join("|")}`;
     cityTotals.set(pairKey, (cityTotals.get(pairKey) || 0) + visits);
+  }
+
+  // Fold sharded additive Postgres fallback counters (written only when Upstash REST
+  // is unavailable, quota-exhausted, or unconfigured). Strictly scoped to our RPC marker
+  // so legacy mocked tests and un-migrated environments are untouched.
+  let fallbackActive = false;
+  let fallbackPageViews = 0;
+  const fbErr = (fallbackSummaryRes as { error?: unknown } | null)?.error;
+  if (fallbackSummaryRes && fbErr && !isMissingFallbackRpcError(fbErr)) {
+    degraded = true;
+  }
+  const fbRaw = (fallbackSummaryRes as { data?: Record<string, unknown> | null; error?: unknown } | null)?.data;
+  if (
+    fallbackSummaryRes &&
+    !fbErr &&
+    fbRaw &&
+    typeof fbRaw === "object" &&
+    fbRaw.source === "traffic_fallback_shards" &&
+    Array.isArray(fbRaw.daily) &&
+    Array.isArray(fbRaw.countries) &&
+    Array.isArray(fbRaw.cities)
+  ) {
+    if (redisUp) {
+      await syncFallbackFlagFromSummary(fbRaw, safeDays >= 90);
+    }
+    const mainCountrySum = Array.from(countryTotals.values()).reduce((a, b) => a + b, 0);
+    const mainCitySum = Array.from(cityTotals.values()).reduce((a, b) => a + b, 0);
+    for (const r of fbRaw.daily as Array<Record<string, unknown>>) {
+      const day = String(r?.day_date || "").slice(0, 10);
+      if (!dailyMap.has(day)) continue;
+      const pv = parseFiniteNonNeg(r?.page_views);
+      const wv = parseFiniteNonNeg(r?.web_views);
+      const iv = parseFiniteNonNeg(r?.ios_views);
+      const av = parseFiniteNonNeg(r?.android_views);
+      if (pv <= 0 && wv <= 0 && iv <= 0 && av <= 0) continue;
+      const cur = dailyMap.get(day)!;
+      dailyMap.set(day, {
+        day,
+        pageViews: cur.pageViews + pv,
+        uniqueVisitorsEst: cur.uniqueVisitorsEst,
+        webViews: cur.webViews + wv,
+        iosViews: cur.iosViews + iv,
+        androidViews: cur.androidViews + av,
+      });
+      fallbackPageViews += pv;
+    }
+    const fbCountryDenom = parseFiniteNonNeg(fbRaw.totalCountryVisits);
+    const fbCityDenom = parseFiniteNonNeg(fbRaw.totalCityVisits);
+    if (fbCountryDenom > 0) {
+      const countryBase = authoritativeCountryDenom > 0 ? authoritativeCountryDenom : mainCountrySum;
+      authoritativeCountryDenom = countryBase + fbCountryDenom;
+    }
+    if (fbCityDenom > 0) {
+      const cityBase = authoritativeCityDenom > 0 ? authoritativeCityDenom : mainCitySum;
+      authoritativeCityDenom = cityBase + fbCityDenom;
+    }
+    for (const r of fbRaw.countries as Array<Record<string, unknown>>) {
+      const cc = String(r?.country_code || "XX").trim().toUpperCase();
+      const visits = parseFiniteNonNeg(r?.visits);
+      if (cc && visits > 0) {
+        countryTotals.set(cc, (countryTotals.get(cc) || 0) + visits);
+      }
+    }
+    for (const r of fbRaw.cities as Array<Record<string, unknown>>) {
+      const cc = String(r?.country_code || "XX").trim().toUpperCase();
+      const city = String(r?.city || "").trim();
+      const visits = parseFiniteNonNeg(r?.visits);
+      if (city && visits > 0) {
+        const pairKey = `${cc}|${city}`;
+        cityTotals.set(pairKey, (cityTotals.get(pairKey) || 0) + visits);
+      }
+    }
+    if (fallbackPageViews > 0 || fbCountryDenom > 0 || fbCityDenom > 0) {
+      fallbackActive = true;
+    }
   }
 
   const dailySeries = Array.from(dailyMap.values());
@@ -994,6 +1319,7 @@ async function computeAdminTrafficAnalytics(
     (process.env.UPSTASH_REDIS_REST_URL || "").trim() &&
       (process.env.UPSTASH_REDIS_REST_TOKEN || "").trim()
   );
+  const fallbackCooldownActive = telemetryConfigured && isUpstashQuotaCircuitOpenInProcess();
 
   const payload: AdminTrafficResponse = {
     success: true,
@@ -1002,6 +1328,8 @@ async function computeAdminTrafficAnalytics(
     storageMode: redisUp ? "redis+db" : "db_only",
     telemetryConfigured,
     migrationPending,
+    ...(fallbackActive ? { fallbackActive: true, fallbackPageViews } : {}),
+    ...(fallbackCooldownActive ? { fallbackCooldownActive: true } : {}),
     ...(degraded ? { degraded: true } : {}),
     ...(truncated ? { truncated: true } : {}),
     totals: {

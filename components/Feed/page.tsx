@@ -19,6 +19,10 @@ import { useFeedPullToRefresh } from "./useFeedPullToRefresh";
 import FeedSkeleton from "../ui/FeedSkeleton";
 import NewPostsPill from "../ui/NewPostsPill";
 import FeedVirtualizedGrid from "./FeedVirtualizedGrid";
+import MonetizationProgressBanner, {
+  getMonetizationProgressState,
+} from "./MonetizationProgressBanner";
+import { isExemptFromBarriersAndInactivity } from "@/lib/adminHelper";
 import type { AdvertiserProfileMap, FeedProps } from "./types";
 import {
   readFeedClientCache,
@@ -409,7 +413,10 @@ const Feed = ({
   });
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => item.start < (instance.scrollOffset ?? 0);
 
-  const { showScrollTop, handleScrollToTop } = useFeedScrollTop(parentRef);
+  const { showScrollTop, handleScrollToTop, isScrollingUp, isAtEndOfFeed } = useFeedScrollTop(
+    parentRef,
+    displayFeed.length
+  );
   const virtualItems = virtualizer.getVirtualItems();
   const visibleStartIndex = virtualItems[0]?.index ?? -1;
   const visibleEndIndex = virtualItems[virtualItems.length - 1]?.index ?? -1;
@@ -507,6 +514,42 @@ const Feed = ({
     document.cookie = "paayh_active_tab=bookmarks; path=/; max-age=604800; SameSite=Lax";
     window.dispatchEvent(new CustomEvent("paayh_tab_change", { detail: { tab: "bookmarks" } }));
   }, []);
+  const handleOpenMonetizeFromBanner = useCallback(() => {
+    if (typeof window === "undefined") return;
+    sessionStorage.setItem("paayh_active_tab", "monetize");
+    document.cookie = "paayh_active_tab=monetize; path=/; max-age=604800; SameSite=Lax";
+    window.dispatchEvent(new CustomEvent("paayh_tab_change", { detail: { tab: "monetize" } }));
+  }, []);
+  const activeProfileForBanner = viewerProfile || initialProfile;
+  const monetizationProgress = useMemo(
+    () =>
+      getMonetizationProgressState({
+        clicks: activeProfileForBanner?.monetization_clicks,
+        monetized: activeProfileForBanner?.monetized,
+        hasCancelled: activeProfileForBanner?.has_cancelled_monetization,
+        isExempt: isExemptFromBarriersAndInactivity(
+          userEmail,
+          activeProfileForBanner as any
+        ),
+      }),
+    [
+      activeProfileForBanner?.monetization_clicks,
+      activeProfileForBanner?.monetized,
+      activeProfileForBanner?.has_cancelled_monetization,
+      userEmail,
+      activeProfileForBanner,
+    ]
+  );
+  const showMonetizationBanner = Boolean(
+    activeProfileForBanner &&
+      !loading &&
+      !error &&
+      !locationSkipped &&
+      !isSharedAdMode &&
+      !sharedAdUnavailable &&
+      monetizationProgress.eligible &&
+      (displayFeed.length <= 1 || isScrollingUp || isAtEndOfFeed)
+  );
 
   return (
     <div ref={parentRef} className={styles.feedContainer}>
@@ -554,6 +597,17 @@ const Feed = ({
         <div className={styles.loadMoreContainer}>
           <span className={styles.loadingSpinner}></span>
         </div>
+      )}
+
+      {showMonetizationBanner && (
+        <MonetizationProgressBanner
+          clicks={monetizationProgress.clicks}
+          remaining={monetizationProgress.remaining}
+          percent={monetizationProgress.percent}
+          message={monetizationProgress.message}
+          sticky
+          onOpenMonetize={handleOpenMonetizeFromBanner}
+        />
       )}
 
       {toastMessage && (

@@ -43,24 +43,6 @@
   background: #dc2626;
 }
 
-.liveDot {
-  background: #16a34a;
-  box-shadow: 0 0 0 0 rgba(22, 163, 74, 0.6);
-  animation: pulse 2s infinite;
-}
-
-@keyframes pulse {
-  0% {
-    box-shadow: 0 0 0 0 rgba(22, 163, 74, 0.55);
-  }
-  70% {
-    box-shadow: 0 0 0 0.45rem rgba(22, 163, 74, 0);
-  }
-  100% {
-    box-shadow: 0 0 0 0 rgba(22, 163, 74, 0);
-  }
-}
-
 .notice {
   margin: 0 0 1rem;
   font-size: var(--font-size-sm, 0.85rem);

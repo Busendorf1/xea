@@ -87,6 +87,10 @@ import {
   handleClearSavedAudienceEdge,
   handleSavedAudienceSummaryEdge,
 } from "./savedAudience.ts";
+import {
+  handleGetAdCreditEdge,
+  handleSubmitAdCreditAdEdge,
+} from "./adCredits.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
@@ -128,6 +132,8 @@ const ALLOWED_CAMPAIGN_ACTIONS = new Set([
   "saved_audience_summary",
   "saved_audience_count",
   "saved_audience_clear",
+  "get_ad_credit",
+  "submit_ad_credit_ad",
   "pin_bookmark",
   "send_bookmark_message",
   "request_pitch",
@@ -143,6 +149,7 @@ const CAMPAIGN_READ_ACTIONS = new Set([
   "list_pitch_requests",
   "saved_audience_summary",
   "saved_audience_count",
+  "get_ad_credit",
 ]);
 
 const CAMPAIGN_FINANCIAL_ACTIONS = new Set([
@@ -212,7 +219,10 @@ serve(async (req: Request) => {
       }
       const offsetVal = Number(body?.offset ?? 0);
       if (!Number.isFinite(offsetVal) || offsetVal === 0) {
-        scheduleEdgeTrafficRecord(req);
+        scheduleEdgeTrafficRecord(
+          req,
+          verifiedFeedEmail !== "service_role" ? verifiedFeedEmail : undefined,
+        );
       }
       return withCors(await handleGetFeed(supabaseReadOnly, req, body), req);
     }
@@ -544,6 +554,31 @@ serve(async (req: Request) => {
     if (action === "saved_audience_clear") {
       return withCors(
         await handleClearSavedAudienceEdge(supabaseAdmin, cleanEmail),
+        req,
+      );
+    }
+    if (action === "get_ad_credit") {
+      return withCors(
+        await handleGetAdCreditEdge(supabaseAdmin, cleanEmail),
+        req,
+      );
+    }
+    if (action === "submit_ad_credit_ad") {
+      const headerIdemKey = (req.headers.get("x-idempotency-key") || "").trim();
+      const hasBodyIdemKey = Boolean(
+        (body?.idempotencyKey !== undefined &&
+          body?.idempotencyKey !== null &&
+          String(body.idempotencyKey).trim() !== "") ||
+          (body?.idempotency_key !== undefined &&
+            body?.idempotency_key !== null &&
+            String(body.idempotency_key).trim() !== ""),
+      );
+      const submitCreditBody =
+        headerIdemKey && !hasBodyIdemKey
+          ? { ...body, idempotencyKey: headerIdemKey }
+          : body;
+      return withCors(
+        await handleSubmitAdCreditAdEdge(supabaseAdmin, cleanEmail, submitCreditBody),
         req,
       );
     }

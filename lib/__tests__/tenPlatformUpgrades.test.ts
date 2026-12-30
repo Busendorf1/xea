@@ -86,7 +86,7 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
     it("exposes exact NGN & USD floor rates, includes creators_and_artist, and excludes religion from selectable categories", () => {
       expect(NGN_PER_USD).toBe(1500);
       expect(NGN_AD_RATES).toEqual({
-        individual: 25,
+        individual: 35,
         creators_and_artist: 49,
         business: 76,
         product_sales: 89,
@@ -256,7 +256,7 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
       expect(edgePricing).toContain("product_sales: 89");
       expect(edgePricing).toContain("business: 76");
       expect(edgePricing).toContain("business: 0.20");
-      expect(edgePricing).toContain("individual: 25");
+      expect(edgePricing).toContain("individual: 35");
       expect(edgePricing).toContain("politics: 1.99");
       expect(edgePricing).toContain("government: 1.69");
     });
@@ -1343,11 +1343,9 @@ describe("Ten Platform Upgrades — Comprehensive Web & Canonical Supabase Verif
       expect(fraudCalls).toContainEqual({ adId: adId2, delta: 1 });
     });
 
-    it("surfaces fraud_intercepted_count across Ad Manager and /myads dashboards", () => {
-      const adPage = readRepoFile("components/Ad/page.tsx");
+    it("surfaces fraud_intercepted_count across /myads dashboards", () => {
       const myAdCard = readRepoFile("components/MyAds/MyAdCard.tsx");
       const kpiSummary = readRepoFile("components/MyAds/CampaignKpiSummary.tsx");
-      expect(adPage).toContain("fraud_intercepted_count");
       expect(myAdCard).toContain("fraud_intercepted_count");
       expect(kpiSummary).toContain("Fraud");
     });

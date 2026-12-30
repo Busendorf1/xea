@@ -303,14 +303,52 @@ export async function POST(req: NextRequest) {
         amountNumRef = amountNum;
       }
 
+      if (
+        adData.isAdCreditCampaign === true ||
+        adData.is_ad_credit_campaign === true ||
+        adData.adCreditId ||
+        adData.ad_credit_id
+      ) {
+        return NextResponse.json(
+          {
+            error: "Ad-credit campaigns cannot be boosted, bid on, or funded with ad funds.",
+            code: "AD_CREDIT_NO_FUND",
+          },
+          { status: 403 }
+        );
+      }
+
       if (adData.id) {
-        const [{ data: existingAd }, { data: existingActiveAd }] = await Promise.all([
-          supabaseAdmin.from("adds").select("id, user_email").eq("id", adData.id).maybeSingle(),
-          supabaseAdmin.from("addsactive").select("id, user_email").eq("id", adData.id).maybeSingle(),
+        const selectCols = "id, user_email, is_ad_credit_campaign, unmonetized_only";
+        const [draftRes, activeRes] = await Promise.all([
+          supabaseAdmin.from("adds").select(selectCols).eq("id", adData.id).maybeSingle(),
+          supabaseAdmin.from("addsactive").select(selectCols).eq("id", adData.id).maybeSingle(),
         ]);
+        let existingAd: any = draftRes.data;
+        let existingActiveAd: any = activeRes.data;
+        if (draftRes.error?.code === "42703" || /column .* does not exist/i.test(String(draftRes.error?.message || ""))) {
+          existingAd = (await supabaseAdmin.from("adds").select("id, user_email").eq("id", adData.id).maybeSingle()).data;
+        }
+        if (activeRes.error?.code === "42703" || /column .* does not exist/i.test(String(activeRes.error?.message || ""))) {
+          existingActiveAd = (await supabaseAdmin.from("addsactive").select("id, user_email").eq("id", adData.id).maybeSingle()).data;
+        }
         const existingOwner = existingAd?.user_email || existingActiveAd?.user_email;
         if (existingOwner && String(existingOwner).toLowerCase().trim() !== emailLower) {
           return NextResponse.json({ error: "Forbidden: You do not own this campaign." }, { status: 403 });
+        }
+        if (
+          existingAd?.is_ad_credit_campaign === true ||
+          existingAd?.unmonetized_only === true ||
+          existingActiveAd?.is_ad_credit_campaign === true ||
+          existingActiveAd?.unmonetized_only === true
+        ) {
+          return NextResponse.json(
+            {
+              error: "Ad-credit campaigns cannot be boosted, bid on, or funded with ad funds.",
+              code: "AD_CREDIT_NO_FUND",
+            },
+            { status: 403 }
+          );
         }
         if (existingAd || existingActiveAd) {
           const editLimitKey = `ratelimit:edit_ad:${adData.id}`;
@@ -381,6 +419,12 @@ export async function POST(req: NextRequest) {
 
       if (adCheckErr || !adCheck) {
         return NextResponse.json({ error: "Campaign not found in review queue" }, { status: 404 });
+      }
+      if (adCheck.is_ad_credit_campaign === true || adCheck.unmonetized_only === true) {
+        return NextResponse.json(
+          { error: "Ad-credit campaigns cannot be boosted, bid on, or funded with ad funds.", code: "AD_CREDIT_NO_FUND" },
+          { status: 403 }
+        );
       }
       const approvalCheck = isApprovalValidWithin72Hours(adCheck.admin_statement);
       if (!approvalCheck.valid) {
@@ -473,6 +517,12 @@ export async function POST(req: NextRequest) {
 
       if (!compCheck) {
         return NextResponse.json({ error: "Completed campaign not found." }, { status: 404 });
+      }
+      if (compCheck.is_ad_credit_campaign === true || compCheck.unmonetized_only === true) {
+        return NextResponse.json(
+          { error: "Ad-credit campaigns cannot be continued with ad funds, boosted, or bid on.", code: "AD_CREDIT_NO_FUND" },
+          { status: 403 }
+        );
       }
       const stmtUpper = String(compCheck.admin_statement || "").toUpperCase();
       if (stmtUpper.startsWith("REJECTED:") || stmtUpper.startsWith("BLOCKED:")) {

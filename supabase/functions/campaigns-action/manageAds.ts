@@ -98,7 +98,7 @@ export async function handleSubmitAd(
   if (editingId) {
     let activeLookup = await supabase
       .from("addsactive")
-      .select("id, user_email, country, total_cost, boosted_amount, is_boosted, boosted_at, impressions, cost_per_impression, campaign_days, scheduled_end_at, extension_days_used, allow_new_signups, allow_smart_broadening, broadening_control_updated_at")
+      .select("id, user_email, country, total_cost, boosted_amount, is_boosted, boosted_at, impressions, cost_per_impression, campaign_days, scheduled_end_at, extension_days_used, allow_new_signups, allow_smart_broadening, broadening_control_updated_at, is_ad_credit_campaign, unmonetized_only")
       .eq("id", editingId)
       .maybeSingle();
     if (activeLookup.error && /column .* does not exist/i.test(String(activeLookup.error.message || ""))) {
@@ -109,10 +109,24 @@ export async function handleSubmitAd(
         .maybeSingle();
     }
     const [{ data: draftRow }, { data: completedRow }] = await Promise.all([
-      supabase.from("adds").select("id, user_email, country").eq("id", editingId).maybeSingle(),
-      supabase.from("completed_ads").select("id, user_email, country").eq("id", editingId).maybeSingle(),
+      supabase.from("adds").select("id, user_email, country, is_ad_credit_campaign, unmonetized_only").eq("id", editingId).maybeSingle(),
+      supabase.from("completed_ads").select("id, user_email, country, is_ad_credit_campaign, unmonetized_only").eq("id", editingId).maybeSingle(),
     ]);
     const activeRow = activeLookup.data;
+    if (
+      activeRow?.is_ad_credit_campaign === true ||
+      activeRow?.unmonetized_only === true ||
+      draftRow?.is_ad_credit_campaign === true ||
+      draftRow?.unmonetized_only === true ||
+      completedRow?.is_ad_credit_campaign === true ||
+      completedRow?.unmonetized_only === true
+    ) {
+      return errorResponse(
+        "Ad-credit campaigns cannot be boosted, bid on, funded with ad funds, or converted into paid campaigns.",
+        403,
+        { code: "AD_CREDIT_IMMUTABLE" },
+      );
+    }
     const ownerRow = activeRow || draftRow || completedRow;
     if (!ownerRow) {
       return errorResponse("Referenced campaign for editing was not found.", 404);
@@ -347,6 +361,7 @@ export async function handleSubmitAd(
       if (
         !audCheck.available ||
         audCheck.summary.hidden === true ||
+        audCheck.summary.hasCompletedAd === false ||
         audCheck.summary.totalCount <= 0
       ) {
         resolvedRetargetSpec = null;

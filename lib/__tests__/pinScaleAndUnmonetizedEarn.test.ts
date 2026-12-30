@@ -424,7 +424,8 @@ describe("Wallet PIN Scale Proof Cache, Unmonetized 403 Enforcement & Bounded Ag
       success: false,
       code: "MONETIZATION_REQUIRED",
     });
-    expect(addsQuerySpy).not.toHaveBeenCalled();
+    // claimFallback intentionally checks addsactive (read-only) to permit ad-credit campaigns for unmonetized viewers
+    expect(addsQuerySpy).toHaveBeenCalledTimes(1);
   });
 
   it("5. bounds all agent L1 Maps at MAX_L1_ENTRIES=5000, uses record_mutual_click_atomic, and blocks cancelled-monetization agent commission", async () => {

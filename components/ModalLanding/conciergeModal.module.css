@@ -61,14 +61,6 @@
   gap: 7px;
 }
 
-.statusDot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background-color: #10b981;
-  box-shadow: 0 0 5px #10b981;
-}
-
 .headerTitles {
   display: flex;
   flex-direction: column;
@@ -391,6 +383,14 @@
     max-height: calc(100dvh - clamp(1rem, 3vh, 1.7rem));
     margin: clamp(0.2rem, 0.4vh, 0.4rem) auto;
     border-radius: 18px;
+  }
+
+  .chatScroll {
+    flex: 6 1 0%;
+  }
+
+  .modalDock {
+    flex: 4 1 0%;
   }
 }
 

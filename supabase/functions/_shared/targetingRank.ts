@@ -41,10 +41,13 @@ export function computeCampaignBroadeningPlanEdge(
     Math.min(5_000_000, Number(ad.user_frequency_cap ?? ad.frequency_cap ?? 1)),
   );
 
+  const isAdCreditCampaign =
+    ad.is_ad_credit_campaign === true || ad.unmonetized_only === true;
   const isUnpaidPlatform = Boolean(
-    isUnpaidAdmin ||
-      (ad.cost_per_impression !== undefined && ad.cost_per_impression !== null && cpi <= 0) ||
-      target <= 0,
+    !isAdCreditCampaign &&
+      (isUnpaidAdmin ||
+        (ad.cost_per_impression !== undefined && ad.cost_per_impression !== null && cpi <= 0) ||
+        target <= 0),
   );
 
   const schedStart = ad.scheduled_start_at ? new Date(ad.scheduled_start_at).getTime() : NaN;
@@ -72,7 +75,10 @@ export function computeCampaignBroadeningPlanEdge(
   const impressionRatio = isUnpaidPlatform || target <= 0 ? 1 : Math.min(1, delivered / target);
   const remainingRatio = isUnpaidPlatform ? 0 : Math.max(0, 1 - impressionRatio);
 
-  const isExpiredPlatformPost = Boolean(isUnpaidPlatform && !isScheduledFuture && durationRatio >= 1.0);
+  // Ad-credit campaigns never enter rollover or expand frequency cap; they expire at endMs.
+  const isExpiredPlatformPost = Boolean(
+    (isUnpaidPlatform || isAdCreditCampaign) && !isScheduledFuture && durationRatio >= 1.0,
+  );
   const hasScheduleSignal = Boolean(
     (!Number.isNaN(schedStart) && schedStart > 0) ||
       (!Number.isNaN(schedEnd) && schedEnd > 0) ||
@@ -92,7 +98,7 @@ export function computeCampaignBroadeningPlanEdge(
   let broadeningStage = 0;
   let capExpansion = 0;
 
-  if (!isUnpaidPlatform && !isScheduledFuture && !ad.is_paused && !ad.completed_at && remainingRatio > 0) {
+  if (!isUnpaidPlatform && !isAdCreditCampaign && !isScheduledFuture && !ad.is_paused && !ad.completed_at && remainingRatio > 0) {
     const dbStage = Math.max(0, Number(ad.broadening_stage ?? ad.broadening_level ?? 0));
     const useScheduleDerivedStage = hasScheduleSignal;
     if (
@@ -115,12 +121,19 @@ export function computeCampaignBroadeningPlanEdge(
 
   const prioritizeNewSignups = Boolean(
     !isUnpaidPlatform &&
+      !isAdCreditCampaign &&
       !isScheduledFuture &&
       remainingRatio > 0 &&
       control.allowNewSignups,
   );
 
-  const isRolloverMode = Boolean(!isUnpaidPlatform && !isScheduledFuture && broadeningStage >= 2 && remainingRatio > 0);
+  const isRolloverMode = Boolean(
+    !isUnpaidPlatform &&
+      !isAdCreditCampaign &&
+      !isScheduledFuture &&
+      broadeningStage >= 2 &&
+      remainingRatio > 0,
+  );
   const effectiveUserCap = baseUserCap + capExpansion;
   const remainingDays = Math.max(1, Math.ceil((durationMs - Math.min(elapsedMs, durationMs * 0.95)) / 86_400_000));
   const baseDailyCap = Math.max(1, Math.ceil(baseUserCap / days));

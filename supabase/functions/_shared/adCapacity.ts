@@ -5,6 +5,7 @@ import {
   adjustOwnerPoolCount,
   applyExactCaseFilter,
   CAPACITY_WILDCARDS,
+  classifyEdgeLocationPrecision,
   type CachedEdgeCounts,
   type EdgeAdCapacityAssessment,
   type EdgeAdCapacityInput,
@@ -70,6 +71,7 @@ export async function assessAdDeliveryCapacityEdge(
   const baseCap = Math.max(1, Math.min(5_000_000, Math.floor(Number(input.userFrequencyCap) || 1)));
   const days = Math.max(1, Math.min(365, Math.floor(Number(input.campaignDays) || 1)));
   const isTargetingAll = Boolean(input.targetingAll);
+  const unmonetizedOnly = Boolean(input.unmonetizedOnly);
 
   const countries = normalizeTokenList(input.country);
   const states = [
@@ -93,7 +95,11 @@ export async function assessAdDeliveryCapacityEdge(
   let primaryCountry: string | null = null;
   if (!isTargetingAll && countries.length === 1) {
     primaryCountry = countries[0];
-  } else if (!isTargetingAll && hasMultiLocations && typeof input.province === "string") {
+  } else if (
+    !isTargetingAll &&
+    typeof input.province === "string" &&
+    input.province.includes(";")
+  ) {
     const countryTokens = Array.from(
       new Set(
         input.province
@@ -128,6 +134,7 @@ export async function assessAdDeliveryCapacityEdge(
   const sortTokens = (arr: string[]) => [...arr].sort();
   const filterKey = JSON.stringify({
     isTargetingAll,
+    unmonetizedOnly,
     primaryCountry,
     primaryState,
     primaryGender,
@@ -142,7 +149,7 @@ export async function assessAdDeliveryCapacityEdge(
 
   if (!counts && typeof supabase?.rpc === "function") {
     try {
-      const { data: rpcData, error: rpcErr } = await supabase.rpc("get_ad_capacity_counts", {
+      const rpcParams: Record<string, unknown> = {
         p_country: primaryCountry,
         p_state: primaryState,
         p_gender: primaryGender,
@@ -151,7 +158,28 @@ export async function assessAdDeliveryCapacityEdge(
         p_lifestyle: !isTargetingAll && lifestyles.length > 0 ? lifestyles : null,
         p_behavior: !isTargetingAll && behaviors.length > 0 ? behaviors : null,
         p_personality: !isTargetingAll && personalities.length > 0 ? personalities : null,
-      });
+      };
+      if (unmonetizedOnly) {
+        rpcParams.p_unmonetized_only = true;
+      }
+      let { data: rpcData, error: rpcErr } = await supabase.rpc(
+        "get_ad_capacity_counts",
+        rpcParams,
+      );
+      let usedLegacyAllUsersFallback = false;
+      if (
+        rpcErr &&
+        unmonetizedOnly &&
+        (String(rpcErr.code || "") === "PGRST202" ||
+          String(rpcErr.code || "") === "42883" ||
+          String(rpcErr.message || "").toLowerCase().includes("p_unmonetized_only"))
+      ) {
+        delete rpcParams.p_unmonetized_only;
+        const retry = await supabase.rpc("get_ad_capacity_counts", rpcParams);
+        rpcData = retry.data;
+        rpcErr = retry.error;
+        usedLegacyAllUsersFallback = true;
+      }
 
       if (
         !rpcErr &&
@@ -170,7 +198,9 @@ export async function assessAdDeliveryCapacityEdge(
           Math.floor(typeof rpcData.strict_users === "number" ? rpcData.strict_users : countryCount),
         );
         counts = { globalCount, countryCount, strictCount };
-        setEdgeL1Counts(supabase, filterKey, counts);
+        if (!usedLegacyAllUsersFallback) {
+          setEdgeL1Counts(supabase, filterKey, counts);
+        }
       }
     } catch {
       // Fallback below
@@ -178,7 +208,19 @@ export async function assessAdDeliveryCapacityEdge(
   }
 
   if (!counts) {
-    const globalRes = await runHeadCountQueryEdge(supabase, (q) => q);
+    // deno-lint-ignore no-explicit-any
+    const withUnmon = (q: any) => {
+      if (!unmonetizedOnly) return q;
+      let next = q;
+      if (typeof next?.or === "function") {
+        next = next.or("monetized.is.null,monetized.in.(false,no,0,f)");
+      }
+      if (typeof next?.lt === "function") {
+        next = next.lt("monetization_clicks", 500);
+      }
+      return next;
+    };
+    const globalRes = await runHeadCountQueryEdge(supabase, (q) => withUnmon(q));
     if (!globalRes.available) {
       return {
         telemetryAvailable: false,
@@ -201,7 +243,7 @@ export async function assessAdDeliveryCapacityEdge(
 
     if (primaryCountry) {
       const countryRes = await runHeadCountQueryEdge(supabase, (q) =>
-        applyExactCaseFilter(q, "country", primaryCountry),
+        applyExactCaseFilter(withUnmon(q), "country", primaryCountry),
       );
       if (countryRes.available) countryCount = countryRes.count;
     }
@@ -220,7 +262,7 @@ export async function assessAdDeliveryCapacityEdge(
 
       if (hasStrictSqlFilters) {
         const strictRes = await runHeadCountQueryEdge(supabase, (q) => {
-          let next = q;
+          let next = withUnmon(q);
           if (countries.length === 1) {
             next = applyExactCaseFilter(next, "country", countries[0]);
           }
@@ -252,12 +294,21 @@ export async function assessAdDeliveryCapacityEdge(
   const countryUsers = adjustOwnerPoolCount(counts.countryCount, ownerAdjustment);
   let strictUsers = adjustOwnerPoolCount(counts.strictCount, ownerAdjustment);
 
+  const locationPrecision = classifyEdgeLocationPrecision(input);
+  const hasLocationSelected = locationPrecision !== "none";
+  const hasFineLocation = locationPrecision === "city";
+
   if (!isTargetingAll) {
     const ageSpan = parseAgeSpan(input.ageRange);
     const ageFactor = ageSpan <= 10 ? 0.3 : ageSpan <= 22 ? 0.5 : ageSpan <= 40 ? 0.72 : 1.0;
     const empFactor = employmentFilters.length > 0 ? 0.5 : 1.0;
-    const multiLocFactor = hasMultiLocations && states.length === 0 ? 0.35 : 1.0;
-    strictUsers = Math.floor(strictUsers * ageFactor * empFactor * multiLocFactor);
+    const locFactor =
+      locationPrecision === "city"
+        ? 0.22
+        : hasMultiLocations && states.length === 0
+        ? 0.35
+        : 1.0;
+    strictUsers = Math.floor(strictUsers * ageFactor * empFactor * locFactor);
   }
 
   const strictCapPerUser = baseCap <= 100 ? Math.min(baseCap, days * 6) : baseCap;
@@ -283,6 +334,10 @@ export async function assessAdDeliveryCapacityEdge(
 
   if (requested <= 0) {
     const canPublish = maxOrderable >= 100;
+    const locationAdvice =
+      !canPublish && hasLocationSelected
+        ? "Broaden target or pick another location."
+        : null;
     return {
       telemetryAvailable: true,
       allowed: canPublish,
@@ -295,8 +350,13 @@ export async function assessAdDeliveryCapacityEdge(
       broadeningApplied: strictTier < maxOrderable,
       suggestBroadenTarget: !canPublish && hasNarrowFilters,
       suggestIncreaseFrequency: !canPublish,
+      suggestChangeLocation: !canPublish && hasLocationSelected,
+      locationPrecision,
+      locationAdvice,
       message: canPublish
         ? "Audience available — ready to publish."
+        : hasLocationSelected
+        ? "Low reach here. Broaden your targeting or increase frequency, or pick another location."
         : hasNarrowFilters
         ? "Requested reach exceeds current availability for this target. Broaden your targeting or increase frequency per viewer to proceed."
         : "Requested reach exceeds current availability. Increase campaign duration or frequency per viewer to proceed.",
@@ -304,6 +364,9 @@ export async function assessAdDeliveryCapacityEdge(
   }
 
   if (requested > maxOrderable) {
+    const locationAdvice = hasLocationSelected
+      ? "Broaden target or pick another location."
+      : null;
     return {
       telemetryAvailable: true,
       allowed: false,
@@ -316,13 +379,26 @@ export async function assessAdDeliveryCapacityEdge(
       broadeningApplied: false,
       suggestBroadenTarget: hasNarrowFilters,
       suggestIncreaseFrequency: true,
-      message: hasNarrowFilters
+      suggestChangeLocation: hasLocationSelected,
+      locationPrecision,
+      locationAdvice,
+      message: hasLocationSelected
+        ? "Low reach here. Broaden your targeting or increase frequency, or pick another location."
+        : hasNarrowFilters
         ? "Requested reach exceeds current availability for this target. Broaden your targeting or increase frequency per viewer to proceed."
         : "Requested reach exceeds current availability. Increase campaign duration or frequency per viewer to proceed.",
     };
   }
 
   if (requested > strictTier && maxOrderable >= requested) {
+    const suggestAltLoc =
+      hasFineLocation ||
+      (hasLocationSelected && (countryUsers <= 1 || strictUsers <= 1 || stage1Raw < requested));
+    const locationAdvice = suggestAltLoc
+      ? "Broaden target or pick another location."
+      : hasLocationSelected
+      ? "Broaden target or increase frequency."
+      : null;
     return {
       telemetryAvailable: true,
       allowed: true,
@@ -335,7 +411,12 @@ export async function assessAdDeliveryCapacityEdge(
       broadeningApplied: true,
       suggestBroadenTarget: hasNarrowFilters,
       suggestIncreaseFrequency: true,
-      message: hasNarrowFilters
+      suggestChangeLocation: suggestAltLoc,
+      locationPrecision,
+      locationAdvice,
+      message: suggestAltLoc
+        ? "Tight reach here. Broaden target or pick another location."
+        : hasNarrowFilters
         ? "Audience is tight for this target. Rollover will help deliver your campaign, or you can broaden targeting or increase frequency."
         : "Audience is tight at current pacing. Rollover will help deliver your campaign, or you can increase duration or frequency.",
     };
@@ -353,6 +434,9 @@ export async function assessAdDeliveryCapacityEdge(
     broadeningApplied: false,
     suggestBroadenTarget: false,
     suggestIncreaseFrequency: false,
+    suggestChangeLocation: false,
+    locationPrecision,
+    locationAdvice: null,
     message: "Audience available — ready to publish.",
   };
 }

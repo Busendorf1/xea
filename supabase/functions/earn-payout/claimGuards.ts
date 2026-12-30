@@ -1,6 +1,7 @@
 import { decryptSensitiveFieldEdge } from "../_shared/crypto.ts";
 import { getBufferRoutedAndLegacyKeysEdge } from "../_shared/bufferShards.ts";
 import { upstashPipeline } from "../_shared/rateLimit.ts";
+import { dbIncrReplayGuard } from "../_shared/replayGuardDb.ts";
 
 export const MAX_POH_RETRIES = 2;
 const MAX_LOCAL_POH_L1 = 5000;
@@ -78,15 +79,25 @@ export async function releaseEdgeAdBudgetSlot(adId: string): Promise<void> {
   ]).catch(() => {});
 }
 
-export async function incrementEdgePerAdPohRetry(cleanEmail: string, adId: string): Promise<number> {
+export async function incrementEdgePerAdPohRetry(
+  cleanEmail: string,
+  adId: string,
+  // deno-lint-ignore no-explicit-any
+  supabase?: any,
+): Promise<number> {
   const retryKey = `user:poh_retries:${cleanEmail}:${adId}`;
   const res = await upstashPipeline([
     ["INCR", retryKey],
     ["EXPIRE", retryKey, 300],
-  ]);
-  if (res) {
+  ]).catch(() => null);
+  if (Array.isArray(res) && res.length >= 1 && res[0] && !res[0].error) {
     const count = Number(res[0]?.result ?? 0);
-    if (count > 0) return count;
+    if (Number.isFinite(count) && count > 0) return count;
+  }
+
+  if (supabase && typeof supabase.rpc === "function") {
+    const dbIncr = await dbIncrReplayGuard(supabase, retryKey, 300);
+    if (dbIncr.ok && dbIncr.count > 0) return dbIncr.count;
   }
 
   const now = Date.now();

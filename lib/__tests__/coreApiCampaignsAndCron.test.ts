@@ -135,7 +135,7 @@ describe("Core API Campaigns, Boost, Cron & Real-Time Buffers", () => {
                 data: {
                   id: "ad-boost-1",
                   user_email: "attacker@paayh.com",
-                  cost_per_impression: 25,
+                  cost_per_impression: 35,
                   impressions: 1000,
                   impression_count: 200,
                   is_paused: false,
@@ -162,7 +162,7 @@ describe("Core API Campaigns, Boost, Cron & Real-Time Buffers", () => {
     );
     expect(hlRes.status).toBe(403);
 
-    // 2. Boost PIN fail-closed + simultaneous bid upgrade (25 -> 35 on 800 remaining = 8000) + 500 * 35 = 25500 totalCost
+    // 2. Boost PIN fail-closed + simultaneous bid upgrade (35 -> 45 on 800 remaining = 8000) + 500 * 45 = 30500 totalCost
     vi.resetModules();
     vi.doMock("@/lib/authHelper", () => ({
       getAuthenticatedEmail: vi.fn(async () => "attacker@paayh.com"),
@@ -221,7 +221,7 @@ describe("Core API Campaigns, Boost, Cron & Real-Time Buffers", () => {
                 data: {
                   id: "ad-boost-1",
                   user_email: "attacker@paayh.com",
-                  cost_per_impression: 25,
+                  cost_per_impression: 35,
                   impressions: 1000,
                   impression_count: 200,
                 },
@@ -244,7 +244,7 @@ describe("Core API Campaigns, Boost, Cron & Real-Time Buffers", () => {
         adId: "ad-boost-1",
         paymentMethod: "wallet",
         additionalImpressions: 500,
-        newCostPerImpression: 35,
+        newCostPerImpression: 45,
       })
     );
     const noPinJson = await noPinRes.json();
@@ -258,7 +258,7 @@ describe("Core API Campaigns, Boost, Cron & Real-Time Buffers", () => {
         adId: "ad-boost-1",
         paymentMethod: "wallet",
         additionalImpressions: 500,
-        newCostPerImpression: 35,
+        newCostPerImpression: 45,
         pin: "1234",
       })
     );
@@ -266,7 +266,7 @@ describe("Core API Campaigns, Boost, Cron & Real-Time Buffers", () => {
     expect(boostRes.status).toBe(400);
     expect(spendSpy).toHaveBeenCalledWith(
       "attacker@paayh.com",
-      25500,
+      30500,
       "boost_campaign",
       expect.any(String)
     );

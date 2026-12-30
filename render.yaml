@@ -301,7 +301,9 @@ services:
       - key: AUTH0_SECRET
         sync: false
 
-  # Scheduled background cron jobs (single authoritative scheduler — disable duplicate Vercel crons if using Render crons)
+  # Scheduled background cron jobs (single authoritative primary scheduler — disable duplicate Vercel crons).
+  # `.github/workflows/cron-fallback.yml` provides an offset safety-net fallback for flush-impressions & database-cleanup.
+  # Note: existing live web/worker services `xea` and `xea-1` run in `ohio`; keep cron jobs in one single region only.
   - type: cron
     name: xea-cron-flush-impressions
     env: node
@@ -309,7 +311,7 @@ services:
     schedule: "*/5 * * * *"
     buildCommand: "true"
     startCommand: >-
-      node -e 'fetch(process.env.APP_BASE_URL + "/api/cron/flush-impressions", { method: "POST", headers: { Authorization: "Bearer " + process.env.CRON_SECRET } }).then(r => { if (!r.ok) process.exit(1); })'
+      node -e 'const base=(process.env.APP_BASE_URL||"").trim().replace(/\/+$/,"");const secret=(process.env.CRON_SECRET||"").trim();if(!base||!secret){console.error("[cron] Missing APP_BASE_URL or CRON_SECRET");process.exit(1);}fetch(base+"/api/cron/flush-impressions",{method:"POST",headers:{Authorization:"Bearer "+secret},signal:AbortSignal.timeout(120000)}).then(r=>{console.log("[cron] flush-impressions -> HTTP",r.status);if(!r.ok)process.exit(1);}).catch(e=>{console.error("[cron] flush-impressions error:",e?.message||e);process.exit(1);});'
     envVars:
       - key: APP_BASE_URL
         sync: false
@@ -323,7 +325,7 @@ services:
     schedule: "*/10 * * * *"
     buildCommand: "true"
     startCommand: >-
-      node -e 'fetch(process.env.APP_BASE_URL + "/api/cron/process-payouts", { method: "POST", headers: { Authorization: "Bearer " + process.env.CRON_SECRET } }).then(r => { if (!r.ok) process.exit(1); })'
+      node -e 'const base=(process.env.APP_BASE_URL||"").trim().replace(/\/+$/,"");const secret=(process.env.CRON_SECRET||"").trim();if(!base||!secret){console.error("[cron] Missing APP_BASE_URL or CRON_SECRET");process.exit(1);}fetch(base+"/api/cron/process-payouts",{method:"POST",headers:{Authorization:"Bearer "+secret},signal:AbortSignal.timeout(120000)}).then(r=>{console.log("[cron] process-payouts -> HTTP",r.status);if(!r.ok)process.exit(1);}).catch(e=>{console.error("[cron] process-payouts error:",e?.message||e);process.exit(1);});'
     envVars:
       - key: APP_BASE_URL
         sync: false
@@ -337,7 +339,7 @@ services:
     schedule: "0 * * * *"
     buildCommand: "true"
     startCommand: >-
-      node -e 'fetch(process.env.APP_BASE_URL + "/api/cron/process-rollover", { method: "POST", headers: { Authorization: "Bearer " + process.env.CRON_SECRET } }).then(r => { if (!r.ok) process.exit(1); })'
+      node -e 'const base=(process.env.APP_BASE_URL||"").trim().replace(/\/+$/,"");const secret=(process.env.CRON_SECRET||"").trim();if(!base||!secret){console.error("[cron] Missing APP_BASE_URL or CRON_SECRET");process.exit(1);}fetch(base+"/api/cron/process-rollover",{method:"POST",headers:{Authorization:"Bearer "+secret},signal:AbortSignal.timeout(120000)}).then(r=>{console.log("[cron] process-rollover -> HTTP",r.status);if(!r.ok)process.exit(1);}).catch(e=>{console.error("[cron] process-rollover error:",e?.message||e);process.exit(1);});'
     envVars:
       - key: APP_BASE_URL
         sync: false
@@ -351,7 +353,7 @@ services:
     schedule: "15 * * * *"
     buildCommand: "true"
     startCommand: >-
-      node -e 'fetch(process.env.APP_BASE_URL + "/api/cron/reconcile-ledger", { method: "POST", headers: { Authorization: "Bearer " + process.env.CRON_SECRET } }).then(r => { if (!r.ok) process.exit(1); })'
+      node -e 'const base=(process.env.APP_BASE_URL||"").trim().replace(/\/+$/,"");const secret=(process.env.CRON_SECRET||"").trim();if(!base||!secret){console.error("[cron] Missing APP_BASE_URL or CRON_SECRET");process.exit(1);}fetch(base+"/api/cron/reconcile-ledger",{method:"POST",headers:{Authorization:"Bearer "+secret},signal:AbortSignal.timeout(120000)}).then(r=>{console.log("[cron] reconcile-ledger -> HTTP",r.status);if(!r.ok)process.exit(1);}).catch(e=>{console.error("[cron] reconcile-ledger error:",e?.message||e);process.exit(1);});'
     envVars:
       - key: APP_BASE_URL
         sync: false
@@ -365,7 +367,7 @@ services:
     schedule: "5,20,35,50 * * * *"
     buildCommand: "true"
     startCommand: >-
-      node -e 'fetch(process.env.APP_BASE_URL + "/api/cron/refresh-admin-rollups", { method: "POST", headers: { Authorization: "Bearer " + process.env.CRON_SECRET } }).then(r => { if (!r.ok) process.exit(1); })'
+      node -e 'const base=(process.env.APP_BASE_URL||"").trim().replace(/\/+$/,"");const secret=(process.env.CRON_SECRET||"").trim();if(!base||!secret){console.error("[cron] Missing APP_BASE_URL or CRON_SECRET");process.exit(1);}fetch(base+"/api/cron/refresh-admin-rollups",{method:"POST",headers:{Authorization:"Bearer "+secret},signal:AbortSignal.timeout(120000)}).then(r=>{console.log("[cron] refresh-admin-rollups -> HTTP",r.status);if(!r.ok)process.exit(1);}).catch(e=>{console.error("[cron] refresh-admin-rollups error:",e?.message||e);process.exit(1);});'
     envVars:
       - key: APP_BASE_URL
         sync: false
@@ -379,7 +381,7 @@ services:
     schedule: "0 6 * * *"
     buildCommand: "true"
     startCommand: >-
-      node -e 'fetch(process.env.APP_BASE_URL + "/api/cron/database-cleanup", { method: "POST", headers: { Authorization: "Bearer " + process.env.CRON_SECRET } }).then(r => { if (!r.ok) process.exit(1); })'
+      node -e 'const base=(process.env.APP_BASE_URL||"").trim().replace(/\/+$/,"");const secret=(process.env.CRON_SECRET||"").trim();if(!base||!secret){console.error("[cron] Missing APP_BASE_URL or CRON_SECRET");process.exit(1);}fetch(base+"/api/cron/database-cleanup",{method:"POST",headers:{Authorization:"Bearer "+secret},signal:AbortSignal.timeout(180000)}).then(r=>{console.log("[cron] database-cleanup -> HTTP",r.status);if(!r.ok)process.exit(1);}).catch(e=>{console.error("[cron] database-cleanup error:",e?.message||e);process.exit(1);});'
     envVars:
       - key: APP_BASE_URL
         sync: false

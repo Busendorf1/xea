@@ -16,9 +16,12 @@ interface Step3CreativeProps {
   setFormSelections: React.Dispatch<React.SetStateAction<AdFormSelections>>;
   adType: string;
   isAdmin: boolean;
+  country?: string | null;
   capacity?: AdCapacityAssessment | null;
   checkingCapacity?: boolean;
   onRetryCapacity?: () => void;
+  /** Hides inline capacity banner when Studio Rail already displays it. */
+  hideInlineCapacity?: boolean;
 }
 
 export default function Step3Creative({
@@ -26,16 +29,18 @@ export default function Step3Creative({
   setFormSelections,
   adType,
   isAdmin,
+  country,
   capacity,
   checkingCapacity,
   onRetryCapacity,
+  hideInlineCapacity = false,
 }: Step3CreativeProps) {
   const { t } = useI18n();
-  const safeCap = !isAdmin ? normalizePrivacySafeCapacity(capacity) : null;
+  const safeCap = !isAdmin && !hideInlineCapacity ? normalizePrivacySafeCapacity(capacity) : null;
 
   return (
     <>
-      {!isAdmin && checkingCapacity && !safeCap && (
+      {!isAdmin && !hideInlineCapacity && checkingCapacity && !safeCap && (
         <div className={styles.capacityCheckingPill}>
           <Info size={14} />
           <span>{t("ad.checkingAvailability", "Checking audience availability...")}</span>
@@ -105,6 +110,7 @@ export default function Step3Creative({
           setFormSelections={setFormSelections}
           adType={adType}
           isAdmin={isAdmin}
+          country={country}
         />
 
         <Step3ContactButtonsSection

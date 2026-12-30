@@ -1,6 +1,29 @@
 import { NextResponse } from "next/server";
-import redisConnection, { isRedisReady } from "@/lib/redis";
+import redisConnection, * as redisModule from "@/lib/redis";
+import { isRedisReady } from "@/lib/redis";
 import { recordFraudIntercepted } from "@/lib/security/fraudTelemetry";
+import {
+  dbAcquireReplayGuard,
+  dbIncrReplayGuard,
+  dbReleaseReplayGuard,
+} from "@/lib/security/replayGuardDb";
+
+function runStrictRedisOp<T>(fn: () => Promise<T>): Promise<T> {
+  let runner: (<R>(cb: () => Promise<R>) => Promise<R>) | undefined;
+  try {
+    runner = (redisModule as { runWithRedisErrorsThrown?: <R>(cb: () => Promise<R>) => Promise<R> })
+      .runWithRedisErrorsThrown;
+  } catch {
+    runner = undefined;
+  }
+  return typeof runner === "function" ? runner(fn) : fn();
+}
+
+function strictRedisSet(...args: unknown[]): Promise<unknown> {
+  const exec = () =>
+    (redisConnection.set as (...a: unknown[]) => Promise<unknown>)(...args);
+  return runStrictRedisOp(exec);
+}
 
 const MAX_POH_RETRIES = 2;
 const MAX_POH_L1_ENTRIES = 5000;
@@ -56,7 +79,10 @@ export interface EarnTokenBurnContext {
   rapidClickLockKey?: string;
   verifiedViewDurationMs: number;
   lockOwner?: string;
+  lockedInDb?: boolean;
   progWasNew?: boolean;
+  legacyWasNew?: boolean;
+  ownedKeys?: string[];
 }
 
 export interface EarnSecurityCheckResult {
@@ -85,23 +111,27 @@ export async function incrementPerAdPohRetry(
 ): Promise<number> {
   const retryKey = `user:poh_retries:${emailKey}:${adId}`;
   const isStrictProd = process.env.NODE_ENV === "production" && !process.env.VITEST;
+  const tryDbRetryIncr = async (): Promise<number> => {
+    const dbRes = await dbIncrReplayGuard(retryKey, 300);
+    if (dbRes.ok) {
+      return Math.max(1, dbRes.count);
+    }
+    throw new PohRetryUnavailableError();
+  };
   if (isRedisReady()) {
     try {
       if (typeof (redisConnection as any).eval === "function") {
-        const luaCount = await (redisConnection as any).eval(
-          ATOMIC_INCR_EXPIRE_LUA,
-          1,
-          retryKey,
-          300
+        const luaCount = await runStrictRedisOp(() =>
+          (redisConnection as any).eval(ATOMIC_INCR_EXPIRE_LUA, 1, retryKey, 300)
         );
         if (rapidClickLockKey) {
           await redisConnection.del(rapidClickLockKey).catch(() => {});
         }
         return Number(luaCount || 1);
       }
-      const count = await redisConnection.incr(retryKey);
+      const count = await runStrictRedisOp(() => redisConnection.incr(retryKey));
       if (count === 1) {
-        await redisConnection.expire(retryKey, 300);
+        await redisConnection.expire(retryKey, 300).catch(() => {});
       }
       if (rapidClickLockKey) {
         await redisConnection.del(rapidClickLockKey).catch(() => {});
@@ -112,14 +142,14 @@ export async function incrementPerAdPohRetry(
         if (rapidClickLockKey) {
           await redisConnection.del(rapidClickLockKey).catch(() => {});
         }
-        console.error("[pohTokenBurn] Redis retry counter error in strict prod (fail-closed):", redisErr);
-        throw new PohRetryUnavailableError();
+        console.error("[pohTokenBurn] Redis retry counter error in strict prod; trying DB fallback:", redisErr);
+        return await tryDbRetryIncr();
       }
       // Fall through to L1 fallback in dev/test only
     }
   } else if (isStrictProd) {
-    console.error("[pohTokenBurn] Redis unavailable for PoH retry counter in strict prod (fail-closed).");
-    throw new PohRetryUnavailableError();
+    console.error("[pohTokenBurn] Redis unavailable for PoH retry counter in strict prod; trying DB fallback.");
+    return await tryDbRetryIncr();
   }
 
   const now = Date.now();
@@ -221,9 +251,19 @@ export async function buildPohFailureResult(params: {
 export async function releaseMutualTokensAndProgress(
   tokenHash?: string,
   lockOwner?: string,
-  releaseProgress?: boolean
+  releaseProgress?: boolean,
+  lockedInDb = false
 ): Promise<void> {
-  if (!tokenHash || !lockOwner || !isRedisReady()) return;
+  if (!tokenHash || !lockOwner) return;
+  if (lockedInDb) {
+    const keys = [`used:mutual_token:${tokenHash}`];
+    if (releaseProgress) {
+      keys.push(`used:feed_progress:${tokenHash}`, `used:feed_progress_mutual:${tokenHash}`);
+    }
+    await dbReleaseReplayGuard(keys, lockOwner);
+    return;
+  }
+  if (!isRedisReady()) return;
   if (typeof (redisConnection as any).eval !== "function") return;
   const ops: Promise<unknown>[] = [
     (redisConnection as any)
@@ -266,16 +306,121 @@ export async function burnEarnTokensAndPace(
   const mutualPaceKey = `lock:mutual_pace:${emailKey}`;
   const retryKey = `user:poh_retries:${emailKey}:${adId}`;
 
+  const lockOwner = crypto.randomUUID();
+  const telemetryKeys = [
+    telemetryReplayKey,
+    telemetryReplayCoarseKey || "",
+    ...(Array.isArray(telemetryReplayExtraKeys) ? telemetryReplayExtraKeys : []),
+  ].filter((k, idx, arr) => Boolean(k) && arr.indexOf(k) === idx);
+  const unavailableResponse = () =>
+    NextResponse.json(
+      {
+        error: "Replay protection service temporarily unavailable. Please retry shortly.",
+        code: "REPLAY_GUARD_UNAVAILABLE",
+      },
+      { status: 503 }
+    );
+
+  const tryDbBurnFallback = async (): Promise<NextResponse | null> => {
+    if (!tokenHash) return unavailableResponse();
+    if (type === "mutual") {
+      const progressMutualKey = `used:feed_progress_mutual:${tokenHash}`;
+      const dbRes = await dbAcquireReplayGuard({
+        checkAbsent: [mutualTokenBurnKey],
+        setNx: [
+          { key: mutualPaceKey, value: lockOwner, ttlSeconds: 2 },
+          { key: mutualTokenBurnKey, value: lockOwner, ttlSeconds: 7500 },
+          { key: progressBurnKey, value: lockOwner, ttlSeconds: 7500, optional: true },
+          {
+            key: progressMutualKey,
+            value: lockOwner,
+            ttlSeconds: 7500,
+            optional: true,
+            ifNewKey: progressBurnKey,
+          },
+        ],
+      });
+      if (!dbRes.ok) {
+        if (dbRes.unavailable) return unavailableResponse();
+        if (dbRes.conflictKey === mutualPaceKey) {
+          return NextResponse.json(
+            { error: "Please view one ad at a time before claiming the next action." },
+            { status: 429 }
+          );
+        }
+        return NextResponse.json(
+          { error: "This verification token has already been used. Please refresh your feed.", code: "TOKEN_REPLAYED" },
+          { status: 409 }
+        );
+      }
+      ctx.lockOwner = lockOwner;
+      ctx.lockedInDb = true;
+      ctx.progWasNew = dbRes.newKeys.includes(progressBurnKey);
+      return null;
+    }
+
+    const dbRes = await dbAcquireReplayGuard({
+      checkAbsent: [tokenBurnKey, legacyBurnKey, ...telemetryKeys],
+      setNx: [
+        { key: globalPaceKey, value: lockOwner, ttlSeconds: ATTENTION_PACE_TTL_SEC },
+        { key: tokenBurnKey, value: lockOwner, ttlSeconds: 7500 },
+        { key: legacyBurnKey, value: lockOwner, ttlSeconds: 7500 },
+        { key: progressBurnKey, value: lockOwner, ttlSeconds: 7500, optional: true },
+        ...telemetryKeys.map((k) => ({ key: k, value: lockOwner, ttlSeconds: 7500 })),
+      ],
+    });
+    if (!dbRes.ok) {
+      if (dbRes.unavailable) return unavailableResponse();
+      if (dbRes.conflictKey === tokenBurnKey || dbRes.conflictKey === legacyBurnKey) {
+        return NextResponse.json(
+          { error: "This verification token has already been used. Please refresh your feed.", code: "TOKEN_REPLAYED" },
+          { status: 409 }
+        );
+      }
+      if (telemetryKeys.includes(dbRes.conflictKey)) {
+        if (rapidClickLockKey) {
+          await redisConnection.del(rapidClickLockKey).catch(() => {});
+        }
+        console.warn("🚨 Telemetry replay attack blocked in /api/earn (DB fallback) for user:", emailKey);
+        const failRes = await buildPohFailureResult({
+          adId,
+          emailKey,
+          reasons: ["Synthetic or replayed interaction detected."],
+          verifiedViewDurationMs,
+          rapidClickLockKey,
+        });
+        return failRes.errorResponse || null;
+      }
+      if (dbRes.conflictKey === globalPaceKey) {
+        return NextResponse.json(
+          { error: "Please view one ad at a time before claiming the next reward." },
+          { status: 429 }
+        );
+      }
+      return NextResponse.json(
+        { error: "This verification token has already been used. Please refresh your feed.", code: "TOKEN_REPLAYED" },
+        { status: 409 }
+      );
+    }
+    l1PohRetries.delete(retryKey);
+    ctx.lockOwner = lockOwner;
+    ctx.lockedInDb = true;
+    ctx.progWasNew = dbRes.newKeys.includes(progressBurnKey);
+    ctx.legacyWasNew = dbRes.newKeys.includes(legacyBurnKey);
+    ctx.ownedKeys = [
+      globalPaceKey,
+      tokenBurnKey,
+      ...(ctx.legacyWasNew ? [legacyBurnKey] : []),
+      ...(ctx.progWasNew ? [progressBurnKey] : []),
+      ...telemetryKeys,
+    ];
+    return null;
+  };
+
   if (!isRedisReady()) {
     l1PohRetries.delete(retryKey);
     if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
-      return NextResponse.json(
-        {
-          error: "Replay protection service temporarily unavailable. Please retry shortly.",
-          code: "REPLAY_GUARD_UNAVAILABLE",
-        },
-        { status: 503 }
-      );
+      return await tryDbBurnFallback();
     }
     return null;
   }
@@ -286,22 +431,15 @@ export async function burnEarnTokensAndPace(
       await (redisConnection as any).eval(RELEASE_OWNER_LOCK_LUA, 1, key, owner).catch(() => {});
     }
   };
-  const lockOwner = crypto.randomUUID();
   const acquiredLocks: string[] = [];
 
   try {
     if (type === "mutual") {
       // Single-key atomic SET NX EX steps (zero CROSSSLOT across user pace key & token hash key)
-      const paceAcquired = await redisConnection.set(mutualPaceKey, lockOwner, "EX", 2, "NX");
+      const paceAcquired = await strictRedisSet(mutualPaceKey, lockOwner, "EX", 2, "NX");
       if (!paceAcquired) {
         if (!isRedisReady()) {
-          return NextResponse.json(
-            {
-              error: "Replay protection service temporarily unavailable. Please retry shortly.",
-              code: "REPLAY_GUARD_UNAVAILABLE",
-            },
-            { status: 503 }
-          );
+          return await tryDbBurnFallback();
         }
         return NextResponse.json(
           { error: "Please view one ad at a time before claiming the next action." },
@@ -309,17 +447,11 @@ export async function burnEarnTokensAndPace(
         );
       }
       acquiredLocks.push(mutualPaceKey);
-      const tokenFresh = await redisConnection.set(mutualTokenBurnKey, lockOwner, "EX", 7500, "NX");
+      const tokenFresh = await strictRedisSet(mutualTokenBurnKey, lockOwner, "EX", 7500, "NX");
       if (!tokenFresh) {
         await releaseOwnedKey(mutualPaceKey, lockOwner);
         if (!isRedisReady()) {
-          return NextResponse.json(
-            {
-              error: "Replay protection service temporarily unavailable. Please retry shortly.",
-              code: "REPLAY_GUARD_UNAVAILABLE",
-            },
-            { status: 503 }
-          );
+          return await tryDbBurnFallback();
         }
         return NextResponse.json(
           { error: "This verification token has already been used. Please refresh your feed.", code: "TOKEN_REPLAYED" },
@@ -327,45 +459,24 @@ export async function burnEarnTokensAndPace(
         );
       }
       acquiredLocks.push(mutualTokenBurnKey);
-      const progRes = await redisConnection
-        .set(progressBurnKey, lockOwner, "EX", 7500, "NX")
-        .catch(() => "ERROR");
-      if (progRes === "ERROR" && !isRedisReady()) {
-        await Promise.allSettled([
-          releaseOwnedKey(mutualPaceKey, lockOwner),
-          releaseOwnedKey(mutualTokenBurnKey, lockOwner),
-        ]);
-        return NextResponse.json(
-          {
-            error: "Replay protection service temporarily unavailable. Please retry shortly.",
-            code: "REPLAY_GUARD_UNAVAILABLE",
-          },
-          { status: 503 }
-        );
-      }
+      const progRes = await strictRedisSet(progressBurnKey, lockOwner, "EX", 7500, "NX");
       ctx.lockOwner = lockOwner;
-      if (progRes !== "ERROR") {
-        ctx.progWasNew = progRes === "OK";
-        if (ctx.progWasNew) {
-          // Mark that Mutual+ (not /api/seen or a paid impression) created used:feed_progress
-          // so a subsequent /api/seen or Earn+ still reserves ad:budget_rem & increments paid
-          // impression_count exactly once while skipping duplicate monetization_clicks (+1).
-          await redisConnection
-            .set(`used:feed_progress_mutual:${tokenHash}`, lockOwner, "EX", 7500, "NX")
-            .catch(() => {});
-        }
+      ctx.lockedInDb = false;
+      ctx.progWasNew = progRes === "OK";
+      if (ctx.progWasNew) {
+        // Mark that Mutual+ (not /api/seen or a paid impression) created used:feed_progress
+        // so a subsequent /api/seen or Earn+ still reserves ad:budget_rem & increments paid
+        // impression_count exactly once while skipping duplicate monetization_clicks (+1).
+        await redisConnection
+          .set(`used:feed_progress_mutual:${tokenHash}`, lockOwner, "EX", 7500, "NX")
+          .catch(() => {});
       }
       return null;
     }
 
     // Single-key atomic earn replay/pace steps with owner-token rollback on conflict (zero CROSSSLOT)
-    const telemetryKeys = [
-      telemetryReplayKey,
-      telemetryReplayCoarseKey || "",
-      ...(Array.isArray(telemetryReplayExtraKeys) ? telemetryReplayExtraKeys : []),
-    ].filter((k, idx, arr) => Boolean(k) && arr.indexOf(k) === idx);
     for (const tKey of telemetryKeys) {
-      const isFreshTelemetry = await redisConnection.set(tKey, lockOwner, "EX", 7500, "NX");
+      const isFreshTelemetry = await strictRedisSet(tKey, lockOwner, "EX", 7500, "NX");
       if (!isFreshTelemetry) {
         if (acquiredLocks.length > 0) {
           await Promise.allSettled(acquiredLocks.map((key) => releaseOwnedKey(key, lockOwner)));
@@ -374,13 +485,7 @@ export async function burnEarnTokensAndPace(
           await redisConnection.del(rapidClickLockKey).catch(() => {});
         }
         if (!isRedisReady()) {
-          return NextResponse.json(
-            {
-              error: "Replay protection service temporarily unavailable. Please retry shortly.",
-              code: "REPLAY_GUARD_UNAVAILABLE",
-            },
-            { status: 503 }
-          );
+          return await tryDbBurnFallback();
         }
         console.warn("🚨 Telemetry replay attack blocked in /api/earn for user:", emailKey);
         const failRes = await buildPohFailureResult({
@@ -394,7 +499,7 @@ export async function burnEarnTokensAndPace(
       }
       acquiredLocks.push(tKey);
     }
-    const paceAcquired = await redisConnection.set(
+    const paceAcquired = await strictRedisSet(
       globalPaceKey,
       lockOwner,
       "EX",
@@ -404,13 +509,7 @@ export async function burnEarnTokensAndPace(
     if (!paceAcquired) {
       await Promise.allSettled(telemetryKeys.map((key) => releaseOwnedKey(key, lockOwner)));
       if (!isRedisReady()) {
-        return NextResponse.json(
-          {
-            error: "Replay protection service temporarily unavailable. Please retry shortly.",
-            code: "REPLAY_GUARD_UNAVAILABLE",
-          },
-          { status: 503 }
-        );
+        return await tryDbBurnFallback();
       }
       return NextResponse.json(
         { error: "Please view one ad at a time before claiming the next reward." },
@@ -418,20 +517,14 @@ export async function burnEarnTokensAndPace(
       );
     }
     acquiredLocks.push(globalPaceKey);
-    const tokenFresh = await redisConnection.set(tokenBurnKey, lockOwner, "EX", 7500, "NX");
+    const tokenFresh = await strictRedisSet(tokenBurnKey, lockOwner, "EX", 7500, "NX");
     if (!tokenFresh) {
       await Promise.allSettled([
         releaseOwnedKey(globalPaceKey, lockOwner),
         ...telemetryKeys.map((key) => releaseOwnedKey(key, lockOwner)),
       ]);
       if (!isRedisReady()) {
-        return NextResponse.json(
-          {
-            error: "Replay protection service temporarily unavailable. Please retry shortly.",
-            code: "REPLAY_GUARD_UNAVAILABLE",
-          },
-          { status: 503 }
-        );
+        return await tryDbBurnFallback();
       }
       return NextResponse.json(
         { error: "This verification token has already been used. Please refresh your feed.", code: "TOKEN_REPLAYED" },
@@ -440,23 +533,75 @@ export async function burnEarnTokensAndPace(
     }
     acquiredLocks.push(tokenBurnKey);
     l1PohRetries.delete(retryKey);
-    await Promise.all([
+    const [, legacySetRes, progSetRes] = await Promise.all([
       redisConnection.del(retryKey).catch(() => {}),
-      redisConnection.set(legacyBurnKey, "1", "EX", 7500, "NX").catch(() => {}),
-      redisConnection.set(progressBurnKey, "1", "EX", 7500, "NX").catch(() => {}),
+      redisConnection.set(legacyBurnKey, "1", "EX", 7500, "NX").catch(() => null),
+      redisConnection.set(progressBurnKey, "1", "EX", 7500, "NX").catch(() => null),
     ]);
+    ctx.lockOwner = lockOwner;
+    ctx.lockedInDb = false;
+    ctx.legacyWasNew = legacySetRes === "OK" || legacySetRes === true;
+    ctx.progWasNew = progSetRes === "OK" || progSetRes === true;
+    ctx.ownedKeys = [globalPaceKey, tokenBurnKey, ...telemetryKeys];
   } catch (burnErr) {
     if (acquiredLocks.length > 0) {
       await Promise.allSettled(acquiredLocks.map((key) => releaseOwnedKey(key, lockOwner)));
     }
-    console.error("❌ Replay guard error in burnEarnTokensAndPace (fail-closed):", burnErr);
-    return NextResponse.json(
-      {
-        error: "Replay protection service temporarily unavailable. Please retry shortly.",
-        code: "REPLAY_GUARD_UNAVAILABLE",
-      },
-      { status: 503 }
-    );
+    console.error("❌ Replay guard error in burnEarnTokensAndPace; trying DB fallback:", burnErr);
+    return await tryDbBurnFallback();
   }
   return null;
+}
+
+/**
+ * Releases feed/earn/pace/telemetry replay locks burned by the current request
+ * when an authoritative RPC fails with a transient 500 error (e.g. CREDIT_VIEW_ERROR),
+ * allowing safe retries without deleting locks owned by another request.
+ */
+export async function releaseBurnedEarnTokensOnServerError(
+  ctx?: EarnTokenBurnContext | null,
+  options?: { preserveProgress?: boolean }
+): Promise<void> {
+  if (!ctx?.tokenHash) return;
+  const preserveProgress = Boolean(options?.preserveProgress);
+  const progressBurnKey = `used:feed_progress:${ctx.tokenHash}`;
+  const legacyBurnKey = `used:earn_token:${ctx.tokenHash}`;
+  const tokenBurnKey = `used:feed_token:${ctx.tokenHash}`;
+  const globalPaceKey = `lock:attention_pace:${ctx.emailKey}`;
+
+  if (ctx.lockedInDb && ctx.lockOwner) {
+    const keys = (ctx.ownedKeys && ctx.ownedKeys.length > 0
+      ? ctx.ownedKeys
+      : [
+          globalPaceKey,
+          tokenBurnKey,
+          ...(ctx.legacyWasNew ? [legacyBurnKey] : []),
+          ...(ctx.progWasNew && !preserveProgress ? [progressBurnKey] : []),
+        ]
+    ).filter((k) => !(preserveProgress && k === progressBurnKey));
+    await dbReleaseReplayGuard(keys, ctx.lockOwner);
+    return;
+  }
+
+  if (!isRedisReady()) return;
+  const ownerKeys =
+    ctx.ownedKeys && ctx.ownedKeys.length > 0
+      ? ctx.ownedKeys
+      : [globalPaceKey, tokenBurnKey];
+  const ops: Promise<unknown>[] = [];
+  if (ctx.lockOwner && typeof (redisConnection as any).eval === "function") {
+    for (const k of ownerKeys) {
+      if (preserveProgress && k === progressBurnKey) continue;
+      ops.push((redisConnection as any).eval(RELEASE_OWNER_LOCK_LUA, 1, k, ctx.lockOwner).catch(() => {}));
+    }
+  }
+  if (typeof (redisConnection as any).del === "function") {
+    if (ctx.legacyWasNew) {
+      ops.push(redisConnection.del(legacyBurnKey).catch(() => {}));
+    }
+    if (ctx.progWasNew && !preserveProgress) {
+      ops.push(redisConnection.del(progressBurnKey).catch(() => {}));
+    }
+  }
+  await Promise.allSettled(ops);
 }

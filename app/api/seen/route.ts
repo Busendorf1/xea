@@ -2,7 +2,24 @@ import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { getAuthenticatedEmail, isAdminEmail } from "@/lib/authHelper";
 import { resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
-import redisConnection, { isRedisReady } from "@/lib/redis";
+import redisConnection, * as redisModule from "@/lib/redis";
+import { isRedisReady } from "@/lib/redis";
+import {
+  dbAcquireReplayGuard,
+  dbCheckReplayGuardKeys,
+  dbReleaseReplayGuard,
+} from "@/lib/security/replayGuardDb";
+
+function runStrictRedisSeen<T>(fn: () => Promise<T>): Promise<T> {
+  let runner: (<R>(cb: () => Promise<R>) => Promise<R>) | undefined;
+  try {
+    runner = (redisModule as { runWithRedisErrorsThrown?: <R>(cb: () => Promise<R>) => Promise<R> })
+      .runWithRedisErrorsThrown;
+  } catch {
+    runner = undefined;
+  }
+  return typeof runner === "function" ? runner(fn) : fn();
+}
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { streamImpressionsToClickHouse } from "@/lib/clickhouse";
 import { resolveClickHouseCountry, resolveClickHouseDeviceType } from "@/lib/utils/deviceType";
@@ -177,11 +194,19 @@ export async function POST(request: NextRequest) {
       });
     }
 
+    const seenLockOwner = crypto.randomUUID();
+    let seenLocksInDb = false;
+
     const releaseSeenDedupLocks = async () => {
       if (l1LocksSet) {
         l1SeenLocks.delete(l1SeenKey);
         l1PaceLocks.delete(emailKey);
         l1LocksSet = false;
+      }
+      if (seenLocksInDb) {
+        seenLocksInDb = false;
+        await dbReleaseReplayGuard([lockKey, globalPaceKey], seenLockOwner);
+        return;
       }
       if (isRedisReady() && typeof (redisConnection as any).del === "function") {
         const dels: Promise<unknown>[] = [];
@@ -221,21 +246,95 @@ export async function POST(request: NextRequest) {
     let skipProgressBecauseMutualAlreadyCredited = false;
     let paidAfterMutualClaimKey = "";
 
-    if (!isRedisReady() && token && process.env.NODE_ENV === "production" && !process.env.VITEST) {
-      return NextResponse.json(
-        {
-          error: "Replay protection service temporarily unavailable. Please retry shortly.",
-          code: "REPLAY_GUARD_UNAVAILABLE",
-        },
-        { status: 503 }
-      );
+    const isStrictProdSeen = process.env.NODE_ENV === "production" && !process.env.VITEST;
+    const earlySeenTokHash = token
+      ? crypto.createHash("sha256").update(String(token)).digest("hex")
+      : "";
+    const tryDbSeenPrecheckFallback = async (): Promise<NextResponse | null> => {
+      const checkKeys = [
+        `user:cooldown:${emailKey}`,
+        ...(earlySeenTokHash
+          ? [
+              `used:feed_token:${earlySeenTokHash}`,
+              `used:feed_progress:${earlySeenTokHash}`,
+              `used:feed_progress_mutual:${earlySeenTokHash}`,
+              `used:feed_progress_paid:${earlySeenTokHash}`,
+            ]
+          : []),
+      ];
+      const dbCheck = await dbCheckReplayGuardKeys(checkKeys);
+      if (!dbCheck.ok) {
+        return NextResponse.json(
+          {
+            error: "Replay protection service temporarily unavailable. Please retry shortly.",
+            code: "REPLAY_GUARD_UNAVAILABLE",
+          },
+          { status: 503, headers: { "Cache-Control": "no-store, max-age=0" } }
+        );
+      }
+      const dbCooldownRaw = dbCheck.present[`user:cooldown:${emailKey}`];
+      if (dbCooldownRaw) {
+        try {
+          const parsedCooldown = JSON.parse(dbCooldownRaw);
+          if (parsedCooldown?.cooldownUntil && new Date(parsedCooldown.cooldownUntil).getTime() > now) {
+            return NextResponse.json(
+              {
+                success: false,
+                code: "COOLDOWN_ACTIVE",
+                cooldownUntil: parsedCooldown.cooldownUntil,
+                cooldownType: parsedCooldown.cooldownType || "pacing_15m",
+                error: "Account is currently in pacing cooldown.",
+              },
+              { status: 429 }
+            );
+          }
+        } catch {}
+      }
+      if (earlySeenTokHash && `used:feed_token:${earlySeenTokHash}` in dbCheck.present) {
+        return NextResponse.json({ success: true, duplicate: true });
+      }
+      if (earlySeenTokHash && `used:feed_progress:${earlySeenTokHash}` in dbCheck.present) {
+        const fromMutual = `used:feed_progress_mutual:${earlySeenTokHash}` in dbCheck.present;
+        const paidClaimed = `used:feed_progress_paid:${earlySeenTokHash}` in dbCheck.present;
+        if (fromMutual && !paidClaimed) {
+          skipProgressBecauseMutualAlreadyCredited = true;
+        } else {
+          return NextResponse.json({ success: true, duplicate: true });
+        }
+      }
+      const dbLock = await dbAcquireReplayGuard({
+        setNx: [
+          { key: lockKey, value: seenLockOwner, ttlSeconds: 3 },
+          { key: globalPaceKey, value: seenLockOwner, ttlSeconds: 1 },
+        ],
+      });
+      if (!dbLock.ok) {
+        if (dbLock.unavailable) {
+          return NextResponse.json(
+            {
+              error: "Replay protection service temporarily unavailable. Please retry shortly.",
+              code: "REPLAY_GUARD_UNAVAILABLE",
+            },
+            { status: 503, headers: { "Cache-Control": "no-store, max-age=0" } }
+          );
+        }
+        return NextResponse.json({
+          success: true,
+          duplicate: true,
+          ...(dbLock.conflictKey === globalPaceKey ? { paceLimited: true } : {}),
+        });
+      }
+      seenLocksInDb = true;
+      return null;
+    };
+
+    if (!isRedisReady() && token && isStrictProdSeen) {
+      const fbRes = await tryDbSeenPrecheckFallback();
+      if (fbRes) return fbRes;
     }
 
     if (isRedisReady()) {
       try {
-        const earlySeenTokHash = token
-          ? crypto.createHash("sha256").update(String(token)).digest("hex")
-          : "";
         const tokenBurnKey = earlySeenTokHash ? `used:feed_progress:${earlySeenTokHash}` : "";
         // Read-only check on used:feed_token:* so already-earned/monetized tokens return duplicate:true.
         // NEVER write used:feed_token:* from /api/seen — Earn+ runs after auto-seen with the same
@@ -273,7 +372,7 @@ export async function POST(request: NextRequest) {
           if (checkTokenExists) pipe.exists(tokenBurnKey);
           if (checkFeedTokenExists) pipe.exists(feedTokenKey);
 
-          const pipeRes = await pipe.exec();
+          const pipeRes = await runStrictRedisSeen(() => pipe.exec());
           if (!Array.isArray(pipeRes) || pipeRes.length < 5) {
             throw new Error("Incomplete Redis seen hot-path pipeline response");
           }
@@ -454,14 +553,10 @@ export async function POST(request: NextRequest) {
           } catch {}
         }
       } catch (redisLockErr) {
-        console.error("[api/seen] Redis dedup/pace lock error:", redisLockErr);
-        return NextResponse.json(
-          {
-            error: "Replay protection service temporarily unavailable. Please retry shortly.",
-            code: "REPLAY_GUARD_UNAVAILABLE",
-          },
-          { status: 503, headers: { "Cache-Control": "no-store, max-age=0" } }
-        );
+        console.error("[api/seen] Redis dedup/pace lock error; trying DB fallback:", redisLockErr);
+        await releaseSeenDedupLocks();
+        const fbRes = await tryDbSeenPrecheckFallback();
+        if (fbRes) return fbRes;
       }
     }
 
@@ -485,7 +580,7 @@ export async function POST(request: NextRequest) {
         const primaryAdRes = await supabaseAdmin
           .from("addsactive")
           .select(
-            "user_id, is_admin_post, cost_per_impression, impressions, impression_count, mutual_targets, mutual_impression_count, user_frequency_cap, user_email, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at, retarget_spec"
+            "user_id, is_admin_post, cost_per_impression, impressions, impression_count, mutual_targets, mutual_impression_count, user_frequency_cap, user_email, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at, retarget_spec, is_ad_credit_campaign, unmonetized_only"
           )
           .eq("id", adId)
           .maybeSingle();
@@ -530,6 +625,142 @@ export async function POST(request: NextRequest) {
         message: "Owner preview recorded (impressions and budget preserved).",
         isOwner: true,
       });
+    }
+
+    // Ad-credit campaigns are strictly unmonetized-only, zero cash payout, sharded +1 monetization_clicks
+    const isAdCreditSeen =
+      adMetaForCap?.is_ad_credit_campaign === true ||
+      adMetaForCap?.unmonetized_only === true;
+    if (isAdCreditSeen) {
+      const seenCreditTokHash = token
+        ? crypto.createHash("sha256").update(String(token)).digest("hex")
+        : "";
+      const seenCreditProgKey = seenCreditTokHash ? `used:feed_progress:${seenCreditTokHash}` : "";
+      let burnedCreditProg = false;
+      let burnedCreditProgInDb = false;
+      let burnedCreditProgOwner = "1";
+      if (seenCreditProgKey) {
+        let burnStatus: "ok" | "duplicate" | "unavailable" = "unavailable";
+        if (isRedisReady()) {
+          const fresh = await redisConnection
+            .set(seenCreditProgKey, "1", "EX", 7500, "NX")
+            .catch(() => "ERROR");
+          if (fresh === "ERROR") {
+            burnStatus = "unavailable";
+          } else if (!fresh) {
+            burnStatus = "duplicate";
+          } else {
+            burnStatus = "ok";
+            burnedCreditProg = true;
+          }
+        }
+        if (burnStatus === "unavailable") {
+          burnedCreditProgOwner = crypto.randomUUID();
+          const { dbAcquireReplayGuard } = await import("@/lib/security/replayGuardDb");
+          const dbRes = await dbAcquireReplayGuard({
+            setNx: [{ key: seenCreditProgKey, value: burnedCreditProgOwner, ttlSeconds: 7500 }],
+          });
+          if (dbRes.ok) {
+            burnStatus = "ok";
+            burnedCreditProg = true;
+            burnedCreditProgInDb = true;
+          } else if (!dbRes.unavailable) {
+            burnStatus = "duplicate";
+          }
+        }
+        if (burnStatus === "duplicate") {
+          return NextResponse.json({ success: true, duplicate: true });
+        }
+        if (burnStatus === "unavailable" && process.env.NODE_ENV === "production" && !process.env.VITEST) {
+          return NextResponse.json(
+            { error: "Replay protection service temporarily unavailable.", code: "REPLAY_GUARD_UNAVAILABLE" },
+            { status: 503 }
+          );
+        }
+      }
+
+      const releaseCreditProgBurn = async () => {
+        if (!burnedCreditProg || !seenCreditProgKey) return;
+        burnedCreditProg = false;
+        if (burnedCreditProgInDb) {
+          const { dbReleaseReplayGuard } = await import("@/lib/security/replayGuardDb");
+          await dbReleaseReplayGuard([seenCreditProgKey], burnedCreditProgOwner).catch(() => {});
+        } else if (isRedisReady()) {
+          await redisConnection.del(seenCreditProgKey).catch(() => {});
+        }
+      };
+
+      let cRes: any = null;
+      let cErr: any = null;
+      try {
+        const rpcRes = await (supabaseAdmin as any).rpc(
+          "record_unmonetized_credit_ad_view_atomic",
+          {
+            p_ad_id: adId,
+            p_viewer_email: emailKey,
+            p_use_shards: true,
+          }
+        );
+        cRes = rpcRes?.data;
+        cErr = rpcRes?.error;
+        if (
+          cErr &&
+          (String(cErr.code || "") === "PGRST202" ||
+            String(cErr.code || "") === "42883" ||
+            String(cErr.message || "").toLowerCase().includes("p_use_shards"))
+        ) {
+          const retry = await (supabaseAdmin as any).rpc(
+            "record_unmonetized_credit_ad_view_atomic",
+            {
+              p_ad_id: adId,
+              p_viewer_email: emailKey,
+            }
+          );
+          cRes = retry?.data;
+          cErr = retry?.error;
+        }
+      } catch (creditThrown) {
+        await releaseCreditProgBurn();
+        throw creditThrown;
+      }
+      if (cErr || !cRes || cRes.success === false) {
+        await releaseCreditProgBurn();
+        const code = String(cRes?.code || "CREDIT_VIEW_ERROR");
+        if (code === "FREQUENCY_CAP_REACHED") {
+          return NextResponse.json({ success: true, duplicate: true, frequencyCapped: true });
+        }
+        const status =
+          code === "CREDIT_VIEW_RETRY"
+            ? 503
+            : code === "AD_CREDIT_UNMONETIZED_ONLY" || code === "ACCOUNT_DEACTIVATED"
+            ? 403
+            : code === "AD_NOT_FOUND"
+            ? 404
+            : code === "CAMPAIGN_EXPIRED" || code === "CAMPAIGN_COMPLETED"
+            ? 400
+            : 500;
+        return NextResponse.json(
+          { success: false, code, error: String(cRes?.error || "Unable to record ad-credit view.") },
+          { status, headers: { "Cache-Control": "no-store, max-age=0" } }
+        );
+      }
+      seenWriteCommitted = true;
+      if (cRes.campaignCompleted) {
+        await evictExhaustedAdCaches(adId).catch(() => {});
+      }
+      return NextResponse.json(
+        {
+          success: true,
+          queued: false,
+          isAdCreditCampaign: true,
+          clicksCount: Number(cRes.liveClicks || 0),
+          isMonetized: Boolean(cRes.monetizationUnlocked),
+          impressionCount: Number(cRes.impressionCount || 0),
+          seen: Number(cRes.impressionCount || 0),
+          monetizationUnlocked: Boolean(cRes.monetizationUnlocked),
+        },
+        { headers: { "Cache-Control": "no-store, max-age=0" } }
+      );
     }
 
     // Enforce per-user frequency cap BEFORE incrementing monetization_clicks or ad impressions.
@@ -830,21 +1061,45 @@ export async function POST(request: NextRequest) {
       ? crypto.createHash("sha256").update(String(token)).digest("hex")
       : "";
     const progressBurnKey =
-      seenTokenHash && isRedisReady()
+      seenTokenHash && (isRedisReady() || isStrictProdSeen)
         ? `used:feed_progress:${seenTokenHash}`
         : "";
     let burnedProgressKeyThisReq = false;
+    let burnedProgressInDb = false;
     let burnedPaidAfterMutualThisReq = false;
+    let burnedPaidInDb = false;
+    const burnedProgressOwner = crypto.randomUUID();
+    const tryDbBurnSeenKey = async (key: string): Promise<"ok" | "duplicate" | "unavailable"> => {
+      const dbRes = await dbAcquireReplayGuard({
+        setNx: [{ key, value: burnedProgressOwner, ttlSeconds: 7500 }],
+      });
+      if (dbRes.ok) return "ok";
+      return dbRes.unavailable ? "unavailable" : "duplicate";
+    };
     if (progressBurnKey && skipProgressBecauseMutualAlreadyCredited) {
       paidAfterMutualClaimKey = `used:feed_progress_paid:${seenTokenHash}`;
-      const paidFresh = await redisConnection
-        .set(paidAfterMutualClaimKey, "1", "EX", 7500, "NX")
-        .catch(() => "ERROR");
-      if (paidFresh === "ERROR") {
+      let paidStatus: "ok" | "duplicate" | "unavailable" = "unavailable";
+      if (isRedisReady()) {
+        const paidFresh = await runStrictRedisSeen(() =>
+          redisConnection.set(paidAfterMutualClaimKey, "1", "EX", 7500, "NX")
+        ).catch(() => "ERROR");
+        if (paidFresh === "ERROR") {
+          paidStatus = "unavailable";
+        } else if (!paidFresh) {
+          paidStatus = isRedisReady() ? "duplicate" : "unavailable";
+        } else {
+          paidStatus = "ok";
+        }
+      }
+      if (paidStatus === "unavailable" && isStrictProdSeen) {
+        paidStatus = await tryDbBurnSeenKey(paidAfterMutualClaimKey);
+        if (paidStatus === "ok") burnedPaidInDb = true;
+      }
+      if (paidStatus === "unavailable") {
         if (budgetReservedInRedis && typeof releaseSlotFn === "function") {
           await releaseSlotFn(adId).catch(() => {});
         }
-        if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
+        if (isStrictProdSeen) {
           return NextResponse.json(
             {
               error: "Replay protection service temporarily unavailable. Please retry shortly.",
@@ -853,7 +1108,7 @@ export async function POST(request: NextRequest) {
             { status: 503 }
           );
         }
-      } else if (!paidFresh) {
+      } else if (paidStatus === "duplicate") {
         if (budgetReservedInRedis && typeof releaseSlotFn === "function") {
           await releaseSlotFn(adId).catch(() => {});
         }
@@ -863,12 +1118,28 @@ export async function POST(request: NextRequest) {
       }
     } else if (progressBurnKey) {
       // EX 7500 matches POST /api/monetize & POST /api/earn 2h token lifetime + 5m clock skew
-      const tokenFresh = await redisConnection.set(progressBurnKey, "1", "EX", 7500, "NX").catch(() => "ERROR");
-      if (tokenFresh === "ERROR") {
+      let progStatus: "ok" | "duplicate" | "unavailable" = "unavailable";
+      if (isRedisReady()) {
+        const tokenFresh = await runStrictRedisSeen(() =>
+          redisConnection.set(progressBurnKey, "1", "EX", 7500, "NX")
+        ).catch(() => "ERROR");
+        if (tokenFresh === "ERROR") {
+          progStatus = "unavailable";
+        } else if (!tokenFresh) {
+          progStatus = isRedisReady() ? "duplicate" : "unavailable";
+        } else {
+          progStatus = "ok";
+        }
+      }
+      if (progStatus === "unavailable" && isStrictProdSeen) {
+        progStatus = await tryDbBurnSeenKey(progressBurnKey);
+        if (progStatus === "ok") burnedProgressInDb = true;
+      }
+      if (progStatus === "unavailable") {
         if (budgetReservedInRedis && typeof releaseSlotFn === "function") {
           await releaseSlotFn(adId).catch(() => {});
         }
-        if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
+        if (isStrictProdSeen) {
           return NextResponse.json(
             {
               error: "Replay protection service temporarily unavailable. Please retry shortly.",
@@ -877,7 +1148,7 @@ export async function POST(request: NextRequest) {
             { status: 503 }
           );
         }
-      } else if (!tokenFresh) {
+      } else if (progStatus === "duplicate") {
         if (budgetReservedInRedis && typeof releaseSlotFn === "function") {
           await releaseSlotFn(adId).catch(() => {});
         }
@@ -923,10 +1194,18 @@ export async function POST(request: NextRequest) {
       if (budgetReservedInRedis && typeof releaseSlotFn === "function") {
         await releaseSlotFn(adId).catch(() => {});
       }
-      if (burnedPaidAfterMutualThisReq && paidAfterMutualClaimKey && isRedisReady()) {
-        await redisConnection.del(paidAfterMutualClaimKey).catch(() => {});
-      } else if (burnedProgressKeyThisReq && progressBurnKey && isRedisReady()) {
-        await redisConnection.del(progressBurnKey).catch(() => {});
+      if (burnedPaidAfterMutualThisReq && paidAfterMutualClaimKey) {
+        if (burnedPaidInDb) {
+          await dbReleaseReplayGuard([paidAfterMutualClaimKey], burnedProgressOwner);
+        } else if (isRedisReady()) {
+          await redisConnection.del(paidAfterMutualClaimKey).catch(() => {});
+        }
+      } else if (burnedProgressKeyThisReq && progressBurnKey) {
+        if (burnedProgressInDb) {
+          await dbReleaseReplayGuard([progressBurnKey], burnedProgressOwner);
+        } else if (isRedisReady()) {
+          await redisConnection.del(progressBurnKey).catch(() => {});
+        }
       }
       return NextResponse.json(
         {

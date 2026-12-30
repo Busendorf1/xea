@@ -772,6 +772,9 @@ describe("Recommendation #10: PoH & Anti-Bot Parity Fixes", () => {
           if (cmds[0]?.[0] === "GET" && cmds[0]?.[1] === "user:cooldown:earner@paayh.com") {
             return [{ result: null }, { result: [] }, { result: "0" }];
           }
+          if (cmds[0]?.[0] === "EXISTS") {
+            return cmds.map(() => ({ result: 0 }));
+          }
           if (cmds[0]?.[0] === "EVAL") {
             return [{ result: [1, "OK"] }];
           }
@@ -880,6 +883,9 @@ describe("Recommendation #10: PoH & Anti-Bot Parity Fixes", () => {
           if (cmds[0]?.[0] === "GET" && cmds[0]?.[1] === "user:cooldown:earner@paayh.com") {
             return [{ result: null }, { result: [] }, { result: "0" }];
           }
+          if (cmds[0]?.[0] === "EXISTS") {
+            return cmds.map(() => ({ result: 0 }));
+          }
           if (cmds[0]?.[0] === "EVAL") {
             return [{ result: [1, "OK"] }];
           }
@@ -908,6 +914,9 @@ describe("Recommendation #10: PoH & Anti-Bot Parity Fixes", () => {
           }
           if (cmds[0]?.[0] === "GET" && cmds[0]?.[1] === "user:cooldown:earner@paayh.com") {
             return [{ result: null }, { result: [] }, { result: "0" }];
+          }
+          if (cmds[0]?.[0] === "EXISTS") {
+            return cmds.map(() => ({ result: 0 }));
           }
           if (cmds[0]?.[0] === "EVAL") {
             return [{ result: [1, "OK"] }];

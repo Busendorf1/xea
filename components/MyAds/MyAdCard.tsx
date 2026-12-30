@@ -6,6 +6,7 @@ import { Info, AlertTriangle, BarChart2, Ban, Clock } from "lucide-react";
 import { formatCurrency, NGN_AD_RATES } from "@/lib/utils/currency";
 import { isCtaButtonAllowedForCategory } from "@/lib/ads/ctaRestrictions";
 import { buildCampaignPerformanceReport } from "@/lib/ads/campaignReport";
+import { buildAdCreditAchievementSummary } from "@/lib/ads/adCredits";
 import { buildGeoDistributionSummary } from "@/lib/ads/geoDistribution";
 import { BOOKMARK_EXPLANATION_TEXT } from "@/lib/bookmarks/messageValidation";
 import {
@@ -182,8 +183,21 @@ function MyAdCard({
   const mutualDeliveryPercent =
     mutualTargetCount > 0 ? Math.min(100, Math.round((mutualSeenCount / mutualTargetCount) * 100)) : 0;
 
-  const isCompleted = !!ad.completed_at || (targetImpressions > 0 && seenCount >= targetImpressions);
+  const isAdCreditCampaign = Boolean(ad.is_ad_credit_campaign || ad.unmonetized_only);
+  const creditStartMs = Date.parse(String(ad.approved_at || ad.created_at || "")) || 0;
+  const creditEndMs =
+    Date.parse(String(ad.scheduled_end_at || "")) ||
+    (creditStartMs > 0 ? creditStartMs + Math.max(1, Number(ad.campaign_days || 1)) * 86_400_000 : 0);
+  const isCreditExpired = isAdCreditCampaign && creditEndMs > 0 && timeNow >= creditEndMs;
+  const isCompleted =
+    !!ad.completed_at ||
+    isCreditExpired ||
+    (targetImpressions > 0 && seenCount >= targetImpressions);
   const perfReport = isCompleted ? buildCampaignPerformanceReport(ad) : null;
+  const creditSummary =
+    isCompleted && isAdCreditCampaign
+      ? buildAdCreditAchievementSummary(ad, { nowMs: timeNow })
+      : null;
   const deletionCountdown = ad.completed_at ? getDeletionCountdown(ad.completed_at, timeNow) : null;
   if (isCompleted && ad.completed_at && deletionCountdown === null) {
     return null;
@@ -198,7 +212,7 @@ function MyAdCard({
   const boostedAmount = Number((ad as any).boosted_amount || 0);
   const boostedAt = (ad as any).boosted_at as string | undefined;
   const isBoosted = Boolean((ad as any).is_boosted || boostedAmount > 0 || boostedAt);
-  const categoryFloorNgn = NGN_AD_RATES[(ad.ad_type || "individual").toLowerCase()] ?? NGN_AD_RATES.individual ?? 25;
+  const categoryFloorNgn = NGN_AD_RATES[(ad.ad_type || "individual").toLowerCase()] ?? NGN_AD_RATES.individual ?? 35;
   const isBiddedOrBoosted = isBoosted || !!ad.is_bidded || Number(ad.cost_per_impression || categoryFloorNgn) > categoryFloorNgn;
   const fraudInterceptedCount = Math.max(0, Number(ad.fraud_intercepted_count ?? 0));
 
@@ -236,7 +250,7 @@ function MyAdCard({
                 </span>
               ) : (
                 <span className={`${styles.tagPill} ${styles.tagPillActive}`}>
-                  <span className={styles.liveDot} /> Live
+                  Live
                 </span>
               )
             ) : isApproved ? (
@@ -279,6 +293,12 @@ function MyAdCard({
 
             {(ad.is_ai_content || (ad as any).isAiContent) && (
               <AiContentTag />
+            )}
+
+            {isAdCreditCampaign && (
+              <span className={`${styles.tagPill} ${styles.tagPillApproved}`}>
+                Ad Credit · Unmonetized
+              </span>
             )}
           </div>
 
@@ -438,7 +458,63 @@ function MyAdCard({
             )}
           </div>
 
-          {status === "active" && isCompleted && perfReport && (
+          {status === "active" && isCompleted && creditSummary && (
+            <div
+              className={`${styles.perfReportCard} ${
+                creditSummary.performanceTier === "Outstanding" || creditSummary.performanceTier === "Strong"
+                  ? styles.perfReportSuccess
+                  : creditSummary.performanceTier === "Low"
+                  ? styles.perfReportUnsuccessful
+                  : ""
+              }`}
+            >
+              <div className={styles.perfReportHeader}>
+                <span className={styles.perfReportTitle}>
+                  Ad Credit Achievement Summary • {creditSummary.deliveryPercent}%
+                </span>
+                <span
+                  className={`${styles.perfRatingPill} ${
+                    creditSummary.performanceTier === "Outstanding"
+                      ? styles.perfRatingExcellent
+                      : creditSummary.performanceTier === "Strong"
+                      ? styles.perfRatingVeryGood
+                      : creditSummary.performanceTier === "Moderate"
+                      ? styles.perfRatingGood
+                      : styles.perfRatingPoor
+                  }`}
+                >
+                  {creditSummary.performanceTier}
+                </span>
+              </div>
+              <p className={styles.perfReportSummary}>
+                <strong>{creditSummary.durationLabel}</strong> ·{" "}
+                {creditSummary.attentionsDelivered.toLocaleString()} /{" "}
+                {creditSummary.attentionsGoal.toLocaleString()} attentions ·{" "}
+                {creditSummary.isEstimatedUnique ? "~" : ""}
+                {creditSummary.uniquePeopleReached.toLocaleString()} unique unmonetized users
+                {creditSummary.avgViewsPerPerson > 0
+                  ? ` (avg ${creditSummary.avgViewsPerPerson}x/person)`
+                  : ""}{" "}
+                · {creditSummary.totalActions.toLocaleString()} actions ({creditSummary.ctrPercent}%)
+                {creditSummary.fraudBlocked > 0
+                  ? ` · ${creditSummary.fraudBlocked.toLocaleString()} blocked`
+                  : ""}
+              </p>
+              <p className={styles.perfReportSummary}>{creditSummary.headline}.</p>
+              {creditSummary.actionHighlights.length > 0 && (
+                <div className={styles.perfReportCtaList}>
+                  {creditSummary.actionHighlights.map((h) => (
+                    <span key={h.key} className={styles.perfReportCtaChip}>
+                      {h.count.toLocaleString()} {h.label}
+                    </span>
+                  ))}
+                </div>
+              )}
+              <p className={styles.perfReportAdvice}>{creditSummary.adviceMessage}</p>
+            </div>
+          )}
+
+          {status === "active" && isCompleted && !creditSummary && perfReport && (
             <div
               className={`${styles.perfReportCard} ${
                 perfReport.isSuccessful

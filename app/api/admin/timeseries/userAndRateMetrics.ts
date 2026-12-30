@@ -318,7 +318,7 @@ export async function populateMarketRateMetrics(
     const floorRate =
       catSlug === "highlights"
         ? getCanonicalHighlightFloorRateNgn("Nigeria", "status")
-        : NGN_AD_RATES[catSlug] ?? 25;
+        : NGN_AD_RATES[catSlug] ?? 35;
     const bucketMaxRate = new Array<number>(spec.bucketCount).fill(0);
     let baselineRate = floorRate;
 

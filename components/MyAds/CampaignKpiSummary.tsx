@@ -63,7 +63,7 @@ export default function CampaignKpiSummary({
         </div>
         <span className={styles.kpiValue}>{activeCount}</span>
         <span className={styles.kpiSub}>
-          <span className={styles.liveDot} /> {t("kpi.deliveringInFeed", "Delivering in feed")}
+          {t("kpi.deliveringInFeed", "Delivering in feed")}
         </span>
       </motion.div>
 

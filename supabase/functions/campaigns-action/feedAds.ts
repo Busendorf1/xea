@@ -64,7 +64,7 @@ const EDGE_AD_SELECT_FIELDS_FALLBACK =
   "id, user_email, title, ad_media, ad_media_type, hls_url, ad_content, ad_type, custom_sponsor_name, custom_sponsor_handle, custom_sponsor_logo, post_style, custom_brand_name, custom_logo_url, product_name, product_price, product_cta_type, product_cta_link, action_phone, action_whatsapp, action_email, action_website, action_ios, action_android, action_watch_now, ad_action_buttons, poll_question, poll_options, poll_vote_counts, poll_total_votes, clicks_poll, allow_bookmark, bookmark_count, cost_per_impression, bid_price, is_bidded, is_boosted, boosted_amount, boosted_at, display_mutual_button, mutual_targets, mutual_adds_count, mutual_impression_count, interest, industry, behavior, lifestyle, personality, country, state, province, gender, employment_status, age_range, targeting_all, is_paused, is_admin_post, admin_statement, user_frequency_cap, campaign_days, impressions, impression_count, completed_at, created_at, approved_at, scheduled_start_at, scheduled_end_at, is_rollover, rollover_started_at, broadening_stage, rollover_balance, daily_impression_cap, daily_impression_count, last_reset_date, is_ai_content, target_behavior_segments, target_user_emails";
 
 const EDGE_AD_SELECT_FIELDS =
-  "id, user_email, title, ad_media, ad_media_type, hls_url, ad_content, ad_type, custom_sponsor_name, custom_sponsor_handle, custom_sponsor_logo, post_style, custom_brand_name, custom_logo_url, product_name, product_price, product_cta_type, product_cta_link, action_phone, action_whatsapp, action_email, action_website, action_ios, action_android, action_watch_now, ad_action_buttons, poll_question, poll_options, poll_vote_counts, poll_total_votes, clicks_poll, allow_bookmark, bookmark_count, cost_per_impression, bid_price, is_bidded, is_boosted, boosted_amount, boosted_at, display_mutual_button, mutual_targets, mutual_adds_count, mutual_impression_count, interest, industry, behavior, lifestyle, personality, country, state, province, gender, employment_status, age_range, targeting_all, is_paused, is_admin_post, admin_statement, user_frequency_cap, campaign_days, impressions, impression_count, completed_at, created_at, approved_at, scheduled_start_at, scheduled_end_at, is_rollover, rollover_started_at, broadening_stage, rollover_balance, daily_impression_cap, daily_impression_count, last_reset_date, is_ai_content, target_behavior_segments, target_user_emails, retarget_spec, saved_audience_enrolled, extension_days_used, allow_new_signups, allow_smart_broadening, broadening_control_updated_at";
+  "id, user_email, title, ad_media, ad_media_type, hls_url, ad_content, ad_type, custom_sponsor_name, custom_sponsor_handle, custom_sponsor_logo, post_style, custom_brand_name, custom_logo_url, product_name, product_price, product_cta_type, product_cta_link, action_phone, action_whatsapp, action_email, action_website, action_ios, action_android, action_watch_now, ad_action_buttons, poll_question, poll_options, poll_vote_counts, poll_total_votes, clicks_poll, allow_bookmark, bookmark_count, cost_per_impression, bid_price, is_bidded, is_boosted, boosted_amount, boosted_at, display_mutual_button, mutual_targets, mutual_adds_count, mutual_impression_count, interest, industry, behavior, lifestyle, personality, country, state, province, gender, employment_status, age_range, targeting_all, is_paused, is_admin_post, admin_statement, user_frequency_cap, campaign_days, impressions, impression_count, completed_at, created_at, approved_at, scheduled_start_at, scheduled_end_at, is_rollover, rollover_started_at, broadening_stage, rollover_balance, daily_impression_cap, daily_impression_count, last_reset_date, is_ai_content, target_behavior_segments, target_user_emails, retarget_spec, saved_audience_enrolled, extension_days_used, allow_new_signups, allow_smart_broadening, broadening_control_updated_at, is_ad_credit_campaign, unmonetized_only, ad_credit_id";
 
 const EDGE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -80,7 +80,10 @@ function isMissingRetargetColErrEdge(err: unknown): boolean {
       msg.includes("extension_days_used") ||
       msg.includes("allow_new_signups") ||
       msg.includes("allow_smart_broadening") ||
-      msg.includes("broadening_control_updated_at"))
+      msg.includes("broadening_control_updated_at") ||
+      msg.includes("is_ad_credit_campaign") ||
+      msg.includes("unmonetized_only") ||
+      msg.includes("ad_credit_id"))
   );
 }
 
@@ -190,6 +193,8 @@ function pickViewerTargetingFieldsEdge(
     "personality",
     "employment",
     "employment_status",
+    "monetized",
+    "monetization_clicks",
   ] as const;
   for (const k of keys) {
     if (k in raw && raw[k] !== undefined) {

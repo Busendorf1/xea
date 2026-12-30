@@ -174,7 +174,7 @@ export default function MyAdsAnalyticsPanel({
               <h3 className={styles.analyticsChartTitle}>14D {t("myads.chartTitle", "Delivery & Engagement Trend")}</h3>
               {autoRefreshEnabled && (
                 <span className={styles.analyticsLiveBadge} title="Auto-refresh polling active (every 30s)">
-                  <span className={styles.liveDot} /> {t("myads.live", "Live")}
+                  {t("myads.live", "Live")}
                 </span>
               )}
             </div>

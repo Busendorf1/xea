@@ -6,11 +6,11 @@ export const DEVICE_HEADER_NAME = "x-device-id";
 export const DEVICE_REVOKED_TTL_SEC = 60 * 60 * 24 * 30; // 30 days
 export const DEVICE_TOUCH_THROTTLE_SEC = 300; // 5 min per device (500M-scale safe)
 export const SESSION_ABSOLUTE_MAX_SEC = 60 * 60 * 24; // 24 hours absolute expiry
-export const WEB_IDLE_TIMEOUT_SEC = 60 * 60; // 1 hour web inactivity re-sign-in
+export const WEB_IDLE_TIMEOUT_SEC = SESSION_ABSOLUTE_MAX_SEC; // Keep sessions active for full 24h without mid-use idle logout
 export const MIN_REVOCATION_EPOCH_MS = 1_000_000_000_000; // Sep 2001 — distinguishes real ms timestamps from legacy "1"
 export const DEVICE_REV_L1_TTL_MS = 10_000; // 10s bounded L1 cache for Postgres fallback during Redis outage
 const MAX_DEVICE_REV_CACHE = 5000;
-const DEVICE_REV_DB_TIMEOUT_MS = 2500;
+const DEVICE_REV_DB_TIMEOUT_MS = 6000;
 const MAX_DEVICE_COOKIE_CANDIDATES = 5;
 const DEVICE_ID_RE = /^[a-zA-Z0-9_-]{16,128}$/;
 
@@ -361,6 +361,7 @@ async function checkDeviceRevokedInPostgres(
     corrupt?: boolean;
   }> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const startedAtMs = Date.now();
     try {
       const { default: supabaseAdmin } = await import("../utils/dbAdmin");
       const queryPromise = supabaseAdmin
@@ -373,7 +374,10 @@ async function checkDeviceRevokedInPostgres(
         .limit(1);
 
       const timeoutPromise = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("user_sessions lookup timed out")), DEVICE_REV_DB_TIMEOUT_MS);
+        timer = setTimeout(
+          () => reject(new Error(`user_sessions lookup timed out after ${Date.now() - startedAtMs}ms`)),
+          DEVICE_REV_DB_TIMEOUT_MS
+        );
       });
 
       const { data, error } = await Promise.race([queryPromise, timeoutPromise]);
@@ -537,7 +541,8 @@ export async function recordActiveDeviceSession(
   if (!shouldWrite) return { revoked: false };
 
   const meta = parseDeviceMetadata(req);
-  const idleTimeoutSeconds = meta.clientType === "web" ? WEB_IDLE_TIMEOUT_SEC : null;
+  // Only end sessions after the full 24-hour absolute expiry (never mid-use idle cutoff)
+  const idleTimeoutSeconds: number | null = null;
   try {
     const { default: supabaseAdmin } = await import("../utils/dbAdmin");
     const { data, error } = await supabaseAdmin.rpc("upsert_user_session_atomic", {

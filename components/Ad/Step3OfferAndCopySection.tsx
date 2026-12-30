@@ -13,6 +13,7 @@ import {
   containsLink,
 } from "./types";
 import { isCtaButtonAllowedForCategory } from "@/lib/ads/ctaRestrictions";
+import { getCurrencyConfig } from "@/lib/utils/currency";
 import baseStyles from "./page.module.css";
 import creativeStyles from "./Step3Creative.module.css";
 
@@ -23,6 +24,7 @@ interface Step3OfferAndCopySectionProps {
   setFormSelections: React.Dispatch<React.SetStateAction<AdFormSelections>>;
   adType: string;
   isAdmin: boolean;
+  country?: string | null;
 }
 
 const PRODUCT_CTA_OPTIONS = [
@@ -94,9 +96,11 @@ export default function Step3OfferAndCopySection({
   setFormSelections,
   adType,
   isAdmin,
+  country,
 }: Step3OfferAndCopySectionProps) {
   const { t } = useI18n();
   const [uploadingSponsorLogo, setUploadingSponsorLogo] = useState(false);
+  const currencyConfig = getCurrencyConfig(country);
 
   const handleSponsorLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const inputEl = e.target;
@@ -255,20 +259,26 @@ export default function Step3OfferAndCopySection({
             </div>
 
             <div className={styles.formGroup}>
-              <label className={styles.fieldLabelBold}>{t("ad.productPriceLabel", "Product Price")} (₦)</label>
+              <label className={styles.fieldLabelBold}>
+                {t("ad.productPriceLabel", "Product Price")} ({currencyConfig.symbol})
+              </label>
               <input
                 type="number"
                 min="0"
                 step="0.01"
                 value={formSelections.productPrice}
-                placeholder={t("ad.productPricePlaceholder", "Enter product price in Naira")}
+                placeholder={
+                  currencyConfig.code === "USD"
+                    ? "Enter product price in USD"
+                    : t("ad.productPricePlaceholder", "Enter product price in Naira")
+                }
                 onChange={(e) =>
                   setFormSelections((prev) => ({
                     ...prev,
                     productPrice: e.target.value,
                   }))
                 }
-                className={styles.inputBox}
+                className={`${styles.inputBox} ${styles.priceCompactInput}`}
               />
             </div>
 
@@ -495,6 +505,24 @@ export default function Step3OfferAndCopySection({
                 className={`${styles.inputBox} ${styles.textareaAutoResize} ${
                   containsLink(formSelections.adContent) ? styles.inputError : ""
                 }`}
+              />
+            </div>
+            <div className={styles.copyMeterTrack} aria-hidden="true">
+              <div
+                className={`${styles.copyMeterFill} ${
+                  containsLink(formSelections.adContent) ||
+                  (isLongFormAllowed ? wordCount >= 1450 : formSelections.adContent.length >= charLimit - 10)
+                    ? styles.copyMeterFillWarn
+                    : ""
+                }`}
+                style={{
+                  width: `${Math.min(
+                    100,
+                    isLongFormAllowed
+                      ? (wordCount / 1500) * 100
+                      : (formSelections.adContent.length / charLimit) * 100
+                  )}%`,
+                }}
               />
             </div>
             {containsLink(formSelections.adContent) && (

@@ -17,6 +17,8 @@ function formatCountryLabel(code: string): string {
   }
 }
 
+const TRAFFIC_POLL_INTERVAL_MS = 60_000;
+
 export default function AdminTrafficTab() {
   const [days, setDays] = useState<7 | 30 | 90>(30);
   const [data, setData] = useState<AdminTrafficResponse | null>(null);
@@ -26,6 +28,10 @@ export default function AdminTrafficTab() {
   const [notice, setNotice] = useState<string | null>(null);
   const loadAbortRef = useRef<AbortController | null>(null);
   const loadSeqRef = useRef(0);
+  const loadingRef = useRef(loading);
+  const flushingRef = useRef(flushing);
+  loadingRef.current = loading;
+  flushingRef.current = flushing;
 
   useEffect(() => {
     return () => {
@@ -33,39 +39,61 @@ export default function AdminTrafficTab() {
     };
   }, []);
 
-  const loadData = useCallback(async (targetDays: 7 | 30 | 90, fresh = false) => {
-    loadAbortRef.current?.abort();
-    const controller = new AbortController();
-    loadAbortRef.current = controller;
-    const seq = ++loadSeqRef.current;
+  const loadData = useCallback(
+    async (targetDays: 7 | 30 | 90, options?: { fresh?: boolean; silent?: boolean }) => {
+      const fresh = Boolean(options?.fresh);
+      const silent = Boolean(options?.silent);
+      if (silent && (flushingRef.current || loadingRef.current)) return;
 
-    setLoading(true);
-    setError(null);
-    try {
-      const qs = new URLSearchParams({ days: String(targetDays) });
-      if (fresh) qs.set("fresh", "1");
-      const res = await fetch(`/api/admin/traffic?${qs.toString()}`, {
-        cache: "no-store",
-        credentials: "same-origin",
-        signal: controller.signal,
-      });
-      const json = await res.json().catch(() => ({}));
-      if (seq !== loadSeqRef.current) return;
-      if (!res.ok) {
-        setError(json?.error || "Unable to load traffic analytics.");
-        return;
+      loadAbortRef.current?.abort();
+      const controller = new AbortController();
+      loadAbortRef.current = controller;
+      const seq = ++loadSeqRef.current;
+
+      if (!silent) {
+        setLoading(true);
+        setError(null);
       }
-      setData(json as AdminTrafficResponse);
-    } catch (err: unknown) {
-      if ((err as { name?: string })?.name === "AbortError" || seq !== loadSeqRef.current) return;
-      setError("Network error while loading traffic analytics.");
-    } finally {
-      if (seq === loadSeqRef.current) setLoading(false);
-    }
-  }, []);
+      try {
+        const qs = new URLSearchParams({ days: String(targetDays) });
+        if (fresh) qs.set("fresh", "1");
+        const res = await fetch(`/api/admin/traffic?${qs.toString()}`, {
+          cache: "no-store",
+          credentials: "same-origin",
+          signal: controller.signal,
+        });
+        const json = await res.json().catch(() => ({}));
+        if (seq !== loadSeqRef.current) return;
+        if (!res.ok) {
+          if (!silent) setError(json?.error || "Unable to load traffic analytics.");
+          return;
+        }
+        setData(json as AdminTrafficResponse);
+      } catch (err: unknown) {
+        if ((err as { name?: string })?.name === "AbortError" || seq !== loadSeqRef.current) return;
+        if (!silent) setError("Network error while loading traffic analytics.");
+      } finally {
+        if (!silent && seq === loadSeqRef.current) setLoading(false);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     void loadData(days);
+    const id = setInterval(() => {
+      if (
+        typeof document !== "undefined" &&
+        (document.hidden === true || document.visibilityState === "hidden")
+      ) {
+        return;
+      }
+      if (flushingRef.current || loadingRef.current) return;
+      void loadData(days, { silent: true });
+    }, TRAFFIC_POLL_INTERVAL_MS);
+    return () => {
+      clearInterval(id);
+    };
   }, [days, loadData]);
 
   const handleFlushNow = async () => {
@@ -76,7 +104,8 @@ export default function AdminTrafficTab() {
     setError(null);
     setNotice(null);
     try {
-      const res = await fetch("/api/admin/traffic", {
+      const qs = new URLSearchParams({ days: String(days) });
+      const res = await fetch(`/api/admin/traffic?${qs.toString()}`, {
         method: "POST",
         credentials: "same-origin",
       });
@@ -155,7 +184,7 @@ export default function AdminTrafficTab() {
             type="button"
             className={styles.ghostBtn}
             disabled={loading}
-            onClick={() => void loadData(days, true)}
+            onClick={() => void loadData(days, { fresh: true })}
           >
             <RefreshCw size={14} />
             <span>Refresh</span>
@@ -163,12 +192,50 @@ export default function AdminTrafficTab() {
         </div>
       </header>
 
-      {data?.telemetryConfigured === false && (
+      {data?.telemetryConfigured === false && !data?.fallbackActive && (
         <div className={styles.feedbackBox}>
-          Edge traffic capture is paused because <code>UPSTASH_REDIS_REST_URL</code> and{" "}
-          <code>UPSTASH_REDIS_REST_TOKEN</code> are not configured. Set both to point to the same
-          Redis database as <code>REDIS_URL</code> / <code>REDIS_HOST</code> to record live Web,
-          iOS, and Android visits.
+          Edge Upstash Redis is not configured (<code>UPSTASH_REDIS_REST_URL</code> and{" "}
+          <code>UPSTASH_REDIS_REST_TOKEN</code>). Traffic falls back to sharded Postgres counters
+          when configured; set both Upstash variables to enable live Redis HyperLogLog unique
+          visitor tracking for Web, iOS, and Android.
+        </div>
+      )}
+      {data?.fallbackActive && (
+        <div className={styles.feedbackBox}>
+          {Number(data.fallbackPageViews || 0) > 0 ? (
+            <>
+              Sharded Postgres fallback captured{" "}
+              <strong>{Number(data.fallbackPageViews || 0).toLocaleString()}</strong> view(s) while
+              Upstash REST was{" "}
+              {data?.telemetryConfigured === false ? "not configured" : "unavailable or over quota"}.
+            </>
+          ) : (
+            <>
+              Sharded Postgres fallback captured location-level traffic while Upstash REST was{" "}
+              {data?.telemetryConfigured === false ? "not configured" : "unavailable or over quota"}.
+            </>
+          )}
+          {data?.telemetryConfigured === false
+            ? " Configure Upstash credentials to resume Redis HyperLogLog unique visitor tracking."
+            : " Restore Upstash quota/credentials to resume Redis HyperLogLog unique visitor tracking."}
+        </div>
+      )}
+      {data?.degraded && (
+        <div className={styles.feedbackBox}>
+          Partial data warning — one or more traffic rollup sources returned an error during this
+          read. Results are not cached; click <strong>Refresh</strong> to retry.
+        </div>
+      )}
+      {data?.truncated && (
+        <div className={styles.feedbackBox}>
+          High-cardinality truncation notice — some geo rows exceeded the single-read scan cap.
+          Share percentages are floored against authoritative totals.
+        </div>
+      )}
+      {data?.telemetryConfigured === true && !data?.fallbackActive && data?.fallbackCooldownActive && (
+        <div className={styles.feedbackBox}>
+          Upstash Redis quota circuit is currently open — new edge traffic is routing to sharded
+          Postgres fallback counters. Data will appear here after the next fallback batch flushes.
         </div>
       )}
       {data?.storageMode === "db_only" && (

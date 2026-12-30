@@ -361,6 +361,26 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    if (targetAd.is_ad_credit_campaign === true || targetAd.unmonetized_only === true) {
+      const { data: viewerMonRow } = await supabaseAdmin
+        .from("users")
+        .select("monetized, monetization_clicks")
+        .eq("email", emailLower)
+        .maybeSingle();
+      const { isViewerMonetizedAccount } = await import("@/lib/ads/adCredits");
+      if (viewerMonRow && isViewerMonetizedAccount(viewerMonRow)) {
+        await releasePollPreCommitLocks();
+        return NextResponse.json(
+          {
+            success: false,
+            code: "AD_CREDIT_UNMONETIZED_ONLY",
+            error: "Ad-credit campaigns are shown only to unmonetized users.",
+          },
+          { status: 403, headers: { "Cache-Control": "no-store, max-age=0" } }
+        );
+      }
+    }
+
     const initialCounts = normalizePollVoteCountsArray(targetAd.poll_vote_counts, pollOptions.length);
     const initialTotalVotes = Math.max(
       initialCounts.reduce((s, n) => s + n, 0),

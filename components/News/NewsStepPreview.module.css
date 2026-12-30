@@ -98,9 +98,10 @@
 
 /* Flush Apple Cost Breakdown on Review & Submit */
 .reviewCostSummary {
-  padding: 14px 0;
-  border-top: 1px solid var(--divider-hairline, var(--card-border));
-  border-bottom: 1px solid var(--divider-hairline, var(--card-border));
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--hl-surface-inset, #f7f7f5);
+  border: 1px solid var(--hl-border, var(--divider-hairline, #e6e5e1));
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -203,16 +204,16 @@
 
 /* AI Content Disclosure Switch */
 .aiDisclosureBox {
-  margin-top: 1.25rem;
-  margin-bottom: 0.75rem;
+  margin-top: 0.75rem;
+  margin-bottom: 0.5rem;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
   padding: 14px 16px;
-  background-color: var(--surface-elevated, var(--card-bg));
+  background-color: var(--hl-surface-inset, #f7f7f5);
   border-radius: var(--radius-inner, 12px);
-  border: 1px solid var(--card-border);
+  border: 1px solid var(--hl-border, var(--card-border));
 }
 
 .aiDisclosureTextContainer {

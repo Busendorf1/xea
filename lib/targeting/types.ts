@@ -12,6 +12,8 @@ export interface ViewerTargetingProfile {
   age?: number | null;
   employment?: string | string[] | null;
   employment_status?: string | string[] | null;
+  monetized?: boolean | string | null;
+  monetization_clicks?: number | null;
   interest?: string | string[] | null;
   industry?: string | string[] | null;
   behavior?: string | string[] | null;
@@ -69,6 +71,9 @@ export interface TargetableAd {
   allow_new_signups?: boolean | null;
   allow_smart_broadening?: boolean | null;
   broadening_control_updated_at?: string | null;
+  is_ad_credit_campaign?: boolean | null;
+  unmonetized_only?: boolean | null;
+  ad_credit_id?: string | null;
   [key: string]: any;
 }
 

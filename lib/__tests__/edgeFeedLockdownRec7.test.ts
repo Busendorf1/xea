@@ -47,6 +47,12 @@ function loadEdgeModule(
         handleSavedAudienceCountEdge: async () => new Response(JSON.stringify({ success: true })),
       };
     }
+    if (specifier === "./adCredits.ts") {
+      return {
+        handleGetAdCreditEdge: async () => new Response(JSON.stringify({ credit: null, reachSummary: null })),
+        handleSubmitAdCreditAdEdge: async () => new Response(JSON.stringify({ success: true })),
+      };
+    }
     throw new Error(`Unexpected import in ${relPath}: ${specifier}`);
   };
 

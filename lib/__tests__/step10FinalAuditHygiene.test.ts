@@ -392,6 +392,7 @@ describe("Step 10: Audit hygiene & traffic rollup trim", () => {
     vi.doMock("@/lib/analytics/trafficRollupService", () => ({
       flushTrafficRollupsToDB: vi.fn(async () => ({ flushedDays: 2, flushedGeoRows: 10 })),
       getAdminTrafficAnalytics: vi.fn(async () => ({ success: true, totals: {} })),
+      invalidateAdminTrafficCaches: vi.fn(async () => {}),
     }));
 
     const { POST } = await import("@/app/api/admin/traffic/route");
@@ -403,7 +404,7 @@ describe("Step 10: Audit hygiene & traffic rollup trim", () => {
       expect.objectContaining({
         adminEmail: "ops@paayh.com",
         action: "flush_traffic_rollups",
-        newState: { flushedDays: 2, flushedGeoRows: 10 },
+        newState: { flushedDays: 2, flushedGeoRows: 10, windowDays: 30 },
         req,
       })
     );

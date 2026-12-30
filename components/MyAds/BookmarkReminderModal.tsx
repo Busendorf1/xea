@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { createPortal } from "react-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { Ban, Bookmark, Send, XCircle, Clock, AlertCircle } from "lucide-react";
 import Button from "@/components/ui/Button";
@@ -44,10 +45,37 @@ function getCooldownRemainingText(lastSentIso?: string | null): {
 const MAX_QUEUE_RETRIES = 3;
 const MIN_RETRY_WAIT_MS = 3_000;
 const MAX_RETRY_WAIT_MS = 25_000;
+const MAX_RETRY_AFTER_SECONDS = 300;
+
+function parseRetryAfterHeaderSeconds(
+  rawValue: string | null | undefined,
+  nowMs: number = Date.now()
+): number | undefined {
+  if (typeof rawValue !== "string") return undefined;
+  const trimmed = rawValue.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (!Number.isFinite(seconds) || seconds <= 0) return undefined;
+    return Math.min(MAX_RETRY_AFTER_SECONDS, Math.max(1, Math.ceil(seconds)));
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    const diffMs = dateMs - nowMs;
+    if (diffMs <= 0) return undefined;
+    return Math.min(MAX_RETRY_AFTER_SECONDS, Math.max(1, Math.ceil(diffMs / 1000)));
+  }
+  return undefined;
+}
 
 function computeRetryWaitMs(res: Response, data: { retryAfter?: unknown }): number {
-  const rawRetryAfter = Number(res.headers.get("Retry-After") || data?.retryAfter || 5);
-  const retryAfterSec = Number.isFinite(rawRetryAfter) && rawRetryAfter > 0 ? rawRetryAfter : 5;
+  const headerSec = parseRetryAfterHeaderSeconds(res.headers.get("Retry-After"));
+  const bodyRaw = Number(data?.retryAfter);
+  const bodySec =
+    Number.isFinite(bodyRaw) && bodyRaw > 0
+      ? Math.min(MAX_RETRY_AFTER_SECONDS, Math.ceil(bodyRaw))
+      : undefined;
+  const retryAfterSec = headerSec ?? bodySec ?? 5;
   const jitterMs = Math.floor(Math.random() * 5000);
   return Math.min(MAX_RETRY_WAIT_MS, Math.max(MIN_RETRY_WAIT_MS, retryAfterSec * 1000 + jitterMs));
 }
@@ -56,7 +84,8 @@ function isQueueBusyResponse(res: Response, data: { code?: unknown }): boolean {
   return (
     res.status === 503 ||
     data?.code === "QUEUE_FULL" ||
-    data?.code === "SERVICE_UNAVAILABLE"
+    data?.code === "SERVICE_UNAVAILABLE" ||
+    data?.code === "IDEMPOTENCY_UNAVAILABLE"
   );
 }
 
@@ -284,7 +313,7 @@ export default function BookmarkReminderModal({
     }
   };
 
-  return (
+  const modalTree = (
     <AnimatePresence>
       {ad && (
         <motion.div
@@ -292,7 +321,7 @@ export default function BookmarkReminderModal({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
-          className={`${styles.modalOverlay} ${styles.modalOverlayTop}`}
+          className={`${styles.modalOverlay} ${styles.modalOverlayTop} ${styles.bookmarkOverlay}`}
           onClick={submitting && retryAttempt === 0 ? undefined : onClose}
         >
           <motion.div
@@ -525,4 +554,14 @@ export default function BookmarkReminderModal({
       )}
     </AnimatePresence>
   );
+
+  if (typeof document !== "undefined" && document.body) {
+    return createPortal(
+      <div translate="no" className="notranslate">
+        {modalTree}
+      </div>,
+      document.body
+    );
+  }
+  return modalTree;
 }

@@ -28,7 +28,7 @@ export type TargetingMap = Record<TargetingDimension, string[]>;
 
 export const categoryTargetingMap: Record<AdCategory, TargetingMap> = {
 
-  // ── INDIVIDUAL ── ₦25/view ────────────────────────────────────────────────
+  // ── INDIVIDUAL ── ₦35/view ────────────────────────────────────────────────
   // Minimal targeting: broad spray, no commercial specificity.
   // Individual advertisers cannot reach professional or consumer-intent audiences.
   individual: {

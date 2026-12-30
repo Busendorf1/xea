@@ -21,15 +21,18 @@
 }
 
 .mediaTypeCard {
+  appearance: none;
+  text-align: left;
+  width: 100%;
   background: var(--input-bg, var(--card-bg));
-  border: 1px solid var(--card-border);
+  border: 1px solid var(--divider-hairline, var(--card-border));
   border-radius: var(--radius-inner, 12px);
-  padding: 8px 10px;
+  padding: 14px;
   cursor: pointer;
-  transition: border-color 0.2s var(--ease-spring), background-color 0.2s var(--ease-spring), transform 0.2s var(--ease-spring);
+  transition: border-color 0.16s ease, background-color 0.16s ease;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 8px;
   position: relative;
   overflow: hidden;
   box-sizing: border-box;
@@ -37,12 +40,18 @@
 }
 
 .mediaTypeCard:hover {
-  border-color: var(--primary);
-  transform: translateY(-1px);
+  border-color: var(--card-border-hover);
+  background: var(--primary-glow);
+}
+
+.mediaTypeCard:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
 }
 
 .mediaTypeCardActive {
   border-color: var(--primary);
+  box-shadow: inset 0 0 0 0.5px var(--primary);
   background: var(--primary-glow);
 }
 
@@ -50,16 +59,17 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .mediaTypeCardIcon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 6px;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
   background: var(--surface-elevated, var(--input-bg));
   border: 1px solid var(--card-border);
   flex-shrink: 0;
@@ -69,11 +79,14 @@
 .mediaTypeCardBadge {
   font-size: var(--font-size-2xs, 0.6875rem);
   font-weight: 700;
-  padding: 1px 6px;
+  line-height: 1.25;
+  padding: 4px 10px;
   border-radius: var(--radius-pill, 9999px);
   background: var(--sidebar-bg);
   color: var(--text-muted);
   border: 1px solid var(--card-border);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .mediaTypeCardActive .mediaTypeCardBadge {
@@ -289,21 +302,9 @@
 
 .actionDeckGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
   gap: 12px;
-}
-
-.actionCard {
-  background: var(--input-bg, var(--card-bg));
-  border: 1px solid var(--card-border);
-  border-radius: var(--radius-inner, 12px);
-  padding: 12px 14px;
-  transition: border-color 0.2s var(--ease-spring), background-color 0.2s var(--ease-spring);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  box-sizing: border-box;
-  color: var(--foreground);
+  min-width: 0;
 }
 
 .actionCard:hover {
@@ -312,7 +313,8 @@
 
 .actionCardActive {
   border-color: var(--primary);
-  background: var(--primary-glow);
+  background: var(--ad-surface, #ffffff);
+  box-shadow: inset 0 0 0 0.5px var(--primary);
 }
 
 .actionCardDisabled {
@@ -329,8 +331,33 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  cursor: pointer;
   user-select: none;
+}
+
+.actionHeaderMainBtn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+}
+
+.actionHeaderMainBtn:disabled {
+  cursor: not-allowed;
+}
+
+.actionHeaderMainBtn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 4px;
+  border-radius: 8px;
 }
 
 .actionIconWrapper {
@@ -659,4 +686,177 @@
 .sponsorLogoClearBtn:hover {
   border-color: var(--foreground);
   color: var(--foreground);
+}
+
+/* Drag-and-Drop Media Dropzone & Live Thumbnail Strip */
+.dropzoneLabelRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dropzoneLabelRow label {
+  margin-bottom: 0;
+}
+
+.dropzone {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 20px 16px;
+  max-width: 540px;
+  border-radius: 14px;
+  border: 1.5px dashed var(--ad-border-strong, var(--card-border-hover, #d4d3cd));
+  background: var(--ad-surface-inset, #f7f7f5);
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+  text-align: left;
+}
+
+.dropzone:hover,
+.dropzoneDragging {
+  border-color: var(--primary);
+  background: var(--primary-glow);
+}
+
+.dropzone:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.dropzoneIcon {
+  color: var(--foreground);
+  flex-shrink: 0;
+}
+
+.dropzoneText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.dropzonePrimary {
+  font-size: var(--font-size-sm, 0.8125rem);
+  font-weight: 600;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+
+.dropzoneHint {
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--text-muted);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.thumbGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.thumbCard {
+  position: relative;
+  aspect-ratio: 1 / 1;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--divider-hairline, var(--card-border));
+  background: var(--sidebar-bg, #f4f4f2);
+}
+
+.thumbMedia {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.thumbFallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+}
+
+.thumbKindBadge {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #ffffff;
+  font-size: 0.625rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.thumbRemoveBtn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  border: none;
+  background: rgba(0, 0, 0, 0.72);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.thumbRemoveBtn:hover {
+  background: var(--danger);
+}
+
+.existingMediaWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.copyMeterTrack {
+  width: 100%;
+  max-width: 540px;
+  height: 2px;
+  border-radius: 9999px;
+  background: var(--ad-border, var(--divider-hairline, #e6e5e1));
+  overflow: hidden;
+  margin-top: 6px;
+}
+
+.priceCompactInput {
+  max-width: 200px !important;
+}
+
+.actionCard {
+  background: var(--ad-surface-inset, var(--input-bg, #f7f7f5));
+  border: 1px solid var(--ad-border, var(--card-border));
+  border-radius: var(--radius-inner, 12px);
+  padding: 12px 14px;
+  transition: border-color 0.2s var(--ease-spring), background-color 0.2s var(--ease-spring);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-sizing: border-box;
+  color: var(--foreground);
+}
+
+.copyMeterFill {
+  height: 100%;
+  background: var(--foreground);
+  transition: width 0.14s ease, background-color 0.14s ease;
+}
+
+.copyMeterFillWarn {
+  background: var(--danger);
 }

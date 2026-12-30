@@ -59,7 +59,7 @@ export const locationData: Record<string, StateData[]> = {
     },
     {
       name: "Enugu",
-      cities: ["Enugu North", "Enugu South", "Enugu East", "Nsukka", "Oji River", "Agbani", "Udi", "Nkanu West", "Nkanu East", "Ezeagu"]
+      cities: ["Enugu North", "Enugu South", "Enugu East", "Awgu", "Nsukka", "Oji River", "Agbani", "Udi", "Nkanu West", "Nkanu East", "Ezeagu"]
     },
     {
       name: "Gombe",
@@ -232,4 +232,10 @@ export const locationData: Record<string, StateData[]> = {
   ]
 };
 
-export const countryList = Object.keys(locationData);
+import { GLOBAL_COUNTRIES } from "./globalCountries";
+
+export const allCountryList: string[] = Array.from(
+  new Set([...Object.keys(locationData), ...GLOBAL_COUNTRIES])
+).sort((a, b) => a.localeCompare(b));
+
+export const countryList = allCountryList;

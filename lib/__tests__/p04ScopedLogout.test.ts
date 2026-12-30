@@ -607,7 +607,8 @@ describe("P0-4: Scoped per-device logout vs explicit global logout", () => {
     const logoutRedirect = read("app/logout/page.tsx");
     const dynamicLogoutRedirect = read("app/user/[id]/logout/page.tsx");
 
-    expect(heartbeat).toContain('performDeviceLogout("/?reason=inactive", "inactive_1h")');
+    expect(heartbeat).toContain('performDeviceLogout("/?reason=expired", "expired_24h")');
+    expect(heartbeat).toContain("performDeviceLogout(`/?reason=${targetReason}`, endReason)");
     expect(heartbeat).not.toContain("performGlobalLogout");
 
     expect(activePage).toContain("/user/logout?scope=device&reason=");

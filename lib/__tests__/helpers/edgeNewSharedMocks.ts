@@ -108,6 +108,28 @@ const SAVED_AUDIENCE_STUB: Record<string, unknown> = {
   }),
 };
 
+const AD_CREDIT_CACHE_STUB: Record<string, unknown> = {
+  AD_CREDIT_EPOCH_KEY_EDGE: "ad_credit:epoch",
+  AD_CREDIT_CACHE_KEY_PREFIX_EDGE: "ad_credit:active:",
+  AD_CREDIT_USER_VER_KEY_PREFIX_EDGE: "ad_credit:ver:",
+  getUserAdCreditCacheKeyEdge: (email: string) => `ad_credit:active:${email.toLowerCase().trim()}`,
+  getUserAdCreditVersionKeyEdge: (email: string) => `ad_credit:ver:${email.toLowerCase().trim()}`,
+  getOrLoadCachedUserAdCreditEdge: async <E = never>(
+    _email: string,
+    loader: () => Promise<
+      | { cacheable: true; payload: { credit: Record<string, unknown> | null; reachSummary: Record<string, unknown> | null } }
+      | { cacheable: false; value: E }
+    >
+  ) => {
+    const res = await loader();
+    return res.cacheable
+      ? { fromCache: false, cacheable: true, payload: res.payload }
+      : { fromCache: false, cacheable: false, value: res.value };
+  },
+  invalidateUserAdCreditEdge: async () => {},
+  __resetAdCreditCacheEdgeForTests: () => {},
+};
+
 const RATE_LIMIT_FALLBACK_STUB: Record<string, unknown> = {
   upstashPipeline: async () => null,
   delEdgeRedisKeys: async () => 0,
@@ -115,6 +137,12 @@ const RATE_LIMIT_FALLBACK_STUB: Record<string, unknown> = {
   isUpstashQuotaErrorMessage: () => false,
   tripUpstashQuotaCircuit: () => {},
   checkEdgeRateLimit: async () => ({ allowed: true, retryAfter: 0 }),
+};
+
+const REPLAY_GUARD_DB_STUB: Record<string, unknown> = {
+  dbCheckReplayGuardKeys: async () => ({ ok: false }),
+  dbAcquireReplayGuard: async () => ({ ok: false, unavailable: true }),
+  dbReleaseReplayGuard: async () => {},
 };
 
 /**
@@ -128,6 +156,9 @@ export function resolveNewEdgeSharedFallback(
   specifier: string,
   existingMocks?: Record<string, Record<string, unknown>>
 ): Record<string, unknown> | undefined {
+  if (specifier === "../_shared/replayGuardDb.ts" || specifier === "./replayGuardDb.ts") {
+    return REPLAY_GUARD_DB_STUB;
+  }
   if (specifier === "../_shared/geoDistribution.ts" || specifier === "./geoDistribution.ts") {
     return GEO_STUB;
   }
@@ -147,6 +178,9 @@ export function resolveNewEdgeSharedFallback(
   }
   if (specifier === "../_shared/savedAudience.ts" || specifier === "./savedAudience.ts") {
     return SAVED_AUDIENCE_STUB;
+  }
+  if (specifier === "../_shared/adCreditCache.ts" || specifier === "./adCreditCache.ts") {
+    return AD_CREDIT_CACHE_STUB;
   }
   return undefined;
 }

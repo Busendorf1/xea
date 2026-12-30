@@ -1,6 +1,23 @@
 import crypto from "crypto";
 import { NextRequest } from "next/server";
-import redisConnection, { isRedisReady } from "@/lib/redis";
+import redisConnection, * as redisModule from "@/lib/redis";
+import { isRedisReady } from "@/lib/redis";
+import {
+  dbAcquireReplayGuard,
+  dbCheckReplayGuardKeys,
+  dbReleaseReplayGuard,
+} from "@/lib/security/replayGuardDb";
+
+function runStrictRedisPoll<T>(fn: () => Promise<T>): Promise<T> {
+  let runner: (<R>(cb: () => Promise<R>) => Promise<R>) | undefined;
+  try {
+    runner = (redisModule as { runWithRedisErrorsThrown?: <R>(cb: () => Promise<R>) => Promise<R> })
+      .runWithRedisErrorsThrown;
+  } catch {
+    runner = undefined;
+  }
+  return typeof runner === "function" ? runner(fn) : fn();
+}
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
 import { streamImpressionsToClickHouse } from "@/lib/clickhouse";
@@ -467,6 +484,8 @@ export async function processNewPollVoteSideEffects(params: {
       Number(targetAd.impressions) <= 0
   );
   const isPollMutualView = isEmailInMutualTargets(targetAd.mutual_targets, emailLower);
+  const isPollCreditAd =
+    targetAd.is_ad_credit_campaign === true || targetAd.unmonetized_only === true;
   const pollPlan = computeCampaignBroadeningPlan(targetAd as any, now);
   const pollEffectiveUserCap = isPollMutualView
     ? 1
@@ -481,6 +500,8 @@ export async function processNewPollVoteSideEffects(params: {
   let budgetReservedForPoll = false;
   let progressBurnKey = "";
   let progressNonViewKey = "";
+  let pollProgressOwner = "";
+  let pollProgressInDb = false;
   let pollTokenHash = "";
   let reservePollSlotFn: typeof impressionBuffer.reserveAdBudgetSlot | undefined;
   let releasePollSlotFn: typeof impressionBuffer.releaseAdBudgetSlot | undefined;
@@ -501,10 +522,6 @@ export async function processNewPollVoteSideEffects(params: {
     progressBurnKey = `used:feed_progress:${tokenHash}`;
     progressNonViewKey = `used:feed_progress_nonview:${tokenHash}`;
     const isStrictProd = process.env.NODE_ENV === "production" && !process.env.VITEST;
-    if (!isRedisReady() && isStrictProd) {
-      // Fail fast in strict production before querying ad_impressions or reserving budget slots.
-      progressUnavailable = true;
-    } else {
     const l1BurnExp = l1PollProgressBurn.get(progressBurnKey);
     if (!l1BurnExp || l1BurnExp <= now) {
       let alreadyBurnedInRedis = false;
@@ -512,7 +529,12 @@ export async function processNewPollVoteSideEffects(params: {
       let hadCorruptCachedViews = false;
       if (isRedisReady()) {
         if (typeof (redisConnection as any).exists === "function") {
-          alreadyBurnedInRedis = Number(await (redisConnection as any).exists(progressBurnKey).catch(() => 0)) > 0;
+          try {
+            alreadyBurnedInRedis =
+              Number(await runStrictRedisPoll(() => (redisConnection as any).exists(progressBurnKey))) > 0;
+          } catch {
+            alreadyBurnedInRedis = false;
+          }
         }
         if (typeof (redisConnection as any).hget === "function") {
           const cachedViewsRaw = await (redisConnection as any)
@@ -609,6 +631,7 @@ export async function processNewPollVoteSideEffects(params: {
       if (
         !alreadyBurnedInRedis &&
         pollWithinCap &&
+        !isPollCreditAd &&
         !isPollPlatformPost &&
         !isPollMutualView &&
         isRedisReady() &&
@@ -626,23 +649,71 @@ export async function processNewPollVoteSideEffects(params: {
           budgetReservedForPoll = true;
         }
       }
-      if (!alreadyBurnedInRedis && pollWithinCap && !pollBudgetExhausted) {
-        if (isRedisReady()) {
-          let burned: string | null = null;
-          let burnFailed = false;
-          try {
-            burned = await redisConnection.set(progressBurnKey, "1", "EX", 7500, "NX");
-          } catch (burnErr) {
-            burnFailed = true;
-            console.error("[pollVoteHelpers] Redis progressBurnKey SET NX error (fail-closed):", burnErr);
-          }
-          if (burnFailed) {
+      if (!alreadyBurnedInRedis && !isRedisReady() && isStrictProd) {
+        const dbCheck = await dbCheckReplayGuardKeys([progressBurnKey]);
+        if (!dbCheck.ok) {
+          progressUnavailable = true;
+        } else if (progressBurnKey in dbCheck.present) {
+          alreadyBurnedInRedis = true;
+        }
+      }
+      if (!alreadyBurnedInRedis && !progressUnavailable && pollWithinCap && !pollBudgetExhausted) {
+        const tryDbPollBurn = async () => {
+          pollProgressOwner = crypto.randomUUID();
+          const dbBurn = await dbAcquireReplayGuard({
+            setNx: [
+              { key: progressBurnKey, value: pollProgressOwner, ttlSeconds: 7500 },
+              ...(!isPollCreditAd && !isPollPlatformPost && !isPollMutualView
+                ? [
+                    {
+                      key: progressNonViewKey,
+                      value: pollProgressOwner,
+                      ttlSeconds: 7500,
+                      optional: true,
+                      ifNewKey: progressBurnKey,
+                    },
+                  ]
+                : []),
+            ],
+          });
+          if (dbBurn.ok) {
+            pollProgressInDb = true;
+            canCreditProgress = true;
+            l1PollProgressBurn.set(progressBurnKey, now + 7_500_000);
+            if (l1PollProgressBurn.size > 5000) {
+              for (const [k, exp] of l1PollProgressBurn) {
+                if (exp <= now) l1PollProgressBurn.delete(k);
+              }
+            }
+          } else if (dbBurn.unavailable) {
             if (budgetReservedForPoll && releasePollSlotFn) {
               await releasePollSlotFn(adId).catch(() => {});
               budgetReservedForPoll = false;
             }
             canCreditProgress = false;
             progressUnavailable = true;
+          } else {
+            if (budgetReservedForPoll && releasePollSlotFn) {
+              await releasePollSlotFn(adId).catch(() => {});
+              budgetReservedForPoll = false;
+            }
+            canCreditProgress = false;
+          }
+        };
+
+        if (isRedisReady()) {
+          let burned: string | null = null;
+          let burnFailed = false;
+          try {
+            burned = (await runStrictRedisPoll(() =>
+              redisConnection.set(progressBurnKey, "1", "EX", 7500, "NX")
+            )) as string | null;
+          } catch (burnErr) {
+            burnFailed = true;
+            console.error("[pollVoteHelpers] Redis progressBurnKey SET NX error; trying DB fallback:", burnErr);
+          }
+          if (burnFailed || (!burned && !isRedisReady())) {
+            await tryDbPollBurn();
           } else if (!burned) {
             if (budgetReservedForPoll && releasePollSlotFn) {
               await releasePollSlotFn(adId).catch(() => {});
@@ -657,18 +728,14 @@ export async function processNewPollVoteSideEffects(params: {
                 if (exp <= now) l1PollProgressBurn.delete(k);
               }
             }
-            if (!isPollPlatformPost && !isPollMutualView) {
+            const isPollCreditAdForNonView =
+              targetAd.is_ad_credit_campaign === true || targetAd.unmonetized_only === true;
+            if (!isPollCreditAdForNonView && !isPollPlatformPost && !isPollMutualView) {
               await redisConnection.set(progressNonViewKey, "1", "EX", 7500, "NX").catch(() => {});
             }
           }
-        } else if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
-          // Do NOT fall back to process-local l1PollProgressBurn in multi-isolate production!
-          if (budgetReservedForPoll && releasePollSlotFn) {
-            await releasePollSlotFn(adId).catch(() => {});
-            budgetReservedForPoll = false;
-          }
-          canCreditProgress = false;
-          progressUnavailable = true;
+        } else if (isStrictProd) {
+          await tryDbPollBurn();
         } else {
           l1PollProgressBurn.set(progressBurnKey, now + 7_500_000);
           if (l1PollProgressBurn.size > 5000) {
@@ -680,12 +747,64 @@ export async function processNewPollVoteSideEffects(params: {
         }
       }
     }
-    }
   }
 
   const viewerGeo = extractViewerGeoFromHeaders(request);
 
   if (canCreditProgress) {
+    if (isPollCreditAd) {
+      const rollbackPollCreditBurn = async () => {
+        if (progressBurnKey) l1PollProgressBurn.delete(progressBurnKey);
+        if (pollProgressInDb && progressBurnKey && pollProgressOwner) {
+          await dbReleaseReplayGuard(
+            [
+              progressBurnKey,
+              ...(progressNonViewKey && !isPollCreditAd && !isPollPlatformPost && !isPollMutualView
+                ? [progressNonViewKey]
+                : []),
+            ],
+            pollProgressOwner
+          );
+          return;
+        }
+        if (progressBurnKey && isRedisReady() && typeof (redisConnection as any).del === "function") {
+          await redisConnection.del(progressBurnKey).catch(() => {});
+        }
+      };
+      try {
+        let { data: cRes, error: cErr } = await (supabaseAdmin as any).rpc(
+          "record_unmonetized_credit_ad_view_atomic",
+          { p_ad_id: adId, p_viewer_email: emailLower, p_use_shards: true }
+        );
+        if (
+          cErr &&
+          (String(cErr.code || "") === "PGRST202" ||
+            String(cErr.code || "") === "42883" ||
+            String(cErr.message || "").toLowerCase().includes("p_use_shards"))
+        ) {
+          const retry = await (supabaseAdmin as any).rpc(
+            "record_unmonetized_credit_ad_view_atomic",
+            { p_ad_id: adId, p_viewer_email: emailLower }
+          );
+          cRes = retry.data;
+          cErr = retry.error;
+        }
+        if (!cErr && cRes && cRes.success !== false) {
+          clicksCount = Number(cRes.liveClicks || 0);
+          isMonetized = Boolean(cRes.monetizationUnlocked);
+          monetizationUnlocked = Boolean(cRes.monetizationUnlocked);
+          impressionCount = Number(cRes.impressionCount || 0);
+          if (cRes.campaignCompleted) {
+            const { evictExhaustedAdCaches } = await import("@/lib/earn/claimPostProcess");
+            await evictExhaustedAdCaches(adId).catch(() => {});
+          }
+        } else {
+          await rollbackPollCreditBurn();
+        }
+      } catch {
+        await rollbackPollCreditBurn();
+      }
+    } else {
     const nowIso = new Date(now).toISOString();
     const pollMarkSeenAds = Boolean(
       isPollMutualView || (!isPollPlatformPost && pollCurrentViews + 1 >= pollMaxPossibleCap)
@@ -715,10 +834,20 @@ export async function processNewPollVoteSideEffects(params: {
       if (budgetReservedForPoll && releasePollSlotFn) {
         await releasePollSlotFn(adId).catch(() => {});
       }
-      if (progressBurnKey && isRedisReady() && typeof (redisConnection as any).del === "function") {
+      if (pollProgressInDb && progressBurnKey && pollProgressOwner) {
+        await dbReleaseReplayGuard(
+          [
+            progressBurnKey,
+            ...(progressNonViewKey && !isPollCreditAd && !isPollPlatformPost && !isPollMutualView
+              ? [progressNonViewKey]
+              : []),
+          ],
+          pollProgressOwner
+        );
+      } else if (progressBurnKey && isRedisReady() && typeof (redisConnection as any).del === "function") {
         await Promise.allSettled([
           redisConnection.del(progressBurnKey).catch(() => {}),
-          ...(progressNonViewKey && !isPollPlatformPost && !isPollMutualView
+          ...(progressNonViewKey && !isPollCreditAd && !isPollPlatformPost && !isPollMutualView
             ? [redisConnection.del(progressNonViewKey).catch(() => {})]
             : []),
         ]);
@@ -740,6 +869,7 @@ export async function processNewPollVoteSideEffects(params: {
       monetizationUnlocked = progressResult.monetizationUnlocked;
       atwUpgraded = progressResult.atwUpgraded;
       milestoneNotified = progressResult.milestoneNotified;
+    }
     }
   }
 

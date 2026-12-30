@@ -128,6 +128,9 @@ async function validatePublishAd(
   });
   if (!check.ok) return check.res;
   const ad = check.draft;
+  if (ad.is_ad_credit_campaign === true || ad.unmonetized_only === true) {
+    return fail(403, "Ad-credit campaigns cannot be boosted, bid on, or funded with ad funds.");
+  }
 
   if (!isAdmin && !ad.is_admin_post) {
     const userCountry = await resolveUserPricingCountryEdge(supabaseAdmin, cleanEmail);
@@ -203,6 +206,9 @@ async function validateBoostCampaign(
   if (!activeAd) return fail(404, "Active campaign not found.");
   if (String(activeAd.user_email || "").toLowerCase().trim() !== cleanEmail) {
     return fail(403, "Unauthorized campaign boost.");
+  }
+  if (activeAd.is_ad_credit_campaign === true || activeAd.unmonetized_only === true) {
+    return fail(403, "Ad-credit campaigns cannot be boosted, bid on, or funded with ad funds.");
   }
 
   // Moderation & admin-pause guards (parity with web /api/campaigns/boost)
@@ -382,6 +388,9 @@ export async function validatePayableResource(
       .eq("user_email", cleanEmail)
       .maybeSingle();
     if (!compAd) return fail(404, "Completed campaign not found.");
+    if (compAd.is_ad_credit_campaign === true || compAd.unmonetized_only === true) {
+      return fail(403, "Ad-credit campaigns cannot be continued with ad funds, boosted, or bid on.");
+    }
     const stmt = String(compAd.admin_statement || "").toUpperCase();
     if (stmt.startsWith("REJECTED:") || stmt.startsWith("BLOCKED:")) {
       return fail(403, "This campaign cannot be continued without moderation review.");

@@ -1616,6 +1616,16 @@ function loadEdgeModuleForTest(
         buildGeoPipelineCommandsEdge: () => [],
       };
     }
+    if (specifier === "../_shared/replayGuardDb.ts") {
+      return {
+        dbCheckReplayGuardKeys: async () => ({ ok: false }),
+        dbAcquireReplayGuard: async () => ({ ok: false, unavailable: true }),
+        dbReleaseReplayGuard: async () => true,
+        dbSetReplayGuardKey: async () => false,
+        dbAcquireNamedLock: async () => ({ ok: false, unavailable: true }),
+        dbReleaseNamedLock: async () => false,
+      };
+    }
     throw new Error(`Unexpected import in ${relPath}: ${specifier}`);
   };
 

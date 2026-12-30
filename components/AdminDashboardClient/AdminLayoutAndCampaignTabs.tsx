@@ -2,7 +2,7 @@
 
 import React from "react";
 import Link from "next/link";
-import { Sun, Moon, LogOut, LayoutGrid, Users, FileCheck2, TrendingUp, Compass, PlusCircle, MessageCircle, Radio, AlertCircle, Wallet, BarChart3, FolderLock, RefreshCw, CheckCircle, Network, Bookmark, RotateCcw, Globe, ShieldAlert, Sparkles } from "lucide-react";
+import { Sun, Moon, LogOut, LayoutGrid, Users, FileCheck2, TrendingUp, Compass, PlusCircle, MessageCircle, Radio, AlertCircle, Wallet, BarChart3, FolderLock, RefreshCw, CheckCircle, Network, Bookmark, RotateCcw, Globe, ShieldAlert, Sparkles, Gift } from "lucide-react";
 import styles from "./adminStyles";
 import campaignStyles from "./AdminCampaignsExtras.module.css";
 import type { Theme } from "../ThemeProvider";
@@ -18,6 +18,7 @@ export type AdminTab =
   | "active-ads"
   | "active-highlights"
   | "direct-post"
+  | "ad-credits"
   | "help-center"
   | "send-notifications"
   | "reported-ads"
@@ -40,6 +41,7 @@ export const VALID_ADMIN_TABS: readonly AdminTab[] = [
   "active-ads",
   "active-highlights",
   "direct-post",
+  "ad-credits",
   "help-center",
   "send-notifications",
   "reported-ads",
@@ -164,6 +166,11 @@ export const AdminSidebar = React.memo(function AdminSidebar({
       <button onClick={() => handleTabChange("direct-post")} className={`${styles.tabButton} ${activeTab === "direct-post" ? styles.tabButtonActive : ""}`}>
         <PlusCircle size={16} />
         <span>Direct Posting</span>
+      </button>
+
+      <button onClick={() => handleTabChange("ad-credits")} className={`${styles.tabButton} ${activeTab === "ad-credits" ? styles.tabButtonActive : ""}`}>
+        <Gift size={16} />
+        <span>Ad Credits</span>
       </button>
 
       <div className={styles.sidebarGroupLabel}>Users &amp; Network</div>

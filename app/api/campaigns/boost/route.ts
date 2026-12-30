@@ -2,11 +2,13 @@ import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import { isAdminEmail } from "@/lib/adminHelper";
-import redisConnection, { isRedisReady } from "@/lib/redis";
+import redisConnection, * as redisModule from "@/lib/redis";
+import { isRedisReady } from "@/lib/redis";
 import { checkRateLimit } from "@/lib/edgeRateLimit";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { invalidateCachedUserCampaigns } from "@/lib/utils/cache";
 import { verifyTransactionPin, resolveStoredWalletPinHash } from "@/lib/security/walletPinHelper";
+import { dbAcquireReplayGuard, dbReleaseReplayGuard } from "@/lib/security/replayGuardDb";
 import {
   assessAdDeliveryCapacity,
   isConcreteTargetingValue,
@@ -37,6 +39,7 @@ export async function POST(req: NextRequest) {
   let lockKey = "";
   let lockOwnerToken = "";
   let acquiredLock = false;
+  let lockInDb = false;
   try {
     const email = await getAuthenticatedEmail(req, { allowMobileHeader: true });
     if (!email) {
@@ -99,16 +102,49 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const adId = rawAdId || highlightId;
-    if (!adId) {
-      return NextResponse.json({ error: "Ad ID is required" }, { status: 400 });
+    const adId = String(rawAdId || highlightId || "").trim();
+    if (!adId || adId.length > 256) {
+      return NextResponse.json(
+        { error: adId ? "Invalid Ad ID." : "Ad ID is required" },
+        { status: 400 }
+      );
     }
+
+    lockKey = `lock:boost:${adId}`;
+    lockOwnerToken = crypto.randomUUID();
+    const acquireBoostLockFromDb = async (): Promise<NextResponse | null> => {
+      const dbLock = await dbAcquireReplayGuard({
+        setNx: [{ key: lockKey, value: lockOwnerToken, ttlSeconds: 60 }],
+      });
+      if (dbLock.ok) {
+        acquiredLock = true;
+        lockInDb = true;
+        return null;
+      }
+      if (!dbLock.unavailable) {
+        return NextResponse.json(
+          { error: "A boost update for this campaign is already in progress. Please wait a moment." },
+          { status: 409 }
+        );
+      }
+      return NextResponse.json(
+        { error: "Boost lock service temporarily unavailable. Please try again shortly." },
+        { status: 503 }
+      );
+    };
 
     if (isRedisReady() && typeof redisConnection.set === "function") {
       try {
-        lockKey = `lock:boost:${String(adId).trim()}`;
-        lockOwnerToken = crypto.randomUUID();
-        const setRes = await redisConnection.set(lockKey, lockOwnerToken, "EX", 60, "NX");
+        let strictRunner: (<R>(cb: () => Promise<R>) => Promise<R>) | undefined;
+        try {
+          strictRunner = (
+            redisModule as { runWithRedisErrorsThrown?: <R>(cb: () => Promise<R>) => Promise<R> }
+          ).runWithRedisErrorsThrown;
+        } catch {
+          strictRunner = undefined;
+        }
+        const doSet = () => redisConnection.set(lockKey, lockOwnerToken, "EX", 60, "NX");
+        const setRes = await (typeof strictRunner === "function" ? strictRunner(doSet) : doSet());
         if (setRes === "OK") {
           acquiredLock = true;
         } else if (isRedisReady()) {
@@ -117,23 +153,17 @@ export async function POST(req: NextRequest) {
             { status: 409 }
           );
         } else {
-          return NextResponse.json(
-            { error: "Boost lock service temporarily unavailable. Please try again shortly." },
-            { status: 503 }
-          );
+          const fallbackErr = await acquireBoostLockFromDb();
+          if (fallbackErr) return fallbackErr;
         }
       } catch (lockErr) {
-        console.error("❌ Redis boost lock error in /api/campaigns/boost:", lockErr);
-        return NextResponse.json(
-          { error: "Boost lock service temporarily unavailable. Please try again shortly." },
-          { status: 503 }
-        );
+        console.error("❌ Redis boost lock error in /api/campaigns/boost; trying DB fallback:", lockErr);
+        const fallbackErr = await acquireBoostLockFromDb();
+        if (fallbackErr) return fallbackErr;
       }
     } else if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
-      return NextResponse.json(
-        { error: "Boost lock service temporarily unavailable. Please try again shortly." },
-        { status: 503 }
-      );
+      const fallbackErr = await acquireBoostLockFromDb();
+      if (fallbackErr) return fallbackErr;
     }
 
     const addImpressionsNum = Number(additionalImpressions || 0);
@@ -176,6 +206,16 @@ export async function POST(req: NextRequest) {
 
     if (ad.user_email?.toLowerCase().trim() !== emailLower) {
       return NextResponse.json({ error: "Access denied. You do not own this campaign." }, { status: 403 });
+    }
+
+    if (ad.is_ad_credit_campaign === true || ad.unmonetized_only === true) {
+      return NextResponse.json(
+        {
+          error: "Ad-credit campaigns cannot be boosted, bid on, or funded with ad funds.",
+          code: "AD_CREDIT_NO_BOOST",
+        },
+        { status: 403 }
+      );
     }
 
     // 2. Moderation & draft guards (applied to BOTH paid boosts AND totalCost === 0 live targeting edits)
@@ -508,15 +548,19 @@ export async function POST(req: NextRequest) {
     console.error("❌ Error in /api/campaigns/boost:", err);
     return NextResponse.json({ error: "Something went wrong, please try again." }, { status: 500 });
   } finally {
-    if (acquiredLock && lockKey && lockOwnerToken && isRedisReady()) {
-      if (typeof (redisConnection as any).eval === "function") {
-        await (redisConnection as any)
-          .eval(RELEASE_LOCK_LUA, 1, lockKey, lockOwnerToken)
-          .catch(() => {});
-      } else {
-        const cur = await redisConnection.get(lockKey).catch(() => null);
-        if (cur === lockOwnerToken && typeof redisConnection.del === "function") {
-          await redisConnection.del(lockKey).catch(() => {});
+    if (acquiredLock && lockKey && lockOwnerToken) {
+      if (lockInDb) {
+        await dbReleaseReplayGuard([lockKey], lockOwnerToken);
+      } else if (isRedisReady()) {
+        if (typeof (redisConnection as any).eval === "function") {
+          await (redisConnection as any)
+            .eval(RELEASE_LOCK_LUA, 1, lockKey, lockOwnerToken)
+            .catch(() => {});
+        } else {
+          const cur = await redisConnection.get(lockKey).catch(() => null);
+          if (cur === lockOwnerToken && typeof redisConnection.del === "function") {
+            await redisConnection.del(lockKey).catch(() => {});
+          }
         }
       }
     }

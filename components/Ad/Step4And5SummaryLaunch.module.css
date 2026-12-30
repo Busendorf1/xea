@@ -37,12 +37,11 @@
 .summarySection {
   display: flex;
   flex-direction: column;
-  background: transparent;
-  border: none;
-  border-bottom: 1px solid var(--divider-hairline, var(--card-border));
-  border-radius: 0;
-  padding: 1.25rem 0;
-  gap: 1.25rem;
+  background: var(--ad-surface, #ffffff);
+  border: 1px solid var(--ad-border, var(--divider-hairline, #e6e5e1));
+  border-radius: 16px;
+  padding: 1.25rem 1.4rem;
+  gap: 1.15rem;
 }
 
 .sectionTitle {
@@ -70,9 +69,12 @@
   display: flex;
   justify-content: space-between;
   align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
   font-size: var(--font-size-base, 0.9375rem);
-  padding-bottom: 0.35rem;
+  padding-bottom: 0.45rem;
   border-bottom: 1px solid var(--divider-hairline, var(--card-border));
+  min-width: 0;
 }
 
 .detailsKey {
@@ -86,8 +88,10 @@
   font-weight: 600;
   font-size: var(--font-size-sm, 0.8125rem);
   text-align: right;
-  max-width: 60%;
-  word-wrap: break-word;
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .ctaLinkMuted {
@@ -320,7 +324,11 @@
 }
 
 .payOnApprovalBox {
-  margin: 1.25rem 0 1rem;
+  margin: 0.5rem 0 0;
+  padding: 1.1rem 1.25rem;
+  border-radius: 16px;
+  border: 1px solid var(--ad-border, var(--divider-hairline, #e6e5e1));
+  background: var(--ad-surface, #ffffff);
   text-align: left;
 }
 
@@ -340,16 +348,16 @@
 
 /* AI Content Disclosure Switch */
 .aiDisclosureBox {
-  margin-top: 12px;
-  margin-bottom: 12px;
+  margin-top: 4px;
+  margin-bottom: 4px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
   padding: 14px 16px;
-  background-color: var(--surface-elevated, var(--sidebar-bg));
-  border-radius: var(--radius-inner, 12px);
-  border: 1px solid var(--card-border);
+  background-color: var(--ad-surface, #ffffff);
+  border-radius: 14px;
+  border: 1px solid var(--ad-border, var(--card-border));
 }
 
 .aiDisclosureTextContainer {
@@ -430,4 +438,82 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+}
+
+.reviewSectionHeadRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px solid var(--divider-hairline, var(--card-border));
+  padding-bottom: 0.3rem;
+  margin-bottom: 0.5rem;
+}
+
+.reviewSectionHeadRow .sectionTitle {
+  border-bottom: none;
+  padding-bottom: 0;
+  margin: 0;
+}
+
+.reviewEditBtn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 2px 6px;
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  border-radius: 6px;
+  transition: color 0.14s ease, background-color 0.14s ease;
+}
+
+.reviewEditBtn:hover {
+  color: var(--foreground);
+  background: var(--primary-glow);
+}
+
+.approvalTimeline {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+}
+
+.approvalStep {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: 500;
+  color: var(--foreground);
+}
+
+.approvalNum {
+  width: 19px;
+  height: 19px;
+  border-radius: 9999px;
+  border: 1px solid var(--card-border-hover, var(--card-border));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+@media (min-width: 1024px) {
+  .mobileOnlyPreview,
+  .costCardMobileOnly {
+    display: none;
+  }
+
+  .summaryGridSingleDesktop {
+    grid-template-columns: 1fr;
+  }
 }

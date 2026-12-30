@@ -246,6 +246,7 @@ export async function POST(request: NextRequest) {
         if (
           !audCheck.available ||
           audCheck.summary.hidden === true ||
+          audCheck.summary.hasCompletedAd === false ||
           audCheck.summary.totalCount <= 0
         ) {
           resolvedRetargetSpec = null;

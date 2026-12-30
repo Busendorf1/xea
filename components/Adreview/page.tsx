@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Eye, Coins, UserPlus, Phone, Globe, Mail, Video, MessageCircle, Smartphone } from "lucide-react";
 import Avatar from "@/components/ui/Avatar";
 import VerifiedBadge from "@/components/ui/VerifiedBadge";
+import AsymmetricMediaGrid from "@/components/ui/AsymmetricMediaGrid";
 import { useI18n } from "@/lib/i18n/I18nProvider";
 import {
   resolveUserLogoUrl,
@@ -135,13 +136,86 @@ const AdPreviewCard: React.FC<AdPreviewCardProps> = ({
       : (mediaURLs[0] && /\.(mp4|webm|mov|avi|mkv|3gp|m3u8)$/i.test(mediaURLs[0]))
   );
   const [baseAspectRatio, setBaseAspectRatio] = useState<number>(() => (isFirstVideo ? 16 / 9 : 1.0));
+  const [activeMediaIndex, setActiveMediaIndex] = useState<number>(0);
   const mediaContainerRef = useRef<HTMLDivElement>(null);
+  const slideRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const scrollRafRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (mediaContainerRef.current) {
+    setActiveMediaIndex(0);
+    slideRefs.current = [];
+  }, [mediaURLs.length]);
+
+  useEffect(() => {
+    if (mediaURLs.length === 1 && mediaContainerRef.current) {
       mediaContainerRef.current.style.aspectRatio = `${baseAspectRatio}`;
     }
   }, [baseAspectRatio, mediaURLs.length]);
+
+  const isVideoSlideAt = useCallback(
+    (index: number, url: string) => {
+      const file = mediaFiles[index];
+      return file
+        ? file.type.startsWith("video/") || /\.(mp4|webm|mov|avi|mkv|3gp)$/i.test(file.name)
+        : /\.(mp4|webm|mov|avi|mkv|3gp|m3u8)$/i.test(url.split("?")[0]);
+    },
+    [mediaFiles]
+  );
+
+  const scrollToSlide = useCallback(
+    (targetIdx: number, e?: React.MouseEvent) => {
+      if (e) {
+        e.stopPropagation();
+        e.preventDefault();
+      }
+      const clamped = Math.max(0, Math.min(mediaURLs.length - 1, targetIdx));
+      const container = mediaContainerRef.current;
+      const slide = slideRefs.current[clamped];
+      if (!container || !slide) {
+        setActiveMediaIndex(clamped);
+        return;
+      }
+      let targetLeft = 0;
+      if (clamped === mediaURLs.length - 1) {
+        targetLeft = container.scrollWidth - container.clientWidth;
+      } else if (clamped > 0) {
+        targetLeft = slide.offsetLeft - (container.clientWidth - slide.offsetWidth) / 2;
+      }
+      container.scrollTo({ left: Math.max(0, targetLeft), behavior: "smooth" });
+      setActiveMediaIndex(clamped);
+    },
+    [mediaURLs.length]
+  );
+
+  const handleMultiScroll = useCallback(() => {
+    if (mediaURLs.length <= 1 || scrollRafRef.current !== null) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const container = mediaContainerRef.current;
+      if (!container) return;
+      const center = container.scrollLeft + container.clientWidth / 2;
+      let closestIdx = 0;
+      let minDist = Infinity;
+      slideRefs.current.forEach((slide, idx) => {
+        if (!slide) return;
+        const slideCenter = slide.offsetLeft + slide.offsetWidth / 2;
+        const dist = Math.abs(center - slideCenter);
+        if (dist < minDist) {
+          minDist = dist;
+          closestIdx = idx;
+        }
+      });
+      setActiveMediaIndex((prev) => (prev === closestIdx ? prev : closestIdx));
+    });
+  }, [mediaURLs.length]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+      }
+    };
+  }, []);
 
   const effectiveLogo = resolveUserLogoUrl(sponsorLogo, userProfile);
   const effectiveName = sponsorName || (userProfile ? resolvePublisherDisplayName({ profile: userProfile, email: sponsorEmail }) : undefined);
@@ -203,58 +277,80 @@ const AdPreviewCard: React.FC<AdPreviewCardProps> = ({
         </>
       )}
 
-      {/* Media Preview (only if there are media URLs) */}
-      {mediaURLs.length > 0 && (
+      {/* Media Preview (single rounded frame or usual multi-media grid / segmented top indicator, no arrows) */}
+      {mediaURLs.length === 1 && (
         <div
           ref={mediaContainerRef}
           className={`${styles.mediaRowContainer} ${isFirstVideo ? styles.mediaRowVideoDefault : styles.mediaRowSquareDefault}`}
         >
-          {mediaURLs.map((url, index) => {
-            const file = mediaFiles[index];
-            const isItemVideo = file
-              ? file.type.startsWith("video/") || /\.(mp4|webm|mov|avi|mkv|3gp)$/i.test(file.name)
-              : /\.(mp4|webm|mov|avi|mkv|3gp|m3u8)$/i.test(url);
+          <div className={styles.mediaRowItem}>
+            {isVideoSlideAt(0, mediaURLs[0]) ? (
+              <video
+                src={mediaURLs[0]}
+                autoPlay
+                loop
+                muted
+                controls
+                playsInline
+                onLoadedMetadata={(e) => {
+                  const v = e.currentTarget;
+                  if (v.videoWidth && v.videoHeight) {
+                    const rawRatio = v.videoWidth / v.videoHeight;
+                    setBaseAspectRatio(Math.min(Math.max(rawRatio, 0.8), 1.777));
+                  }
+                }}
+              />
+            ) : (
+              <img
+                src={mediaURLs[0]}
+                alt={adContent || "Ad Preview"}
+                onLoad={(e) => {
+                  const img = e.currentTarget;
+                  if (img.naturalWidth && img.naturalHeight) {
+                    const rawRatio = img.naturalWidth / img.naturalHeight;
+                    setBaseAspectRatio(Math.min(Math.max(rawRatio, 0.8), 1.777));
+                  }
+                }}
+              />
+            )}
+          </div>
+        </div>
+      )}
 
-            return (
-              <div key={`${url}-${index}`} className={styles.mediaRowItem}>
-                {isItemVideo ? (
-                  <video
-                    src={url}
-                    autoPlay
-                    loop
-                    muted
-                    controls
-                    playsInline
-                    onLoadedMetadata={(e) => {
-                      if (index === 0) {
-                        const v = e.currentTarget;
-                        if (v.videoWidth && v.videoHeight) {
-                          const rawRatio = v.videoWidth / v.videoHeight;
-                          const clamped = Math.min(Math.max(rawRatio, 0.8), 1.777);
-                          setBaseAspectRatio(clamped);
-                        }
-                      }
-                    }}
-                  />
-                ) : (
-                  <img
-                    src={url}
-                    alt={adContent || "Ad Preview"}
-                    onLoad={(e) => {
-                      if (index === 0) {
-                        const img = e.currentTarget;
-                        if (img.naturalWidth && img.naturalHeight) {
-                          const rawRatio = img.naturalWidth / img.naturalHeight;
-                          const clamped = Math.min(Math.max(rawRatio, 0.8), 1.777);
-                          setBaseAspectRatio(clamped);
-                        }
-                      }
-                    }}
-                  />
-                )}
-              </div>
-            );
-          })}
+      {mediaURLs.length > 1 && (
+        <div className={styles.multiMediaPreviewWrap}>
+          <AsymmetricMediaGrid
+            variant="compact"
+            mediaUrls={mediaURLs}
+            activeIndex={activeMediaIndex}
+            containerRef={mediaContainerRef}
+            isVideoUrl={(url) => /\.(mp4|webm|mov|avi|mkv|3gp|m3u8)$/i.test(url.split("?")[0])}
+            onScroll={handleMultiScroll}
+            onScrollToSlide={scrollToSlide}
+            cellRefCallback={(idx, el) => {
+              slideRefs.current[idx] = el;
+            }}
+            onCellClick={(idx) => scrollToSlide(idx)}
+            renderCellContent={(cell) =>
+              isVideoSlideAt(cell.index, cell.url) ? (
+                <video
+                  src={cell.url}
+                  loop
+                  muted
+                  playsInline
+                  controls={cell.index === activeMediaIndex}
+                  className={styles.multiMediaEl}
+                />
+              ) : (
+                <img
+                  src={cell.url}
+                  alt={`${adContent || "Ad Preview"} ${cell.index + 1}`}
+                  draggable={false}
+                  className={styles.multiMediaEl}
+                />
+              )
+            }
+          />
         </div>
       )}
 

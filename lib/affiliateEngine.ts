@@ -155,7 +155,7 @@ async function recoverOrphanedAffiliateProcessingKeys(
 
 /**
  * Computes each active affiliate's equal share from the fixed 1.8% affiliate pool
- * (10% of the 18% platform fee), rounded to 4 decimals so small slices (e.g. ₦25 * 0.018 / 2 = 0.225)
+ * (10% of the 18% platform fee), rounded to 4 decimals so small slices (e.g. ₦35 * 0.018 / 2 = 0.315)
  * are never truncated to 0.
  * Net platform reserve remains 16.2% (82% max earner + 1.8% affiliates + 16.2% company = 100%).
  */

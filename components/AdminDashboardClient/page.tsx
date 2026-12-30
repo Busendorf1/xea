@@ -25,6 +25,7 @@ const AdminMasterStatementTab = dynamic(() => import("./AdminMasterStatementTab"
 const AdminReconciliationTab = dynamic(() => import("./AdminReconciliationTab"), { ssr: false, loading: tabLoading });
 const AdminOverviewTab = dynamic(() => import("./AdminOverviewTab"), { ssr: false, loading: tabLoading });
 const AdminDirectPostTab = dynamic(() => import("./AdminDirectPostTab"), { ssr: false, loading: tabLoading });
+const AdminAdCreditsTab = dynamic(() => import("./AdminAdCreditsTab"), { ssr: false, loading: tabLoading });
 const AdminSendNotificationsTab = dynamic(() => import("./AdminSendNotificationsTab"), { ssr: false, loading: tabLoading });
 const AdminQueuesTab = dynamic(() => import("./AdminQueuesTab"), { ssr: false, loading: tabLoading });
 const AdminCampaignInsightsTab = dynamic(() => import("./AdminCampaignInsightsTab"), { ssr: false, loading: tabLoading });
@@ -265,6 +266,12 @@ export default function AdminDashboardClient({ session, adminRole }: AdminDashbo
               }
               renderPagination={renderPagination}
             />
+          )}
+
+          {s.activeTab === "ad-credits" && (
+            <ErrorBoundary label="Ad credits manager">
+              <AdminAdCreditsTab />
+            </ErrorBoundary>
           )}
 
           {s.activeTab === "direct-post" && (

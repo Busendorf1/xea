@@ -76,9 +76,9 @@ describe("Decontainerized UI, live cache size, per-login sessions, 24h expiry & 
     expect(await isSessionRevokedEdge("user@paayh.com", expiredLoginAt)).toBe(true);
   });
 
-  it("configures Auth0 1h inactivity + 24h absolute expiry, logout session closing, and 1h idle hook", () => {
+  it("configures Auth0 24h inactivity + 24h absolute expiry, logout session closing, and 24h session hook", () => {
     const auth0Src = fs.readFileSync(path.join(process.cwd(), "lib/auth0.ts"), "utf8");
-    expect(auth0Src).toContain("inactivityDuration: 60 * 60");
+    expect(auth0Src).toContain("inactivityDuration: 60 * 60 * 24");
     expect(auth0Src).toContain("absoluteDuration: 60 * 60 * 24");
 
     const logoutSrc = fs.readFileSync(path.join(process.cwd(), "app/auth/logout/route.ts"), "utf8");
@@ -88,7 +88,7 @@ describe("Decontainerized UI, live cache size, per-login sessions, 24h expiry & 
       path.join(process.cwd(), "lib/hooks/useSessionHeartbeat.ts"),
       "utf8"
     );
-    expect(hbSrc).toContain("WEB_INACTIVITY_TIMEOUT_MS = 60 * 60 * 1000");
+    expect(hbSrc).toContain("WEB_INACTIVITY_TIMEOUT_MS = 24 * 60 * 60 * 1000");
     expect(hbSrc).toContain("paayh_last_web_activity_at");
     expect(hbSrc).toContain("SESSION_INACTIVE");
     expect(hbSrc).toContain("SESSION_EXPIRED");

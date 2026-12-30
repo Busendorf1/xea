@@ -599,7 +599,12 @@ export default function HelpCenter({
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        return { ok: false, error: json?.error || t("help.submitFailed", "Failed to submit. Please try again.") };
+        return {
+          ok: false,
+          code: typeof json?.code === "string" ? json.code : undefined,
+          retryAfter: typeof json?.retryAfter === "number" ? json.retryAfter : undefined,
+          error: json?.error || t("help.submitFailed", "Failed to submit. Please try again."),
+        };
       }
       if (json?.ticket) {
         setTickets((prev) => prev.map((row) => (row.id === ticketId ? { ...row, ...json.ticket } : row)));

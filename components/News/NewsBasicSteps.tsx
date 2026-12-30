@@ -2,7 +2,7 @@
 
 import React from "react";
 import { motion } from "framer-motion";
-import { AlertCircle } from "lucide-react";
+import { AlertCircle, AlertOctagon } from "lucide-react";
 import { useI18n } from "@/lib/i18n/I18nProvider";
 import { formatUiTemplate } from "@/lib/i18n/dictionaries";
 import Button from "@/components/ui/Button";
@@ -22,7 +22,7 @@ export function RestrictedAccountCard({ restriction }: { restriction: AdAccountR
   return (
     <div translate="no" lang="en" dir="ltr" className={`${basicStyles.disabledAccountCard} notranslate`}>
       <div className={basicStyles.disabledAccountIcon}>
-        
+        <AlertOctagon size={26} aria-hidden="true" />
       </div>
       <h2 className={basicStyles.disabledAccountTitle}>
         Advertising &amp; Highlight Account Disabled

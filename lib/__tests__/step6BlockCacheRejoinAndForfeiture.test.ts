@@ -517,6 +517,7 @@ describe("Step 6 — Edge user-action routing & profileRead.ts rejoin without de
         },
         "../_shared/crypto.ts": { decryptProfilePIIEdge: async (u: any) => u },
         "../_shared/phoneFormat.ts": { maskPhoneNumberUnifiedEdge: (p: string) => p },
+        "../_shared/adCreditCache.ts": { invalidateUserAdCreditEdge: vi.fn(async () => {}) },
         "../_shared/rateLimit.ts": {
           checkEdgeRateLimit: async () => ({ allowed: true, retryAfter: 0 }),
           upstashPipeline,
@@ -1247,6 +1248,7 @@ describe("Step 6 — Forfeiture ordering, Edge if(!user) guard, Cron & Dashboard
         },
         "../_shared/crypto.ts": { decryptProfilePIIEdge: async (u: any) => u },
         "../_shared/phoneFormat.ts": { maskPhoneNumberUnifiedEdge: (p: string) => p },
+        "../_shared/adCreditCache.ts": { invalidateUserAdCreditEdge: vi.fn(async () => {}) },
         "../_shared/rateLimit.ts": {
           checkEdgeRateLimit: async () => ({ allowed: true, retryAfter: 0 }),
           upstashPipeline: profPipe,

@@ -49,8 +49,9 @@
   padding: clamp(0.36rem, 0.68vh, 0.58rem) clamp(0.75rem, 1vw, 1.05rem);
   margin: 0;
   font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
-  font-size: clamp(0.78rem, 0.86vw, var(--font-size-base));
-  line-height: 1.22;
+  font-size: clamp(var(--font-size-sm), 0.92vw, var(--font-size-md));
+  font-weight: var(--font-weight-regular, 400);
+  line-height: var(--line-height-normal, 1.5);
   color: var(--modal-ink, var(--foreground));
   cursor: pointer;
   display: flex;

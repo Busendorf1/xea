@@ -4,6 +4,7 @@ import { evictAdFromRedisCategoryPoolsEdge } from "../_shared/categoryPool.ts";
 import { AFFILIATE_EMAILS, errorResponse, jsonResponse } from "../_shared/cors.ts";
 import { checkAndInsertEdgeMilestoneNotifications } from "../_shared/milestoneNotifications.ts";
 import { checkEdgeRateLimit, upstashPipeline } from "../_shared/rateLimit.ts";
+import { dbAcquireReplayGuard } from "../_shared/replayGuardDb.ts";
 import { resolveUserIdByEmailEdge } from "../_shared/userIdResolver.ts";
 
 export type EdgeFeedProgressBurnStatus = "ok" | "duplicate" | "unavailable";
@@ -30,32 +31,68 @@ function isCampaignProdEdge(): boolean {
 
 export async function tryBurnSeenFeedProgressWithStatus(
   token: string,
+  // deno-lint-ignore no-explicit-any
+  supabase?: any,
+  outMeta?: { usedDb?: boolean; owner?: string },
 ): Promise<EdgeFeedProgressBurnStatus> {
   if (!token) return "unavailable";
-  if (!isCampaignRedisConfigured()) {
-    return isCampaignProdEdge() ? "unavailable" : "ok";
-  }
+  let tokenHash = "";
   try {
     const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
-    const tokenHash = Array.from(new Uint8Array(buf))
+    tokenHash = Array.from(new Uint8Array(buf))
       .map((b) => b.toString(16).padStart(2, "0"))
       .join("");
-    // EX 7500 matches POST /api/monetize & POST /api/earn 2h token lifetime + 5m clock skew.
-    // Do NOT burn used:feed_token:* here; earn-payout treats used:feed_token:* as 409 TOKEN_REPLAYED.
-    const res = await upstashPipeline([
-      ["SET", `used:feed_progress:${tokenHash}`, "1", "EX", 7500, "NX"],
-    ]);
-    if (!res || !Array.isArray(res) || res[0]?.error) {
-      return "unavailable";
-    }
-    return res[0]?.result === "OK" ? "ok" : "duplicate";
   } catch {
     return "unavailable";
   }
+  if (!tokenHash) return "unavailable";
+  const progressKey = `used:feed_progress:${tokenHash}`;
+  const tryDbFallback = async (): Promise<EdgeFeedProgressBurnStatus> => {
+    if (!supabase || typeof supabase.rpc !== "function") return "unavailable";
+    const owner = crypto.randomUUID();
+    const dbRes = await dbAcquireReplayGuard(supabase, {
+      setNx: [{ key: progressKey, value: owner, ttlSeconds: 7500 }],
+    });
+    if (dbRes.ok) {
+      if (outMeta) {
+        outMeta.usedDb = true;
+        outMeta.owner = owner;
+      }
+      return "ok";
+    }
+    return dbRes.unavailable ? "unavailable" : "duplicate";
+  };
+  if (!isCampaignRedisConfigured()) {
+    return isCampaignProdEdge() ? await tryDbFallback() : "ok";
+  }
+  try {
+    // EX 7500 matches POST /api/monetize & POST /api/earn 2h token lifetime + 5m clock skew.
+    // Do NOT burn used:feed_token:* here; earn-payout treats used:feed_token:* as 409 TOKEN_REPLAYED.
+    const res = await upstashPipeline([
+      ["SET", progressKey, "1", "EX", 7500, "NX"],
+    ]);
+    const entry = Array.isArray(res) && res.length >= 1 ? res[0] : null;
+    if (
+      !entry ||
+      typeof entry !== "object" ||
+      Array.isArray(entry) ||
+      Boolean((entry as { error?: unknown }).error) ||
+      !("result" in entry)
+    ) {
+      return await tryDbFallback();
+    }
+    return (entry as { result?: unknown }).result === "OK" ? "ok" : "duplicate";
+  } catch {
+    return await tryDbFallback();
+  }
 }
 
-export async function tryBurnSeenFeedProgress(token: string): Promise<boolean> {
-  return (await tryBurnSeenFeedProgressWithStatus(token)) === "ok";
+export async function tryBurnSeenFeedProgress(
+  token: string,
+  // deno-lint-ignore no-explicit-any
+  supabase?: any,
+): Promise<boolean> {
+  return (await tryBurnSeenFeedProgressWithStatus(token, supabase)) === "ok";
 }
 
 let warnedFeedEarnSecretFallback = false;

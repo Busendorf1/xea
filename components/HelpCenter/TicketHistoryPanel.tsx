@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useI18n } from "@/lib/i18n/I18nProvider";
 import { useInlineTranslation } from "@/components/ui/useInlineTranslation";
 import type { HelpTicketEventRecord, HelpTicketRecord } from "@/lib/helpcenter/constants";
@@ -55,8 +55,55 @@ interface TicketHistoryPanelProps {
   loading: boolean;
   error: string | null;
   statusLabel: (status: string) => string;
-  onReplySubmit: (ticketId: string, message: string) => Promise<{ ok: boolean; error?: string }>;
+  onReplySubmit: (
+    ticketId: string,
+    message: string
+  ) => Promise<{ ok: boolean; error?: string; code?: string; retryAfter?: number }>;
   onReopen: (ticketId: string) => Promise<{ ok: boolean; error?: string }>;
+}
+
+const FOLLOWUP_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+
+function formatCooldownRemaining(remainingMs: number): string {
+  const hours = Math.floor(remainingMs / 3_600_000);
+  const mins = Math.max(1, Math.ceil((remainingMs % 3_600_000) / 60_000));
+  return hours > 0 ? `${hours}h ${mins}m` : `${mins}m`;
+}
+
+function getFollowUpCooldownLabel(
+  ticket: HelpTicketRecord,
+  events: HelpTicketEventRecord[],
+  nowMs: number,
+  historyTruncated: boolean,
+  serverCooldownUntilMs: number | null
+): string | null {
+  if (serverCooldownUntilMs !== null && serverCooldownUntilMs > nowMs) {
+    return formatCooldownRemaining(serverCooldownUntilMs - nowMs);
+  }
+  if (historyTruncated) {
+    // Do not falsely lock when older/newer public admin actions might sit outside the loaded slice.
+    return null;
+  }
+  if (String(ticket.last_reply_by || "").toLowerCase().trim() !== "user" || !ticket.last_reply_at) {
+    return null;
+  }
+  const lastUserMs = Date.parse(ticket.last_reply_at);
+  if (!Number.isFinite(lastUserMs)) return null;
+  const remaining = lastUserMs + FOLLOWUP_COOLDOWN_MS - nowMs;
+  if (remaining <= 0) return null;
+
+  if (ticket.replied_at) {
+    const adminRepliedMs = Date.parse(ticket.replied_at);
+    if (Number.isFinite(adminRepliedMs) && adminRepliedMs > lastUserMs) return null;
+  }
+  const hasAdminActionAfter = events.some((ev) => {
+    if (ev.is_internal || ev.actor_type !== "admin") return false;
+    const evMs = Date.parse(ev.created_at);
+    return Number.isFinite(evMs) && evMs > lastUserMs;
+  });
+  if (hasAdminActionAfter) return null;
+
+  return formatCooldownRemaining(remaining);
 }
 
 export function TicketHistoryPanel({
@@ -75,9 +122,24 @@ export function TicketHistoryPanel({
   const [reopening, setReopening] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [serverCooldownUntilMs, setServerCooldownUntilMs] = useState<number | null>(null);
+
+  useEffect(() => {
+    setServerCooldownUntilMs(null);
+  }, [ticket.id, ticket.replied_at, ticket.last_reply_by]);
 
   const closed = isTicketClosed(ticket.status);
   const canReopen = isTicketResolvedOrClosed(ticket.status);
+  const followUpCooldown = !closed
+    ? getFollowUpCooldownLabel(ticket, events, nowMs, historyTruncated, serverCooldownUntilMs)
+    : null;
+
+  useEffect(() => {
+    if (!followUpCooldown) return;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [Boolean(followUpCooldown)]);
 
   const getActorLabel = (ev: HelpTicketEventRecord) => {
     if (ev.actor_type === "user") return t("help.you", "You");
@@ -119,8 +181,15 @@ export function TicketHistoryPanel({
       const res = await onReplySubmit(ticket.id, trimmed);
       if (res.ok) {
         setReplyDraft("");
+        setNowMs(Date.now());
         setActionNotice(t("help.replySent", "Reply added to ticket history."));
       } else {
+        if (res.code === "FOLLOWUP_COOLDOWN") {
+          const secs = Math.max(1, Math.min(86400, Math.ceil(Number(res.retryAfter) || 86400)));
+          const now = Date.now();
+          setNowMs(now);
+          setServerCooldownUntilMs(now + secs * 1000);
+        }
         setActionError(res.error || t("help.submitFailed", "Failed to submit. Please try again."));
       }
     } finally {
@@ -228,14 +297,20 @@ export function TicketHistoryPanel({
             className={styles.textareaField}
             maxLength={2000}
             rows={3}
-            placeholder={t("help.replyPlaceholder", "Add more details or respond to support...")}
+            placeholder={
+              followUpCooldown
+                ? `Next follow-up available in ${followUpCooldown} unless support responds first.`
+                : t("help.replyPlaceholder", "Add more details or respond to support...")
+            }
             value={replyDraft}
-            disabled={sending}
+            disabled={sending || Boolean(followUpCooldown)}
             onChange={(e) => setReplyDraft(e.target.value)}
           />
           <div className={styles.replyFormActions}>
             <span className={styles.sectionHint}>
-              {t("help.historyKeptNote", "Full request history stays visible here.")}
+              {followUpCooldown
+                ? `1 follow-up per 24h while waiting for support (${followUpCooldown} left).`
+                : t("help.historyKeptNote", "Full request history stays visible here.")}
             </span>
             <div className={styles.headerActions}>
               {canReopen && (
@@ -251,7 +326,7 @@ export function TicketHistoryPanel({
               <button
                 type="submit"
                 className={styles.primaryBtn}
-                disabled={sending || !replyDraft.trim()}
+                disabled={sending || Boolean(followUpCooldown) || !replyDraft.trim()}
               >
                 {sending ? t("help.sending", "Sending...") : t("help.sendReply", "Send Reply")}
               </button>

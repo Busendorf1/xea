@@ -5,6 +5,7 @@ import {
   interleaveBiddedAndStandardAds,
   rankAndSpaceAds,
 } from "./targetingRank.ts";
+import { isViewerMonetizedAccountEdge } from "./adCredits.ts";
 import {
   isLocationHashValueEdge,
   matchesHashedLocationTokenEdge,
@@ -37,6 +38,8 @@ export interface ViewerTargetingProfile {
   personality?: string[] | string | null;
   employment?: string | null;
   employment_status?: string | null;
+  monetized?: boolean | string | null;
+  monetization_clicks?: number | null;
 }
 
 export interface CampaignCandidate {
@@ -92,6 +95,9 @@ export interface CampaignCandidate {
   scheduled_end_at?: string | null;
   completed_at?: string | null;
   is_paused?: boolean | null;
+  is_ad_credit_campaign?: boolean | null;
+  unmonetized_only?: boolean | null;
+  ad_credit_id?: string | null;
   [key: string]: unknown;
 }
 
@@ -303,6 +309,14 @@ export function evaluateAdTargeting(
   const plan = computeCampaignBroadeningPlanEdge(ad);
   if (plan.isScheduledFuture) {
     return { eligible: false, isStrictMatch: false, relevanceScore: 0, matchedDimensions, reason: "scheduled_future" };
+  }
+  if (plan.isExpiredPlatformPost) {
+    return { eligible: false, isStrictMatch: false, relevanceScore: 0, matchedDimensions, reason: "expired" };
+  }
+
+  const isCreditOnlyAd = ad.is_ad_credit_campaign === true || ad.unmonetized_only === true;
+  if (isCreditOnlyAd && (!viewer || isViewerMonetizedAccountEdge(viewer))) {
+    return { eligible: false, isStrictMatch: false, relevanceScore: 0, matchedDimensions, reason: "unmonetized_only" };
   }
 
   if (!viewer) {

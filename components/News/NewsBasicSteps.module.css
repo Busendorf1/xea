@@ -133,13 +133,15 @@
 /* Info Callout */
 .infoCallout {
   margin-bottom: 12px;
-  padding: 10px 12px;
-  border-radius: var(--radius-inner, 12px);
-  background-color: var(--surface-elevated, var(--card-bg));
-  border: 1px solid var(--card-border);
+  max-width: 540px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background-color: var(--hl-surface-muted, #f4f4f2);
+  border: 1px solid var(--hl-border, var(--card-border));
   font-size: var(--font-size-sm, 0.8125rem);
   color: var(--text-muted);
   line-height: var(--line-height-normal, 1.5);
+  overflow-wrap: anywhere;
 }
 
 .infoCalloutStrong {
@@ -153,10 +155,11 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  border: 1.5px dashed var(--card-border);
-  border-radius: var(--radius-inner, 12px);
-  background-color: var(--surface-elevated, var(--card-bg));
-  padding: 2.5rem 1.5rem;
+  max-width: 540px;
+  border: 1.5px dashed var(--hl-border-strong, var(--card-border));
+  border-radius: 14px;
+  background-color: var(--hl-surface-inset, #f7f7f5);
+  padding: 2.25rem 1.5rem;
   cursor: pointer;
   transition: border-color 0.2s ease, background-color 0.2s ease;
   box-sizing: border-box;

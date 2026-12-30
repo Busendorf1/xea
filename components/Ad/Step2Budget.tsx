@@ -4,9 +4,17 @@ import React, { useEffect, useState } from "react";
 import { Info, AlertCircle, CheckCircle2 } from "lucide-react";
 import { useI18n } from "@/lib/i18n/I18nProvider";
 import { formatUiTemplate } from "@/lib/i18n/dictionaries";
+import Switch from "@/components/ui/Switch";
 import LocationSelector from "../LocationSelector";
 import type { AdCapacityAssessment } from "@/lib/hooks/useAdCapacityCheck";
 import { clampFrequencyCap } from "@/lib/ads/frequencyCap";
+import { computeAdCreditReachSummary, type UserAdCreditRecord } from "@/lib/ads/adCredits";
+import {
+  ATTENTION_PRESETS,
+  ATTENTION_SLIDER_MAX_POS,
+  attentionsToSliderPos,
+  sliderPosToAttentions,
+} from "./adStageHelpers";
 import { AdFormSelections, normalizePrivacySafeCapacity } from "./types";
 import Step2DemographicsCard from "./Step2DemographicsCard";
 import Step2ScheduleAndFrequency from "./Step2ScheduleAndFrequency";
@@ -28,6 +36,14 @@ interface Step2BudgetProps {
   onRetryCapacity?: () => void;
   hasSetAttentions?: boolean;
   onAttentionsTouched?: () => void;
+  adCredit?: UserAdCreditRecord | null;
+  useAdCredit?: boolean;
+  onToggleUseAdCredit?: (next: boolean) => void;
+  /** Optional layout flags used when composing the 4-stage Studio flow. */
+  hideDemographics?: boolean;
+  hideLocation?: boolean;
+  hideInlineCapacity?: boolean;
+  onlyLocation?: boolean;
 }
 
 export default function Step2Budget({
@@ -40,7 +56,21 @@ export default function Step2Budget({
   onRetryCapacity,
   hasSetAttentions = true,
   onAttentionsTouched,
+  adCredit = null,
+  useAdCredit = false,
+  onToggleUseAdCredit,
+  hideDemographics = false,
+  hideLocation = false,
+  hideInlineCapacity = false,
+  onlyLocation = false,
 }: Step2BudgetProps) {
+  const creditReach = adCredit
+    ? computeAdCreditReachSummary({
+        totalAttentions: Number(adCredit.total_attentions),
+        frequencyCap: Number(adCredit.frequency_cap),
+        campaignDays: Number(adCredit.campaign_days),
+      })
+    : null;
   const { t } = useI18n();
   const [freqInputText, setFreqInputText] = useState<string>(
     String(clampFrequencyCap(formSelections.userFrequencyCap, 1))
@@ -82,6 +112,7 @@ export default function Step2Budget({
   };
 
   const safeCap = hasSetAttentions ? normalizePrivacySafeCapacity(capacity) : null;
+  const isCreditMode = Boolean(useAdCredit && adCredit);
   const isTelemetryOffline = Boolean(safeCap && !safeCap.telemetryAvailable);
   const boxVariant =
     !safeCap || isTelemetryOffline
@@ -98,13 +129,113 @@ export default function Step2Budget({
       ? styles.capacityBadgeTight
       : styles.capacityBadgeAvailable;
 
+  const formatPresetLabel = (val: number) =>
+    val >= 1_000 ? `${val / 1_000}K` : String(val);
+
+  const locationCard = (
+    <div className={styles.modernSectionCard}>
+      <div className={styles.modernSectionHeader}>
+        <span className={styles.modernSectionTitle}>{t("ad.targetLocation", "Target Location")}</span>
+        <span className={styles.modernSectionBadge}>
+          {formSelections.targetLocations && formSelections.targetLocations.length > 0
+            ? formatUiTemplate(t("ad.locationsCount", "{count} locations"), {
+                count: formSelections.targetLocations.length,
+              })
+            : formSelections.state ||
+              formSelections.country ||
+              t("form.allLocations", "All locations")}
+        </span>
+      </div>
+      <div className={styles.modernSectionBody}>
+        <LocationSelector
+          country={formSelections.country}
+          state={formSelections.state}
+          location={formSelections.province}
+          multiLocation={true}
+          multiLocations={formSelections.targetLocations || []}
+          onChange={({ country, state, location, multiLocations }) =>
+            setFormSelections((prev) => ({
+              ...prev,
+              country: country || "",
+              state: state || "",
+              province:
+                multiLocations && multiLocations.length > 0
+                  ? multiLocations.join("; ")
+                  : location || "",
+              targetLocations: multiLocations || [],
+            }))
+          }
+          cityLabel="City / LGA / District"
+        />
+
+        {!hideInlineCapacity &&
+          hasSetAttentions &&
+          (Boolean(formSelections.country) ||
+            Boolean(formSelections.state) ||
+            Boolean(formSelections.province) ||
+            (formSelections.targetLocations && formSelections.targetLocations.length > 0)) &&
+          (checkingCapacity && !safeCap ? (
+            <div className={step2Styles.capacityCheckingPill}>
+              <Info size={14} />
+              <span>{t("ad.checkingAvailability", "Checking reach for this location...")}</span>
+            </div>
+          ) : safeCap ? (
+            <div
+              className={`${styles.capacityStatusBox} ${boxVariant}`}
+              role="status"
+              aria-live="polite"
+            >
+              <div className={styles.capacityStatusHeaderRow}>
+                {!isTelemetryOffline ? (
+                  <span className={`${styles.capacityBadgePill} ${badgeVariant}`}>
+                    {safeCap.availability === "unavailable" ? (
+                      <AlertCircle size={12} />
+                    ) : safeCap.availability === "tight" ? (
+                      <Info size={12} />
+                    ) : (
+                      <CheckCircle2 size={12} />
+                    )}
+                    <span>{safeCap.badgeLabel}</span>
+                  </span>
+                ) : (
+                  <span className={styles.capacityOfflineLabel}>
+                    <Info size={14} />
+                    <span>{t("ad.availCheck", "Location Reach")}</span>
+                  </span>
+                )}
+                {checkingCapacity && (
+                  <span className={styles.capacityUpdatingText}>
+                    {t("common.updating", "Updating...")}
+                  </span>
+                )}
+              </div>
+              <span>
+                {isTelemetryOffline
+                  ? safeCap.message
+                  : safeCap.locationAdvice ||
+                    (safeCap.availability === "available"
+                      ? "Reach available here."
+                      : safeCap.message)}
+              </span>
+            </div>
+          ) : null)}
+      </div>
+    </div>
+  );
+
+  if (onlyLocation) {
+    return locationCard;
+  }
+
   return (
     <>
-      <Step2DemographicsCard
-        formSelections={formSelections}
-        setFormSelections={setFormSelections}
-        toggleEmploymentStatus={toggleEmploymentStatus}
-      />
+      {!hideDemographics && (
+        <Step2DemographicsCard
+          formSelections={formSelections}
+          setFormSelections={setFormSelections}
+          toggleEmploymentStatus={toggleEmploymentStatus}
+        />
+      )}
 
       {/* Budget & Delivery */}
       <div className={styles.modernSectionCard}>
@@ -118,106 +249,178 @@ export default function Step2Budget({
           </span>
         </div>
         <div className={styles.modernSectionBody}>
-          <div className={styles.formGroup}>
-            <label
-              htmlFor="impression-input"
-              className={`${step2Styles.labelBlock} ${styles.fieldLabelBold}`}
+          {adCredit && creditReach && (
+            <div
+              className={`${styles.capacityStatusBox} ${styles.capacityStatusAvailable}`}
+              style={{ marginBottom: 14 }}
             >
-              {t("ad.targetAttentions", "Target Attentions")}
-            </label>
-            <div className={step2Styles.impressionStack}>
-              <input
-                type="range"
-                id="impression"
-                min={100}
-                max={10000}
-                step={1}
-                value={Math.max(
-                  100,
-                  Math.min(10000, formSelections.impressions || 100)
-                )}
-                onChange={(e) => {
-                  onAttentionsTouched?.();
-                  setFormSelections((prev) => ({
-                    ...prev,
-                    impressions: parseInt(e.target.value, 10) || 100,
-                  }));
-                }}
-                className={step2Styles.impressionSliderFull}
-              />
-              <div className={step2Styles.impressionInputRow}>
+              <div className={styles.capacityStatusHeaderRow}>
+                <span className={`${styles.capacityBadgePill} ${styles.capacityBadgeAvailable}`}>
+                  <CheckCircle2 size={12} />
+                  <span>Free Ad Credit</span>
+                </span>
+                <label className={step2Styles.creditSwitchLabel}>
+                  <span>Use credit on this ad</span>
+                  <Switch
+                    size="sm"
+                    checked={Boolean(useAdCredit)}
+                    onChange={(next) => onToggleUseAdCredit?.(next)}
+                    ariaLabel="Use free ad credit on this ad"
+                  />
+                </label>
+              </div>
+              <span>
+                {creditReach.totalAttentions.toLocaleString()} attentions ·{" "}
+                {creditReach.frequencyCap}x frequency cap · {creditReach.campaignDays} day
+                {creditReach.campaignDays === 1 ? "" : "s"} (~
+                {creditReach.estimatedUniqueReach.toLocaleString()} unmonetized users).
+              </span>
+              <p className={styles.capacityGuidanceText}>
+                One-time, single ad (must be exhausted at once). Shown exclusively to unmonetized users. Non-withdrawable.
+                {adCredit.expires_at
+                  ? ` Expires ${new Date(adCredit.expires_at).toLocaleDateString("en-US", {
+                      month: "short",
+                      day: "numeric",
+                      year: "numeric",
+                      timeZone: "UTC",
+                    })}.`
+                  : ""}
+              </p>
+            </div>
+          )}
+          <fieldset
+            disabled={Boolean(useAdCredit && adCredit)}
+            className={`${step2Styles.budgetFieldset} ${
+              useAdCredit && adCredit ? step2Styles.budgetFieldsetDisabled : ""
+            }`}
+          >
+            <div className={styles.formGroup}>
+              <div className={step2Styles.freqHeaderRow}>
+                <label
+                  htmlFor="impression-input"
+                  className={`${step2Styles.labelBlock} ${styles.fieldLabelBold} ${step2Styles.labelNoMargin}`}
+                >
+                  {t("ad.targetAttentions", "Target Attentions")}
+                </label>
+                <span className={step2Styles.freqValueBadge}>
+                  {(formSelections.impressions || 0).toLocaleString()}
+                </span>
+              </div>
+              <div className={step2Styles.impressionStack}>
                 <input
-                  type="number"
-                  id="impression-input"
-                  min={100}
-                  max={5000000}
-                  value={formSelections.impressions || ""}
+                  type="range"
+                  id="impression"
+                  min={0}
+                  max={ATTENTION_SLIDER_MAX_POS}
+                  step={1}
+                  value={attentionsToSliderPos(formSelections.impressions || 100)}
                   onChange={(e) => {
                     onAttentionsTouched?.();
-                    const raw = e.target.value;
-                    if (raw === "") {
-                      setFormSelections((prev) => ({
-                        ...prev,
-                        impressions: 0,
-                      }));
-                      return;
-                    }
-                    let val = parseInt(raw, 10);
-                    if (isNaN(val)) val = 0;
-                    if (val > 5000000) val = 5000000;
                     setFormSelections((prev) => ({
                       ...prev,
-                      impressions: val,
+                      impressions: sliderPosToAttentions(Number(e.target.value)),
                     }));
                   }}
-                  className={step2Styles.impressionInput}
+                  className={step2Styles.impressionSliderFull}
+                  aria-label="Target attentions slider"
                 />
-              </div>
-              <p className={step2Styles.hintText}>{t("ad.minAttentionsHint", "Minimum 100 attentions.")}</p>
-
-              {hasSetAttentions && checkingCapacity && !capacity && (
-                <div className={step2Styles.capacityCheckingPill}>
-                  <Info size={14} />
-                  <span>{t("ad.checkingAvailability", "Checking audience availability...")}</span>
-                </div>
-              )}
-
-              {safeCap && (
-                <div
-                  className={`${styles.capacityStatusBox} ${boxVariant}`}
-                  role="status"
-                  aria-live="polite"
-                >
-                  <div className={styles.capacityStatusHeaderRow}>
-                    {!isTelemetryOffline ? (
-                      <span
-                        className={`${styles.capacityBadgePill} ${badgeVariant}`}
+                <div className={step2Styles.freqPresetRow}>
+                  {ATTENTION_PRESETS.map((preset) => {
+                    const active = formSelections.impressions === preset;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => {
+                          onAttentionsTouched?.();
+                          setFormSelections((prev) => ({
+                            ...prev,
+                            impressions: preset,
+                          }));
+                        }}
+                        className={`${step2Styles.freqPresetBtn} ${
+                          active ? step2Styles.freqPresetBtnActive : ""
+                        }`}
                       >
-                        {safeCap.availability === "unavailable" ? (
-                          <AlertCircle size={12} />
-                        ) : safeCap.availability === "tight" ? (
-                          <Info size={12} />
-                        ) : (
-                          <CheckCircle2 size={12} />
-                        )}
-                        <span>{safeCap.badgeLabel}</span>
-                      </span>
-                    ) : (
-                      <span className={styles.capacityOfflineLabel}>
-                        <Info size={14} />
-                        <span>{t("ad.availCheck", "Availability Check")}</span>
-                      </span>
-                    )}
+                        {formatPresetLabel(preset)}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className={step2Styles.impressionInputRow}>
+                  <span className={step2Styles.impressionInputLabel}>
+                    Or enter exact (100 – 5M)
+                  </span>
+                  <input
+                    type="number"
+                    id="impression-input"
+                    min={100}
+                    max={5000000}
+                    value={formSelections.impressions || ""}
+                    onChange={(e) => {
+                      onAttentionsTouched?.();
+                      const raw = e.target.value;
+                      if (raw === "") {
+                        setFormSelections((prev) => ({
+                          ...prev,
+                          impressions: 0,
+                        }));
+                        return;
+                      }
+                      let val = parseInt(raw, 10);
+                      if (isNaN(val)) val = 0;
+                      if (val > 5000000) val = 5000000;
+                      setFormSelections((prev) => ({
+                        ...prev,
+                        impressions: val,
+                      }));
+                    }}
+                    className={step2Styles.impressionInput}
+                  />
+                </div>
+                <p className={step2Styles.hintText}>
+                  {t("ad.minAttentionsHint", "Minimum 100 attentions.")}
+                </p>
 
-                    <div className={styles.capacityHeaderActions}>
-                      {checkingCapacity && (
-                        <span className={styles.capacityUpdatingText}>
-                          {t("common.updating", "Updating...")}
+                {!hideInlineCapacity && !isCreditMode && hasSetAttentions && checkingCapacity && !capacity && (
+                  <div className={step2Styles.capacityCheckingPill}>
+                    <Info size={14} />
+                    <span>{t("ad.checkingAvailability", "Checking audience availability...")}</span>
+                  </div>
+                )}
+
+                {!hideInlineCapacity && !isCreditMode && safeCap && (
+                  <div
+                    className={`${styles.capacityStatusBox} ${boxVariant}`}
+                    role="status"
+                    aria-live="polite"
+                  >
+                    <div className={styles.capacityStatusHeaderRow}>
+                      {!isTelemetryOffline ? (
+                        <span className={`${styles.capacityBadgePill} ${badgeVariant}`}>
+                          {safeCap.availability === "unavailable" ? (
+                            <AlertCircle size={12} />
+                          ) : safeCap.availability === "tight" ? (
+                            <Info size={12} />
+                          ) : (
+                            <CheckCircle2 size={12} />
+                          )}
+                          <span>{safeCap.badgeLabel}</span>
+                        </span>
+                      ) : (
+                        <span className={styles.capacityOfflineLabel}>
+                          <Info size={14} />
+                          <span>{t("ad.availCheck", "Availability Check")}</span>
                         </span>
                       )}
-                      {isTelemetryOffline &&
-                        onRetryCapacity &&
-                        !checkingCapacity && (
+
+                      <div className={styles.capacityHeaderActions}>
+                        {checkingCapacity && (
+                          <span className={styles.capacityUpdatingText}>
+                            {t("common.updating", "Updating...")}
+                          </span>
+                        )}
+                        {isTelemetryOffline && onRetryCapacity && !checkingCapacity && (
                           <button
                             type="button"
                             onClick={onRetryCapacity}
@@ -226,108 +429,113 @@ export default function Step2Budget({
                             {t("common.retry", "Retry")}
                           </button>
                         )}
+                      </div>
                     </div>
+
+                    <span>{safeCap.message}</span>
+                    {safeCap.actionableGuidance && (
+                      <p className={styles.capacityGuidanceText}>
+                        {safeCap.actionableGuidance}
+                      </p>
+                    )}
                   </div>
-
-                  <span>{safeCap.message}</span>
-                  {safeCap.actionableGuidance && (
-                    <p className={styles.capacityGuidanceText}>
-                      {safeCap.actionableGuidance}
-                    </p>
-                  )}
-                </div>
-              )}
+                )}
+              </div>
             </div>
-          </div>
 
-          <div className={styles.formGroup}>
-            <label
-              className={`${step2Styles.labelBlock} ${styles.fieldLabelBold}`}
-            >
-              {t("ad.durationDays", "Duration (Days)")}
-            </label>
-            <input
-              type="number"
-              min={1}
-              max={90}
-              value={daysInputText}
-              onChange={(e) => {
-                const raw = e.target.value;
-                setDaysInputText(raw);
-                if (raw.trim() === "") return;
-                const val = parseInt(raw, 10);
-                if (!Number.isFinite(val)) return;
-                const nextDays = Math.min(90, Math.max(1, val));
-                if (val > 90) {
-                  setDaysInputText(String(nextDays));
-                }
-                setFormSelections((prev) => ({
-                  ...prev,
-                  campaignDays: nextDays,
-                }));
-              }}
-              onBlur={() => {
-                const val = parseInt(daysInputText, 10);
-                const normalized = Number.isFinite(val)
-                  ? Math.min(90, Math.max(1, val))
-                  : 1;
-                setDaysInputText(String(normalized));
-                setFormSelections((prev) => ({
-                  ...prev,
-                  campaignDays: normalized,
-                }));
-              }}
-              className={styles.inputBox}
-              placeholder="e.g. 5"
+            <div className={styles.formGroup}>
+              <label
+                className={`${step2Styles.labelBlock} ${styles.fieldLabelBold}`}
+              >
+                {t("ad.durationDays", "Duration (Days)")}
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={90}
+                value={daysInputText}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setDaysInputText(raw);
+                  if (raw.trim() === "") return;
+                  const val = parseInt(raw, 10);
+                  if (!Number.isFinite(val)) return;
+                  const nextDays = Math.min(90, Math.max(1, val));
+                  if (val > 90) {
+                    setDaysInputText(String(nextDays));
+                  }
+                  setFormSelections((prev) => ({
+                    ...prev,
+                    campaignDays: nextDays,
+                  }));
+                }}
+                onBlur={() => {
+                  const val = parseInt(daysInputText, 10);
+                  const normalized = Number.isFinite(val)
+                    ? Math.min(90, Math.max(1, val))
+                    : 1;
+                  setDaysInputText(String(normalized));
+                  setFormSelections((prev) => ({
+                    ...prev,
+                    campaignDays: normalized,
+                  }));
+                }}
+                className={`${styles.inputBox} ${step2Styles.daysCompactInput}`}
+                placeholder="e.g. 5"
+              />
+              <p className={step2Styles.hintText}>
+                {formatUiTemplate(t("ad.dailyPaceHint", "Daily pace: ~{count} attentions/day"), {
+                  count: Math.ceil(
+                    (formSelections.impressions || 0) / formSelections.campaignDays
+                  ).toLocaleString(),
+                })}
+              </p>
+            </div>
+
+            <Step2ScheduleAndFrequency
+              formSelections={formSelections}
+              setFormSelections={setFormSelections}
+              freqInputText={freqInputText}
+              setFreqInputText={setFreqInputText}
+              handleSetFrequencyCap={handleSetFrequencyCap}
             />
-            <p className={step2Styles.hintText}>
-              {formatUiTemplate(t("ad.dailyPaceHint", "Daily pace: ~{count} attentions/day"), {
-                count: Math.ceil(
-                  (formSelections.impressions || 0) / formSelections.campaignDays
-                ).toLocaleString(),
-              })}
-            </p>
-          </div>
-
-          <Step2ScheduleAndFrequency
-            formSelections={formSelections}
-            setFormSelections={setFormSelections}
-            freqInputText={freqInputText}
-            setFreqInputText={setFreqInputText}
-            handleSetFrequencyCap={handleSetFrequencyCap}
-          />
+          </fieldset>
         </div>
       </div>
 
-      {/* Mutual Network */}
+      {/* Growth Controls: Mutual+ & Bookmarks (unified Switch rows) */}
       <div className={styles.modernSectionCard}>
         <div className={styles.modernSectionHeader}>
-          <span className={styles.modernSectionTitle}>{t("ad.mutualNetwork", "Mutual Network")}</span>
+          <span className={styles.modernSectionTitle}>{t("ad.mutualNetwork", "Mutual & Bookmarks")}</span>
           <span className={styles.modernSectionBadge}>
             {formSelections.displayMutualButton
               ? t("ad.mutualEnabled", "Mutual+ Enabled")
+              : formSelections.allowBookmark !== false
+              ? t("ad.bookmarksOn", "Bookmark On")
               : t("form.optional", "Optional")}
           </span>
         </div>
         <div className={styles.modernSectionBody}>
-          <label className={step2Styles.mutualLabel}>
-            <input
-              type="checkbox"
+          <div className={step2Styles.switchRowCard}>
+            <div className={step2Styles.switchRowText}>
+              <span className={step2Styles.switchRowTitle}>
+                Mutual+ follow button
+              </span>
+              <span className={step2Styles.inputFieldSubtext}>
+                Allow viewers to add you as a mutual directly from this ad.
+              </span>
+            </div>
+            <Switch
               checked={formSelections.displayMutualButton}
-              onChange={(e) =>
+              onChange={(checked) =>
                 setFormSelections((prev) => ({
                   ...prev,
-                  displayMutualButton: e.target.checked,
+                  displayMutualButton: checked,
                 }))
               }
+              ariaLabel={t("ad.enableMutual", "Enable Mutual+ button on this ad")}
             />
-            <span>
-              {t(
-                "ad.enableMutual",
-                "Enable \"Mutual+\" button on this ad (allow viewers to add you as mutual)"
-              )}
-            </span>
-          </label>
+          </div>
 
           {formSelections.displayMutualButton &&
             userProfile &&
@@ -347,90 +555,44 @@ export default function Step2Budget({
                 </span>
               </div>
             )}
-        </div>
-      </div>
 
-      {/* Bookmarks & 24h Lead Follow-Up (Default On across all categories) */}
-      <div className={styles.modernSectionCard}>
-        <div className={styles.modernSectionHeader}>
-          <span className={styles.modernSectionTitle}>
-            {t("ad.bookmarksTitle", "Bookmarks & 24h Reminders")}
-          </span>
-          <span className={styles.modernSectionBadge}>
-            {formSelections.allowBookmark !== false
-              ? t("ad.bookmarksOn", "Bookmark On")
-              : t("ad.bookmarksOff", "Disabled")}
-          </span>
-        </div>
-        <div className={styles.modernSectionBody}>
-          <label
-            className={`${step2Styles.mutualLabel} ${step2Styles.bookmarkCheckboxCard}`}
-          >
-            <input
-              type="checkbox"
-              aria-describedby="bookmark-allow-subtext"
-              checked={formSelections.allowBookmark !== false}
-              onChange={(e) =>
-                setFormSelections((prev) => ({
-                  ...prev,
-                  allowBookmark: e.target.checked,
-                }))
-              }
-            />
-            <span className={step2Styles.checkboxTextColumn}>
-              <span>{t("ad.allowBookmark", "Allow viewers to bookmark this ad")}</span>
+          <div className={step2Styles.switchRowCard}>
+            <div className={step2Styles.switchRowText}>
+              <span className={step2Styles.switchRowTitle}>
+                {t("ad.allowBookmark", "Allow viewers to bookmark this ad")}
+              </span>
               <span
                 id="bookmark-allow-subtext"
                 className={step2Styles.inputFieldSubtext}
               >
-                {t(
-                  "ad.allowBookmarkSub",
-                  "Turn ad saves into sales-closing opportunities. You can send messages from your ad manager to anyone who bookmarks your ad, connecting you directly with a high-intent audience to guide them toward any action you desire. Saved ads also resurface gently in viewers' feeds once every 24 hours (spaced evenly across their saved list) so bookmarks never turn into a graveyard, giving you extra exposure at no extra cost."
-                )}
+                Follow up with viewers who save your ad, with gentle 24h feed reminders at no extra cost.
               </span>
-            </span>
-          </label>
+              <details className={step2Styles.bookmarkMoreDetails}>
+                <summary className={step2Styles.bookmarkMoreSummary}>How it works</summary>
+                <p className={step2Styles.bookmarkMoreBody}>
+                  {t(
+                    "ad.allowBookmarkSub",
+                    "Turn ad saves into sales-closing opportunities. You can send messages from your ad manager to anyone who bookmarks your ad, connecting you directly with a high-intent audience to guide them toward any action you desire. Saved ads also resurface gently in viewers' feeds once every 24 hours (spaced evenly across their saved list) so bookmarks never turn into a graveyard, giving you extra exposure at no extra cost."
+                  )}
+                </p>
+              </details>
+            </div>
+            <Switch
+              checked={formSelections.allowBookmark !== false}
+              onChange={(checked) =>
+                setFormSelections((prev) => ({
+                  ...prev,
+                  allowBookmark: checked,
+                }))
+              }
+              ariaLabel={t("ad.allowBookmark", "Allow viewers to bookmark this ad")}
+              ariaDescribedBy="bookmark-allow-subtext"
+            />
+          </div>
         </div>
       </div>
 
-      {/* Target Location */}
-      <div className={styles.modernSectionCard}>
-        <div className={styles.modernSectionHeader}>
-          <span className={styles.modernSectionTitle}>{t("ad.targetLocation", "Target Location")}</span>
-          <span className={styles.modernSectionBadge}>
-            {formSelections.targetLocations &&
-            formSelections.targetLocations.length > 0
-              ? formatUiTemplate(t("ad.locationsCount", "{count} locations"), {
-                  count: formSelections.targetLocations.length,
-                })
-              : formSelections.state ||
-                formSelections.country ||
-                t("form.allLocations", "All locations")}
-          </span>
-        </div>
-        <div className={styles.modernSectionBody}>
-          <LocationSelector
-            country={formSelections.country}
-            state={formSelections.state}
-            location={formSelections.province}
-            multiLocation={true}
-            multiLocations={formSelections.targetLocations || []}
-            onChange={({ country, state, location, multiLocations }) =>
-              setFormSelections((prev) => ({
-                ...prev,
-                country: country || "",
-                state: state || "",
-                province:
-                  multiLocations && multiLocations.length > 0
-                    ? multiLocations.join("; ")
-                    : location || "",
-                targetLocations: multiLocations || [],
-              }))
-            }
-            cityLabel="Province"
-          />
-        </div>
-      </div>
+      {!hideLocation && locationCard}
     </>
   );
 }

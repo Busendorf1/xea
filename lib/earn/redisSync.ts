@@ -44,6 +44,63 @@ export async function recordEarnVelocityHistory(emailKey: string, now: number): 
   } catch {}
 }
 
+async function loadAdDetailFromDbFallback(adId: string): Promise<Record<string, any> | null> {
+  try {
+    const table = (supabaseAdmin as any)?.from?.("addsactive");
+    if (!table || typeof table.select !== "function") return null;
+    const q1 = table
+      .select(
+        "id, user_id, user_email, is_admin_post, cost_per_impression, impressions, impression_count, user_frequency_cap, mutual_targets, poll_options, is_ad_credit_campaign, unmonetized_only"
+      )
+      .eq?.("id", adId);
+    const res = typeof q1?.maybeSingle === "function" ? await q1.maybeSingle() : null;
+    if (res?.data && !res.error) return res.data as Record<string, any>;
+    if (res?.error) {
+      const q2 = table
+        .select(
+          "id, user_email, is_admin_post, cost_per_impression, impressions, impression_count, user_frequency_cap, mutual_targets, poll_options"
+        )
+        .eq?.("id", adId);
+      const fb = typeof q2?.maybeSingle === "function" ? await q2.maybeSingle() : null;
+      if (fb?.data && !fb.error) return fb.data as Record<string, any>;
+    }
+  } catch {}
+  return null;
+}
+
+function shouldHydrateAdDetailFromDb(detail: Record<string, any> | null): boolean {
+  if (!detail) return true;
+  const hasCoreFields =
+    "user_email" in detail && "cost_per_impression" in detail && "impressions" in detail;
+  if (!hasCoreFields) return true;
+  const hasCreditFlags = "is_ad_credit_campaign" in detail || "unmonetized_only" in detail;
+  const cpiNum = Number(detail.cost_per_impression ?? 0);
+  if (!hasCreditFlags && (!Number.isFinite(cpiNum) || cpiNum <= 0)) {
+    return true;
+  }
+  return false;
+}
+
+function applyAdDetailPricingFlags(
+  resolvedAdDetail: Record<string, any> | null,
+  defaults: { rawCpi: number; isPlatformPost: boolean }
+): { rawCpi: number; isPlatformPost: boolean } {
+  if (!resolvedAdDetail) return defaults;
+  const isPlatformPost = Boolean(
+    isAdminEmail(resolvedAdDetail.user_email) ||
+      resolvedAdDetail.is_admin_post ||
+      !resolvedAdDetail.cost_per_impression ||
+      Number(resolvedAdDetail.cost_per_impression) <= 0 ||
+      !resolvedAdDetail.impressions ||
+      Number(resolvedAdDetail.impressions) <= 0
+  );
+  const rawCpi =
+    resolvedAdDetail.cost_per_impression && Number(resolvedAdDetail.cost_per_impression) > 0
+      ? parseFloat(String(resolvedAdDetail.cost_per_impression))
+      : defaults.rawCpi;
+  return { rawCpi, isPlatformPost };
+}
+
 export async function checkVelocityAndAdCache(
   emailKey: string,
   adId: string,
@@ -54,14 +111,27 @@ export async function checkVelocityAndAdCache(
     deferHistoryPush?: boolean;
   }
 ): Promise<VelocityAndAdCheckResult> {
-  let rawCpi = 25.0;
+  let rawCpi = 35.0;
   let isPlatformPost = false;
   let resolvedAdDetail: Record<string, any> | null = options?.preFetchedAdDetail ?? null;
   let cachedProf: any = null;
   let liveClicksHint: number | undefined;
 
   if (!isRedisReady()) {
-    cachedProf = await getCachedProfile<any>(emailKey).catch(() => null);
+    const [profRes, dbAd] = await Promise.all([
+      getCachedProfile<any>(emailKey).catch(() => null),
+      shouldHydrateAdDetailFromDb(resolvedAdDetail)
+        ? loadAdDetailFromDbFallback(adId)
+        : Promise.resolve(null),
+    ]);
+    cachedProf = profRes;
+    if (dbAd) {
+      resolvedAdDetail = resolvedAdDetail ? { ...resolvedAdDetail, ...dbAd } : dbAd;
+    }
+    ({ rawCpi, isPlatformPost } = applyAdDetailPricingFlags(resolvedAdDetail, {
+      rawCpi,
+      isPlatformPost,
+    }));
     return { rawCpi, isPlatformPost, adDetail: resolvedAdDetail, cachedProf, liveClicks: liveClicksHint };
   }
 
@@ -86,7 +156,7 @@ export async function checkVelocityAndAdCache(
 
     if (canPipeline && prePipe) {
       prePipe.get(cooldownKey);
-      const shouldFetchAd = !resolvedAdDetail;
+      const shouldFetchAd = shouldHydrateAdDetailFromDb(resolvedAdDetail);
       if (shouldFetchAd) {
         prePipe.get(adDetailKey);
       }
@@ -119,7 +189,7 @@ export async function checkVelocityAndAdCache(
         type === "earn" ? redisConnection.lrange(historyKey, 0, 19).catch(() => []) : Promise.resolve([]),
         type === "earn" ? redisConnection.get(violationsKey).catch(() => "0") : Promise.resolve("0"),
         type === "earn" ? redisConnection.get(liveClicksKey).catch(() => null) : Promise.resolve(null),
-        !resolvedAdDetail ? redisConnection.get(adDetailKey).catch(() => null) : Promise.resolve(null),
+        shouldHydrateAdDetailFromDb(resolvedAdDetail) ? redisConnection.get(adDetailKey).catch(() => null) : Promise.resolve(null),
         getCachedProfile<any>(emailKey).catch(() => null),
       ]);
     }
@@ -131,25 +201,28 @@ export async function checkVelocityAndAdCache(
       }
     }
 
-    if (!resolvedAdDetail && cachedAd) {
+    if (cachedAd) {
       try {
-        resolvedAdDetail = JSON.parse(cachedAd);
+        const parsedCachedAd = JSON.parse(cachedAd);
+        if (parsedCachedAd && typeof parsedCachedAd === "object") {
+          resolvedAdDetail = resolvedAdDetail
+            ? { ...resolvedAdDetail, ...parsedCachedAd }
+            : parsedCachedAd;
+        }
       } catch {}
     }
 
-    if (resolvedAdDetail) {
-      isPlatformPost = Boolean(
-        isAdminEmail(resolvedAdDetail.user_email) ||
-          resolvedAdDetail.is_admin_post ||
-          !resolvedAdDetail.cost_per_impression ||
-          Number(resolvedAdDetail.cost_per_impression) <= 0 ||
-          !resolvedAdDetail.impressions ||
-          Number(resolvedAdDetail.impressions) <= 0
-      );
-      if (resolvedAdDetail.cost_per_impression && Number(resolvedAdDetail.cost_per_impression) > 0) {
-        rawCpi = parseFloat(String(resolvedAdDetail.cost_per_impression));
+    if (shouldHydrateAdDetailFromDb(resolvedAdDetail)) {
+      const dbAd = await loadAdDetailFromDbFallback(adId);
+      if (dbAd) {
+        resolvedAdDetail = resolvedAdDetail ? { ...resolvedAdDetail, ...dbAd } : dbAd;
       }
     }
+
+    ({ rawCpi, isPlatformPost } = applyAdDetailPricingFlags(resolvedAdDetail, {
+      rawCpi,
+      isPlatformPost,
+    }));
 
     const isExemptAccount = isExemptFromBarriersAndInactivity(emailKey, cachedProf);
 

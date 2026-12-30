@@ -440,6 +440,7 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
     pathname === "/api/livez" ||
     pathname === "/api/readyz" ||
     pathname.startsWith("/api/public/") ||
+    pathname.startsWith("/api/locations/") ||
     pathname.startsWith("/api/highlights") ||
     pathname.startsWith("/api/payments/kora-webhook") ||
     pathname.startsWith("/api/payments/mobile-callback") ||

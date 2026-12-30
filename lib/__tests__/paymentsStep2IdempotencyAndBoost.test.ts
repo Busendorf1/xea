@@ -45,6 +45,12 @@ function loadEdgeModule(
         handleSavedAudienceCountEdge: async () => new Response(JSON.stringify({ success: true })),
       };
     }
+    if (specifier === "./adCredits.ts") {
+      return {
+        handleGetAdCreditEdge: async () => new Response(JSON.stringify({ credit: null, reachSummary: null })),
+        handleSubmitAdCreditAdEdge: async () => new Response(JSON.stringify({ success: true })),
+      };
+    }
     const sharedFallback = resolveNewEdgeSharedFallback(relPath, specifier);
     if (sharedFallback) return sharedFallback;
     throw new Error(`Unexpected import in ${relPath}: ${specifier}`);
@@ -1232,7 +1238,11 @@ describe("Step 2 (P0-4, P0-5, P0-6) — unified cross-backend op_reference idemp
       const refundSpy = opts.refundSpy ?? vi.fn(async () => ({ success: true }));
       const paymentRows = opts.paymentRows ?? new Map<string, any>();
 
-      vi.doMock("@/lib/redis", () => ({ default: redis, isRedisReady: () => opts.redisReady }));
+      vi.doMock("@/lib/redis", () => ({
+        default: redis,
+        isRedisReady: () => opts.redisReady,
+        runWithRedisErrorsThrown: vi.fn((cb: () => Promise<any>) => cb()),
+      }));
       vi.doMock("@/lib/services/payoutSettlementService", () => ({
         spendWalletBalanceAtomic: spendSpy,
         refundWalletDeductionAtomic: refundSpy,

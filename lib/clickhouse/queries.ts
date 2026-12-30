@@ -512,7 +512,7 @@ export async function queryTrafficGeoRollupsFromClickHouse(
     return null;
   }
   if (startDate > endDate) {
-    return { countries: [], cities: [], totalCountryVisits: 0, totalCityVisits: 0 };
+    return { countries: [], cities: [], totalCountryVisits: 0, totalCityVisits: 0, coveredDays: 0 };
   }
   const client = deps.getClickHouseClient();
   if (!client) return null;
@@ -562,7 +562,8 @@ export async function queryTrafficGeoRollupsFromClickHouse(
         query: `
           SELECT
             toUInt64(sumIf(day_visits, city = '')) AS total_country_visits,
-            toUInt64(sumIf(day_visits, city != '')) AS total_city_visits
+            toUInt64(sumIf(day_visits, city != '')) AS total_city_visits,
+            toUInt64(uniqExact(day_date)) AS covered_days
           FROM (
             SELECT day_date, country_code, city, max(visits) AS day_visits
             FROM ${db}.traffic_geo_daily
@@ -595,6 +596,7 @@ export async function queryTrafficGeoRollupsFromClickHouse(
       })),
       totalCountryVisits: Math.max(0, Number(totalRows?.[0]?.total_country_visits || 0)),
       totalCityVisits: Math.max(0, Number(totalRows?.[0]?.total_city_visits || 0)),
+      coveredDays: Math.max(0, Number(totalRows?.[0]?.covered_days || 0)),
     };
   } catch (err: any) {
     if (!isUnknownTableError(err)) {

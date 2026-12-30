@@ -77,11 +77,6 @@ export function MetricChartTopBar({
               }`}
               title="Toggle live auto-refresh"
             >
-              <span
-                className={`${styles.edLiveDot} ${
-                  liveEnabled ? styles.edLiveDotPulse : ""
-                }`}
-              />
               <span>{liveEnabled ? "LIVE" : "PAUSED"}</span>
             </MagneticButton>
           )}

@@ -258,7 +258,6 @@ export default function AdminSecuritySignalsSection({
         <div className={styles.edMetricGrid}>
           <div className={styles.edMetricCell}>
             <span className={styles.edMetricLabel}>
-              <span className={`${s.dot} ${onlineNow !== null ? s.liveDot : ""}`} />{" "}
               {isMemPresence ? "Online (This Server)" : "Currently Online"}
             </span>
             <span className={`${styles.edMetricValue} ${styles.edMetricValueMd}`}>

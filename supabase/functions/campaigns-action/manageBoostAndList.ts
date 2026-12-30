@@ -11,6 +11,7 @@ import {
   syncBiddedAdActivationEdge,
 } from "../_shared/categoryPool.ts";
 import { upstashPipeline } from "../_shared/rateLimit.ts";
+import { dbAcquireReplayGuard, dbReleaseReplayGuard } from "../_shared/replayGuardDb.ts";
 import { getBufferRoutedAndLegacyKeysEdge } from "../_shared/bufferShards.ts";
 import {
   getGeoReadTagsForAdEdge,
@@ -206,8 +207,8 @@ export async function handleBoostCampaignOrHighlight(
   body: Record<string, unknown>,
 ): Promise<Response> {
   const targetId = String(body?.adId || body?.ad_id || body?.highlightId || body?.highlight_id || "").trim();
-  if (!targetId) {
-    return errorResponse("Campaign or highlight ID is required.", 400);
+  if (!targetId || targetId.length > 256) {
+    return errorResponse(targetId ? "Invalid campaign or highlight ID." : "Campaign or highlight ID is required.", 400);
   }
 
   const rawIdemKey =
@@ -243,6 +244,13 @@ export async function handleBoostCampaignOrHighlight(
   if (!item) return errorResponse("Campaign not found.", 404);
   if (String(item.user_email || "").toLowerCase().trim() !== cleanEmail) {
     return errorResponse("You do not own this campaign.", 403);
+  }
+  if (item.is_ad_credit_campaign === true || item.unmonetized_only === true) {
+    return errorResponse(
+      "Ad-credit campaigns cannot be boosted, bid on, or funded with ad funds.",
+      403,
+      { code: "AD_CREDIT_NO_BOOST" },
+    );
   }
 
   const stmtRaw = String(item.admin_statement || "").trim();
@@ -742,27 +750,63 @@ export async function handleBoostCampaignOrHighlight(
     (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim() &&
       (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim(),
   );
+  const edgeEnv = (
+    Deno.env.get("DENO_ENV") ||
+    Deno.env.get("ENVIRONMENT") ||
+    Deno.env.get("NODE_ENV") ||
+    ""
+  ).toLowerCase().trim();
+  const isEdgeProd =
+    edgeEnv === "production" ||
+    edgeEnv === "prod" ||
+    (edgeEnv !== "development" &&
+      edgeEnv !== "dev" &&
+      edgeEnv !== "test" &&
+      edgeEnv !== "local" &&
+      (Boolean(Deno.env.get("DENO_DEPLOYMENT_ID")) ||
+        (Deno.env.get("SUPABASE_URL") || "").toLowerCase().includes(".supabase.co")));
   const boostLockKey = `lock:boost:${targetId}`;
   const boostLockOwner = crypto.randomUUID();
   const walletLockKey = `lock:wallet:${cleanEmail}`;
   const walletLockOwner = crypto.randomUUID();
   let boostLockAcquired = false;
+  let boostLockInDb = false;
   let walletLockAcquired = false;
+  let walletLockInDb = false;
+
+  const isValidLockEntry = (pipe: unknown): pipe is Array<{ result?: unknown; error?: string }> =>
+    Array.isArray(pipe) &&
+    pipe.length >= 1 &&
+    Boolean(pipe[0]) &&
+    typeof pipe[0] === "object" &&
+    !Array.isArray(pipe[0]) &&
+    !(pipe[0] as { error?: unknown }).error &&
+    "result" in pipe[0];
 
   const lockPipe = await upstashPipeline([["SET", boostLockKey, boostLockOwner, "NX", "EX", 60]]).catch(() => null);
-  if (!lockPipe) {
-    if (hasRedisConfig) {
-      return errorResponse(
-        "Boost service is temporarily unavailable. Please try again in a moment.",
-        503,
-      );
+  if (!isValidLockEntry(lockPipe)) {
+    if (!lockPipe && !hasRedisConfig && !isEdgeProd) {
+      // Non-Redis dev/test environment keeps existing lock-optional behavior
+    } else {
+      const dbBoostLock = await dbAcquireReplayGuard(supabase, {
+        setNx: [{ key: boostLockKey, value: boostLockOwner, ttlSeconds: 60 }],
+      });
+      if (dbBoostLock.ok) {
+        boostLockAcquired = true;
+        boostLockInDb = true;
+      } else if (!dbBoostLock.unavailable) {
+        return errorResponse(
+          "A boost for this campaign is already being processed. Please wait a few seconds.",
+          409,
+        );
+      } else {
+        return errorResponse(
+          "Boost service is temporarily unavailable. Please try again in a moment.",
+          503,
+        );
+      }
     }
-  } else if (lockPipe.length === 0 || lockPipe[0]?.error) {
-    return errorResponse(
-      "Boost service is temporarily unavailable. Please try again in a moment.",
-      503,
-    );
-  } else if (lockPipe[0]?.result !== "OK") {
+  } else if (lockPipe[0].result !== "OK") {
     return errorResponse(
       "A boost for this campaign is already being processed. Please wait a few seconds.",
       409,
@@ -776,19 +820,29 @@ export async function handleBoostCampaignOrHighlight(
       const walletLockPipe = await upstashPipeline([
         ["SET", walletLockKey, walletLockOwner, "NX", "EX", 60],
       ]).catch(() => null);
-      if (!walletLockPipe) {
-        if (hasRedisConfig) {
-          return errorResponse(
-            "Boost service is temporarily unavailable. Please try again in a moment.",
-            503,
-          );
+      if (!isValidLockEntry(walletLockPipe)) {
+        if (!walletLockPipe && !hasRedisConfig && !isEdgeProd) {
+          // Non-Redis dev/test environment keeps existing lock-optional behavior
+        } else {
+          const dbWalletLock = await dbAcquireReplayGuard(supabase, {
+            setNx: [{ key: walletLockKey, value: walletLockOwner, ttlSeconds: 60 }],
+          });
+          if (dbWalletLock.ok) {
+            walletLockAcquired = true;
+            walletLockInDb = true;
+          } else if (!dbWalletLock.unavailable) {
+            return errorResponse(
+              "Another wallet transaction is currently in progress. Please wait a moment.",
+              409,
+            );
+          } else {
+            return errorResponse(
+              "Boost service is temporarily unavailable. Please try again in a moment.",
+              503,
+            );
+          }
         }
-      } else if (walletLockPipe.length === 0 || walletLockPipe[0]?.error) {
-        return errorResponse(
-          "Boost service is temporarily unavailable. Please try again in a moment.",
-          503,
-        );
-      } else if (walletLockPipe[0]?.result !== "OK") {
+      } else if (walletLockPipe[0].result !== "OK") {
         return errorResponse(
           "Another wallet transaction is currently in progress. Please wait a moment.",
           409,
@@ -1302,14 +1356,26 @@ export async function handleBoostCampaignOrHighlight(
     });
   } finally {
     const unlockCommands: Array<Array<string | number>> = [];
+    const dbReleases: Array<Promise<void>> = [];
     if (walletLockAcquired) {
-      unlockCommands.push(["EVAL", RELEASE_OWNED_LOCK_LUA, 1, walletLockKey, walletLockOwner]);
+      if (walletLockInDb) {
+        dbReleases.push(dbReleaseReplayGuard(supabase, [walletLockKey], walletLockOwner));
+      } else {
+        unlockCommands.push(["EVAL", RELEASE_OWNED_LOCK_LUA, 1, walletLockKey, walletLockOwner]);
+      }
     }
     if (boostLockAcquired) {
-      unlockCommands.push(["EVAL", RELEASE_OWNED_LOCK_LUA, 1, boostLockKey, boostLockOwner]);
+      if (boostLockInDb) {
+        dbReleases.push(dbReleaseReplayGuard(supabase, [boostLockKey], boostLockOwner));
+      } else {
+        unlockCommands.push(["EVAL", RELEASE_OWNED_LOCK_LUA, 1, boostLockKey, boostLockOwner]);
+      }
     }
     if (unlockCommands.length > 0) {
       await upstashPipeline(unlockCommands).catch(() => null);
+    }
+    if (dbReleases.length > 0) {
+      await Promise.allSettled(dbReleases);
     }
   }
 }

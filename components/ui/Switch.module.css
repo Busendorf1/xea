@@ -1,0 +1,94 @@
+.root {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  pointer-events: none;
+}
+
+.track {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  border-radius: var(--radius-pill, 9999px);
+  background-color: var(--divider-hairline, var(--card-border));
+  border: 1px solid var(--card-border-hover, var(--card-border));
+  padding: 2px;
+  transition: background-color 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.md .track {
+  width: 44px;
+  height: 24px;
+}
+
+.sm .track {
+  width: 36px;
+  height: 20px;
+}
+
+.checked .track {
+  background-color: var(--primary);
+  border-color: var(--primary);
+}
+
+.thumb {
+  display: block;
+  border-radius: 9999px;
+  background-color: var(--card-bg, #ffffff);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+  transform: translateX(0);
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 0.2s ease;
+}
+
+.md .thumb {
+  width: 18px;
+  height: 18px;
+}
+
+.sm .thumb {
+  width: 14px;
+  height: 14px;
+}
+
+.md.checked .thumb {
+  transform: translateX(20px);
+  background-color: var(--background);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.sm.checked .thumb {
+  transform: translateX(16px);
+  background-color: var(--background);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.input:focus-visible + .track {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .track,
+  .thumb {
+    transition: none;
+  }
+}

@@ -24,6 +24,10 @@ import {
   matchViewerSavedAudiences,
 } from "@/lib/ads/savedAudienceServer";
 import { resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
+import {
+  EarnTokenBurnContext,
+  releaseBurnedEarnTokensOnServerError,
+} from "./pohTokenBurn";
 import { syncPostEarnCaches, publishEarnSideEffects } from "./redisSync";
 import { runEarnClaimFallback } from "./claimFallback";
 import { bufferAdImpressionTelemetry } from "@/lib/admin/marketTelemetryBuffer";
@@ -81,6 +85,7 @@ export interface EarnClaimInput {
   mutualOnlyProgress?: boolean;
   progressBurnedWithoutViewTelemetry?: boolean;
   tokenHash?: string;
+  burnContext?: EarnTokenBurnContext | null;
 }
 
 export interface EarnClaimOutput {
@@ -122,7 +127,7 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
   void attentionSharePercent;
   let earnedRateNumber = Math.round(rawCpi * authoritativeShare * 100) / 100;
   if (earnedRateNumber <= 0) {
-    earnedRateNumber = Math.round(25.0 * authoritativeShare * 100) / 100;
+    earnedRateNumber = Math.round(35.0 * authoritativeShare * 100) / 100;
   }
 
   let adIdToUnlock: string | null = null;
@@ -140,6 +145,145 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
   let fallbackEarningMeta: Record<string, any> | null = null;
 
   const earnedSetKey = `earned:ads:${emailKey}`;
+
+  // 0a. Ad-credit campaigns are ALWAYS exclusive to unmonetized users:
+  // zero cash payout, +1 monetization click toward unlocking monetization.
+  const isCreditAd =
+    input.adDetail?.is_ad_credit_campaign === true ||
+    input.adDetail?.unmonetized_only === true;
+  if (isCreditAd) {
+    // If /api/seen already recorded this feed token's unmonetized ad-credit view, return idempotently without double-counting.
+    if (input.progressAlreadyCounted) {
+      return {
+        adIdToUnlock: null,
+        earnedRateNumber: 0,
+        updatedBalance: null,
+        liveClicks: Math.max(0, Number(input.liveClicksHint || 0)),
+        atomicViews: 1,
+        atomicCap: Math.max(1, Number(input.adDetail?.user_frequency_cap || 1)),
+        pacingSynced: true,
+      };
+    }
+    try {
+      let { data: creditRes, error: creditErr } = await (supabaseAdmin as any).rpc(
+        "record_unmonetized_credit_ad_view_atomic",
+        {
+          p_ad_id: adId,
+          p_viewer_email: emailKey,
+          p_use_shards: true,
+        }
+      );
+      if (
+        creditErr &&
+        (String(creditErr.code || "") === "PGRST202" ||
+          String(creditErr.code || "") === "42883" ||
+          String(creditErr.message || "").toLowerCase().includes("p_use_shards"))
+      ) {
+        const retry = await (supabaseAdmin as any).rpc(
+          "record_unmonetized_credit_ad_view_atomic",
+          {
+            p_ad_id: adId,
+            p_viewer_email: emailKey,
+          }
+        );
+        creditRes = retry.data;
+        creditErr = retry.error;
+      }
+      if (creditErr) {
+        await releaseBurnedEarnTokensOnServerError(input.burnContext, {
+          preserveProgress: Boolean(input.progressAlreadyCounted),
+        }).catch(() => {});
+        return {
+          errorResponse: NextResponse.json(
+            {
+              success: false,
+              code: "CREDIT_VIEW_ERROR",
+              error: "Unable to record view right now. Please try again.",
+            },
+            { status: 500 }
+          ),
+          adIdToUnlock: null,
+          earnedRateNumber: 0,
+          updatedBalance: null,
+          liveClicks: 0,
+          atomicViews: 1,
+          atomicCap: 1,
+        };
+      }
+      if (!creditRes || creditRes.success === false) {
+        const code = String(creditRes?.code || "AD_CREDIT_UNMONETIZED_ONLY");
+        const isRetryable = code === "CREDIT_VIEW_RETRY";
+        const isServerErr = code === "CREDIT_VIEW_ERROR";
+        if (isRetryable || isServerErr) {
+          await releaseBurnedEarnTokensOnServerError(input.burnContext, {
+            preserveProgress: Boolean(input.progressAlreadyCounted),
+          }).catch(() => {});
+        }
+        const status =
+          isRetryable
+            ? 503
+            : isServerErr
+            ? 500
+            : code === "AD_CREDIT_UNMONETIZED_ONLY" || code === "ACCOUNT_DEACTIVATED"
+            ? 403
+            : code === "AD_NOT_FOUND"
+            ? 404
+            : 400;
+        return {
+          errorResponse: NextResponse.json(
+            {
+              success: false,
+              code,
+              error: String(creditRes?.error || "Unable to record ad-credit view."),
+            },
+            { status }
+          ),
+          adIdToUnlock: null,
+          earnedRateNumber: 0,
+          updatedBalance: null,
+          liveClicks: 0,
+          atomicViews: 1,
+          atomicCap: 1,
+        };
+      }
+      if (creditRes.campaignCompleted) {
+        await evictExhaustedAdCaches(adId).catch(() => {});
+      }
+      if (typeof cacheUtils.invalidateCachedProfile === "function") {
+        await cacheUtils.invalidateCachedProfile(emailKey).catch(() => {});
+      }
+      return {
+        adIdToUnlock: null,
+        earnedRateNumber: 0,
+        updatedBalance: null,
+        liveClicks: Number(creditRes.liveClicks || 0),
+        atomicViews: Number(creditRes.atomicViews || 1),
+        atomicCap: Number(creditRes.atomicCap || 1),
+        monetizationUnlocked: Boolean(creditRes.monetizationUnlocked),
+        pacingSynced: true,
+      };
+    } catch {
+      await releaseBurnedEarnTokensOnServerError(input.burnContext, {
+        preserveProgress: Boolean(input.progressAlreadyCounted),
+      }).catch(() => {});
+      return {
+        errorResponse: NextResponse.json(
+          {
+            success: false,
+            code: "CREDIT_VIEW_ERROR",
+            error: "Unable to record view right now.",
+          },
+          { status: 500 }
+        ),
+        adIdToUnlock: null,
+        earnedRateNumber: 0,
+        updatedBalance: null,
+        liveClicks: 0,
+        atomicViews: 1,
+        atomicCap: 1,
+      };
+    }
+  }
 
   // 0. Fast-fail mutual target, existing mutual, or unmonetized earn claims BEFORE acquiring earn lock or reserving/incrementing ad impressions
   const adOwnerEmailPre = String(input.adDetail?.user_email || "").toLowerCase().trim();
@@ -566,6 +710,11 @@ export async function processEarnClaim(input: EarnClaimInput): Promise<EarnClaim
     });
 
     if (fb.errorResponse) {
+      if (fb.errorResponse.status >= 500) {
+        await releaseBurnedEarnTokensOnServerError(input.burnContext, {
+          preserveProgress: Boolean(input.progressAlreadyCounted),
+        }).catch(() => {});
+      }
       return {
         errorResponse: fb.errorResponse,
         adIdToUnlock,

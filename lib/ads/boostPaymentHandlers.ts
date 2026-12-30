@@ -2,13 +2,15 @@ import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { PayoutProvider } from "@/lib/payment/payoutProvider";
-import redisConnection, { isRedisReady } from "@/lib/redis";
+import redisConnection, * as redisModule from "@/lib/redis";
+import { isRedisReady } from "@/lib/redis";
 import { spendWalletBalanceAtomic, refundWalletDeductionAtomic } from "@/lib/services/payoutSettlementService";
 import { invalidateCachedProfile, invalidateCachedUserCampaigns } from "@/lib/utils/cache";
 import { invalidateUserNotificationCaches } from "@/lib/notifications/notificationCache";
 import { bridgeMobilePaymentCallbackUrl } from "../payment/paymentLookup";
 import { applyCampaignBoostDatabaseUpdates, BoostSourceTable } from "./boostHelpers";
 import { resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
+import { dbAcquireReplayGuard, dbReleaseReplayGuard } from "@/lib/security/replayGuardDb";
 import { isMissingRpcFunctionError } from "./activeEditMerge";
 
 export interface BoostPaymentContext {
@@ -195,28 +197,63 @@ export async function executeBoostWalletPayment(ctx: BoostPaymentContext): Promi
   const walletLockKey = `lock:wallet:${emailLower}`;
   const walletLockToken = crypto.randomUUID();
   let lockAcquired = false;
+  let lockInDb = false;
 
-  try {
-    if (!isRedisReady()) {
-      return NextResponse.json(
-        { error: "Wallet lock service temporarily unavailable. Please try again shortly." },
-        { status: 503 }
-      );
+  const acquireWalletLockFromDb = async (): Promise<NextResponse | null> => {
+    const dbLock = await dbAcquireReplayGuard({
+      setNx: [{ key: walletLockKey, value: walletLockToken, ttlSeconds: 60 }],
+    });
+    if (dbLock.ok) {
+      lockAcquired = true;
+      lockInDb = true;
+      return null;
     }
-    const acquired = await redisConnection.set(walletLockKey, walletLockToken, "EX", 60, "NX").catch(() => "OUTAGE");
-    if (acquired === "OUTAGE") {
-      return NextResponse.json(
-        { error: "Wallet lock service temporarily unavailable. Please try again shortly." },
-        { status: 503 }
-      );
-    }
-    if (!acquired) {
+    if (!dbLock.unavailable) {
       return NextResponse.json(
         { error: "Another wallet transaction is currently in progress. Please wait a moment." },
         { status: 429 }
       );
     }
-    lockAcquired = true;
+    return NextResponse.json(
+      { error: "Wallet lock service temporarily unavailable. Please try again shortly." },
+      { status: 503 }
+    );
+  };
+
+  try {
+    if (!isRedisReady()) {
+      const fallbackErr = await acquireWalletLockFromDb();
+      if (fallbackErr) return fallbackErr;
+    } else {
+      let strictRunner: (<R>(cb: () => Promise<R>) => Promise<R>) | undefined;
+      try {
+        strictRunner = (
+          redisModule as { runWithRedisErrorsThrown?: <R>(cb: () => Promise<R>) => Promise<R> }
+        ).runWithRedisErrorsThrown;
+      } catch {
+        strictRunner = undefined;
+      }
+      const doSet = () => redisConnection.set(walletLockKey, walletLockToken, "EX", 60, "NX");
+      const acquired = await (
+        typeof strictRunner === "function" ? strictRunner(doSet) : doSet()
+      ).catch(() => "OUTAGE");
+      if (acquired === "OUTAGE") {
+        const fallbackErr = await acquireWalletLockFromDb();
+        if (fallbackErr) return fallbackErr;
+      } else if (!acquired) {
+        if (!isRedisReady()) {
+          const fallbackErr = await acquireWalletLockFromDb();
+          if (fallbackErr) return fallbackErr;
+        } else {
+          return NextResponse.json(
+            { error: "Another wallet transaction is currently in progress. Please wait a moment." },
+            { status: 429 }
+          );
+        }
+      } else {
+        lockAcquired = true;
+      }
+    }
 
     const reference = safeIdemKey
       ? `wallet_boost_${hashBoostIdempotencySeed(emailLower, safeIdemKey)}`
@@ -516,15 +553,19 @@ export async function executeBoostWalletPayment(ctx: BoostPaymentContext): Promi
         : `Boosted with ₦${totalCost.toLocaleString()}! Priority feed delivery is now active.`,
     });
   } finally {
-    if (lockAcquired && isRedisReady()) {
-      if (typeof (redisConnection as any).eval === "function") {
-        await (redisConnection as any)
-          .eval(RELEASE_OWNED_LOCK_LUA, 1, walletLockKey, walletLockToken)
-          .catch(() => {});
-      } else {
-        const cur = await redisConnection.get(walletLockKey).catch(() => null);
-        if (cur === walletLockToken) {
-          await redisConnection.del(walletLockKey).catch(() => {});
+    if (lockAcquired) {
+      if (lockInDb) {
+        await dbReleaseReplayGuard([walletLockKey], walletLockToken);
+      } else if (isRedisReady()) {
+        if (typeof (redisConnection as any).eval === "function") {
+          await (redisConnection as any)
+            .eval(RELEASE_OWNED_LOCK_LUA, 1, walletLockKey, walletLockToken)
+            .catch(() => {});
+        } else {
+          const cur = await redisConnection.get(walletLockKey).catch(() => null);
+          if (cur === walletLockToken) {
+            await redisConnection.del(walletLockKey).catch(() => {});
+          }
         }
       }
     }

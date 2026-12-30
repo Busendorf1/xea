@@ -7,6 +7,7 @@ import {
 } from "./crypto.ts";
 import { hmacSha384HexEdge } from "./cnsa2Crypto.ts";
 import { isUpstashQuotaCircuitOpen, isUpstashQuotaErrorMessage, tripUpstashQuotaCircuit } from "./rateLimit.ts";
+import { dbAcquireReplayGuard, dbReleaseReplayGuard } from "./replayGuardDb.ts";
 import { recordSecuritySignalEdge } from "./securitySignals.ts";
 
 export const WALLET_UNLOCK_TOKEN_PREFIX = "wut:v1:";
@@ -917,17 +918,40 @@ async function isWalletUnlockTokenRevokedEdge(
 
 async function acquirePinVerifyLockEdge(
   cleanEmail: string,
+  // deno-lint-ignore no-explicit-any
+  supabaseAdmin?: any,
 ): Promise<{ acquired: boolean; unavailable?: boolean; release: () => Promise<void> }> {
   const url = (Deno.env.get("UPSTASH_REDIS_REST_URL") || "").trim().replace(/\/+$/, "");
   const auth = (Deno.env.get("UPSTASH_REDIS_REST_TOKEN") || "").trim();
-  if (!url || !auth) {
-    return { acquired: false, unavailable: true, release: async () => {} };
-  }
-  if (isUpstashQuotaCircuitOpen()) {
-    return { acquired: false, unavailable: true, release: async () => {} };
-  }
   const lockKey = `lock:pin_verify:${cleanEmail}`;
   const lockOwner = crypto.randomUUID();
+  const tryDbPinLock = async (): Promise<{
+    acquired: boolean;
+    unavailable?: boolean;
+    release: () => Promise<void>;
+  }> => {
+    if (!supabaseAdmin || typeof supabaseAdmin.rpc !== "function") {
+      return { acquired: false, unavailable: true, release: async () => {} };
+    }
+    const dbLock = await dbAcquireReplayGuard(supabaseAdmin, {
+      setNx: [{ key: lockKey, value: lockOwner, ttlSeconds: PIN_VERIFY_MUTEX_TTL_SECONDS }],
+    });
+    if (dbLock.ok) {
+      return {
+        acquired: true,
+        release: async () => {
+          await dbReleaseReplayGuard(supabaseAdmin, [lockKey], lockOwner);
+        },
+      };
+    }
+    if (!dbLock.unavailable) {
+      return { acquired: false, release: async () => {} };
+    }
+    return { acquired: false, unavailable: true, release: async () => {} };
+  };
+  if (!url || !auth || isUpstashQuotaCircuitOpen()) {
+    return await tryDbPinLock();
+  }
   try {
     const res = await fetch(`${url}/pipeline`, {
       method: "POST",
@@ -945,7 +969,7 @@ async function acquirePinVerifyLockEdge(
           tripUpstashQuotaCircuit(errText || `HTTP ${res.status}`);
         }
       }
-      return { acquired: false, unavailable: true, release: async () => {} };
+      return await tryDbPinLock();
     }
     const data = await res.json().catch(() => null);
     const entry = Array.isArray(data) ? data[0] : null;
@@ -953,13 +977,13 @@ async function acquirePinVerifyLockEdge(
       if (entry?.error && isUpstashQuotaErrorMessage(entry.error)) {
         tripUpstashQuotaCircuit(entry.error);
       }
-      return { acquired: false, unavailable: true, release: async () => {} };
+      return await tryDbPinLock();
     }
     if (entry.result === null) {
       return { acquired: false, release: async () => {} };
     }
     if (entry.result !== "OK") {
-      return { acquired: false, unavailable: true, release: async () => {} };
+      return await tryDbPinLock();
     }
     return {
       acquired: true,
@@ -976,7 +1000,7 @@ async function acquirePinVerifyLockEdge(
       },
     };
   } catch {
-    return { acquired: false, unavailable: true, release: async () => {} };
+    return await tryDbPinLock();
   }
 }
 
@@ -1190,7 +1214,7 @@ export async function verifyTransactionPinEdge(
   }
 
   // Serialize per-user PIN verification to block parallel 4-digit PBKDF2 brute-force bursts
-  const pinLock = await acquirePinVerifyLockEdge(cleanEmail);
+  const pinLock = await acquirePinVerifyLockEdge(cleanEmail, supabaseAdmin);
   if (!pinLock.acquired) {
     if (pinLock.unavailable) {
       return {

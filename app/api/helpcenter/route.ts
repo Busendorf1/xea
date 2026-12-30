@@ -778,11 +778,31 @@ export async function PATCH(req: NextRequest) {
         if (!rpcRes?.error && rpcRes?.data && typeof rpcRes.data === "object") {
           const d = rpcRes.data as Record<string, any>;
           if (d.success === false) {
+            const isCooldown = d.code === "FOLLOWUP_COOLDOWN";
             const status =
-              d.code === "NOT_FOUND" ? 404 : d.code === "TICKET_CLOSED" ? 400 : 400;
+              d.code === "NOT_FOUND"
+                ? 404
+                : isCooldown
+                ? 429
+                : d.code === "TICKET_CLOSED"
+                ? 400
+                : 400;
+            const retryAfter = isCooldown
+              ? Math.max(1, Math.min(86400, Math.ceil(Number(d.retryAfterSeconds) || 86400)))
+              : undefined;
             return NextResponse.json(
-              { error: d.error || "Unable to send reply." },
-              { status, headers: NO_STORE_HEADERS }
+              {
+                error: d.error || "Unable to send reply.",
+                ...(d.code ? { code: d.code } : {}),
+                ...(retryAfter !== undefined ? { retryAfter } : {}),
+              },
+              {
+                status,
+                headers: {
+                  ...NO_STORE_HEADERS,
+                  ...(retryAfter !== undefined ? { "Retry-After": String(retryAfter) } : {}),
+                },
+              }
             );
           }
           await Promise.allSettled([

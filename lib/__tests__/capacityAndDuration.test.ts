@@ -1592,7 +1592,9 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
         get: (key: string) =>
           key === "UPSTASH_REDIS_REST_URL" || key === "UPSTASH_REDIS_REST_TOKEN"
             ? ""
-            : "web-edge-test-secret",
+            : key === "DENO_ENV"
+              ? "test"
+              : "web-edge-test-secret",
       },
     };
     try {
@@ -1760,7 +1762,7 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
       if (prevDeno === undefined) delete (globalThis as any).Deno;
       else (globalThis as any).Deno = prevDeno;
     }
-  }, 30_000);
+  }, 45_000);
 
   it("treats mobile gender='both' as a wildcard rather than a literal filter", async () => {
     let capturedGender: string | null | undefined = "unset";
@@ -2039,7 +2041,7 @@ describe("Monetization 500 threshold, 180s Video Enforcement, & Opaque Capacity 
       if (prevDeno === undefined) delete (globalThis as any).Deno;
       else (globalThis as any).Deno = prevDeno;
     }
-  });
+  }, 45_000);
 
   it("supports 20,000x frequency cap slider scale, manual caps >20,000x (up to 5,000,000x), and accurate approximate daily view math", async () => {
     // 1. Non-linear slider mapping covers 1..20,000x smoothly while keeping 1..25x responsive

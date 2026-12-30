@@ -321,6 +321,31 @@ export async function GET(req: NextRequest) {
         return NextResponse.json({ error: "Try again later" }, { status: 500 });
       }
       user = newUserRows?.[0] || null;
+
+      // Auto-grant free sign-up ad credit (with referral-nudge notification) if enabled in Admin
+      if (user && typeof (supabaseAdmin as any).rpc === "function") {
+        try {
+          const grantRes: any = await Promise.resolve(
+            (supabaseAdmin as any).rpc("grant_new_signup_ad_credit_if_enabled", {
+              p_user_email: emailLower,
+              p_referral_code: user.referral_code || null,
+            })
+          );
+          if (grantRes?.data?.granted === true) {
+            const [{ invalidateUserNotificationCaches }, { invalidateCachedUserAdCredit }] =
+              await Promise.all([
+                import("@/lib/notifications/notificationCache"),
+                import("@/lib/ads/adCreditCache"),
+              ]);
+            await Promise.allSettled([
+              invalidateUserNotificationCaches(emailLower),
+              invalidateCachedUserAdCredit(emailLower),
+            ]);
+          }
+        } catch {
+          // Non-blocking: never fail account creation if credit migration isn't applied yet
+        }
+      }
     }
 
     if (user) {

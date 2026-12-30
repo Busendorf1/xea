@@ -1,8 +1,8 @@
 .card {
-  border: 1px solid var(--card-border);
-  border-radius: var(--radius-inner, 12px);
-  background: var(--surface-elevated, var(--card-bg));
-  margin-bottom: 0.75rem;
+  border: 1px solid var(--ad-border, var(--card-border));
+  border-radius: 16px;
+  background: var(--ad-surface, var(--surface-elevated, #ffffff));
+  margin-bottom: 0;
   overflow: hidden;
 }
 

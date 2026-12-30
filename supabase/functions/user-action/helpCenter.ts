@@ -656,9 +656,18 @@ export async function handleReplyHelpTicketEdge(
   if (!rpcRes?.error && rpcRes?.data && typeof rpcRes.data === "object") {
     const d = rpcRes.data as Record<string, unknown>;
     if (d.success === false) {
-      return errorResponse(
-        String(d.error || "Unable to send reply."),
-        d.code === "NOT_FOUND" ? 404 : 400,
+      const isCooldown = d.code === "FOLLOWUP_COOLDOWN";
+      const retryAfter = isCooldown
+        ? Math.max(1, Math.min(86400, Math.ceil(Number(d.retryAfterSeconds) || 86400)))
+        : undefined;
+      return jsonResponse(
+        {
+          error: String(d.error || "Unable to send reply."),
+          ...(d.code ? { code: String(d.code) } : {}),
+          ...(retryAfter !== undefined ? { retryAfter } : {}),
+        },
+        d.code === "NOT_FOUND" ? 404 : isCooldown ? 429 : 400,
+        retryAfter !== undefined ? { "Retry-After": String(retryAfter) } : {},
       );
     }
     await invalidateCachesEdge(cleanEmail);

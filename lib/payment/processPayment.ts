@@ -431,7 +431,7 @@ export async function processSuccessfulPayment(
           boostLockAcquired = true;
         }
 
-        let effectiveNotifRate = Number(newCostPerImpression ?? cost_per_impression ?? 25);
+        let effectiveNotifRate = Number(newCostPerImpression ?? cost_per_impression ?? 35);
         try {
           const cleanOwnerEmail = String(user_email || "").toLowerCase().trim();
           let isCompletedTable = false;

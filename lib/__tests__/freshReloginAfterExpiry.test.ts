@@ -32,7 +32,9 @@ describe("Fresh re-login after expired session (Web)", () => {
     expect(hbSrc).toContain("readAndConsumeFreshLoginCookie");
     expect(hbSrc).toContain('"x-session-start": "1"');
     expect(hbSrc).toContain("if (isNewSession)");
-    expect(hbSrc).toContain("else if (initNow - existingLast >= WEB_INACTIVITY_TIMEOUT_MS)");
+    expect(hbSrc).toContain("initNow - sessionStartMs >= WEB_INACTIVITY_TIMEOUT_MS");
+    expect(hbSrc).toContain("initNow - existingLast >= WEB_INACTIVITY_TIMEOUT_MS");
+    expect(hbSrc).toContain("WEB_INACTIVITY_TIMEOUT_MS = 24 * 60 * 60 * 1000");
 
     const loggedInSrc = fs.readFileSync(
       path.join(process.cwd(), "app/logged-in/page.tsx"),

@@ -43,6 +43,16 @@ function loadEdgeSharedModule(
   const mod = { exports: {} as Record<string, any> };
   const req = (spec: string) => {
     if (spec in extraDeps) return extraDeps[spec];
+    if (spec === "../_shared/replayGuardDb.ts") {
+      return {
+        dbCheckReplayGuardKeys: async () => ({ ok: false }),
+        dbAcquireReplayGuard: async () => ({ ok: false, unavailable: true }),
+        dbReleaseReplayGuard: async () => true,
+        dbSetReplayGuardKey: async () => false,
+        dbAcquireNamedLock: async () => ({ ok: false, unavailable: true }),
+        dbReleaseNamedLock: async () => false,
+      };
+    }
     throw new Error(`Unexpected import in ${relPath}: ${spec}`);
   };
   new Function("require", "module", "exports", transpiled)(req, mod, mod.exports);

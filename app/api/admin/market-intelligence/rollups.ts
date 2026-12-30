@@ -97,7 +97,7 @@ export function mapSummaryRollupToSummary(row: Record<string, any>): PlatformFin
   const totalPaidViews = Math.max(0, Number(row.total_paid_views || 0));
   const totalAttentionSeconds = Math.max(
     Math.max(0, Number(row.total_attention_seconds || 0)),
-    totalPaidViews * 16
+    totalPaidViews * 20
   );
   const totalWorthOfAttention =
     Math.round((spentSoFarDelivered + inCirculationTotal + highlightsSpend) * 100) / 100;
@@ -119,7 +119,7 @@ export function mapSummaryRollupToSummary(row: Record<string, any>): PlatformFin
     (Number(row.worth_per_second || 0) > 0 ? Number(row.worth_per_second) : computedWps).toFixed(6)
   );
   const worthOfOneAttention = avgWorthPerView;
-  const worthOf16Seconds = Math.round(worthPerSecond * 16 * 100) / 100;
+  const worthOf16Seconds = Math.round(worthPerSecond * 20 * 100) / 100;
   const worthOf60Seconds = Math.round(worthPerSecond * 60 * 100) / 100;
   const worthOf1Hour = Math.round(worthPerSecond * 3600 * 100) / 100;
   const worthOf1Day = Math.round(worthPerSecond * 86400 * 100) / 100;
@@ -242,7 +242,7 @@ export function mapCategoryRollups(rows: Array<Record<string, any>>): CategoryCi
         avgCpi,
         worthOfAttention,
         worthPerView,
-        totalFocusSeconds: Math.max(0, Number(r.total_focus_seconds || views * 16)),
+        totalFocusSeconds: Math.max(0, Number(r.total_focus_seconds || views * 20)),
       };
     })
     .sort((a, b) => {

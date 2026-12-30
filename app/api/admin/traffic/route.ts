@@ -4,6 +4,7 @@ import { recordAdminAuditTrail } from "@/lib/security/adminGuard";
 import {
   flushTrafficRollupsToDB,
   getAdminTrafficAnalytics,
+  invalidateAdminTrafficCaches,
 } from "@/lib/analytics/trafficRollupService";
 
 export const dynamic = "force-dynamic";
@@ -45,8 +46,13 @@ export async function POST(req: NextRequest) {
     const gate = await requireAdminAccess(req, "admin:write");
     if (gate.response) return gate.response;
 
-    const res = await flushTrafficRollupsToDB(7);
-    const payload = await getAdminTrafficAnalytics(30, { fresh: true });
+    const sp = req.nextUrl.searchParams;
+    const rawDays = Number(sp.get("days") || 30);
+    const days = rawDays === 7 ? 7 : rawDays === 90 ? 90 : 30;
+
+    const res = await flushTrafficRollupsToDB(7, { force: true });
+    await invalidateAdminTrafficCaches();
+    const payload = await getAdminTrafficAnalytics(days, { fresh: true });
     await recordAdminAuditTrail({
       adminEmail: gate.admin.email,
       action: "flush_traffic_rollups",
@@ -56,6 +62,7 @@ export async function POST(req: NextRequest) {
       newState: {
         flushedDays: res.flushedDays,
         flushedGeoRows: res.flushedGeoRows,
+        windowDays: days,
       },
       req,
     });

@@ -3,6 +3,7 @@ import { computeAtwTierDetails } from "../_shared/atwEngine.ts";
 import { errorResponse, isAdminEmail, jsonResponse, RESERVED_USERNAMES } from "../_shared/cors.ts";
 import { decryptProfilePIIEdge } from "../_shared/crypto.ts";
 import { maskPhoneNumberUnifiedEdge } from "../_shared/phoneFormat.ts";
+import { invalidateUserAdCreditEdge } from "../_shared/adCreditCache.ts";
 import { checkEdgeRateLimit, upstashPipeline } from "../_shared/rateLimit.ts";
 
 const PROFILE_COOLDOWN_MS = 15 * 24 * 60 * 60 * 1000;
@@ -570,6 +571,29 @@ export async function fetchProfileData(
 
     if (newlyProvisioned) {
       await upstashPipeline([["DEL", "public:member_count:v1"]], 1500).catch(() => null);
+      // Auto-grant free sign-up ad credit (with referral-nudge notification) if enabled in Admin
+      try {
+        const grantRpcRes = await supabase.rpc("grant_new_signup_ad_credit_if_enabled", {
+          p_user_email: cleanEmail,
+          p_referral_code: null,
+        });
+        if (grantRpcRes?.data?.granted === true) {
+          await Promise.allSettled([
+            invalidateUserAdCreditEdge(cleanEmail),
+            upstashPipeline(
+              [
+                ["DEL", `notifications:user:${cleanEmail}`],
+                ["DEL", `notifications:priv:${cleanEmail}`],
+                ["DEL", `notifications:${cleanEmail}`],
+                ["INCR", `notifications:ver:${cleanEmail}`],
+              ],
+              1500,
+            ),
+          ]);
+        }
+      } catch {
+        // Non-blocking: never fail account creation if credit migration isn't applied yet
+      }
     }
 
     const { data: created } = await supabase

@@ -1,4 +1,5 @@
 import type { BroadeningStage, TargetableAd, TargetingMatchResult, ViewerTargetingProfile } from "./types";
+import { isViewerMonetizedAccount } from "../ads/adCredits";
 import { computeCampaignBroadeningPlan } from "./broadeningPlan";
 import {
   isLocationHashValue,
@@ -42,6 +43,9 @@ export function evaluateAdTargeting(
   if (plan.isScheduledFuture) {
     return { matches: false, isStrictMatch: false, relevanceScore: 0, matchedDimensions, reason: "scheduled_future" };
   }
+  if (plan.isExpiredPlatformPost) {
+    return { matches: false, isStrictMatch: false, relevanceScore: 0, matchedDimensions, reason: "expired" };
+  }
 
   const stage: BroadeningStage =
     options.broadeningStage === 2 ? 2 : options.broadeningStage === 1 ? 1 : 0;
@@ -50,6 +54,15 @@ export function evaluateAdTargeting(
   const adOwnerEmail = (ad.user_email || ad.email || "").toLowerCase().trim();
   if (!isAdminPost && viewerEmail && adOwnerEmail && viewerEmail === adOwnerEmail) {
     return { matches: false, isStrictMatch: false, relevanceScore: 0, matchedDimensions, reason: "own_ad" };
+  }
+
+  // Hard invariant: Ad-credit campaigns are ALWAYS shown exclusively to unmonetized users,
+  // regardless of rollover/broadening stage or mutual network targeting.
+  if (
+    (ad.is_ad_credit_campaign === true || ad.unmonetized_only === true) &&
+    isViewerMonetizedAccount(viewer)
+  ) {
+    return { matches: false, isStrictMatch: false, relevanceScore: 0, matchedDimensions, reason: "unmonetized_only" };
   }
 
   if (viewerEmail && Array.isArray(ad.mutual_targets) && ad.mutual_targets.length > 0) {

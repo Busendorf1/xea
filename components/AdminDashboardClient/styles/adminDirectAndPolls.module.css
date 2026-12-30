@@ -337,10 +337,6 @@
   background-color: var(--text-muted);
 }
 
-.edStatusDotLive {
-  background-color: var(--ed-positive, #047857);
-}
-
 .edStatusDotPaused {
   background-color: var(--ed-warn, #b45309);
 }

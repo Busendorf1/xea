@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { motion } from "framer-motion";
+import Switch from "@/components/ui/Switch";
 import { useI18n } from "@/lib/i18n/I18nProvider";
 import { formatUiTemplate } from "@/lib/i18n/dictionaries";
 import {
@@ -311,43 +311,32 @@ export default function Step3ContactButtonsSection({
                   isLimitReached ? styles.actionCardDisabled : ""
                 }`}
               >
-                <div
-                  role="button"
-                  tabIndex={isLimitReached && !isSelected ? -1 : 0}
-                  aria-pressed={isSelected}
-                  aria-disabled={isLimitReached && !isSelected}
-                  aria-label={`Toggle ${meta.title}`}
-                  className={styles.actionCardHeader}
-                  onClick={toggleButton}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      toggleButton();
-                    }
-                  }}
-                >
-                  <div className={styles.actionIconWrapper}>{meta.icon}</div>
-
-                  <div className={styles.actionTextCol}>
-                    <div className={styles.actionCardTitle}>
-                      <span>{localizedMeta.title}</span>
-                    </div>
-                    <span className={styles.actionCardSubtitle}>{localizedMeta.subtitle}</span>
-                  </div>
-
-                  <div
-                    className={`${styles.actionToggleSwitch} ${
-                      isSelected ? styles.actionToggleSwitchActive : ""
-                    }`}
+                <div className={styles.actionCardHeader}>
+                  <button
+                    type="button"
+                    disabled={isLimitReached && !isSelected}
+                    aria-pressed={isSelected}
+                    aria-label={`Toggle ${meta.title}`}
+                    className={styles.actionHeaderMainBtn}
+                    onClick={toggleButton}
                   >
-                    <motion.span
-                      layout
-                      transition={{ type: "spring", stiffness: 500, damping: 30 }}
-                      className={`${styles.actionToggleThumb} ${
-                        isSelected ? styles.actionToggleThumbActive : ""
-                      }`}
-                    />
-                  </div>
+                    <div className={styles.actionIconWrapper}>{meta.icon}</div>
+
+                    <div className={styles.actionTextCol}>
+                      <div className={styles.actionCardTitle}>
+                        <span>{localizedMeta.title}</span>
+                      </div>
+                      <span className={styles.actionCardSubtitle}>{localizedMeta.subtitle}</span>
+                    </div>
+                  </button>
+
+                  <Switch
+                    size="sm"
+                    checked={isSelected}
+                    disabled={isLimitReached && !isSelected}
+                    onChange={() => toggleButton()}
+                    ariaLabel={`Toggle ${meta.title}`}
+                  />
                 </div>
 
                 {isSelected && (
@@ -427,49 +416,37 @@ export default function Step3ContactButtonsSection({
             isPollEnabled ? styles.actionCardActive : ""
           }`}
         >
-          <div
-            role="button"
-            tabIndex={0}
-            aria-pressed={isPollEnabled}
-            aria-label="Toggle Interactive Poll CTA"
-            className={styles.actionCardHeader}
-            onClick={handleTogglePoll}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                handleTogglePoll();
-              }
-            }}
-          >
-            <div className={styles.actionIconWrapper}>
-              <BarChart2 size={18} />
-            </div>
-
-            <div className={styles.actionTextCol}>
-              <div className={styles.actionCardTitle}>
-                <span>{t("ad.pollTitle", "Interactive Poll CTA")}</span>
-              </div>
-              <span className={styles.actionCardSubtitle}>
-                {formatUiTemplate(
-                  t("ad.pollSub", "Ask viewers a question ({min}–{max} options max, live vote percentages)"),
-                  { min: MIN_POLL_OPTIONS, max: MAX_POLL_OPTIONS }
-                )}
-              </span>
-            </div>
-
-            <div
-              className={`${styles.actionToggleSwitch} ${
-                isPollEnabled ? styles.actionToggleSwitchActive : ""
-              }`}
+          <div className={styles.actionCardHeader}>
+            <button
+              type="button"
+              aria-pressed={isPollEnabled}
+              aria-label="Toggle Interactive Poll CTA"
+              className={styles.actionHeaderMainBtn}
+              onClick={handleTogglePoll}
             >
-              <motion.span
-                layout
-                transition={{ type: "spring", stiffness: 500, damping: 30 }}
-                className={`${styles.actionToggleThumb} ${
-                  isPollEnabled ? styles.actionToggleThumbActive : ""
-                }`}
-              />
-            </div>
+              <div className={styles.actionIconWrapper}>
+                <BarChart2 size={18} />
+              </div>
+
+              <div className={styles.actionTextCol}>
+                <div className={styles.actionCardTitle}>
+                  <span>{t("ad.pollTitle", "Interactive Poll CTA")}</span>
+                </div>
+                <span className={styles.actionCardSubtitle}>
+                  {formatUiTemplate(
+                    t("ad.pollSub", "Ask viewers a question ({min}–{max} options max, live vote percentages)"),
+                    { min: MIN_POLL_OPTIONS, max: MAX_POLL_OPTIONS }
+                  )}
+                </span>
+              </div>
+            </button>
+
+            <Switch
+              size="sm"
+              checked={isPollEnabled}
+              onChange={() => handleTogglePoll()}
+              ariaLabel="Toggle Interactive Poll CTA"
+            />
           </div>
 
           {isPollEnabled && (

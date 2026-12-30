@@ -102,6 +102,12 @@ function loadEdgeServeHandler(
         handleSavedAudienceCountEdge: async () => new Response(JSON.stringify({ success: true })),
       };
     }
+    if (specifier === "./adCredits.ts") {
+      return {
+        handleGetAdCreditEdge: async () => new Response(JSON.stringify({ credit: null, reachSummary: null })),
+        handleSubmitAdCreditAdEdge: async () => new Response(JSON.stringify({ success: true })),
+      };
+    }
     const sharedFallback = resolveNewEdgeSharedFallback(relPath, specifier, mocks.moduleExports);
     if (sharedFallback) return sharedFallback;
     throw new Error(`Unexpected import in ${relPath}: ${specifier}`);
@@ -170,6 +176,12 @@ function loadEdgeModule(
       return {
         handleSavedAudienceSummaryEdge: async () => new Response(JSON.stringify({ success: true })),
         handleSavedAudienceCountEdge: async () => new Response(JSON.stringify({ success: true })),
+      };
+    }
+    if (specifier === "./adCredits.ts") {
+      return {
+        handleGetAdCreditEdge: async () => new Response(JSON.stringify({ credit: null, reachSummary: null })),
+        handleSubmitAdCreditAdEdge: async () => new Response(JSON.stringify({ success: true })),
       };
     }
     const sharedFallback = resolveNewEdgeSharedFallback(relPath, specifier, mocks.moduleExports);

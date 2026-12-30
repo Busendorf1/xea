@@ -62,7 +62,7 @@ function findLatestFunctionDefinition(fnName: string): {
       const afterStart = m.index + m[0].length;
       const bodyEnd = sql.indexOf("$$;", afterStart);
       const tailAfterBody =
-        bodyEnd >= 0 ? sql.slice(bodyEnd + 3, bodyEnd + 450) : sql.slice(afterStart, afterStart + 450);
+        bodyEnd >= 0 ? sql.slice(bodyEnd + 3, bodyEnd + 1200) : sql.slice(afterStart, afterStart + 1200);
       latest = {
         file,
         sig: `public.${fnName}(${normArgs})`,

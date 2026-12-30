@@ -568,7 +568,9 @@ export async function fetchUnreadNotificationsCount(
       const aTime = a?.created_at ? new Date(String(a.created_at)).getTime() : 0;
       if (userSignupTime > 0 && aTime < userSignupTime - 60_000) return false;
       const target = String(a?.target || "all").toLowerCase().trim();
-      const targetOk = isMonetized ? target === "all" || target === "monetized" : target === "all";
+      const targetOk = isMonetized
+        ? target === "all" || target === "monetized"
+        : target === "all" || target === "unmonetized";
       return targetOk && !readSet.has(String(a.id));
     }).length;
 
@@ -643,7 +645,9 @@ export async function handleGetNotifications(
       const aTime = a?.created_at ? new Date(String(a.created_at)).getTime() : 0;
       if (userSignupTime > 0 && aTime < userSignupTime - 60_000) return false;
       const target = String(a?.target || "all").toLowerCase().trim();
-      return isMonetized ? target === "all" || target === "monetized" : target === "all";
+      return isMonetized
+        ? target === "all" || target === "monetized"
+        : target === "all" || target === "unmonetized";
     })
     .map((a: Record<string, unknown>) => ({
       id: a.id,
@@ -724,7 +728,9 @@ export async function handleMarkNotificationsRead(
         viewer.monetized === true ||
         ["true", "yes", "1", "t"].includes(String(viewer.monetized || "").toLowerCase().trim());
       let annQ = supabase.from("global_announcements").select("id").gte("created_at", graceIso);
-      annQ = isMonetized ? annQ.in("target", ["all", "monetized"]) : annQ.eq("target", "all");
+      annQ = isMonetized
+        ? annQ.in("target", ["all", "monetized"])
+        : annQ.in("target", ["all", "unmonetized"]);
       const { data: activeAnns } = await annQ.limit(100);
       if (Array.isArray(activeAnns) && activeAnns.length > 0) {
         await supabase

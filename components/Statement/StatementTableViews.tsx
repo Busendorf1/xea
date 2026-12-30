@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Copy, Check, Download } from "lucide-react";
+import { Download } from "lucide-react";
 import styles from "./StatementTable.module.css";
 import {
   StatementTransaction,
@@ -41,8 +41,8 @@ export default function StatementTableViews({
   filteredWithdrawals,
   paginatedPayments,
   paginatedWithdrawals,
-  copiedRef,
-  onCopy,
+  copiedRef: _copiedRef,
+  onCopy: _onCopy,
   onSelectReceipt,
   currentListLength,
   startIndex,
@@ -68,7 +68,6 @@ export default function StatementTableViews({
               <thead>
                 <tr>
                   <th className={styles.th}>Date &amp; Time</th>
-                  <th className={styles.th}>Reference</th>
                   <th className={styles.th}>Type</th>
                   <th className={styles.th}>Description</th>
                   <th className={`${styles.th} ${styles.thAmount}`}>Amount</th>
@@ -83,42 +82,6 @@ export default function StatementTableViews({
                   return (
                     <tr key={tx.id} className={styles.row}>
                       <td className={styles.tdDate}>{formatStatementDate(tx.created_at)}</td>
-                      <td className={styles.tdRef}>
-                        <div className={styles.refContainer}>
-                          <span className={styles.refCode} title={`Transaction ID: ${tx.reference}`}>
-                            {tx.reference}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => onCopy(tx.reference)}
-                            className={styles.copyBtn}
-                            title="Copy Transaction ID / Reference"
-                          >
-                            {copiedRef === tx.reference ? (
-                              <Check size={12} color="#4b5e38" />
-                            ) : (
-                              <Copy size={12} />
-                            )}
-                          </button>
-                        </div>
-                        {earning.isEarning && earning.adId && (
-                          <div className={styles.earningSubRef}>
-                            <span>Ad ID: {earning.adId.slice(0, 8)}…</span>
-                            <button
-                              type="button"
-                              onClick={() => onCopy(earning.adId!)}
-                              className={styles.copyBtn}
-                              title={`Copy Ad ID: ${earning.adId}`}
-                            >
-                              {copiedRef === earning.adId ? (
-                                <Check size={11} color="#4b5e38" />
-                              ) : (
-                                <Copy size={11} />
-                              )}
-                            </button>
-                          </div>
-                        )}
-                      </td>
                       <td className={styles.td}>
                         <div className={styles.typeCellStack}>
                           {getStatementTypeBadge(tx.type, tx.metadata)}
@@ -151,7 +114,6 @@ export default function StatementTableViews({
                               </span>
                             )}
                             {earning.categoryLabel && <span>Category: {earning.categoryLabel}</span>}
-                            {earning.adId && <span>Ad ID: {earning.adId}</span>}
                             {earning.sourceLabel && <span>Source: {earning.sourceLabel}</span>}
                           </div>
                         )}
@@ -205,24 +167,6 @@ export default function StatementTableViews({
                             </span>
                           )}
                           {earning.categoryLabel && <span>Category: {earning.categoryLabel}</span>}
-                          {earning.adId && <span>Ad ID: {earning.adId}</span>}
-                        </div>
-                      )}
-                      {tx.reference && (
-                        <div className={styles.mobileRefRow}>
-                          <span className={styles.mobileRefText}>Tx ID: {tx.reference}</span>
-                          <button
-                            type="button"
-                            onClick={() => onCopy(tx.reference)}
-                            className={styles.copyBtn}
-                            title="Copy Transaction ID"
-                          >
-                            {copiedRef === tx.reference ? (
-                              <Check size={12} color="#4b5e38" />
-                            ) : (
-                              <Copy size={12} />
-                            )}
-                          </button>
                         </div>
                       )}
                       <div className={styles.mobileTime}>{formatStatementDate(tx.created_at)}</div>
@@ -260,7 +204,6 @@ export default function StatementTableViews({
             <thead>
               <tr>
                 <th className={styles.th}>Date &amp; Time</th>
-                <th className={styles.th}>Reference</th>
                 <th className={styles.th}>Destination Account</th>
                 <th className={`${styles.th} ${styles.thAmount}`}>Amount</th>
                 <th className={styles.th}>Status</th>
@@ -271,23 +214,6 @@ export default function StatementTableViews({
               {paginatedWithdrawals.map((tx) => (
                 <tr key={tx.id} className={styles.row}>
                   <td className={styles.tdDate}>{formatStatementDate(tx.created_at)}</td>
-                  <td className={styles.tdRef}>
-                    <div className={styles.refContainer}>
-                      <span className={styles.refCode}>{tx.reference}</span>
-                      <button
-                        type="button"
-                        onClick={() => onCopy(tx.reference)}
-                        className={styles.copyBtn}
-                        title="Copy Reference"
-                      >
-                        {copiedRef === tx.reference ? (
-                          <Check size={12} color="#4b5e38" />
-                        ) : (
-                          <Copy size={12} />
-                        )}
-                      </button>
-                    </div>
-                  </td>
                   <td className={styles.tdDesc}>{tx.description}</td>
                   <td className={`${styles.tdAmount} ${styles.amountDebit}`}>
                     -{formatStatementAmount(tx.amount, userCountry)}
@@ -318,23 +244,6 @@ export default function StatementTableViews({
                     <span className={styles.mobileStatusBadge}>{getStatementStatusBadge(tx.status)}</span>
                   </div>
                   <div className={styles.mobileDesc}>{tx.description}</div>
-                  {tx.reference && (
-                    <div className={styles.mobileRefRow}>
-                      <span className={styles.mobileRefText}>Ref: {tx.reference}</span>
-                      <button
-                        type="button"
-                        onClick={() => onCopy(tx.reference)}
-                        className={styles.copyBtn}
-                        title="Copy Reference"
-                      >
-                        {copiedRef === tx.reference ? (
-                          <Check size={12} color="#4b5e38" />
-                        ) : (
-                          <Copy size={12} />
-                        )}
-                      </button>
-                    </div>
-                  )}
                   <div className={styles.mobileTime}>{formatStatementDate(tx.created_at)}</div>
                 </div>
                 <div className={styles.mobileCardRight}>

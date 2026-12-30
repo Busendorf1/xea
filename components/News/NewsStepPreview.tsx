@@ -9,6 +9,7 @@ import TermsAgreementCheckbox from "@/components/ui/TermsAgreementCheckbox/Terms
 import Avatar from "@/components/ui/Avatar";
 import VerifiedBadge from "@/components/ui/VerifiedBadge";
 import Button from "@/components/ui/Button";
+import Switch from "@/components/ui/Switch";
 import {
   resolveUserLogoUrl,
   isProfileMonetizedBadgeEligible,
@@ -227,25 +228,11 @@ export const NewsStepPreview = React.memo(function NewsStepPreview({
           <span className={previewStyles.aiDisclosureTitle}>{t("ad.aiContentTitle", "AI-generated content")}</span>
           <span className={previewStyles.aiDisclosureDesc}>{t("hl.aiAssisted", "Toggle if AI-assisted.")}</span>
         </div>
-        <label className={previewStyles.aiSwitch}>
-          <input
-            type="checkbox"
-            checked={isAiContent}
-            onChange={(e) => setIsAiContent(e.target.checked)}
-            className={previewStyles.aiSwitchInput}
-          />
-          <span
-            className={`${previewStyles.aiSwitchSlider} ${
-              isAiContent ? previewStyles.aiSwitchSliderActive : ""
-            }`}
-          >
-            <span
-              className={`${previewStyles.aiSwitchThumb} ${
-                isAiContent ? previewStyles.aiSwitchThumbActive : ""
-              }`}
-            />
-          </span>
-        </label>
+        <Switch
+          checked={isAiContent}
+          onChange={setIsAiContent}
+          ariaLabel={t("ad.aiContentTitle", "AI-generated content")}
+        />
       </div>
 
       <TermsAgreementCheckbox

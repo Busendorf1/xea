@@ -46,7 +46,9 @@ export function computeCampaignBroadeningPlan(
       : baseLaunchMs;
   const isScheduledFuture = !isNaN(scheduledStartMs) && scheduledStartMs > nowMs;
 
-  const isPlatformPost = isUnpaidPlatformCampaign(ad);
+  const isAdCreditCampaign =
+    ad.is_ad_credit_campaign === true || ad.unmonetized_only === true;
+  const isPlatformPost = !isAdCreditCampaign && isUnpaidPlatformCampaign(ad);
   const campaignDays = Math.max(1, Math.min(365, Number(ad.campaign_days) || 1));
   const computedEndMs = startMs + campaignDays * 86_400_000;
   const endMs =
@@ -87,7 +89,7 @@ export function computeCampaignBroadeningPlan(
   let broadeningStage: BroadeningStage = 0;
   let capExpansion = 0;
 
-  if (!isPlatformPost && !isScheduledFuture && durationRatio >= 1.0 && remainingRatio > 0) {
+  if (!isPlatformPost && !isAdCreditCampaign && !isScheduledFuture && durationRatio >= 1.0 && remainingRatio > 0) {
     // At >=100% duration with remaining impressions and no further extension taken,
     // proceed with Stage 2 Rollover per platform broadening policy.
     broadeningStage = 2;
@@ -95,6 +97,7 @@ export function computeCampaignBroadeningPlan(
     else if (impressionRatio < 0.85) capExpansion = 1;
   } else if (
     !isPlatformPost &&
+    !isAdCreditCampaign &&
     !isScheduledFuture &&
     !holdStrictTargeting &&
     durationRatio >= 0.8 &&
@@ -107,15 +110,25 @@ export function computeCampaignBroadeningPlan(
 
   const prioritizeNewSignups = Boolean(
     !isPlatformPost &&
+      !isAdCreditCampaign &&
       !isScheduledFuture &&
       remainingRatio > 0 &&
       control.allowNewSignups
   );
 
-  const isExpiredPlatformPost = isPlatformPost && !isScheduledFuture && durationRatio >= 1.0;
-  const isRollover = !isPlatformPost && !isScheduledFuture && broadeningStage === 2 && remainingRatio > 0;
+  // Ad-credit campaigns never enter rollover or expand frequency cap; they run for
+  // their assigned days until exhausted, then expire cleanly at endMs.
+  const isExpiredPlatformPost =
+    (isPlatformPost || isAdCreditCampaign) && !isScheduledFuture && durationRatio >= 1.0;
+  const isRollover =
+    !isPlatformPost &&
+    !isAdCreditCampaign &&
+    !isScheduledFuture &&
+    broadeningStage === 2 &&
+    remainingRatio > 0;
   const effectiveUserCap = baseUserCap + capExpansion;
-  const maxPossibleUserCap = isPlatformPost ? baseUserCap : Math.min(5_000_000, baseUserCap + 2);
+  const maxPossibleUserCap =
+    isPlatformPost || isAdCreditCampaign ? baseUserCap : Math.min(5_000_000, baseUserCap + 2);
 
   const remainingDays = Math.max(
     1,

@@ -68,10 +68,15 @@ function maskAccountNumbersInText(text?: string | null): string {
 function formatPrivacyUsername(val?: string): string {
   if (!val) return "";
   const trimmed = String(val).trim();
-  if (trimmed.toLowerCase() === "recipient") return "";
-  if (trimmed.includes("@")) {
+  if (!trimmed || trimmed.toLowerCase() === "recipient" || trimmed.toLowerCase() === "@member") {
+    return "";
+  }
+  if (trimmed.includes("@") && !trimmed.startsWith("@")) {
     const handle = trimmed.split("@")[0]?.trim();
     return handle ? `@${handle}` : "";
+  }
+  if (/\s/.test(trimmed)) {
+    return trimmed.replace(/^@+/, "");
   }
   return trimmed.startsWith("@") ? trimmed : `@${trimmed}`;
 }
@@ -364,9 +369,6 @@ export function buildPrintableReceiptPayload(
   }
   if (data.destinationName) {
     rows.push({ label: "Beneficiary Name", value: data.destinationName });
-  }
-  if (data.recipientUsername && data.recipientUsername !== data.destinationName) {
-    rows.push({ label: "Recipient", value: data.recipientUsername });
   }
   if (data.koraFee > 0 && data.paayhFee > 0) {
     rows.push({ label: "Bank Transfer Fee (Kora)", value: data.formatNaira(data.koraFee) });

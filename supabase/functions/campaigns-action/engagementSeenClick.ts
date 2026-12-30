@@ -15,6 +15,12 @@ import {
   releaseEdgeLocalRateLimit,
   upstashPipeline,
 } from "../_shared/rateLimit.ts";
+import {
+  dbAcquireReplayGuard,
+  dbCheckReplayGuardKeys,
+  dbIncrReplayGuard,
+  dbReleaseReplayGuard,
+} from "../_shared/replayGuardDb.ts";
 import { buildEdgeTelemetryReplayKeys } from "../_shared/telemetryReplay.ts";
 import { primeUserIdCacheEdge, resolveUserIdByEmailEdge } from "../_shared/userIdResolver.ts";
 import { computeCampaignBroadeningPlanEdge } from "../_shared/targeting.ts";
@@ -184,32 +190,117 @@ export async function handleRecordSeen(
       : []),
   ];
   const preSeenRes = await upstashPipeline(preSeenCmds).catch(() => null);
-  if (!preSeenRes || !Array.isArray(preSeenRes) || preSeenRes.length < 4) {
-    return errorResponse(
-      "Replay verification temporarily unavailable. Please try again in a moment.",
-      503,
-      { code: "REPLAY_GUARD_UNAVAILABLE" },
+  let seenLocksInDb = false;
+  const seenLockOwner = crypto.randomUUID();
+  let lockAcquiredByReq = false;
+  let paceAcquiredByReq = false;
+  let cachedLifetimeViews: number | null = null;
+  let hadCorruptCachedLifetime = false;
+  const preSeenInvalid =
+    !preSeenRes ||
+    !Array.isArray(preSeenRes) ||
+    preSeenRes.length < 4 ||
+    preSeenRes.some(
+      (item) =>
+        !item ||
+        typeof item !== "object" ||
+        Array.isArray(item) ||
+        Boolean(item.error) ||
+        !("result" in item),
     );
+  if (preSeenInvalid) {
+    const dbCheckKeys = [
+      `user:cooldown:${cleanEmail}`,
+      ...(earlyProgressHash
+        ? [
+            `used:feed_progress:${earlyProgressHash}`,
+            `used:feed_progress_mutual:${earlyProgressHash}`,
+            `used:feed_progress_paid:${earlyProgressHash}`,
+            `used:feed_token:${earlyProgressHash}`,
+          ]
+        : []),
+    ];
+    const dbCheck = await dbCheckReplayGuardKeys(supabase, dbCheckKeys);
+    if (!dbCheck.ok) {
+      return errorResponse(
+        "Replay verification temporarily unavailable. Please try again in a moment.",
+        503,
+        { code: "REPLAY_GUARD_UNAVAILABLE" },
+      );
+    }
+    const dbCooldownRaw = dbCheck.present[`user:cooldown:${cleanEmail}`];
+    if (typeof dbCooldownRaw === "string" && dbCooldownRaw.trim()) {
+      try {
+        const parsedCd = JSON.parse(dbCooldownRaw) as { cooldownUntil?: string; cooldownType?: string };
+        if (parsedCd?.cooldownUntil && new Date(parsedCd.cooldownUntil).getTime() > nowMs) {
+          return jsonResponse(
+            {
+              success: false,
+              code: "COOLDOWN_ACTIVE",
+              cooldownUntil: parsedCd.cooldownUntil,
+              cooldownType: parsedCd.cooldownType || "pacing_15m",
+              error: "Account is currently in pacing cooldown.",
+            },
+            429,
+          );
+        }
+      } catch {}
+    }
+    if (earlyProgressHash && `used:feed_token:${earlyProgressHash}` in dbCheck.present) {
+      return jsonResponse({ success: true, duplicate: true, progressAlreadyRecorded: true });
+    }
+    if (earlyProgressHash && `used:feed_progress:${earlyProgressHash}` in dbCheck.present) {
+      const fromMutual = `used:feed_progress_mutual:${earlyProgressHash}` in dbCheck.present;
+      const paidClaimed = `used:feed_progress_paid:${earlyProgressHash}` in dbCheck.present;
+      if (!fromMutual || paidClaimed) {
+        return jsonResponse({ success: true, duplicate: true, progressAlreadyRecorded: true });
+      }
+    }
+    const dbLock = await dbAcquireReplayGuard(supabase, {
+      setNx: [
+        { key: seenLockKey, value: seenLockOwner, ttlSeconds: 3 },
+        { key: seenPaceKey, value: seenLockOwner, ttlSeconds: 1 },
+      ],
+    });
+    if (!dbLock.ok) {
+      if (dbLock.unavailable) {
+        return errorResponse(
+          "Replay verification temporarily unavailable. Please try again in a moment.",
+          503,
+          { code: "REPLAY_GUARD_UNAVAILABLE" },
+        );
+      }
+      return jsonResponse({
+        success: true,
+        duplicate: true,
+        ...(dbLock.conflictKey === seenPaceKey ? { paceLimited: true } : {}),
+      });
+    }
+    seenLocksInDb = true;
+    lockAcquiredByReq = true;
+    paceAcquiredByReq = true;
+  } else {
+    lockAcquiredByReq = !preSeenRes[1]?.error && preSeenRes[1]?.result === "OK";
+    paceAcquiredByReq = !preSeenRes[2]?.error && preSeenRes[2]?.result === "OK";
   }
-  let lockAcquiredByReq = !preSeenRes[1]?.error && preSeenRes[1]?.result === "OK";
-  let paceAcquiredByReq = !preSeenRes[2]?.error && preSeenRes[2]?.result === "OK";
   const releaseSeenLocks = async () => {
-    const cmds: Array<Array<string | number>> = [];
+    const keys: string[] = [];
     if (lockAcquiredByReq) {
       lockAcquiredByReq = false;
-      cmds.push(["DEL", seenLockKey]);
+      keys.push(seenLockKey);
     }
     if (paceAcquiredByReq) {
       paceAcquiredByReq = false;
-      cmds.push(["DEL", seenPaceKey]);
+      keys.push(seenPaceKey);
     }
-    if (cmds.length > 0) {
-      await Promise.resolve(upstashPipeline(cmds)).catch(() => {});
+    if (keys.length === 0) return;
+    if (seenLocksInDb) {
+      await dbReleaseReplayGuard(supabase, keys, seenLockOwner);
+      return;
     }
+    await Promise.resolve(upstashPipeline(keys.map((k) => ["DEL", k]))).catch(() => {});
   };
-  let cachedLifetimeViews: number | null = null;
-  let hadCorruptCachedLifetime = false;
-  if (Array.isArray(preSeenRes) && preSeenRes.length >= 4) {
+  if (!seenLocksInDb && Array.isArray(preSeenRes) && preSeenRes.length >= 4) {
     const cooldownRaw = preSeenRes[0]?.result;
     if (typeof cooldownRaw === "string" && cooldownRaw.trim()) {
       try {
@@ -272,7 +363,7 @@ export async function handleRecordSeen(
       .maybeSingle(),
     supabase
       .from("addsactive")
-      .select("id, user_id, user_email, is_paused, completed_at, is_admin_post, cost_per_impression, impressions, impression_count, mutual_targets, mutual_impression_count, user_frequency_cap, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at, retarget_spec")
+      .select("id, user_id, user_email, is_paused, completed_at, is_admin_post, cost_per_impression, impressions, impression_count, mutual_targets, mutual_impression_count, user_frequency_cap, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at, retarget_spec, is_ad_credit_campaign, unmonetized_only")
       .eq("id", adId)
       .maybeSingle(),
   ]);
@@ -307,6 +398,92 @@ export async function handleRecordSeen(
   if (activeAdRow.user_email && String(activeAdRow.user_email).toLowerCase().trim() === cleanEmail) {
     await releaseSeenLocks();
     return jsonResponse({ success: true, isOwner: true });
+  }
+
+  // Ad-credit campaigns are strictly unmonetized-only, zero cash payout, sharded +1 monetization_clicks
+  if (activeAdRow.is_ad_credit_campaign === true || activeAdRow.unmonetized_only === true) {
+    const creditSeenBurnMeta: { usedDb?: boolean; owner?: string } = {};
+    const progressStatusCredit = await tryBurnSeenFeedProgressWithStatus(token, supabase, creditSeenBurnMeta);
+    if (progressStatusCredit === "unavailable") {
+      await releaseSeenLocks();
+      return errorResponse("Replay verification temporarily unavailable.", 503, { code: "REPLAY_GUARD_UNAVAILABLE" });
+    }
+    if (progressStatusCredit === "duplicate") {
+      await releaseSeenLocks();
+      return jsonResponse({ success: true, duplicate: true, progressAlreadyRecorded: true });
+    }
+    let rolledBackCreditSeen = false;
+    const rollbackCreditSeenBurn = async () => {
+      if (rolledBackCreditSeen || !earlyProgressHash) return;
+      rolledBackCreditSeen = true;
+      const key = `used:feed_progress:${earlyProgressHash}`;
+      if (creditSeenBurnMeta.usedDb && creditSeenBurnMeta.owner) {
+        await dbReleaseReplayGuard(supabase, [key], creditSeenBurnMeta.owner);
+        return;
+      }
+      await upstashPipeline([["DEL", key]]).catch(() => null);
+    };
+    // deno-lint-ignore no-explicit-any
+    let cRes: any = null;
+    // deno-lint-ignore no-explicit-any
+    let cErr: any = null;
+    try {
+      const rpcRes = await supabase.rpc(
+        "record_unmonetized_credit_ad_view_atomic",
+        { p_ad_id: adId, p_viewer_email: cleanEmail, p_use_shards: true },
+      );
+      cRes = rpcRes?.data;
+      cErr = rpcRes?.error;
+      if (
+        cErr &&
+        (String(cErr.code || "") === "PGRST202" ||
+          String(cErr.code || "") === "42883" ||
+          String(cErr.message || "").toLowerCase().includes("p_use_shards"))
+      ) {
+        const retry = await supabase.rpc("record_unmonetized_credit_ad_view_atomic", {
+          p_ad_id: adId,
+          p_viewer_email: cleanEmail,
+        });
+        cRes = retry?.data;
+        cErr = retry?.error;
+      }
+    } catch (rpcThrown) {
+      await rollbackCreditSeenBurn();
+      await releaseSeenLocks();
+      throw rpcThrown;
+    }
+    if (cErr || !cRes || cRes.success === false) {
+      await rollbackCreditSeenBurn();
+      await releaseSeenLocks();
+      const code = String(cRes?.code || "CREDIT_VIEW_ERROR");
+      if (code === "FREQUENCY_CAP_REACHED") {
+        return jsonResponse({ success: true, duplicate: true, frequencyCapped: true });
+      }
+      const status =
+        code === "CREDIT_VIEW_RETRY"
+          ? 503
+          : code === "AD_CREDIT_UNMONETIZED_ONLY" || code === "ACCOUNT_DEACTIVATED"
+          ? 403
+          : code === "AD_NOT_FOUND"
+          ? 404
+          : code === "CAMPAIGN_EXPIRED" || code === "CAMPAIGN_COMPLETED"
+          ? 400
+          : 500;
+      return errorResponse(String(cRes?.error || "Unable to record ad-credit view."), status, { code });
+    }
+    if (cRes.campaignCompleted) {
+      await evictExhaustedAdCachesEdge(adId, activeAdRow);
+    }
+    return jsonResponse({
+      success: true,
+      queued: false,
+      isAdCreditCampaign: true,
+      clicksCount: Number(cRes.liveClicks || 0),
+      isMonetized: Boolean(cRes.monetizationUnlocked),
+      impressionCount: Number(cRes.impressionCount || 0),
+      seen: Number(cRes.impressionCount || 0),
+      monetizationUnlocked: Boolean(cRes.monetizationUnlocked),
+    });
   }
 
   const rawMutualTargets = Array.isArray(activeAdRow.mutual_targets)
@@ -580,7 +757,8 @@ export async function handleRecordSeen(
   // Burn used:feed_progress ONLY after all eligibility & budget checks pass so rejected /
   // exhausted / owner / frequency-capped / 8h-capped requests never falsely tell /api/earn
   // that progress was already counted!
-  const progressStatus = await tryBurnSeenFeedProgressWithStatus(token);
+  const seenBurnMeta: { usedDb?: boolean; owner?: string } = {};
+  const progressStatus = await tryBurnSeenFeedProgressWithStatus(token, supabase, seenBurnMeta);
   if (progressStatus === "unavailable") {
     if (budgetReserved) {
       await releaseCampaignBudgetSlotEdge(adId);
@@ -643,7 +821,16 @@ export async function handleRecordSeen(
     const writeBehindOk = Boolean(
       Array.isArray(writeBehindRes) &&
         writeBehindRes.length >= 2 &&
-        writeBehindRes.slice(0, 2).every((entry) => entry && !entry.error),
+        writeBehindRes
+          .slice(0, 2)
+          .every(
+            (entry) =>
+              entry &&
+              typeof entry === "object" &&
+              !Array.isArray(entry) &&
+              !entry.error &&
+              "result" in entry,
+          ),
     );
     if (!writeBehindOk) {
       if (geoCmds.length > 0 && Array.isArray(writeBehindRes) && writeBehindRes.length > 2) {
@@ -652,7 +839,9 @@ export async function handleRecordSeen(
       if (budgetReserved) {
         await releaseCampaignBudgetSlotEdge(adId);
       }
-      if (earlyProgressHash) {
+      if (seenBurnMeta.usedDb && seenBurnMeta.owner && earlyProgressHash) {
+        await dbReleaseReplayGuard(supabase, [`used:feed_progress:${earlyProgressHash}`], seenBurnMeta.owner);
+      } else if (earlyProgressHash) {
         await upstashPipeline([["DEL", `used:feed_progress:${earlyProgressHash}`]]).catch(() => null);
       }
       await releaseSeenLocks();
@@ -883,7 +1072,7 @@ export async function handleRecordClick(
   }
 
   const clickAdSelectFull =
-    `id, ad_type, user_email, is_paused, completed_at, is_admin_post, cost_per_impression, impressions, impression_count, mutual_targets, mutual_impression_count, allow_bookmark, user_frequency_cap, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at, ${clickColumn}`;
+    `id, ad_type, user_email, is_paused, completed_at, is_admin_post, cost_per_impression, impressions, impression_count, mutual_targets, mutual_impression_count, allow_bookmark, user_frequency_cap, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at, is_ad_credit_campaign, unmonetized_only, ${clickColumn}`;
   const clickAdSelectFallback =
     `id, ad_type, user_email, is_paused, completed_at, is_admin_post, cost_per_impression, impressions, impression_count, mutual_targets, allow_bookmark, user_frequency_cap, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at, ${clickColumn}`;
   const clickAdSelectLegacy =
@@ -939,6 +1128,28 @@ export async function handleRecordClick(
 
   if (activeAd.user_email && String(activeAd.user_email).toLowerCase().trim() === cleanEmail) {
     return jsonResponse({ success: true, isOwner: true, clickType: canonicalClickType });
+  }
+
+  const isCreditAdClickEdge =
+    activeAd.is_ad_credit_campaign === true || activeAd.unmonetized_only === true;
+  if (isCreditAdClickEdge) {
+    const { data: viewerMonEdge } = await supabase
+      .from("users")
+      .select("monetized, monetization_clicks")
+      .eq("email", cleanEmail)
+      .maybeSingle();
+    const monStr = String(viewerMonEdge?.monetized ?? "").trim().toLowerCase();
+    const isMonEdge =
+      viewerMonEdge?.monetized === true ||
+      ["true", "yes", "1", "t"].includes(monStr) ||
+      Number(viewerMonEdge?.monetization_clicks || 0) >= 500;
+    if (isMonEdge) {
+      return errorResponse(
+        "Ad-credit campaigns are shown only to unmonetized users.",
+        403,
+        { code: "AD_CREDIT_UNMONETIZED_ONLY" },
+      );
+    }
   }
 
   const isBookmarkSource =
@@ -1023,6 +1234,7 @@ export async function handleRecordClick(
   );
   const telemetryLockOwner = crypto.randomUUID();
   const acquiredTelemetryKeys: string[] = [];
+  let telemetryInDb = false;
   const RELEASE_TELEMETRY_OWNER_LUA = `
 if redis.call("GET", KEYS[1]) == ARGV[1] then
   return redis.call("DEL", KEYS[1])
@@ -1032,6 +1244,11 @@ return 0
   const releaseTelemetryLock = async () => {
     if (acquiredTelemetryKeys.length === 0) return;
     const toRelease = acquiredTelemetryKeys.splice(0, acquiredTelemetryKeys.length);
+    if (telemetryInDb) {
+      telemetryInDb = false;
+      await dbReleaseReplayGuard(supabase, toRelease, telemetryLockOwner);
+      return;
+    }
     await Promise.resolve(
       upstashPipeline(
         toRelease.map((k) => ["EVAL", RELEASE_TELEMETRY_OWNER_LUA, 1, k, telemetryLockOwner]),
@@ -1040,55 +1257,36 @@ return 0
   };
 
   if (accessibleTrigger) {
-    if (!isClickRedisConfigured) {
-      if (isClickProdEdge) {
-        await releaseDedupLock();
-        return errorResponse(
-          "Replay verification temporarily unavailable. Please try again in a moment.",
-          503,
-          { code: "REPLAY_GUARD_UNAVAILABLE" },
-        );
-      }
-    } else {
-      const tokBuf = await crypto.subtle
-        .digest("SHA-256", new TextEncoder().encode(String(tokenCheck.token || "")))
-        .catch(() => null);
-      if (!tokBuf) {
-        await releaseDedupLock();
-        return errorResponse(
-          "Replay verification temporarily unavailable. Please try again in a moment.",
-          503,
-          { code: "REPLAY_GUARD_UNAVAILABLE" },
-        );
-      }
-      const tokHash = Array.from(new Uint8Array(tokBuf))
-        .map((b) => b.toString(16).padStart(2, "0"))
-        .join("");
-      const accessibleReplayKey = `used:accessible:${cleanEmail}:${tokHash}:${canonicalClickType}`;
-      const minRlKey = `rl:accessible:m:${cleanEmail}`;
-      const hrRlKey = `rl:accessible:h:${cleanEmail}`;
-      const accRes = await upstashPipeline([
-        ["SET", accessibleReplayKey, telemetryLockOwner, "EX", 7500, "NX"],
-        ["EVAL", ACCESSIBLE_RATE_INCR_LUA_EDGE, 1, minRlKey, 60, 6],
-        ["EVAL", ACCESSIBLE_RATE_INCR_LUA_EDGE, 1, hrRlKey, 3600, 20],
-      ]).catch(() => null);
-      if (
-        !Array.isArray(accRes) ||
-        accRes.length < 3 ||
-        accRes.some((r) => !r || r.error)
-      ) {
-        if (accRes?.[0]?.result === "OK") {
-          acquiredTelemetryKeys.push(accessibleReplayKey);
-          await releaseTelemetryLock();
+    const tokBuf = await crypto.subtle
+      .digest("SHA-256", new TextEncoder().encode(String(tokenCheck.token || "")))
+      .catch(() => null);
+    if (!tokBuf) {
+      await releaseDedupLock();
+      return errorResponse(
+        "Replay verification temporarily unavailable. Please try again in a moment.",
+        503,
+        { code: "REPLAY_GUARD_UNAVAILABLE" },
+      );
+    }
+    const tokHash = Array.from(new Uint8Array(tokBuf))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    const accessibleReplayKey = `used:accessible:${cleanEmail}:${tokHash}:${canonicalClickType}`;
+    const minRlKey = `rl:accessible:m:${cleanEmail}`;
+    const hrRlKey = `rl:accessible:h:${cleanEmail}`;
+    const tryDbAccessibleClick = async (): Promise<Response | null> => {
+      const dbAcc = await dbAcquireReplayGuard(supabase, {
+        setNx: [{ key: accessibleReplayKey, value: telemetryLockOwner, ttlSeconds: 7500 }],
+      });
+      if (!dbAcc.ok) {
+        if (dbAcc.unavailable) {
+          await releaseDedupLock();
+          return errorResponse(
+            "Replay verification temporarily unavailable. Please try again in a moment.",
+            503,
+            { code: "REPLAY_GUARD_UNAVAILABLE" },
+          );
         }
-        await releaseDedupLock();
-        return errorResponse(
-          "Replay verification temporarily unavailable. Please try again in a moment.",
-          503,
-          { code: "REPLAY_GUARD_UNAVAILABLE" },
-        );
-      }
-      if (accRes[0]?.result !== "OK") {
         await Promise.resolve(
           supabase.rpc("increment_ad_fraud_intercepted_atomic", { p_ad_id: adId, p_delta: 1 }),
         ).catch(() => {});
@@ -1098,15 +1296,73 @@ return 0
           intercepted: true,
         });
       }
+      telemetryInDb = true;
       acquiredTelemetryKeys.push(accessibleReplayKey);
-      const minOk = Array.isArray(accRes[1]?.result) ? Number(accRes[1].result[0]) === 1 : Boolean(accRes[1]?.result);
-      const hrOk = Array.isArray(accRes[2]?.result) ? Number(accRes[2].result[0]) === 1 : Boolean(accRes[2]?.result);
-      if (!minOk || !hrOk) {
+      const [minRes, hrRes] = await Promise.all([
+        dbIncrReplayGuard(supabase, minRlKey, 60, 6),
+        dbIncrReplayGuard(supabase, hrRlKey, 3600, 20),
+      ]);
+      if (!minRes.ok || !hrRes.ok) {
+        await releaseTelemetryLock();
+        await releaseDedupLock();
+        return errorResponse(
+          "Replay verification temporarily unavailable. Please try again in a moment.",
+          503,
+          { code: "REPLAY_GUARD_UNAVAILABLE" },
+        );
+      }
+      if (!minRes.allowed || !hrRes.allowed) {
         await releaseTelemetryLock();
         await releaseDedupLock();
         return errorResponse("Too many rapid requests. Please wait a moment and try again.", 429, {
           code: "ACCESSIBLE_RATE_LIMITED",
         });
+      }
+      return null;
+    };
+
+    if (!isClickRedisConfigured) {
+      if (isClickProdEdge) {
+        const fbAcc = await tryDbAccessibleClick();
+        if (fbAcc) return fbAcc;
+      }
+    } else {
+      const accRes = await upstashPipeline([
+        ["SET", accessibleReplayKey, telemetryLockOwner, "EX", 7500, "NX"],
+        ["EVAL", ACCESSIBLE_RATE_INCR_LUA_EDGE, 1, minRlKey, 60, 6],
+        ["EVAL", ACCESSIBLE_RATE_INCR_LUA_EDGE, 1, hrRlKey, 3600, 20],
+      ]).catch(() => null);
+      if (
+        !Array.isArray(accRes) ||
+        accRes.length < 3 ||
+        accRes.some((r) => !r || typeof r !== "object" || Array.isArray(r) || r.error || !("result" in r))
+      ) {
+        if (accRes?.[0]?.result === "OK") {
+          acquiredTelemetryKeys.push(accessibleReplayKey);
+          await releaseTelemetryLock();
+        }
+        const fbAcc = await tryDbAccessibleClick();
+        if (fbAcc) return fbAcc;
+      } else if (accRes[0]?.result !== "OK") {
+        await Promise.resolve(
+          supabase.rpc("increment_ad_fraud_intercepted_atomic", { p_ad_id: adId, p_delta: 1 }),
+        ).catch(() => {});
+        await releaseDedupLock();
+        return errorResponse("Automated or fraudulent click blocked.", 403, {
+          code: "FRAUD_INTERCEPTED",
+          intercepted: true,
+        });
+      } else {
+        acquiredTelemetryKeys.push(accessibleReplayKey);
+        const minOk = Array.isArray(accRes[1]?.result) ? Number(accRes[1].result[0]) === 1 : Boolean(accRes[1]?.result);
+        const hrOk = Array.isArray(accRes[2]?.result) ? Number(accRes[2].result[0]) === 1 : Boolean(accRes[2]?.result);
+        if (!minOk || !hrOk) {
+          await releaseTelemetryLock();
+          await releaseDedupLock();
+          return errorResponse("Too many rapid requests. Please wait a moment and try again.", 429, {
+            code: "ACCESSIBLE_RATE_LIMITED",
+          });
+        }
       }
     }
   } else if (!telemetryReplayKey) {
@@ -1116,49 +1372,23 @@ return 0
       503,
       { code: "REPLAY_GUARD_UNAVAILABLE" },
     );
-  } else if (!isClickRedisConfigured) {
-    if (isClickProdEdge) {
-      await releaseDedupLock();
-      return errorResponse(
-        "Replay verification temporarily unavailable. Please try again in a moment.",
-        503,
-        { code: "REPLAY_GUARD_UNAVAILABLE" },
-      );
-    }
   } else {
-    const telemetryRes = await upstashPipeline(
-      telemetryKeys.map((k) => ["SET", k, telemetryLockOwner, "EX", 7500, "NX"]),
-    ).catch(() => null);
-    if (
-      !telemetryRes ||
-      !Array.isArray(telemetryRes) ||
-      telemetryRes.length < telemetryKeys.length ||
-      telemetryRes.some((r) => !r || r.error)
-    ) {
-      // Roll back any partially acquired keys
-      const partial = telemetryKeys.filter((_, i) => telemetryRes?.[i]?.result === "OK");
-      if (partial.length > 0) {
-        await Promise.resolve(
-          upstashPipeline(
-            partial.map((k) => ["EVAL", RELEASE_TELEMETRY_OWNER_LUA, 1, k, telemetryLockOwner]),
-          ),
-        ).catch(() => null);
+    const tryDbTelemetryClick = async (): Promise<Response | null> => {
+      const dbTel = await dbAcquireReplayGuard(supabase, {
+        setNx: telemetryKeys.map((k) => ({ key: k, value: telemetryLockOwner, ttlSeconds: 7500 })),
+      });
+      if (dbTel.ok) {
+        telemetryInDb = true;
+        acquiredTelemetryKeys.push(...telemetryKeys);
+        return null;
       }
-      await releaseDedupLock();
-      return errorResponse(
-        "Replay verification temporarily unavailable. Please try again in a moment.",
-        503,
-        { code: "REPLAY_GUARD_UNAVAILABLE" },
-      );
-    }
-    const acquiredHere = telemetryKeys.filter((_, i) => telemetryRes[i]?.result === "OK");
-    if (acquiredHere.length < telemetryKeys.length) {
-      if (acquiredHere.length > 0) {
-        await Promise.resolve(
-          upstashPipeline(
-            acquiredHere.map((k) => ["EVAL", RELEASE_TELEMETRY_OWNER_LUA, 1, k, telemetryLockOwner]),
-          ),
-        ).catch(() => null);
+      if (dbTel.unavailable) {
+        await releaseDedupLock();
+        return errorResponse(
+          "Replay verification temporarily unavailable. Please try again in a moment.",
+          503,
+          { code: "REPLAY_GUARD_UNAVAILABLE" },
+        );
       }
       await Promise.resolve(
         supabase.rpc("increment_ad_fraud_intercepted_atomic", { p_ad_id: adId, p_delta: 1 }),
@@ -1168,8 +1398,56 @@ return 0
         code: "FRAUD_INTERCEPTED",
         intercepted: true,
       });
+    };
+
+    if (!isClickRedisConfigured) {
+      if (isClickProdEdge) {
+        const fbTel = await tryDbTelemetryClick();
+        if (fbTel) return fbTel;
+      }
+    } else {
+      const telemetryRes = await upstashPipeline(
+        telemetryKeys.map((k) => ["SET", k, telemetryLockOwner, "EX", 7500, "NX"]),
+      ).catch(() => null);
+      if (
+        !telemetryRes ||
+        !Array.isArray(telemetryRes) ||
+        telemetryRes.length < telemetryKeys.length ||
+        telemetryRes.some((r) => !r || typeof r !== "object" || Array.isArray(r) || r.error || !("result" in r))
+      ) {
+        // Roll back any partially acquired keys
+        const partial = telemetryKeys.filter((_, i) => telemetryRes?.[i]?.result === "OK");
+        if (partial.length > 0) {
+          await Promise.resolve(
+            upstashPipeline(
+              partial.map((k) => ["EVAL", RELEASE_TELEMETRY_OWNER_LUA, 1, k, telemetryLockOwner]),
+            ),
+          ).catch(() => null);
+        }
+        const fbTel = await tryDbTelemetryClick();
+        if (fbTel) return fbTel;
+      } else {
+        const acquiredHere = telemetryKeys.filter((_, i) => telemetryRes[i]?.result === "OK");
+        if (acquiredHere.length < telemetryKeys.length) {
+          if (acquiredHere.length > 0) {
+            await Promise.resolve(
+              upstashPipeline(
+                acquiredHere.map((k) => ["EVAL", RELEASE_TELEMETRY_OWNER_LUA, 1, k, telemetryLockOwner]),
+              ),
+            ).catch(() => null);
+          }
+          await Promise.resolve(
+            supabase.rpc("increment_ad_fraud_intercepted_atomic", { p_ad_id: adId, p_delta: 1 }),
+          ).catch(() => {});
+          await releaseDedupLock();
+          return errorResponse("Automated or fraudulent click blocked.", 403, {
+            code: "FRAUD_INTERCEPTED",
+            intercepted: true,
+          });
+        }
+        acquiredTelemetryKeys.push(...acquiredHere);
+      }
     }
-    acquiredTelemetryKeys.push(...acquiredHere);
   }
 
   const bmUniqueKey = `ad:bm_click:${cleanEmail}:${adId}:${canonicalClickType}`;
@@ -1458,6 +1736,7 @@ return 0
   let clickCurrentViews = 0;
   let canRecordSeenProgress = false;
   let budgetReservedForClick = false;
+  let clickProgressBurnMeta: { usedDb?: boolean; owner?: string } = {};
   if (!isBookmarkSource && !isRecentlyCompleted && tokenCheck.token) {
     const viewRes = await upstashPipeline([
       ["HGET", `user:freq_lifetime:${cleanEmail}`, adId],
@@ -1526,7 +1805,12 @@ return 0
     }
 
     if (clickWithinCap && !clickBudgetExhausted) {
-      const progressStatus = await tryBurnSeenFeedProgressWithStatus(tokenCheck.token);
+      clickProgressBurnMeta = {};
+      const progressStatus = await tryBurnSeenFeedProgressWithStatus(
+        tokenCheck.token,
+        supabase,
+        clickProgressBurnMeta,
+      );
       if (progressStatus === "ok") {
         canRecordSeenProgress = true;
       } else if (budgetReservedForClick && typeof releaseCampaignBudgetSlotEdge === "function") {
@@ -1536,8 +1820,71 @@ return 0
     }
   }
 
+  let rolledBackClickProgressBurn = false;
+  const rollbackClickProgressBurnKey = async () => {
+    if (rolledBackClickProgressBurn || !tokenCheck.token) return;
+    rolledBackClickProgressBurn = true;
+    const cTokBuf = await crypto.subtle
+      .digest("SHA-256", new TextEncoder().encode(tokenCheck.token))
+      .catch(() => null);
+    if (!cTokBuf) return;
+    const cTokHash = Array.from(new Uint8Array(cTokBuf))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    if (clickProgressBurnMeta.usedDb && clickProgressBurnMeta.owner) {
+      await dbReleaseReplayGuard(supabase, [`used:feed_progress:${cTokHash}`], clickProgressBurnMeta.owner);
+      return;
+    }
+    await upstashPipeline([["DEL", `used:feed_progress:${cTokHash}`]]).catch(() => null);
+  };
+
   let clickProgressRes: Response | null = null;
-  if (canRecordSeenProgress) {
+  if (canRecordSeenProgress && isCreditAdClickEdge) {
+    const rollbackCreditClickProgressBurn = rollbackClickProgressBurnKey;
+    // deno-lint-ignore no-explicit-any
+    let cRes: any = null;
+    // deno-lint-ignore no-explicit-any
+    let cErr: any = null;
+    try {
+      const rpcRes = await supabase.rpc(
+        "record_unmonetized_credit_ad_view_atomic",
+        { p_ad_id: adId, p_viewer_email: cleanEmail, p_use_shards: true },
+      );
+      cRes = rpcRes?.data;
+      cErr = rpcRes?.error;
+      if (
+        cErr &&
+        (String(cErr.code || "") === "PGRST202" ||
+          String(cErr.code || "") === "42883" ||
+          String(cErr.message || "").toLowerCase().includes("p_use_shards"))
+      ) {
+        const retry = await supabase.rpc("record_unmonetized_credit_ad_view_atomic", {
+          p_ad_id: adId,
+          p_viewer_email: cleanEmail,
+        });
+        cRes = retry?.data;
+        cErr = retry?.error;
+      }
+    } catch {
+      await rollbackCreditClickProgressBurn();
+    }
+    if (!cErr && cRes && cRes.success !== false) {
+      if (cRes.campaignCompleted && typeof evictExhaustedAdCachesEdge === "function") {
+        await evictExhaustedAdCachesEdge(adId, activeAd);
+      }
+      clickProgressRes = jsonResponse({
+        success: true,
+        clickType: canonicalClickType,
+        clicksCount: Number(cRes.liveClicks || 0),
+        isMonetized: Boolean(cRes.monetizationUnlocked),
+        impressionCount: Number(cRes.impressionCount || 0),
+        seen: Number(cRes.impressionCount || 0),
+        monetizationUnlocked: Boolean(cRes.monetizationUnlocked),
+      });
+    } else {
+      await rollbackCreditClickProgressBurn();
+    }
+  } else if (canRecordSeenProgress) {
     const clickWriteBehindAvailable =
       isClickRedisConfigured &&
       !(typeof isUpstashQuotaCircuitOpen === "function" && isUpstashQuotaCircuitOpen());
@@ -1596,17 +1943,7 @@ return 0
           await releaseCampaignBudgetSlotEdge(adId);
           budgetReservedForClick = false;
         }
-        if (tokenCheck.token) {
-          const clickTokBuf = await crypto.subtle
-            .digest("SHA-256", new TextEncoder().encode(tokenCheck.token))
-            .catch(() => null);
-          if (clickTokBuf) {
-            const clickTokHash = Array.from(new Uint8Array(clickTokBuf))
-              .map((b) => b.toString(16).padStart(2, "0"))
-              .join("");
-            await upstashPipeline([["DEL", `used:feed_progress:${clickTokHash}`]]).catch(() => null);
-          }
-        }
+        await rollbackClickProgressBurnKey();
         await releaseTelemetryLock();
         await releaseDedupLock();
         return errorResponse("Failed to record ad view. Please retry shortly.", 503, {
@@ -1737,17 +2074,7 @@ return 0
           await releaseCampaignBudgetSlotEdge(adId);
           budgetReservedForClick = false;
         }
-        if (tokenCheck.token) {
-          const clickTokBuf = await crypto.subtle
-            .digest("SHA-256", new TextEncoder().encode(tokenCheck.token))
-            .catch(() => null);
-          if (clickTokBuf) {
-            const clickTokHash = Array.from(new Uint8Array(clickTokBuf))
-              .map((b) => b.toString(16).padStart(2, "0"))
-              .join("");
-            await upstashPipeline([["DEL", `used:feed_progress:${clickTokHash}`]]).catch(() => null);
-          }
-        }
+        await rollbackClickProgressBurnKey();
       }
     } else if (!usedClickRedisWriteBehind && impCount === undefined) {
       impCount = clickIsMutual

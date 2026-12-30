@@ -289,9 +289,9 @@ export const AdminAdCard = React.memo(function AdminAdCard({
             </span>
           )}
 
-          {!styleInfo.isAdminPost && (!!ad.is_bidded || Number(ad.cost_per_impression || 0) > 25) && (
+          {!styleInfo.isAdminPost && (!!ad.is_bidded || Number(ad.cost_per_impression || 0) > 35) && (
             <span className={styles.adminCls_14}>
-              <Zap size={13} color="#f59e0b" /> {ad.is_bidded ? "Bidded Priority" : "Boosted"} (₦{ad.cost_per_impression || ad.impression || 25}/view)
+              <Zap size={13} color="#f59e0b" /> {ad.is_bidded ? "Bidded Priority" : "Boosted"} (₦{ad.cost_per_impression || ad.impression || 35}/view)
             </span>
           )}
         </div>

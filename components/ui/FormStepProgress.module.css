@@ -131,3 +131,78 @@
     margin-right: 0.35rem;
   }
 }
+
+/* Monochrome Apple x Stripe variant (scoped opt-in via variant="monochrome") */
+.monochrome .stepNumber {
+  width: 26px;
+  height: 26px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background-color: transparent;
+  border-color: var(--divider-hairline, var(--card-border));
+  color: var(--text-muted);
+}
+
+.monochrome .stepLabel {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+.monochrome .stepLine {
+  height: 1px;
+  background-color: var(--divider-hairline, var(--card-border));
+}
+
+.monochrome .clickableStep:hover .stepNumber {
+  transform: none;
+  border-color: var(--foreground);
+  color: var(--foreground);
+}
+
+.monochrome .activeStep .stepNumber {
+  background-color: var(--foreground);
+  border-color: var(--foreground);
+  color: var(--background);
+  box-shadow: none !important;
+}
+
+.monochrome .activeStep .stepLabel {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.monochrome .activeStep .stepLine {
+  background-color: var(--divider-hairline, var(--card-border));
+}
+
+.monochrome .completedStep .stepNumber {
+  background-color: var(--primary-glow);
+  border-color: var(--foreground);
+  color: var(--foreground);
+}
+
+.monochrome .completedStep .stepLabel {
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+.monochrome .completedStep .stepLine {
+  background-color: var(--foreground);
+}
+
+.monochrome .visitedStep .stepNumber {
+  border-color: var(--card-border-hover);
+  color: var(--foreground);
+}
+
+.monochrome .visitedStep .stepLabel {
+  color: var(--text-muted);
+}
+
+@media (max-width: 900px) {
+  .monochrome .stepLabel {
+    display: none;
+  }
+}

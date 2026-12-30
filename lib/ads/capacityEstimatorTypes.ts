@@ -17,10 +17,13 @@ export interface AdCapacityInput {
   behavior?: string[] | string | null;
   personality?: string[] | string | null;
   advertiserEmail?: string | null;
+  unmonetizedOnly?: boolean | null;
 }
 
 export type AdCapacityStatus = "optimal" | "broadened_needed" | "capped" | "unavailable";
 export type PublicCapacityAvailability = "available" | "tight" | "unavailable";
+
+export type LocationPrecisionLevel = "none" | "country" | "state" | "city";
 
 export interface PublicAdCapacityResponse {
   telemetryAvailable: boolean;
@@ -30,6 +33,9 @@ export interface PublicAdCapacityResponse {
   status: PublicCapacityAvailability;
   suggestBroadenTarget: boolean;
   suggestIncreaseFrequency: boolean;
+  suggestChangeLocation?: boolean;
+  locationPrecision?: LocationPrecisionLevel;
+  locationAdvice?: string | null;
   message: string;
 }
 
@@ -45,6 +51,9 @@ export interface AdCapacityAssessment {
   broadeningApplied: boolean;
   suggestBroadenTarget: boolean;
   suggestIncreaseFrequency: boolean;
+  suggestChangeLocation?: boolean;
+  locationPrecision?: LocationPrecisionLevel;
+  locationAdvice?: string | null;
   message: string;
 }
 
@@ -81,6 +90,11 @@ export function toPublicAdCapacityResponse(
       ? "Audience is tight for this target. Rollover will help deliver your campaign, or you can broaden targeting or increase frequency."
       : "Audience available — ready to publish.";
 
+  const safeAdvice =
+    typeof assessment.locationAdvice === "string" && !/\d/.test(assessment.locationAdvice)
+      ? assessment.locationAdvice
+      : null;
+
   return {
     telemetryAvailable: Boolean(assessment.telemetryAvailable),
     allowed: canPublish,
@@ -91,6 +105,11 @@ export function toPublicAdCapacityResponse(
     suggestIncreaseFrequency: Boolean(
       assessment.suggestIncreaseFrequency ?? (!canPublish || availability === "tight")
     ),
+    ...(assessment.suggestChangeLocation !== undefined
+      ? { suggestChangeLocation: Boolean(assessment.suggestChangeLocation) }
+      : {}),
+    ...(assessment.locationPrecision ? { locationPrecision: assessment.locationPrecision } : {}),
+    ...(safeAdvice ? { locationAdvice: safeAdvice } : {}),
     message: safeMessage,
   };
 }
@@ -186,6 +205,30 @@ export const MAX_TOKENS_PER_DIM = 10;
 
 export function normalizeToken(val: unknown): string {
   return String(val ?? "").trim().toLowerCase().slice(0, MAX_TOKEN_LEN);
+}
+
+export function classifyLocationPrecision(input: {
+  targetingAll?: boolean | null;
+  country?: string | string[] | null;
+  state?: string | string[] | null;
+  province?: string | string[] | null;
+}): LocationPrecisionLevel {
+  if (input.targetingAll) return "none";
+  const provRaw = typeof input.province === "string" ? input.province.trim() : "";
+  const stateRaw = typeof input.state === "string" ? input.state.trim() : "";
+  const countryRaw = typeof input.country === "string" ? input.country.trim() : "";
+
+  const firstEntry = provRaw ? provRaw.split(";")[0].trim() : "";
+  if (firstEntry && isConcreteTargetingValue(firstEntry)) {
+    return "city";
+  }
+  if (isConcreteTargetingValue(stateRaw) || (Array.isArray(input.state) && isConcreteTargetingValue(input.state))) {
+    return "state";
+  }
+  if (isConcreteTargetingValue(countryRaw) || (Array.isArray(input.country) && isConcreteTargetingValue(input.country))) {
+    return "country";
+  }
+  return "none";
 }
 
 export function isConcreteTargetingValue(val: unknown): boolean {

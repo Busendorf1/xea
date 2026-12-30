@@ -48,7 +48,7 @@ export default function HighlightKpiSummary({
         </div>
         <span className={styles.kpiValue}>{activeLiveCount}</span>
         <span className={styles.kpiSub}>
-          <span className={styles.liveDot} /> {t("kpi.liveInCarousel", "Live in daily carousel")}
+          {t("kpi.liveInCarousel", "Live in daily carousel")}
         </span>
       </motion.div>
 

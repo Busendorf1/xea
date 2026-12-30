@@ -79,6 +79,7 @@ export default function SavedAudienceSection({
     !summaryLoaded ||
     !available ||
     summary.hidden === true ||
+    summary.hasCompletedAd === false ||
     summary.totalCount <= 0;
 
   useEffect(() => {
@@ -140,10 +141,10 @@ export default function SavedAudienceSection({
 
   useEffect(() => {
     if (!summaryLoaded || !available || !value || isEditingActive) return;
-    if (summary.hidden === true || summary.totalCount <= 0) {
+    if (summary.hidden === true || summary.hasCompletedAd === false || summary.totalCount <= 0) {
       onChangeRef.current(null);
     }
-  }, [summaryLoaded, available, summary.hidden, summary.totalCount, value, isEditingActive]);
+  }, [summaryLoaded, available, summary.hidden, summary.hasCompletedAd, summary.totalCount, value, isEditingActive]);
 
   useEffect(() => {
     if (!value) return;

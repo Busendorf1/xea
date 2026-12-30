@@ -138,7 +138,6 @@ export default function MyAdsCommandBar({
             className={`${styles.autoRefreshBtn} ${autoRefreshEnabled ? styles.autoRefreshBtnActive : ""}`}
             title="Automatically refresh campaign metrics every 30s while this tab is visible"
           >
-            <span className={autoRefreshEnabled ? styles.liveDot : styles.offlineDot} />
             <span>{t("myads.autoRefresh", "Live Auto-Refresh:")} {autoRefreshEnabled ? t("myads.on", "ON") : t("myads.off", "OFF")}</span>
           </button>
         )}

@@ -96,6 +96,7 @@ export async function handleCheckCapacity(
     behavior: (targetPayload.behavior as string[] | string | null) ?? null,
     personality: (targetPayload.personality as string[] | string | null) ?? null,
     advertiserEmail: cleanEmail,
+    unmonetizedOnly: Boolean(targetPayload.unmonetizedOnly ?? targetPayload.unmonetized_only),
   });
 
   if (isAdmin && body?.includeInternalMetrics === true) {

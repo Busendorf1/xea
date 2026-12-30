@@ -16,15 +16,15 @@ describe("Recommendation #1 (P0 #1): Eliminate boost spend double-counting", () 
   it("lib/ads/boostHelpers.ts never mutates total_cost on ad or highlight boosts and accumulates boosted_amount", async () => {
     const { computeBoostPricingAndPayload } = await import("../ads/boostHelpers");
 
-    // Ad initial: 1000 imps @ ₦25 = ₦25,000 base
+    // Ad initial: 1000 imps @ ₦35 = ₦35,000 base
     const adBoost1 = await computeBoostPricingAndPayload({
       ad: {
         id: "ad-1",
         ad_type: "individual",
         impressions: 1000,
         impression_count: 200,
-        cost_per_impression: 25,
-        total_cost: 25000,
+        cost_per_impression: 35,
+        total_cost: 35000,
         boosted_amount: 0,
       },
       isHighlight: false,
@@ -33,22 +33,22 @@ describe("Recommendation #1 (P0 #1): Eliminate boost spend double-counting", () 
       addDaysNum: 1,
     });
     expect(adBoost1.error).toBeUndefined();
-    expect(adBoost1.totalCost).toBe(5000);
+    expect(adBoost1.totalCost).toBe(7000);
     expect(adBoost1.updatePayload?.total_cost).toBeUndefined();
     expect(adBoost1.updatePayload?.is_boosted).toBe(true);
-    expect(adBoost1.updatePayload?.boosted_amount).toBe(5000);
+    expect(adBoost1.updatePayload?.boosted_amount).toBe(7000);
     expect(typeof adBoost1.updatePayload?.boosted_at).toBe("string");
 
-    // Second boost on same ad: total_cost stays 25000, boosted_amount accumulates to 10000
+    // Second boost on same ad: total_cost stays 35000, boosted_amount accumulates to 14000
     const adBoost2 = await computeBoostPricingAndPayload({
       ad: {
         id: "ad-1",
         ad_type: "individual",
         impressions: 1200,
         impression_count: 200,
-        cost_per_impression: 25,
-        total_cost: 25000,
-        boosted_amount: 5000,
+        cost_per_impression: 35,
+        total_cost: 35000,
+        boosted_amount: 7000,
       },
       isHighlight: false,
       userCountry: "Nigeria",
@@ -56,19 +56,19 @@ describe("Recommendation #1 (P0 #1): Eliminate boost spend double-counting", () 
       addDaysNum: 0,
     });
     expect(adBoost2.error).toBeUndefined();
-    expect(adBoost2.totalCost).toBe(5000);
+    expect(adBoost2.totalCost).toBe(7000);
     expect(adBoost2.updatePayload?.total_cost).toBeUndefined();
-    expect(adBoost2.updatePayload?.boosted_amount).toBe(10000);
+    expect(adBoost2.updatePayload?.boosted_amount).toBe(14000);
 
-    // Canonical total_spend = 25000 + 10000 = 35000 (NOT 45000!)
+    // Canonical total_spend = 35000 + 14000 = 49000 (NOT 63000!)
     const adMetrics = computeAdSpendMetrics({
-      total_cost: 25000,
+      total_cost: 35000,
       boosted_amount: adBoost2.updatePayload?.boosted_amount,
       impression_count: 500,
       clicks_website: 10,
     });
-    expect(adMetrics.total_spend).toBe(35000);
-    expect(adMetrics.effective_cpc).toBe(3500);
+    expect(adMetrics.total_spend).toBe(49000);
+    expect(adMetrics.effective_cpc).toBe(4900);
 
     // Highlight initial: 3 days @ ₦1,000 = ₦3,000 base
     const hlBoost1 = await computeBoostPricingAndPayload({

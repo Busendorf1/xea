@@ -209,26 +209,26 @@ describe("Username Validation & Removal of Email-Username Error", () => {
 
 describe("Boost Calculations Accuracy (NGN, USD, Combined Upgrades & Completed Ads)", () => {
   it("computes exact additive cost for extra attentions + priority bid upgrade on remaining attentions", () => {
-    // 500 total, 100 delivered -> 400 remaining @ ₦25/attention
-    // Boost: +100 attentions AND raise bid to ₦35/attention
-    // Extra attentions: 100 * 35 = ₦3,500
-    // Bid upgrade on remaining: (35 - 25) * 400 = ₦4,000
-    // Total: ₦7,500
+    // 500 total, 100 delivered -> 400 remaining @ ₦35/attention
+    // Boost: +100 attentions AND raise bid to ₦45/attention
+    // Extra attentions: 100 * 45 = ₦4,500
+    // Bid upgrade on remaining: (45 - 35) * 400 = ₦4,000
+    // Total: ₦8,500
     const quote = computeAdBoostQuote({
       adType: "individual",
       pricingCountry: "Nigeria",
       currentImpressions: 500,
       deliveredImpressions: 100,
-      currentCostPerImpressionNgn: 25,
+      currentCostPerImpressionNgn: 35,
       additionalImpressions: 100,
-      requestedBidLocal: 35,
+      requestedBidLocal: 45,
     });
-    expect(quote.currentCostNgn).toBe(25);
-    expect(quote.effectiveCostNgn).toBe(35);
+    expect(quote.currentCostNgn).toBe(35);
+    expect(quote.effectiveCostNgn).toBe(45);
     expect(quote.remainingImpressions).toBe(400);
-    expect(quote.extraImpressionsCostNgn).toBe(3500);
+    expect(quote.extraImpressionsCostNgn).toBe(4500);
     expect(quote.bidUpgradeCostNgn).toBe(4000);
-    expect(quote.totalCostNgn).toBe(7500);
+    expect(quote.totalCostNgn).toBe(8500);
   });
 
   it("does NOT charge a phantom impression on completed ads when upgrading bid", () => {
@@ -237,14 +237,14 @@ describe("Boost Calculations Accuracy (NGN, USD, Combined Upgrades & Completed A
       pricingCountry: "Nigeria",
       currentImpressions: 200,
       deliveredImpressions: 200,
-      currentCostPerImpressionNgn: 25,
+      currentCostPerImpressionNgn: 35,
       additionalImpressions: 500,
-      requestedBidLocal: 35,
+      requestedBidLocal: 45,
     });
     expect(quote.remainingImpressions).toBe(0);
     expect(quote.bidUpgradeCostNgn).toBe(0);
-    expect(quote.extraImpressionsCostNgn).toBe(17500);
-    expect(quote.totalCostNgn).toBe(17500);
+    expect(quote.extraImpressionsCostNgn).toBe(22500);
+    expect(quote.totalCostNgn).toBe(22500);
   });
 
   it("handles USD global advertisers cleanly without 1,500x unit mismatch", () => {

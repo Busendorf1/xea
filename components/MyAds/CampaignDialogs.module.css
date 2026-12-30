@@ -353,6 +353,33 @@
 }
 
 /* Bookmark Reminder Modal — Borderless Editorial Sheet */
+.bookmarkOverlay {
+  background: rgba(0, 0, 0, 0.52);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+
+:global([data-theme='white']) .bookmarkOverlay,
+:global([data-theme='light']) .bookmarkOverlay {
+  background: rgba(249, 249, 247, 0.55);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+
+:global([data-theme='dark']) .bookmarkOverlay {
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme='white']):not([data-theme='light'])) .bookmarkOverlay {
+    background: rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+  }
+}
+
 .bookmarkModalCard {
   border: none;
   background: var(--card-bg);

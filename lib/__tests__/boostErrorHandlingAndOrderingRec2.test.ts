@@ -747,6 +747,7 @@ describe("Recommendation #2 (P0 #2): Checked DB errors, sequential reactivation,
             })),
           },
         },
+        env: { DENO_ENV: "test" },
       });
     }
 

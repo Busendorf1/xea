@@ -636,6 +636,7 @@ export function useAdminDataAndSupport(params: {
           dispatchTabRefresh(activeTab);
           break;
         case "direct-post":
+        case "ad-credits":
         case "send-notifications":
           dispatchTabRefresh(activeTab);
           break;

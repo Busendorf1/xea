@@ -258,7 +258,7 @@ export function getMaxWithdrawableAmountNgn(balanceNgn: number): number {
 
 // Selectable floor rates in NGN (religion removed; creators_and_artist added)
 export const NGN_AD_RATES: Record<string, number> = {
-  individual: 25,
+  individual: 35,
   creators_and_artist: 49,
   business: 76,
   product_sales: 89,
@@ -348,7 +348,7 @@ export function getLocalizedAdFloorRate(category: string, country?: string | nul
   if (isUSD) {
     return USD_AD_RATES[cat] ?? LEGACY_USD_AD_RATES[cat] ?? 0.07;
   }
-  return NGN_AD_RATES[cat] ?? LEGACY_NGN_AD_RATES[cat] ?? 25;
+  return NGN_AD_RATES[cat] ?? LEGACY_NGN_AD_RATES[cat] ?? 35;
 }
 
 /**

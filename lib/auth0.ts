@@ -123,7 +123,7 @@ export const auth0 = new Auth0Client({
   httpTimeout: 15000,
   session: {
     rolling: true,
-    inactivityDuration: 60 * 60, // 1 hour web inactivity requires re-sign-in
+    inactivityDuration: 60 * 60 * 24, // Keep session alive for full 24h without mid-use idle logout
     absoluteDuration: 60 * 60 * 24, // 24 hours hard maximum session lifetime
   },
   beforeSessionSaved,

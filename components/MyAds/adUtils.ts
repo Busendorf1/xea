@@ -177,6 +177,9 @@ export function getBoostUnavailableReason(
   reportsCount: number,
   hasEscalatedReport = false
 ): string | null {
+  if (ad.is_ad_credit_campaign || ad.unmonetized_only) {
+    return "Ad-credit campaigns cannot be boosted, bid on, or funded with ad funds.";
+  }
   if (
     ad.payment_status === "unpaid" ||
     ad.status === "pending_review" ||
@@ -458,7 +461,7 @@ export function exportCampaignToCsv(ad: Ad, timeNow: number) {
   ];
 
   const fallbackRate =
-    NGN_AD_RATES[(ad.ad_type || "individual").toLowerCase()] ?? NGN_AD_RATES.individual ?? 25;
+    NGN_AD_RATES[(ad.ad_type || "individual").toLowerCase()] ?? NGN_AD_RATES.individual ?? 35;
 
   const escapeCsvCell = (val: unknown) => {
     const clean = String(val ?? "");

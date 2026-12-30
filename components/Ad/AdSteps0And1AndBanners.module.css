@@ -22,10 +22,10 @@
   appearance: none;
   text-align: left;
   width: 100%;
-  border: 1px solid var(--divider-hairline, var(--card-border));
-  border-radius: 16px;
-  padding: 16px;
-  background-color: var(--input-bg, var(--card-bg));
+  border: 1px solid var(--ad-border, var(--divider-hairline, #e6e5e1));
+  border-radius: 14px;
+  padding: 15px 16px;
+  background-color: var(--ad-surface-inset, #f7f7f5);
   color: var(--foreground);
   cursor: pointer;
   transition: border-color 0.16s ease, background-color 0.16s ease;
@@ -36,12 +36,19 @@
 }
 
 .adTypeCard:hover {
-  border-color: var(--card-border-hover);
+  border-color: var(--ad-border-strong, var(--card-border-hover));
+  background-color: var(--ad-surface, #ffffff);
+}
+
+.adTypeCard:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
 }
 
 .adTypeCardActive {
-  border: 1.5px solid var(--primary) !important;
-  background-color: var(--primary-glow) !important;
+  border-color: var(--primary);
+  box-shadow: inset 0 0 0 0.5px var(--primary);
+  background-color: var(--ad-surface, #ffffff);
 }
 
 .adTypeCardTop {
@@ -123,73 +130,242 @@
   color: var(--text-muted);
 }
 
-/* Step 1: Audience Targeting Dropdowns */
-.dropdownContainer summary {
-  cursor: pointer;
+/* Step 1: Searchable Pill-Chip Targeting Accordions & Selected Tray */
+.selectedTray {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--ad-surface, #ffffff);
+  border: 1px solid var(--ad-border, var(--divider-hairline, #e6e5e1));
+}
+
+.selectedTrayHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.selectedTrayLabel {
+  font-size: var(--font-size-2xs, 0.6875rem);
   font-weight: 600;
-  background-color: var(--surface-elevated, var(--card-bg));
-  padding: 0.75rem 1rem;
-  border-radius: var(--radius-inner, 12px);
-  margin-bottom: 0.5rem;
-  color: var(--foreground);
-  border: 1px solid var(--card-border);
-  transition: background-color 0.2s ease;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
 }
 
-.dropdownContainer label {
+.selectedTrayList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.selectedTrayChip {
+  appearance: none;
   display: inline-flex;
-  margin-bottom: 0.35rem;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 9999px;
+  border: 1px solid var(--primary);
+  background: var(--primary);
+  color: var(--background);
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: 500;
+  cursor: pointer;
+  transition: opacity 0.14s ease;
+}
+
+.selectedTrayChip:hover {
+  opacity: 0.85;
+}
+
+.selectedTrayMore {
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.catAccordionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.catAccordionToggle {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 2px 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   cursor: pointer;
   color: var(--foreground);
+  min-width: 0;
 }
 
-.dropdownContainer input[type="checkbox"] {
-  margin-right: 0.5rem;
-  accent-color: var(--primary);
+.catAccordionToggle:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: 6px;
 }
 
-.categorySummaryHeader {
+.catChevron {
+  color: var(--text-muted);
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  flex-shrink: 0;
+}
+
+.catChevronOpen {
+  transform: rotate(180deg);
+}
+
+.catCountPill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 9999px;
+  background: var(--primary);
+  color: var(--background);
+  font-size: var(--font-size-2xs, 0.6875rem);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.catAccordionBody {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+}
+
+.catSearchWrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  max-width: 300px;
+}
+
+.catSearchIcon {
+  position: absolute;
+  left: 10px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.catSearchInput {
+  width: 100%;
+  padding: 6px 28px 6px 30px !important;
+  font-size: var(--font-size-xs, 0.75rem) !important;
+  border-radius: 9999px !important;
+  border: 1px solid var(--divider-hairline, var(--card-border)) !important;
+  background: var(--input-bg, var(--card-bg)) !important;
+  color: var(--foreground);
+}
+
+.catSearchInput:focus {
+  border-color: var(--primary) !important;
+  outline: none;
+}
+
+.catSearchClear {
+  position: absolute;
+  right: 8px;
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  padding: 2px;
+}
+
+.chipCloud {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.traitChip {
+  display: inline-flex !important;
+  align-items: center;
+  margin: 0 !important;
+  padding: 6px 12px;
+  border-radius: 9999px;
+  border: 1px solid var(--ad-border, var(--divider-hairline, #e6e5e1));
+  background: var(--ad-surface-inset, #f7f7f5);
+  color: var(--foreground);
+  font-size: var(--font-size-xs, 0.75rem) !important;
+  font-weight: 500 !important;
   cursor: pointer;
   user-select: none;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.traitChip:hover {
+  border-color: var(--ad-border-strong, var(--card-border-hover));
+  background: var(--ad-surface-muted, #f4f4f2);
+}
+
+.traitChipActive {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--background);
+}
+
+.traitChipActive:hover {
+  background: var(--primary-hover);
+  border-color: var(--primary-hover);
+}
+
+.traitChipInput {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+
+.traitChip:has(.traitChipInput:focus-visible) {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.catEmptyHint {
+  font-size: var(--font-size-xs, 0.75rem);
+  color: var(--text-muted);
+  padding: 4px 0;
 }
 
 .targetAllBtn {
   font-size: var(--font-size-xs, 0.75rem);
   padding: 4px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--card-border);
-  background: var(--surface-elevated, var(--sidebar-bg));
-  color: var(--foreground);
+  border-radius: 9999px;
+  border: 1px solid var(--divider-hairline, var(--card-border));
+  background: transparent;
+  color: var(--text-muted);
   cursor: pointer;
   font-weight: 600;
-  transition: border-color 0.2s ease, background-color 0.2s ease;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
 }
 
 .targetAllBtn:hover {
-  border-color: var(--primary);
+  border-color: var(--foreground);
+  color: var(--foreground);
 }
 
 .targetAllBtnActive {
-  background: var(--primary) !important;
-  color: var(--background) !important;
-  border-color: var(--primary) !important;
-}
-
-.categoryGridBody {
-  padding: 0.85rem 1.15rem 1.15rem;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-  gap: 0.5rem;
-}
-
-.categoryItemLabel {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--font-size-sm, 0.8125rem);
-  cursor: pointer;
-  margin: 0;
-  color: var(--foreground);
+  background: var(--primary);
+  color: var(--background);
+  border-color: var(--primary);
 }
 
 .targetingNote {

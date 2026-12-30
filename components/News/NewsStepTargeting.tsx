@@ -11,6 +11,7 @@ import targetingStyles from "./NewsStepTargeting.module.css";
 import LocationSelector from "../LocationSelector";
 import CustomSelect from "@/components/ui/CustomSelect";
 import RollingCounter from "@/components/ui/RollingCounter";
+import Switch from "@/components/ui/Switch";
 import { ALL_INTERESTS as interests } from "@/lib/categoryTargetingMap";
 import {
   computeFeedRetargetDailyCost,
@@ -452,14 +453,11 @@ export const NewsStepTargeting = React.memo(function NewsStepTargeting({
             </div>
           </div>
 
-          <label className={targetingStyles.spotlightSwitch} aria-label="Toggle Spotlight Bidding">
-            <input
-              type="checkbox"
-              checked={isBiddingEnabled}
-              onChange={(e) => setIsBiddingEnabled(e.target.checked)}
-            />
-            <span className={targetingStyles.spotlightSlider}></span>
-          </label>
+          <Switch
+            checked={isBiddingEnabled}
+            onChange={setIsBiddingEnabled}
+            ariaLabel="Toggle Spotlight Bidding"
+          />
         </div>
 
         <NewsBiddingGuidanceNote

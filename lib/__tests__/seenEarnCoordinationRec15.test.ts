@@ -785,6 +785,9 @@ describe("Recommendation #15: /api/seen vs /api/earn token burn, last_earned_at 
           if (cmd[0] === "EXISTS" && cmd[1] === `used:feed_progress:${tokenHash}`) {
             return { result: 1 };
           }
+          if (cmd[0] === "EXISTS") {
+            return { result: 0 };
+          }
           return { result: null };
         }),
       );

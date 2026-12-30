@@ -209,7 +209,7 @@ function MyHighlightCard({
                 </span>
               ) : (
                 <span className={`${styles.tagPill} ${styles.tagPillActive}`}>
-                  <span className={styles.liveDot} /> Live
+                  Live
                 </span>
               )
             ) : isApproved ? (

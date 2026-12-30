@@ -140,6 +140,8 @@ export interface PrivacySafeCapacityView {
   canPublish: boolean;
   suggestBroadenTarget: boolean;
   suggestIncreaseFrequency: boolean;
+  suggestChangeLocation: boolean;
+  locationAdvice: string | null;
   message: string;
   actionableGuidance: string | null;
 }
@@ -200,16 +202,26 @@ export function normalizePrivacySafeCapacity(raw: unknown): PrivacySafeCapacityV
     message = isDigitFreeMessage ? rawMessage : "Audience available — ready to publish.";
   }
 
+  const suggestChangeLocation = Boolean(obj.suggestChangeLocation);
+  const rawLocationAdvice =
+    typeof obj.locationAdvice === "string" && !/\d/.test(obj.locationAdvice)
+      ? obj.locationAdvice.trim()
+      : null;
+
   let actionableGuidance: string | null = null;
   if (telemetryAvailable && (!canPublish || availability === "tight")) {
-    if (suggestBroadenTarget && suggestIncreaseFrequency) {
-      actionableGuidance = "Broaden your targeting or increase frequency per viewer to proceed.";
+    if (rawLocationAdvice) {
+      actionableGuidance = rawLocationAdvice;
+    } else if (suggestChangeLocation) {
+      actionableGuidance = "Broaden target or pick another location.";
+    } else if (suggestBroadenTarget && suggestIncreaseFrequency) {
+      actionableGuidance = "Broaden target or increase frequency.";
     } else if (suggestBroadenTarget) {
-      actionableGuidance = "Broaden your targeting or increase frequency per viewer to proceed.";
+      actionableGuidance = "Broaden target to expand reach.";
     } else if (suggestIncreaseFrequency) {
-      actionableGuidance = "Increase frequency per viewer or broaden your targeting to proceed.";
+      actionableGuidance = "Increase frequency or broaden target.";
     } else if (!canPublish) {
-      actionableGuidance = "Broaden your targeting or increase frequency per viewer to proceed.";
+      actionableGuidance = "Broaden target or increase frequency.";
     }
   }
 
@@ -227,6 +239,8 @@ export function normalizePrivacySafeCapacity(raw: unknown): PrivacySafeCapacityV
     canPublish,
     suggestBroadenTarget,
     suggestIncreaseFrequency,
+    suggestChangeLocation,
+    locationAdvice: rawLocationAdvice,
     message,
     actionableGuidance,
   };

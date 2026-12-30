@@ -6,9 +6,10 @@ import { performDeviceLogout } from "@/lib/utils/clientLogout";
 const FLUSH_INTERVAL_MS = 120_000; // 2 min client flush; server further buffers in Redis for 5 min
 const IDLE_CHECK_INTERVAL_MS = 15_000;
 const ACTIVITY_WRITE_THROTTLE_MS = 15_000;
-export const WEB_INACTIVITY_TIMEOUT_MS = 60 * 60 * 1000; // 1 hour
+export const WEB_INACTIVITY_TIMEOUT_MS = 24 * 60 * 60 * 1000; // Full 24 hours — do not end session mid-use
 export const LAST_WEB_ACTIVITY_STORAGE_KEY = "paayh_last_web_activity_at";
 export const LAST_WEB_ACTIVITY_SESSION_KEY = "paayh_last_web_activity_session";
+export const LAST_WEB_SESSION_START_KEY = "paayh_web_session_started_at";
 export const FRESH_LOGIN_COOKIE_NAME = "paayh_fresh_login";
 
 function readAndConsumeFreshLoginCookie(): boolean {
@@ -37,6 +38,21 @@ function writeStoredSessionMarker(marker: string): void {
   } catch {}
 }
 
+function readStoredSessionStartMs(): number | null {
+  try {
+    const raw = window.localStorage.getItem(LAST_WEB_SESSION_START_KEY);
+    const parsed = raw ? Number(raw) : NaN;
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  } catch {}
+  return null;
+}
+
+function writeStoredSessionStartMs(nowMs: number): void {
+  try {
+    window.localStorage.setItem(LAST_WEB_SESSION_START_KEY, String(nowMs));
+  } catch {}
+}
+
 function readLastActivityMs(fallback: number): number {
   try {
     const raw = window.localStorage.getItem(LAST_WEB_ACTIVITY_STORAGE_KEY);
@@ -54,7 +70,7 @@ function writeLastActivityMs(nowMs: number): void {
 
 /**
  * Tracks active visible session seconds and click deltas for Session History,
- * and enforces the 1-hour web inactivity sign-out policy synced across tabs.
+ * and enforces the full 24-hour session expiry policy synced across tabs.
  */
 export function useSessionHeartbeat(enabled: boolean, sessionLoginAtMs?: number | null): void {
   const activeSecondsRef = useRef(0);
@@ -79,6 +95,7 @@ export function useSessionHeartbeat(enabled: boolean, sessionLoginAtMs?: number 
         : null;
     const freshLoginCookie = readAndConsumeFreshLoginCookie();
     const storedMarker = readStoredSessionMarker();
+    const storedSessionStart = readStoredSessionStartMs();
     const loginMarker = validLoginAtMs ? String(validLoginAtMs) : null;
     const existingLast = readLastActivityMs(initNow);
     const isNewSession =
@@ -86,10 +103,16 @@ export function useSessionHeartbeat(enabled: boolean, sessionLoginAtMs?: number 
       Boolean(loginMarker && storedMarker && storedMarker !== loginMarker) ||
       Boolean(validLoginAtMs && existingLast < validLoginAtMs);
 
+    // Track the actual app-session start time separately from SSO auth_time so a fresh
+    // SSO login with an older id_token.auth_time (>24h ago) is never kicked out 15s later.
+    let sessionStartMs = initNow;
+
     if (isNewSession) {
       // Fresh login starts a clean activity clock — never log the user back out
       // using a stale timestamp left behind by a previously expired session.
+      sessionStartMs = initNow;
       writeLastActivityMs(initNow);
+      writeStoredSessionStartMs(initNow);
       if (loginMarker) writeStoredSessionMarker(loginMarker);
       else writeStoredSessionMarker(String(initNow));
       lastActivityWriteRef.current = initNow;
@@ -107,12 +130,22 @@ export function useSessionHeartbeat(enabled: boolean, sessionLoginAtMs?: number 
         .finally(() => {
           sessionStartReady = true;
         });
-    } else if (initNow - existingLast >= WEB_INACTIVITY_TIMEOUT_MS) {
-      loggingOutRef.current = true;
-      void performDeviceLogout("/?reason=inactive", "inactive_1h");
-      return;
     } else {
+      sessionStartMs =
+        storedSessionStart ??
+        (validLoginAtMs && initNow - validLoginAtMs < WEB_INACTIVITY_TIMEOUT_MS
+          ? validLoginAtMs
+          : existingLast);
+      if (
+        initNow - sessionStartMs >= WEB_INACTIVITY_TIMEOUT_MS ||
+        initNow - existingLast >= WEB_INACTIVITY_TIMEOUT_MS
+      ) {
+        loggingOutRef.current = true;
+        void performDeviceLogout("/?reason=expired", "expired_24h");
+        return;
+      }
       writeLastActivityMs(initNow);
+      if (!storedSessionStart) writeStoredSessionStartMs(sessionStartMs);
       if (loginMarker && !storedMarker) writeStoredSessionMarker(loginMarker);
       lastActivityWriteRef.current = initNow;
     }
@@ -121,19 +154,21 @@ export function useSessionHeartbeat(enabled: boolean, sessionLoginAtMs?: number 
       if (loggingOutRef.current) return;
       loggingOutRef.current = true;
       const endReason =
-        reason === "inactive"
-          ? "inactive_1h"
-          : reason === "expired"
+        reason === "inactive" || reason === "expired"
           ? "expired_24h"
           : "revoked";
-      void performDeviceLogout(`/?reason=${reason}`, endReason);
+      const targetReason = reason === "inactive" ? "expired" : reason;
+      void performDeviceLogout(`/?reason=${targetReason}`, endReason);
     };
 
     const markActivity = () => {
       const now = Date.now();
       const stored = readLastActivityMs(now);
-      if (now - stored >= WEB_INACTIVITY_TIMEOUT_MS) {
-        forceSignOutForIdle("inactive");
+      if (
+        now - sessionStartMs >= WEB_INACTIVITY_TIMEOUT_MS ||
+        now - stored >= WEB_INACTIVITY_TIMEOUT_MS
+      ) {
+        forceSignOutForIdle("expired");
         return;
       }
       if (now - lastActivityWriteRef.current >= ACTIVITY_WRITE_THROTTLE_MS) {
@@ -145,8 +180,11 @@ export function useSessionHeartbeat(enabled: boolean, sessionLoginAtMs?: number 
     const checkIdle = () => {
       const now = Date.now();
       const stored = readLastActivityMs(lastActivityWriteRef.current || now);
-      if (now - stored >= WEB_INACTIVITY_TIMEOUT_MS) {
-        forceSignOutForIdle("inactive");
+      if (
+        now - sessionStartMs >= WEB_INACTIVITY_TIMEOUT_MS ||
+        now - stored >= WEB_INACTIVITY_TIMEOUT_MS
+      ) {
+        forceSignOutForIdle("expired");
       }
     };
 
@@ -193,7 +231,7 @@ export function useSessionHeartbeat(enabled: boolean, sessionLoginAtMs?: number 
             const code = String(json?.code || "");
             if (code === "SESSION_INACTIVE") forceSignOutForIdle("inactive");
             else if (code === "SESSION_EXPIRED") forceSignOutForIdle("expired");
-            else forceSignOutForIdle("revoked");
+            else if (code === "SESSION_REVOKED") forceSignOutForIdle("revoked");
           }
         })
         .catch(() => {});

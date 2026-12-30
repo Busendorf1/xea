@@ -20,6 +20,7 @@ import { useDashboardSync } from "./useDashboardSync";
 import DashboardHeader from "./DashboardHeader";
 import DashboardProfileCard from "./DashboardProfileCard";
 import DashboardWalletCard from "./DashboardWalletCard";
+import AdCreditQuickBanner from "./AdCreditQuickBanner";
 import PersonaDrawer from "./PersonaDrawer";
 import AccountNavLinks from "./AccountNavLinks";
 import InactivityWarningModal from "./InactivityWarningModal";
@@ -386,6 +387,11 @@ export default function DashboardClient({
               onOpenWithdrawModal={() => setShowWithdrawModal(true)}
               onOpenSendMoneyModal={() => setShowSendMoneyModal(true)}
               onSelectTab={selectTab}
+            />
+
+            <AdCreditQuickBanner
+              email={email || user?.email}
+              onUseCredit={() => selectTab("adPage")}
             />
 
             <PersonaDrawer

@@ -309,7 +309,7 @@ export const promoterFlowNodes: Record<string, FlowNode> = {
   promoter_p8_budget: {
     id: 'promoter_p8_budget',
     aiMessage:
-      'Start affordably with as few as 100 verified attentions for ₦2,500. Watch how your offer and creative land, then scale at your own pace.',
+      'Start affordably with as few as 100 verified attentions for ₦3,500. Watch how your offer and creative land, then scale at your own pace.',
     referralLink: {
       label: 'Read Campaign Funding Terms',
       url: '/terms',

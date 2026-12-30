@@ -104,7 +104,7 @@ describe("Seven Bug Fixes Regression Suite", () => {
     const edgeTokenSrc = readRepoFile("supabase/functions/earn-payout/tokenAndArchive.ts");
     const edgeClaimSrc = readRepoFile("supabase/functions/earn-payout/claimProcessor.ts");
     expect(webPohSrc).toMatch(
-      /redisConnection\.set\(\s*globalPaceKey,\s*lockOwner,\s*"EX",\s*ATTENTION_PACE_TTL_SEC,\s*"NX"\s*\)/
+      /strictRedisSet\(\s*globalPaceKey,\s*lockOwner,\s*"EX",\s*ATTENTION_PACE_TTL_SEC,\s*"NX"\s*\)/
     );
     expect(edgeTokenSrc).toContain("export const ATTENTION_PACE_TTL_SEC = 12;");
     const edgePaceSetMatches = edgeTokenSrc.match(

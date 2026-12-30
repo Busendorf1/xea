@@ -301,14 +301,6 @@ export default function TransactionReceiptModal({
               </div>
             )}
 
-            {data.recipientUsername &&
-              data.recipientUsername !== data.destinationName && (
-                <div className={styles.detailRow}>
-                  <span className={styles.detailLabel}>Recipient</span>
-                  <span className={styles.detailValue}>{data.recipientUsername}</span>
-                </div>
-              )}
-
             {data.koraFee > 0 && data.paayhFee > 0 ? (
               <>
                 <div className={styles.detailRow}>

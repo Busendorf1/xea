@@ -1,5 +1,22 @@
 import crypto from "crypto";
-import redisConnection, { isRedisReady } from "@/lib/redis";
+import redisConnection, * as redisModule from "@/lib/redis";
+import { isRedisReady } from "@/lib/redis";
+import {
+  dbAcquireReplayGuard,
+  dbIncrReplayGuard,
+  dbReleaseReplayGuard,
+} from "@/lib/security/replayGuardDb";
+
+function runStrictRedis<T>(fn: () => Promise<T>): Promise<T> {
+  let runner: (<R>(cb: () => Promise<R>) => Promise<R>) | undefined;
+  try {
+    runner = (redisModule as { runWithRedisErrorsThrown?: <R>(cb: () => Promise<R>) => Promise<R> })
+      .runWithRedisErrorsThrown;
+  } catch {
+    runner = undefined;
+  }
+  return typeof runner === "function" ? runner(fn) : fn();
+}
 
 export type AccessibleTriggerSource =
   | "assistive_tech"
@@ -77,29 +94,23 @@ export async function consumeAccessibleTriggerGuard(params: {
   const { emailLower, token, channel } = params;
   const isStrictProd = process.env.NODE_ENV === "production" && !process.env.VITEST;
 
-  if (!isRedisReady()) {
-    if (isStrictProd) {
-      return {
-        ok: false,
-        status: 503,
-        code: "REPLAY_GUARD_UNAVAILABLE",
-        error: "Replay verification temporarily unavailable. Please try again in a moment.",
-        release: NOOP_RELEASE,
-      };
-    }
-    return { ok: true, release: NOOP_RELEASE };
-  }
-
   const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex");
   const replayKey = `used:accessible:${emailLower}:${tokenHash}:${channel}`;
   const minKey = `rl:accessible:m:${emailLower}`;
   const hrKey = `rl:accessible:h:${emailLower}`;
   const owner = crypto.randomUUID();
   let acquiredReplay = false;
+  let acquiredInDb = false;
 
   const release = async () => {
-    if (!acquiredReplay || !isRedisReady()) return;
+    if (!acquiredReplay) return;
     acquiredReplay = false;
+    if (acquiredInDb) {
+      acquiredInDb = false;
+      await dbReleaseReplayGuard([replayKey], owner);
+      return;
+    }
+    if (!isRedisReady()) return;
     if (typeof (redisConnection as any).eval === "function") {
       await (redisConnection as any)
         .eval(RELEASE_OWNER_LUA, 1, replayKey, owner)
@@ -109,15 +120,80 @@ export async function consumeAccessibleTriggerGuard(params: {
     }
   };
 
+  const tryDbAccessibleFallback = async (): Promise<AccessibleTriggerGuardResult> => {
+    const dbReplay = await dbAcquireReplayGuard({
+      setNx: [{ key: replayKey, value: owner, ttlSeconds: ACCESSIBLE_TOKEN_REPLAY_TTL_SEC }],
+    });
+    if (!dbReplay.ok) {
+      if (dbReplay.unavailable) {
+        return {
+          ok: false,
+          status: 503,
+          code: "REPLAY_GUARD_UNAVAILABLE",
+          error: "Replay verification temporarily unavailable. Please try again in a moment.",
+          release: NOOP_RELEASE,
+        };
+      }
+      return {
+        ok: false,
+        status: 403,
+        code: "FRAUD_INTERCEPTED",
+        error: "Automated or fraudulent interaction blocked.",
+        intercepted: true,
+        release: NOOP_RELEASE,
+      };
+    }
+    acquiredReplay = true;
+    acquiredInDb = true;
+
+    const [minRes, hrRes] = await Promise.all([
+      dbIncrReplayGuard(minKey, 60, ACCESSIBLE_LIMIT_PER_MIN),
+      dbIncrReplayGuard(hrKey, 3600, ACCESSIBLE_LIMIT_PER_HOUR),
+    ]);
+    if (!minRes.ok || !hrRes.ok) {
+      await release();
+      return {
+        ok: false,
+        status: 503,
+        code: "REPLAY_GUARD_UNAVAILABLE",
+        error: "Replay verification temporarily unavailable. Please try again in a moment.",
+        release: NOOP_RELEASE,
+      };
+    }
+    if (!minRes.allowed || !hrRes.allowed) {
+      await release();
+      return {
+        ok: false,
+        status: 429,
+        code: "ACCESSIBLE_RATE_LIMITED",
+        error: "Too many rapid requests. Please wait a moment and try again.",
+        release: NOOP_RELEASE,
+      };
+    }
+    return { ok: true, release };
+  };
+
+  if (!isRedisReady()) {
+    if (isStrictProd) {
+      return await tryDbAccessibleFallback();
+    }
+    return { ok: true, release: NOOP_RELEASE };
+  }
+
   try {
-    const setRes = await redisConnection.set(
-      replayKey,
-      owner,
-      "EX",
-      ACCESSIBLE_TOKEN_REPLAY_TTL_SEC,
-      "NX"
+    const setRes = await runStrictRedis(() =>
+      redisConnection.set(
+        replayKey,
+        owner,
+        "EX",
+        ACCESSIBLE_TOKEN_REPLAY_TTL_SEC,
+        "NX"
+      )
     );
     if (!setRes) {
+      if (!isRedisReady() && isStrictProd) {
+        return await tryDbAccessibleFallback();
+      }
       return {
         ok: false,
         status: 403,
@@ -130,10 +206,12 @@ export async function consumeAccessibleTriggerGuard(params: {
     acquiredReplay = true;
 
     if (typeof (redisConnection as any).eval === "function") {
-      const [minRes, hrRes] = await Promise.all([
-        (redisConnection as any).eval(RATE_INCR_LUA, 1, minKey, 60, ACCESSIBLE_LIMIT_PER_MIN),
-        (redisConnection as any).eval(RATE_INCR_LUA, 1, hrKey, 3600, ACCESSIBLE_LIMIT_PER_HOUR),
-      ]);
+      const [minRes, hrRes] = await runStrictRedis(() =>
+        Promise.all([
+          (redisConnection as any).eval(RATE_INCR_LUA, 1, minKey, 60, ACCESSIBLE_LIMIT_PER_MIN),
+          (redisConnection as any).eval(RATE_INCR_LUA, 1, hrKey, 3600, ACCESSIBLE_LIMIT_PER_HOUR),
+        ])
+      );
       const minAllowed = Array.isArray(minRes) ? Number(minRes[0]) === 1 : Boolean(minRes);
       const hrAllowed = Array.isArray(hrRes) ? Number(hrRes[0]) === 1 : Boolean(hrRes);
       if (!minAllowed || !hrAllowed) {
@@ -150,14 +228,8 @@ export async function consumeAccessibleTriggerGuard(params: {
 
     return { ok: true, release };
   } catch (err) {
-    console.error("[accessibleTrigger] Redis guard error (fail-closed):", err);
+    console.error("[accessibleTrigger] Redis guard error; trying DB fallback:", err);
     await release();
-    return {
-      ok: false,
-      status: 503,
-      code: "REPLAY_GUARD_UNAVAILABLE",
-      error: "Replay verification temporarily unavailable. Please try again in a moment.",
-      release: NOOP_RELEASE,
-    };
+    return await tryDbAccessibleFallback();
   }
 }

@@ -39,6 +39,16 @@ function loadEdgeModule(
     if (spec === "../_shared/bufferShards.ts") {
       return loadEdgeModule("supabase/functions/_shared/bufferShards.ts");
     }
+    if (spec === "../_shared/replayGuardDb.ts") {
+      return {
+        dbCheckReplayGuardKeys: async () => ({ ok: false }),
+        dbAcquireReplayGuard: async () => ({ ok: false, unavailable: true }),
+        dbReleaseReplayGuard: async () => true,
+        dbSetReplayGuardKey: async () => false,
+        dbAcquireNamedLock: async () => ({ ok: false, unavailable: true }),
+        dbReleaseNamedLock: async () => false,
+      };
+    }
     throw new Error(`Unexpected Edge import "${spec}" in ${relPath}`);
   };
 

@@ -560,7 +560,11 @@ export default function StatementComponent({ initialProfile }: { initialProfile?
           currentUserEmail={profile?.email}
           currentUserCountry={profile?.country}
           currentUserName={
-            profile?.firstName ? `${profile.firstName} ${profile.lastName || ""}`.trim() : undefined
+            profile?.username
+              ? `@${String(profile.username).replace(/^@+/, "").trim()}`
+              : profile?.firstName
+              ? `${profile.firstName} ${profile.lastName || ""}`.trim()
+              : undefined
           }
         />
       )}

@@ -5,6 +5,7 @@ import {
   type CachedAudienceCounts,
   adjustOwnerPoolCount,
   applyExactCaseFilter,
+  classifyLocationPrecision,
   getReserveFactor,
   parseAgeSpan,
   quantizeDeliverableCapacity,
@@ -53,6 +54,7 @@ export async function fetchFallbackAudienceCounts(params: {
   lifestyles: string[];
   behaviors: string[];
   personalities: string[];
+  unmonetizedOnly?: boolean;
 }): Promise<CachedAudienceCounts | null> {
   const {
     supabaseAdmin,
@@ -66,9 +68,22 @@ export async function fetchFallbackAudienceCounts(params: {
     lifestyles,
     behaviors,
     personalities,
+    unmonetizedOnly = false,
   } = params;
 
-  const globalRes = await runHeadCountQuery(supabaseAdmin, (q) => q);
+  const withUnmonetizedFilter = (q: any) => {
+    if (!unmonetizedOnly) return q;
+    let next = q;
+    if (typeof next?.or === "function") {
+      next = next.or("monetized.is.null,monetized.in.(false,no,0,f)");
+    }
+    if (typeof next?.lt === "function") {
+      next = next.lt("monetization_clicks", 500);
+    }
+    return next;
+  };
+
+  const globalRes = await runHeadCountQuery(supabaseAdmin, (q) => withUnmonetizedFilter(q));
   if (!globalRes.available) {
     return null;
   }
@@ -78,7 +93,7 @@ export async function fetchFallbackAudienceCounts(params: {
 
   if (primaryCountry) {
     const countryRes = await runHeadCountQuery(supabaseAdmin, (q) =>
-      applyExactCaseFilter(q, "country", primaryCountry)
+      applyExactCaseFilter(withUnmonetizedFilter(q), "country", primaryCountry)
     );
     if (countryRes.available) {
       countryCount = countryRes.count;
@@ -99,7 +114,7 @@ export async function fetchFallbackAudienceCounts(params: {
 
     if (hasStrictSqlFilters) {
       const strictRes = await runHeadCountQuery(supabaseAdmin, (q) => {
-        let next = q;
+        let next = withUnmonetizedFilter(q);
         if (countries.length === 1) {
           next = applyExactCaseFilter(next, "country", countries[0]);
         }
@@ -158,13 +173,22 @@ export function evaluateCapacityVerdict(params: {
   const countryUsers = adjustOwnerPoolCount(counts.countryCount, ownerAdjustment);
   let strictUsers = adjustOwnerPoolCount(counts.strictCount, ownerAdjustment);
 
+  const locationPrecision = classifyLocationPrecision(input);
+  const hasLocationSelected = locationPrecision !== "none";
+  const hasFineLocation = locationPrecision === "city";
+
   if (!isTargetingAll) {
-    // Apply conservative demographic selectivity for encrypted DOB / multi-location / employment filters
+    // Apply conservative demographic selectivity for encrypted DOB / multi-location / employment / city-LGA filters
     const ageSpan = parseAgeSpan(input.ageRange);
     const ageFactor = ageSpan <= 10 ? 0.3 : ageSpan <= 22 ? 0.5 : ageSpan <= 40 ? 0.72 : 1.0;
     const empFactor = employmentFilters.length > 0 ? 0.5 : 1.0;
-    const multiLocFactor = hasMultiLocations && states.length === 0 ? 0.35 : 1.0;
-    strictUsers = Math.floor(strictUsers * ageFactor * empFactor * multiLocFactor);
+    const locFactor =
+      locationPrecision === "city"
+        ? 0.22
+        : hasMultiLocations && states.length === 0
+        ? 0.35
+        : 1.0;
+    strictUsers = Math.floor(strictUsers * ageFactor * empFactor * locFactor);
   }
 
   // Compute stage deliverable volumes honoring pacing and Rollover cap expansion (+1 Stage 1, +2 Stage 2).
@@ -193,6 +217,10 @@ export function evaluateCapacityVerdict(params: {
 
   if (requested <= 0) {
     const canPublish = maxOrderable >= 100;
+    const locationAdvice =
+      !canPublish && hasLocationSelected
+        ? "Broaden target or pick another location."
+        : null;
     return {
       telemetryAvailable: true,
       allowed: canPublish,
@@ -205,8 +233,13 @@ export function evaluateCapacityVerdict(params: {
       broadeningApplied: strictTier < maxOrderable,
       suggestBroadenTarget: !canPublish && hasNarrowFilters,
       suggestIncreaseFrequency: !canPublish,
+      suggestChangeLocation: !canPublish && hasLocationSelected,
+      locationPrecision,
+      locationAdvice,
       message: canPublish
         ? "Audience available — ready to publish."
+        : hasLocationSelected
+        ? "Low reach here. Broaden your targeting or increase frequency, or pick another location."
         : hasNarrowFilters
         ? "Requested reach exceeds current availability for this target. Broaden your targeting or increase frequency per viewer to proceed."
         : "Requested reach exceeds current availability. Increase campaign duration or frequency per viewer to proceed.",
@@ -214,6 +247,9 @@ export function evaluateCapacityVerdict(params: {
   }
 
   if (requested > maxOrderable) {
+    const locationAdvice = hasLocationSelected
+      ? "Broaden target or pick another location."
+      : null;
     return {
       telemetryAvailable: true,
       allowed: false,
@@ -226,13 +262,26 @@ export function evaluateCapacityVerdict(params: {
       broadeningApplied: false,
       suggestBroadenTarget: hasNarrowFilters,
       suggestIncreaseFrequency: true,
-      message: hasNarrowFilters
+      suggestChangeLocation: hasLocationSelected,
+      locationPrecision,
+      locationAdvice,
+      message: hasLocationSelected
+        ? "Low reach here. Broaden your targeting or increase frequency, or pick another location."
+        : hasNarrowFilters
         ? "Requested reach exceeds current availability for this target. Broaden your targeting or increase frequency per viewer to proceed."
         : "Requested reach exceeds current availability. Increase campaign duration or frequency per viewer to proceed.",
     };
   }
 
   if (requested > strictTier && maxOrderable >= requested) {
+    const suggestAltLoc =
+      hasFineLocation ||
+      (hasLocationSelected && (countryUsers <= 1 || strictUsers <= 1 || stage1Raw < requested));
+    const locationAdvice = suggestAltLoc
+      ? "Broaden target or pick another location."
+      : hasLocationSelected
+      ? "Broaden target or increase frequency."
+      : null;
     return {
       telemetryAvailable: true,
       allowed: true,
@@ -245,7 +294,12 @@ export function evaluateCapacityVerdict(params: {
       broadeningApplied: true,
       suggestBroadenTarget: hasNarrowFilters,
       suggestIncreaseFrequency: true,
-      message: hasNarrowFilters
+      suggestChangeLocation: suggestAltLoc,
+      locationPrecision,
+      locationAdvice,
+      message: suggestAltLoc
+        ? "Tight reach here. Broaden target or pick another location."
+        : hasNarrowFilters
         ? "Audience is tight for this target. Rollover will help deliver your campaign, or you can broaden targeting or increase frequency."
         : "Audience is tight at current pacing. Rollover will help deliver your campaign, or you can increase duration or frequency.",
     };
@@ -263,6 +317,9 @@ export function evaluateCapacityVerdict(params: {
     broadeningApplied: false,
     suggestBroadenTarget: false,
     suggestIncreaseFrequency: false,
+    suggestChangeLocation: false,
+    locationPrecision,
+    locationAdvice: null,
     message: "Audience available — ready to publish.",
   };
 }

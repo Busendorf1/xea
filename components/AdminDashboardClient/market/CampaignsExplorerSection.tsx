@@ -187,15 +187,15 @@ export default function CampaignsExplorerSection({
                           ad.status === "concluded" ? styles.edStatusMuted : ""
                         }`}
                       >
-                        <span
-                          className={`${styles.edStatusDot} ${
-                            ad.status === "active"
-                              ? styles.edStatusDotLive
-                              : ad.status === "paused" || ad.status === "pending"
-                              ? styles.edStatusDotPaused
-                              : ""
-                          }`}
-                        />
+                        {ad.status !== "active" && (
+                          <span
+                            className={`${styles.edStatusDot} ${
+                              ad.status === "paused" || ad.status === "pending"
+                                ? styles.edStatusDotPaused
+                                : ""
+                            }`}
+                          />
+                        )}
                         {formatCampaignStatusLabel(ad.status)}
                       </span>
                     </td>

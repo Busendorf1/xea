@@ -102,7 +102,7 @@ export function StatementControlsBar({
           <Search size={15} className={styles.searchIcon} />
           <input
             type="text"
-            placeholder="Search reference, brand, ad ID, category..."
+            placeholder="Search description, brand, category..."
             value={searchTerm}
             onChange={(e) => onSearchChange(e.target.value)}
             className={styles.searchInput}

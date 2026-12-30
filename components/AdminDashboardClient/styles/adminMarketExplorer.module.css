@@ -246,17 +246,6 @@
   background: rgba(16, 185, 129, 0.1);
 }
 
-.edLiveDot {
-  width: 7px;
-  height: 7px;
-  border-radius: 9999px;
-  background: currentColor;
-}
-
-.edLiveDotPulse {
-  animation: edLivePulse 1.8s ease-in-out infinite;
-}
-
 .edAttentionUnitGrid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));

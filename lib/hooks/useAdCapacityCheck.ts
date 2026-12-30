@@ -10,6 +10,11 @@ export interface AdCapacityAssessment {
   maxOrderableImpressions: number;
   strictTierImpressions: number;
   broadeningApplied: boolean;
+  suggestBroadenTarget?: boolean;
+  suggestIncreaseFrequency?: boolean;
+  suggestChangeLocation?: boolean;
+  locationPrecision?: "none" | "country" | "state" | "city" | "street";
+  locationAdvice?: string | null;
   message: string;
 }
 
@@ -31,6 +36,7 @@ export interface UseAdCapacityParams {
   lifestyle?: string[] | string | null;
   behavior?: string[] | string | null;
   personality?: string[] | string | null;
+  unmonetizedOnly?: boolean;
 }
 
 function buildUnavailableAssessment(requestedImpressions: number, message: string): AdCapacityAssessment {
@@ -75,6 +81,7 @@ export function useAdCapacityCheck(params: UseAdCapacityParams) {
     lifestyle: params.lifestyle || [],
     behavior: params.behavior || [],
     personality: params.personality || [],
+    unmonetizedOnly: Boolean(params.unmonetizedOnly),
   });
 
   useEffect(() => {

@@ -124,6 +124,12 @@ export type Ad = {
   reminder_sent_count?: number | null;
   bookmark_send_token?: string | null;
   bookmark_moderation_notice?: BookmarkModerationNotice | null;
+  is_ad_credit_campaign?: boolean | null;
+  unmonetized_only?: boolean | null;
+  ad_credit_id?: string | null;
+  unique_viewers?: number | null;
+  summary_notified_at?: string | null;
+  ad_credit_summary?: Record<string, any> | null;
 };
 
 export interface AnalyticsSeriesPoint {

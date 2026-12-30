@@ -263,7 +263,7 @@ export async function POST(req: NextRequest) {
     if (editingId) {
       let activeLookup = await supabaseAdmin
         .from("addsactive")
-        .select("id, user_email, country, total_cost, boosted_amount, is_boosted, boosted_at, impressions, cost_per_impression, campaign_days, scheduled_end_at, extension_days_used, allow_new_signups, allow_smart_broadening, broadening_control_updated_at")
+        .select("id, user_email, country, total_cost, boosted_amount, is_boosted, boosted_at, impressions, cost_per_impression, campaign_days, scheduled_end_at, extension_days_used, allow_new_signups, allow_smart_broadening, broadening_control_updated_at, is_ad_credit_campaign, unmonetized_only")
         .eq("id", editingId)
         .maybeSingle();
       if (
@@ -279,16 +279,32 @@ export async function POST(req: NextRequest) {
       const [{ data: draftAd }, { data: completedAd }] = await Promise.all([
         supabaseAdmin
           .from("adds")
-          .select("id, user_email, country")
+          .select("id, user_email, country, is_ad_credit_campaign, unmonetized_only")
           .eq("id", editingId)
           .maybeSingle(),
         supabaseAdmin
           .from("completed_ads")
-          .select("id, user_email, country")
+          .select("id, user_email, country, is_ad_credit_campaign, unmonetized_only")
           .eq("id", editingId)
           .maybeSingle(),
       ]);
       const activeAd = activeLookup.data;
+      if (
+        (activeAd as any)?.is_ad_credit_campaign === true ||
+        (activeAd as any)?.unmonetized_only === true ||
+        (draftAd as any)?.is_ad_credit_campaign === true ||
+        (draftAd as any)?.unmonetized_only === true ||
+        (completedAd as any)?.is_ad_credit_campaign === true ||
+        (completedAd as any)?.unmonetized_only === true
+      ) {
+        return NextResponse.json(
+          {
+            error: "Ad-credit campaigns cannot be boosted, bid on, funded with ad funds, or converted into paid campaigns.",
+            code: "AD_CREDIT_IMMUTABLE",
+          },
+          { status: 403 }
+        );
+      }
       preloadedActiveAd = activeAd;
       preloadedDraftAd = draftAd;
       preloadedCompletedAd = completedAd;
@@ -544,6 +560,7 @@ export async function POST(req: NextRequest) {
         if (
           !audCheck.available ||
           audCheck.summary.hidden === true ||
+          audCheck.summary.hasCompletedAd === false ||
           audCheck.summary.totalCount <= 0
         ) {
           resolvedRetargetSpec = null;

@@ -9,6 +9,9 @@ export interface FormStepProgressProps {
   currentStep: number;
   onStepClick?: (stepIndex: number) => void;
   className?: string;
+  variant?: "default" | "monochrome";
+  /** Optional upper bound (inclusive) enabling jump-forward to previously visited steps. */
+  maxClickableStep?: number;
 }
 
 export default function FormStepProgress({
@@ -16,22 +19,37 @@ export default function FormStepProgress({
   currentStep,
   onStepClick,
   className = "",
+  variant = "default",
+  maxClickableStep,
 }: FormStepProgressProps) {
+  const effectiveMaxClickable =
+    typeof maxClickableStep === "number" ? maxClickableStep : currentStep - 1;
+
   return (
     <nav
-      className={`${styles.progressContainer} ${className}`}
+      className={`${styles.progressContainer} ${
+        variant === "monochrome" ? styles.monochrome : ""
+      } ${className}`}
       aria-label="Progress tracker"
     >
       {steps.map((label, idx) => {
         const isActive = idx === currentStep;
         const isCompleted = idx < currentStep;
-        const isClickable = isCompleted && typeof onStepClick === "function";
+        const isVisitedForward = idx > currentStep && idx <= effectiveMaxClickable;
+        const isClickable =
+          !isActive && idx <= effectiveMaxClickable && typeof onStepClick === "function";
 
         return (
           <div
             key={label}
             className={`${styles.progressStep} ${
-              isActive ? styles.activeStep : isCompleted ? styles.completedStep : ""
+              isActive
+                ? styles.activeStep
+                : isCompleted
+                ? styles.completedStep
+                : isVisitedForward
+                ? styles.visitedStep
+                : ""
             } ${isClickable ? styles.clickableStep : ""}`}
             onClick={() => {
               if (isClickable) {

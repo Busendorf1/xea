@@ -18,7 +18,7 @@ export function computeOptimisticEarnContext(
   interactionData?: InteractionData
 ) {
   const categoryFloor =
-    NGN_AD_RATES[(ad.ad_type || "individual").toLowerCase()] ?? NGN_AD_RATES.individual ?? 25;
+    NGN_AD_RATES[(ad.ad_type || "individual").toLowerCase()] ?? NGN_AD_RATES.individual ?? 35;
   const rawCpi =
     ad.cost_per_impression && Number(ad.cost_per_impression) > 0
       ? Number(ad.cost_per_impression)

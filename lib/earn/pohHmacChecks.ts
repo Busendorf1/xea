@@ -1,14 +1,31 @@
 import crypto from "crypto";
 import { NextResponse } from "next/server";
-import redisConnection, { isRedisReady } from "@/lib/redis";
-import { env } from "@/lib/env";
+import redisConnection, * as redisModule from "@/lib/redis";
+import { isRedisReady } from "@/lib/redis";
 import { getEarnTokenCandidateSecrets, getEarnTokenSecret, verifyHmacSignature } from "../targetingEngine";
 import { recordFraudIntercepted } from "@/lib/security/fraudTelemetry";
+import { dbCheckReplayGuardKeys } from "@/lib/security/replayGuardDb";
 import {
   burnEarnTokensAndPace,
   EarnSecurityCheckInput,
   EarnSecurityCheckResult,
 } from "./pohTokenBurn";
+
+const isValidExistsValue = (v: unknown): boolean =>
+  (typeof v === "number" || (typeof v === "string" && v.trim() !== "")) &&
+  Number.isFinite(Number(v)) &&
+  Number(v) >= 0;
+
+function runStrictRedis<T>(fn: () => Promise<T>): Promise<T> {
+  let runner: (<R>(cb: () => Promise<R>) => Promise<R>) | undefined;
+  try {
+    runner = (redisModule as { runWithRedisErrorsThrown?: <R>(cb: () => Promise<R>) => Promise<R> })
+      .runWithRedisErrorsThrown;
+  } catch {
+    runner = undefined;
+  }
+  return typeof runner === "function" ? runner(fn) : fn();
+}
 
 export interface HmacAndDwellOutcome {
   earlyReturn?: EarnSecurityCheckResult;
@@ -262,6 +279,8 @@ export async function verifyEarnHmacAndDwell(
     let progressBurnedWithoutViewTelemetry = false;
     let progressFromMutual = false;
     let progressPaidClaimed = false;
+    const isStrictProd = process.env.NODE_ENV === "production" && !process.env.VITEST;
+    let usedRedisPrecheck = false;
     if (isRedisReady()) {
       try {
         if (typeof (redisConnection as any).pipeline === "function") {
@@ -273,8 +292,19 @@ export async function verifyEarnHmacAndDwell(
           prePipe.exists(progressNonViewKey);
           prePipe.exists(progressMutualKey);
           prePipe.exists(progressPaidKey);
-          const preRes = await prePipe.exec().catch(() => null);
-          if (Array.isArray(preRes)) {
+          const preRes = await runStrictRedis(() => prePipe.exec()).catch(() => null);
+          const preValid =
+            Array.isArray(preRes) &&
+            preRes.length >= (isStrictProd ? 7 : 4) &&
+            preRes.every(
+              (e, idx) =>
+                Array.isArray(e) &&
+                e.length >= 2 &&
+                !e[0] &&
+                (idx === 0 || isValidExistsValue(e[1]))
+            );
+          if (preValid) {
+            usedRedisPrecheck = true;
             const lastEarnRaw = preRes[0]?.[1] as string | null | undefined;
             const parsedLastEarn = lastEarnRaw ? Number.parseInt(lastEarnRaw, 10) : NaN;
             if (Number.isFinite(parsedLastEarn) && parsedLastEarn > 0 && parsedLastEarn <= now) {
@@ -291,27 +321,72 @@ export async function verifyEarnHmacAndDwell(
               preRes.length >= 7 && !preRes[6]?.[0] ? Boolean(Number(preRes[6]?.[1] || 0)) : false;
           }
         } else {
-          const [lastEarnRaw, b1, b2, bProg, bNonView, bMutual, bPaid] = await Promise.all([
-            redisConnection.get(`user:last_earn_at:${emailKey}`).catch(() => null),
-            redisConnection.exists(tokenBurnKey).catch(() => 0),
-            redisConnection.exists(legacyBurnKey).catch(() => 0),
-            redisConnection.exists(progressBurnKey).catch(() => 0),
-            redisConnection.exists(progressNonViewKey).catch(() => 0),
-            redisConnection.exists(progressMutualKey).catch(() => 0),
-            redisConnection.exists(progressPaidKey).catch(() => 0),
-          ]);
-          const parsedLastEarn = lastEarnRaw ? Number.parseInt(lastEarnRaw, 10) : NaN;
-          if (Number.isFinite(parsedLastEarn) && parsedLastEarn > 0 && parsedLastEarn <= now) {
-            lastEarnAtMs = parsedLastEarn;
+          const [lastEarnRaw, b1, b2, bProg, bNonView, bMutual, bPaid] = await runStrictRedis(() =>
+            Promise.all([
+              redisConnection.get(`user:last_earn_at:${emailKey}`),
+              redisConnection.exists(tokenBurnKey),
+              redisConnection.exists(legacyBurnKey),
+              redisConnection.exists(progressBurnKey),
+              redisConnection.exists(progressNonViewKey),
+              redisConnection.exists(progressMutualKey),
+              redisConnection.exists(progressPaidKey),
+            ])
+          );
+          const allExistsValid = [b1, b2, bProg, bNonView, bMutual, bPaid].every(isValidExistsValue);
+          if (isRedisReady() && allExistsValid) {
+            usedRedisPrecheck = true;
+            const parsedLastEarn = lastEarnRaw ? Number.parseInt(lastEarnRaw, 10) : NaN;
+            if (Number.isFinite(parsedLastEarn) && parsedLastEarn > 0 && parsedLastEarn <= now) {
+              lastEarnAtMs = parsedLastEarn;
+            }
+            alreadyBurned = Number(b1);
+            alreadyBurnedLegacy = Number(b2);
+            progressAlreadyCounted = Boolean(Number(bProg));
+            progressBurnedWithoutViewTelemetry = Boolean(Number(bNonView));
+            progressFromMutual = Boolean(Number(bMutual));
+            progressPaidClaimed = Boolean(Number(bPaid));
           }
-          alreadyBurned = Number(b1 || 0);
-          alreadyBurnedLegacy = Number(b2 || 0);
-          progressAlreadyCounted = Boolean(Number(bProg || 0));
-          progressBurnedWithoutViewTelemetry = Boolean(Number(bNonView || 0));
-          progressFromMutual = Boolean(Number(bMutual || 0));
-          progressPaidClaimed = Boolean(Number(bPaid || 0));
         }
       } catch {}
+    }
+    if (!usedRedisPrecheck && isStrictProd) {
+      const dbCheck = await dbCheckReplayGuardKeys([
+        `user:last_earn_at:${emailKey}`,
+        tokenBurnKey,
+        legacyBurnKey,
+        progressBurnKey,
+        progressNonViewKey,
+        progressMutualKey,
+        progressPaidKey,
+      ]);
+      if (!dbCheck.ok) {
+        return {
+          verifiedViewDurationMs: 0,
+          earlyReturn: {
+            errorResponse: NextResponse.json(
+              {
+                error: "Replay protection service temporarily unavailable. Please retry shortly.",
+                code: "REPLAY_GUARD_UNAVAILABLE",
+              },
+              { status: 503 }
+            ),
+            verifiedViewDurationMs: 0,
+            bonusSeconds: 0,
+            attentionSharePercent: 0.492,
+          },
+        };
+      }
+      const lastEarnRaw = dbCheck.present[`user:last_earn_at:${emailKey}`];
+      const parsedLastEarn = lastEarnRaw ? Number.parseInt(lastEarnRaw, 10) : NaN;
+      if (Number.isFinite(parsedLastEarn) && parsedLastEarn > 0 && parsedLastEarn <= now) {
+        lastEarnAtMs = parsedLastEarn;
+      }
+      alreadyBurned = tokenBurnKey in dbCheck.present ? 1 : 0;
+      alreadyBurnedLegacy = legacyBurnKey in dbCheck.present ? 1 : 0;
+      progressAlreadyCounted = progressBurnKey in dbCheck.present;
+      progressBurnedWithoutViewTelemetry = progressNonViewKey in dbCheck.present;
+      progressFromMutual = progressMutualKey in dbCheck.present;
+      progressPaidClaimed = progressPaidKey in dbCheck.present;
     }
     const mutualOnlyProgress = Boolean(progressAlreadyCounted && progressFromMutual && !progressPaidClaimed);
 
@@ -379,32 +454,69 @@ export async function verifyEarnHmacAndDwell(
         },
       };
     }
-    if (isRedisReady()) {
+    const isStrictProdMutual = process.env.NODE_ENV === "production" && !process.env.VITEST;
+    if (isRedisReady() || isStrictProdMutual) {
       const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex");
       const mutualTokenKey = `used:mutual_token:${tokenHash}`;
       const progressBurnKey = `used:feed_progress:${tokenHash}`;
       if (deferTokenBurn) {
         let alreadyUsed = 0;
         let progressAlreadyCounted = false;
-        try {
-          if (typeof (redisConnection as any).pipeline === "function") {
-            const mPipe = redisConnection.pipeline();
-            mPipe.exists(mutualTokenKey);
-            mPipe.exists(progressBurnKey);
-            const mRes = await mPipe.exec().catch(() => null);
-            if (Array.isArray(mRes)) {
-              alreadyUsed = Number(mRes[0]?.[1] || 0);
-              progressAlreadyCounted = Boolean(Number(mRes[1]?.[1] || 0));
+        let checkedRedisMutual = false;
+        if (isRedisReady()) {
+          try {
+            if (typeof (redisConnection as any).pipeline === "function") {
+              const mPipe = redisConnection.pipeline();
+              mPipe.exists(mutualTokenKey);
+              mPipe.exists(progressBurnKey);
+              const mRes = await runStrictRedis(() => mPipe.exec()).catch(() => null);
+              if (
+                Array.isArray(mRes) &&
+                mRes.length >= 2 &&
+                mRes.every((e) => Array.isArray(e) && e.length >= 2 && !e[0] && isValidExistsValue(e[1]))
+              ) {
+                checkedRedisMutual = true;
+                alreadyUsed = Number(mRes[0][1]);
+                progressAlreadyCounted = Boolean(Number(mRes[1][1]));
+              }
+            } else {
+              const [usedRaw, progRaw] = await runStrictRedis(() =>
+                Promise.all([
+                  redisConnection.exists(mutualTokenKey),
+                  redisConnection.exists(progressBurnKey),
+                ])
+              );
+              const allMutualValid = [usedRaw, progRaw].every(isValidExistsValue);
+              if (isRedisReady() && allMutualValid) {
+                checkedRedisMutual = true;
+                alreadyUsed = Number(usedRaw);
+                progressAlreadyCounted = Boolean(Number(progRaw));
+              }
             }
-          } else {
-            const [usedRaw, progRaw] = await Promise.all([
-              redisConnection.exists(mutualTokenKey).catch(() => 0),
-              redisConnection.exists(progressBurnKey).catch(() => 0),
-            ]);
-            alreadyUsed = Number(usedRaw || 0);
-            progressAlreadyCounted = Boolean(Number(progRaw || 0));
+          } catch {}
+        }
+        if (!checkedRedisMutual && isStrictProdMutual) {
+          const dbCheck = await dbCheckReplayGuardKeys([mutualTokenKey, progressBurnKey]);
+          if (!dbCheck.ok) {
+            return {
+              verifiedViewDurationMs,
+              earlyReturn: {
+                errorResponse: NextResponse.json(
+                  {
+                    error: "Replay protection service temporarily unavailable. Please retry shortly.",
+                    code: "REPLAY_GUARD_UNAVAILABLE",
+                  },
+                  { status: 503 }
+                ),
+                verifiedViewDurationMs,
+                bonusSeconds: 0,
+                attentionSharePercent: 0.492,
+              },
+            };
           }
-        } catch {}
+          alreadyUsed = mutualTokenKey in dbCheck.present ? 1 : 0;
+          progressAlreadyCounted = progressBurnKey in dbCheck.present;
+        }
 
         if (alreadyUsed) {
           return {

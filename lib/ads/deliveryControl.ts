@@ -108,7 +108,12 @@ export function isPaidActiveCampaignEligibleForControl(
   const targetImps = Math.max(0, Number(ad.impressions || 0));
   const deliveredImps = Math.max(0, Number(ad.impression_count ?? ad.seen ?? 0));
   const cpi = Number(ad.cost_per_impression || 0);
-  const isPlatform = Boolean(ad.is_admin_post) || cpi <= 0 || targetImps <= 0;
+  const isPlatform =
+    Boolean(ad.is_admin_post) ||
+    Boolean(ad.is_ad_credit_campaign) ||
+    Boolean(ad.unmonetized_only) ||
+    cpi <= 0 ||
+    targetImps <= 0;
   if (isPlatform) {
     return {
       eligible: false,

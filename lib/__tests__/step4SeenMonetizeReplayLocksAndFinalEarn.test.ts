@@ -61,6 +61,14 @@ function loadEdgeHelpersModule(upstashPipeline: ReturnType<typeof vi.fn>) {
     if (specifier === "../_shared/rateLimit.ts") {
       return { checkEdgeRateLimit: async () => ({ allowed: true }), upstashPipeline };
     }
+    if (specifier === "../_shared/replayGuardDb.ts") {
+      return {
+        dbCheckReplayGuardKeys: async () => ({ ok: false }),
+        dbAcquireReplayGuard: async () => ({ ok: false, unavailable: true }),
+        dbReleaseReplayGuard: async () => {},
+        dbIncrReplayGuard: async () => ({ ok: false }),
+      };
+    }
     if (specifier === "../_shared/userIdResolver.ts") {
       return { resolveUserIdByEmailEdge: async () => null };
     }

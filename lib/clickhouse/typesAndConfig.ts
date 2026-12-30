@@ -124,6 +124,7 @@ export interface ClickHouseTrafficGeoSummary {
   cities: Array<{ country_code: string; city: string; visits: number }>;
   totalCountryVisits: number;
   totalCityVisits: number;
+  coveredDays?: number;
 }
 
 export function makeStreamShardSpec(

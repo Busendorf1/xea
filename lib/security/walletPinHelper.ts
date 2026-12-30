@@ -1,5 +1,6 @@
 import crypto from "crypto";
-import redisConnection, { isRedisReady } from "../redis";
+import redisConnection, * as redisModule from "../redis";
+import { isRedisReady } from "../redis";
 import {
   emitWalletPinDiagnostic,
   hashWalletPinAsync,
@@ -343,8 +344,9 @@ export async function acquirePinVerificationMutex(
     }
   };
 
-  let redisKey = "";
+  const redisKey = `lock:pin_verify:${cleanEmail}`;
   let redisAcquired = false;
+  let dbAcquired = false;
   let redisCanSet = isRedisReady() && typeof (redisConnection as any).set === "function";
   if (!redisCanSet && prodLike && typeof (redisConnection as any).set === "function") {
     try {
@@ -360,34 +362,93 @@ export async function acquirePinVerificationMutex(
       redisCanSet = false;
     }
   }
+
+  const tryAcquirePinLockFromDb = async (): Promise<{
+    handled: boolean;
+    acquired?: boolean;
+    unavailable?: boolean;
+  }> => {
+    try {
+      const { dbAcquireReplayGuard } = await import("./replayGuardDb");
+      const dbLock = await dbAcquireReplayGuard({
+        setNx: [{ key: redisKey, value: lockOwner, ttlSeconds: PIN_VERIFY_MUTEX_TTL_SECONDS }],
+      });
+      if (dbLock.ok) {
+        dbAcquired = true;
+        return { handled: true, acquired: true };
+      }
+      if (!dbLock.unavailable) {
+        return { handled: true, acquired: false };
+      }
+      return { handled: true, acquired: false, unavailable: true };
+    } catch {
+      return { handled: true, acquired: false, unavailable: true };
+    }
+  };
+
   if (!redisCanSet) {
     if (prodLike) {
-      releaseLocalIfOwned();
-      return { acquired: false, unavailable: true, release: async () => {} };
+      const dbRes = await tryAcquirePinLockFromDb();
+      if (!dbRes.acquired) {
+        releaseLocalIfOwned();
+        return dbRes.unavailable
+          ? { acquired: false, unavailable: true, release: async () => {} }
+          : { acquired: false, release: async () => {} };
+      }
     }
   } else {
     try {
-      redisKey = `lock:pin_verify:${cleanEmail}`;
-      const setRes = await redisConnection.set(
-        redisKey,
-        lockOwner,
-        "EX",
-        PIN_VERIFY_MUTEX_TTL_SECONDS,
-        "NX"
-      );
-      if (setRes === null) {
-        releaseLocalIfOwned();
-        return { acquired: false, release: async () => {} };
+      let strictRunner: (<R>(cb: () => Promise<R>) => Promise<R>) | undefined;
+      try {
+        strictRunner = (
+          redisModule as { runWithRedisErrorsThrown?: <R>(cb: () => Promise<R>) => Promise<R> }
+        ).runWithRedisErrorsThrown;
+      } catch {
+        strictRunner = undefined;
       }
-      redisAcquired = setRes === "OK" || setRes === 1 || setRes === true;
-      if (!redisAcquired && prodLike) {
-        releaseLocalIfOwned();
-        return { acquired: false, unavailable: true, release: async () => {} };
+      const doSet = () =>
+        redisConnection.set(
+          redisKey,
+          lockOwner,
+          "EX",
+          PIN_VERIFY_MUTEX_TTL_SECONDS,
+          "NX"
+        );
+      const setRes = await (typeof strictRunner === "function" ? strictRunner(doSet) : doSet());
+      if (setRes === null) {
+        if (prodLike && !isRedisReady()) {
+          const dbRes = await tryAcquirePinLockFromDb();
+          if (!dbRes.acquired) {
+            releaseLocalIfOwned();
+            return dbRes.unavailable
+              ? { acquired: false, unavailable: true, release: async () => {} }
+              : { acquired: false, release: async () => {} };
+          }
+        } else {
+          releaseLocalIfOwned();
+          return { acquired: false, release: async () => {} };
+        }
+      } else {
+        redisAcquired = setRes === "OK" || setRes === 1 || setRes === true;
+        if (!redisAcquired && prodLike) {
+          const dbRes = await tryAcquirePinLockFromDb();
+          if (!dbRes.acquired) {
+            releaseLocalIfOwned();
+            return dbRes.unavailable
+              ? { acquired: false, unavailable: true, release: async () => {} }
+              : { acquired: false, release: async () => {} };
+          }
+        }
       }
     } catch {
       if (prodLike) {
-        releaseLocalIfOwned();
-        return { acquired: false, unavailable: true, release: async () => {} };
+        const dbRes = await tryAcquirePinLockFromDb();
+        if (!dbRes.acquired) {
+          releaseLocalIfOwned();
+          return dbRes.unavailable
+            ? { acquired: false, unavailable: true, release: async () => {} }
+            : { acquired: false, release: async () => {} };
+        }
       }
     }
   }
@@ -396,6 +457,15 @@ export async function acquirePinVerificationMutex(
     acquired: true,
     release: async () => {
       releaseLocalIfOwned();
+      if (dbAcquired && redisKey && lockOwner) {
+        const { dbReleaseReplayGuard } = await import("./replayGuardDb").catch(() => ({
+          dbReleaseReplayGuard: null,
+        }));
+        if (typeof dbReleaseReplayGuard === "function") {
+          await dbReleaseReplayGuard([redisKey], lockOwner);
+        }
+        return;
+      }
       if (!redisAcquired || !redisKey || !lockOwner) return;
       if (typeof (redisConnection as any).eval === "function") {
         await (redisConnection as any)

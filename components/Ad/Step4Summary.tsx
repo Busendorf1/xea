@@ -8,6 +8,7 @@ import type { AdCapacityAssessment } from "@/lib/hooks/useAdCapacityCheck";
 import { computeAudienceDailyViewSummary } from "@/lib/ads/frequencyCap";
 import { isCtaButtonAllowedForCategory } from "@/lib/ads/ctaRestrictions";
 import { formatSavedAudienceLabel } from "@/lib/ads/savedAudience";
+import type { UserAdCreditRecord } from "@/lib/ads/adCredits";
 import { AdFormSelections, normalizePrivacySafeCapacity } from "./types";
 import baseStyles from "./page.module.css";
 import summaryStyles from "./Step4And5SummaryLaunch.module.css";
@@ -35,6 +36,15 @@ interface Step4SummaryProps {
   setBidPrice: (val: number) => void;
   capacity?: AdCapacityAssessment | null;
   showSavedAudience?: boolean;
+  adCredit?: UserAdCreditRecord | null;
+  /** Optional jump callback rendering inline Edit hairline links on Review sections. */
+  onEditStage?: (stage: number) => void;
+  /** Hides the auction widget when placed in Stage 2 (Budget & Schedule). */
+  hideBidding?: boolean;
+  /** Hides duplicate inline capacity status inside cost card when Studio Rail displays it. */
+  hideInlineCapacity?: boolean;
+  /** Hides the right-column pricing card on desktop when the Studio Rail ledger already displays totals. */
+  hidePricingCardOnDesktop?: boolean;
 }
 
 export default function Step4Summary({
@@ -51,6 +61,11 @@ export default function Step4Summary({
   setBidPrice,
   capacity,
   showSavedAudience = true,
+  adCredit = null,
+  onEditStage,
+  hideBidding = false,
+  hideInlineCapacity = false,
+  hidePricingCardOnDesktop = false,
 }: Step4SummaryProps) {
   const { t } = useI18n();
   const effectiveTargetAttentions =
@@ -69,10 +84,17 @@ export default function Step4Summary({
         <h2 className={styles.summaryTitle}>{t("ad.summaryTitle", "Campaign Summary")}</h2>
       </div>
 
-      <div className={styles.summaryGrid}>
+      <div className={`${styles.summaryGrid} ${hidePricingCardOnDesktop ? styles.summaryGridSingleDesktop : ""}`}>
         {/* Left Column: Configuration details */}
         <div className={styles.summarySection}>
-          <h3 className={styles.sectionTitle}>{t("ad.targetingDetails", "Targeting Details")}</h3>
+          <div className={styles.reviewSectionHeadRow}>
+            <h3 className={styles.sectionTitle}>{t("ad.targetingDetails", "Targeting Details")}</h3>
+            {onEditStage && (
+              <button type="button" className={styles.reviewEditBtn} onClick={() => onEditStage(0)}>
+                Edit
+              </button>
+            )}
+          </div>
           <div className={styles.detailsList}>
             <div className={styles.detailsRow}>
               <span className={styles.detailsKey}>{t("ad.reviewAudience", "Audience")}</span>
@@ -149,7 +171,14 @@ export default function Step4Summary({
             )}
           </div>
 
-          <h3 className={`${styles.sectionTitle} ${styles.sectionTitleMt}`}>{t("ad.deliveryControls", "Delivery Controls")}</h3>
+          <div className={`${styles.reviewSectionHeadRow} ${styles.sectionTitleMt}`}>
+            <h3 className={styles.sectionTitle}>{t("ad.deliveryControls", "Delivery Controls")}</h3>
+            {onEditStage && (
+              <button type="button" className={styles.reviewEditBtn} onClick={() => onEditStage(1)}>
+                Edit
+              </button>
+            )}
+          </div>
           <div className={styles.detailsList}>
             <div className={styles.detailsRow}>
               <span className={styles.detailsKey}>{t("ad.reviewDuration", "Duration")}</span>
@@ -186,7 +215,14 @@ export default function Step4Summary({
 
           {adType === "product_sales" ? (
             <>
-              <h3 className={`${styles.sectionTitle} ${styles.sectionTitleMt}`}>{t("ad.productDetails", "Product Details")}</h3>
+              <div className={`${styles.reviewSectionHeadRow} ${styles.sectionTitleMt}`}>
+                <h3 className={styles.sectionTitle}>{t("ad.productDetails", "Product Details")}</h3>
+                {onEditStage && (
+                  <button type="button" className={styles.reviewEditBtn} onClick={() => onEditStage(2)}>
+                    Edit
+                  </button>
+                )}
+              </div>
               <div className={styles.detailsList}>
                 <div className={styles.detailsRow}>
                   <span className={styles.detailsKey}>{t("ad.reviewProductName", "Product name")}</span>
@@ -211,7 +247,14 @@ export default function Step4Summary({
             isCtaButtonAllowedForCategory(adType, "website") &&
             formSelections.productCtaLink && (
               <>
-                <h3 className={`${styles.sectionTitle} ${styles.sectionTitleMt}`}>{t("ad.callToAction", "Call to Action")}</h3>
+                <div className={`${styles.reviewSectionHeadRow} ${styles.sectionTitleMt}`}>
+                  <h3 className={styles.sectionTitle}>{t("ad.callToAction", "Call to Action")}</h3>
+                  {onEditStage && (
+                    <button type="button" className={styles.reviewEditBtn} onClick={() => onEditStage(2)}>
+                      Edit
+                    </button>
+                  )}
+                </div>
                 <div className={styles.detailsList}>
                   <div className={styles.detailsRow}>
                     <span className={styles.detailsKey}>{t("ad.reviewButton", "Button")}</span>
@@ -252,7 +295,7 @@ export default function Step4Summary({
         </div>
 
         {/* Right Column: Pricing breakdown (Stripe Invoice/Receipt Card) */}
-        <div className={styles.costCard}>
+        <div className={`${styles.costCard} ${hidePricingCardOnDesktop ? styles.costCardMobileOnly : ""}`}>
           <h3 className={styles.costCardTitle}>{t("ad.pricing", "Pricing")}</h3>
 
           <div className={styles.costRows}>
@@ -286,7 +329,7 @@ export default function Step4Summary({
               <span className={styles.costKey}>{t("ad.reviewBookmarks", "Bookmarks")}</span>
               <span className={styles.costVal}>
                 {formSelections.allowBookmark !== false
-                  ? t("ad.reviewBookmarksOn", "Enabled (8h click cap, daily feed nudge)")
+                  ? t("ad.reviewBookmarksOn", "Enabled")
                   : t("ad.bookmarksOff", "Disabled")}
               </span>
             </div>
@@ -302,6 +345,7 @@ export default function Step4Summary({
           </div>
 
           {(() => {
+            if (hideInlineCapacity) return null;
             const safeCap = normalizePrivacySafeCapacity(capacity);
             if (!safeCap) return null;
             const boxVariant = !safeCap.telemetryAvailable
@@ -348,16 +392,34 @@ export default function Step4Summary({
         </div>
       </div>
 
-      {/* Attention Economy Bidding Market Ticker */}
-      <AttentionMarketTicker
-        selectedCategory={adType}
-        country={country}
-        isBiddingEnabled={isBiddingEnabled}
-        onToggleBidding={setIsBiddingEnabled}
-        bidPrice={bidPrice}
-        onBidPriceChange={setBidPrice}
-        impressions={formSelections.impressions}
-      />
+      {/* Attention Economy Bidding Market Ticker (disabled for free ad-credit campaigns) */}
+      {!hideBidding &&
+        (adCredit ? (
+          <div
+            className={`${styles.capacityStatusBox} ${styles.capacityBoxSpacedTop} ${styles.capacityStatusAvailable}`}
+            role="status"
+          >
+            <div className={styles.capacityStatusHeaderRow}>
+              <span className={`${styles.capacityBadgePill} ${styles.capacityBadgeAvailable}`}>
+                <Info size={12} />
+                <span>Free Ad Credit Mode</span>
+              </span>
+            </div>
+            <span>
+              Ad credits cannot be boosted, use bidding, or be combined with ad funds (₦0, shown exclusively to unmonetized users).
+            </span>
+          </div>
+        ) : (
+          <AttentionMarketTicker
+            selectedCategory={adType}
+            country={country}
+            isBiddingEnabled={isBiddingEnabled}
+            onToggleBidding={setIsBiddingEnabled}
+            bidPrice={bidPrice}
+            onBidPriceChange={setBidPrice}
+            impressions={formSelections.impressions}
+          />
+        ))}
     </div>
   );
 }

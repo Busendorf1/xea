@@ -82,6 +82,7 @@ export default function MyAdCardFooter({
   isUnsuccessful = false,
 }: MyAdCardFooterProps) {
   const { t } = useI18n();
+  const isAdCreditCampaign = Boolean(ad.is_ad_credit_campaign || ad.unmonetized_only);
   const pendingPitchCount = Math.max(0, Number(ad.pending_pitch_count ?? 0));
   const reminderSentCount = Math.max(0, Number(ad.reminder_sent_count ?? 0));
   const remindTitle =
@@ -269,6 +270,7 @@ export default function MyAdCardFooter({
               );
             })()}
             {onOpenDeliveryControl &&
+              !isAdCreditCampaign &&
               !ad.is_admin_post &&
               Number(ad.cost_per_impression || 0) > 0 &&
               Number(ad.impressions || 0) > 0 && (
@@ -326,16 +328,18 @@ export default function MyAdCardFooter({
                 </a>
               </>
             )}
-            <a
-              href="/logged-in"
-              className={`${styles.shareAdBtn} ${styles.editAdBtn}`}
-              onClick={(e) => {
-                e.preventDefault();
-                if (!actionLoading) onEdit(ad.id);
-              }}
-            >
-              <Pencil size={12} /> {t("myads.edit", "Edit")}
-            </a>
+            {!isAdCreditCampaign && (
+              <a
+                href="/logged-in"
+                className={`${styles.shareAdBtn} ${styles.editAdBtn}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  if (!actionLoading) onEdit(ad.id);
+                }}
+              >
+                <Pencil size={12} /> {t("myads.edit", "Edit")}
+              </a>
+            )}
             <button
               type="button"
               onClick={() => onExportCsv(ad)}
@@ -361,7 +365,7 @@ export default function MyAdCardFooter({
 
         {status === "active" && isCompleted && (
           <>
-            {onContinue && (
+            {onContinue && !isAdCreditCampaign && (
               <Button
                 type="button"
                 variant="primary"
@@ -377,7 +381,7 @@ export default function MyAdCardFooter({
                   : t("myads.continueAndPay", "Continue & Pay")}
               </Button>
             )}
-            {isUnsuccessful && (
+            {isUnsuccessful && !isAdCreditCampaign && (
               <a
                 href="/logged-in"
                 className={`${styles.shareAdBtn} ${styles.editAdBtn}`}

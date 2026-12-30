@@ -168,24 +168,13 @@ export async function runEarnClaimFallback(
         currentClicks >= 500)
   );
 
-  if (!isMonetized) {
-    return emptyFailure(
-      NextResponse.json(
-        {
-          success: false,
-          code: "MONETIZATION_REQUIRED",
-          error: "Account is not yet monetized.",
-        },
-        { status: 403 }
-      )
-    );
-  }
-
-  // Fallback NEVER queries unapproved `adds` and NEVER pays when `!adRow`
+  // Fallback NEVER queries unapproved `adds` and NEVER pays when `!adRow`.
+  // Load `addsactive` before enforcing MONETIZATION_REQUIRED so unmonetized viewers
+  // can complete zero-cash ad-credit campaigns (+1 monetization_clicks).
   let { data: adRow, error: adFetchErr } = await supabaseAdmin
     .from("addsactive")
     .select(
-      "user_id, cost_per_impression, user_frequency_cap, impressions, impression_count, completed_at, is_paused, is_admin_post, user_email, mutual_targets, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at, ad_type, is_bidded, poll_options, custom_brand_name, custom_sponsor_name, product_name, retarget_spec"
+      "user_id, cost_per_impression, user_frequency_cap, impressions, impression_count, completed_at, is_paused, is_admin_post, user_email, mutual_targets, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at, ad_type, is_bidded, poll_options, custom_brand_name, custom_sponsor_name, product_name, retarget_spec, is_ad_credit_campaign, unmonetized_only"
     )
     .eq("id", adId)
     .maybeSingle();
@@ -203,6 +192,18 @@ export async function runEarnClaimFallback(
   }
 
   if (adFetchErr || !adRow) {
+    if (!isMonetized) {
+      return emptyFailure(
+        NextResponse.json(
+          {
+            success: false,
+            code: "MONETIZATION_REQUIRED",
+            error: "Account is not yet monetized.",
+          },
+          { status: 403 }
+        )
+      );
+    }
     return emptyFailure(
       NextResponse.json(
         {
@@ -211,6 +212,141 @@ export async function runEarnClaimFallback(
           error: "Active advertisement not found or already completed.",
         },
         { status: 404 }
+      )
+    );
+  }
+
+  const isCreditAdDb =
+    (adRow as any).is_ad_credit_campaign === true ||
+    (adRow as any).unmonetized_only === true;
+  if (isCreditAdDb) {
+    const adCreditCap = Math.max(1, Number(adRow.user_frequency_cap || 1));
+    if (progressAlreadyCounted) {
+      return {
+        rawCpi: 0,
+        earnedRateNumber: 0,
+        updatedBalance: null,
+        liveClicks: currentClicks,
+        atomicViews: 1,
+        atomicCap: adCreditCap,
+        maxCap: adCreditCap,
+        isEarnerNowMonetized: isMonetized,
+        milestoneNotified: false,
+        monetizationUnlocked: false,
+        atwUpgraded: false,
+      };
+    }
+    try {
+      let { data: creditRes, error: creditErr } = await (supabaseAdmin as any).rpc(
+        "record_unmonetized_credit_ad_view_atomic",
+        {
+          p_ad_id: adId,
+          p_viewer_email: emailKey,
+          p_use_shards: true,
+        }
+      );
+      if (
+        creditErr &&
+        (String(creditErr.code || "") === "PGRST202" ||
+          String(creditErr.code || "") === "42883" ||
+          String(creditErr.message || "").toLowerCase().includes("p_use_shards"))
+      ) {
+        const retry = await (supabaseAdmin as any).rpc(
+          "record_unmonetized_credit_ad_view_atomic",
+          {
+            p_ad_id: adId,
+            p_viewer_email: emailKey,
+          }
+        );
+        creditRes = retry?.data;
+        creditErr = retry?.error;
+      }
+      if (creditErr) {
+        return emptyFailure(
+          NextResponse.json(
+            {
+              success: false,
+              code: "CREDIT_VIEW_ERROR",
+              error: "Unable to record view right now. Please try again.",
+            },
+            { status: 500 }
+          ),
+          adCreditCap,
+          adCreditCap
+        );
+      }
+      if (!creditRes || creditRes.success === false) {
+        const code = String(creditRes?.code || "AD_CREDIT_UNMONETIZED_ONLY");
+        const status =
+          code === "CREDIT_VIEW_RETRY"
+            ? 503
+            : code === "CREDIT_VIEW_ERROR"
+            ? 500
+            : code === "AD_CREDIT_UNMONETIZED_ONLY" || code === "ACCOUNT_DEACTIVATED"
+            ? 403
+            : code === "AD_NOT_FOUND"
+            ? 404
+            : 400;
+        return emptyFailure(
+          NextResponse.json(
+            {
+              success: false,
+              code,
+              error: String(creditRes?.error || "Unable to record ad-credit view."),
+            },
+            { status }
+          ),
+          adCreditCap,
+          adCreditCap
+        );
+      }
+      if (creditRes.campaignCompleted) {
+        await evictExhaustedAdCaches(adId).catch(() => {});
+      }
+      try {
+        const cacheMod = await import("@/lib/utils/cache");
+        if (typeof cacheMod?.invalidateCachedProfile === "function") {
+          await cacheMod.invalidateCachedProfile(emailKey).catch(() => {});
+        }
+      } catch {}
+      return {
+        rawCpi: 0,
+        earnedRateNumber: 0,
+        updatedBalance: null,
+        liveClicks: Number(creditRes.liveClicks || 0),
+        atomicViews: Number(creditRes.atomicViews || 1),
+        atomicCap: Number(creditRes.atomicCap || adCreditCap),
+        maxCap: Number(creditRes.atomicCap || adCreditCap),
+        isEarnerNowMonetized: Boolean(creditRes.monetizationUnlocked),
+        milestoneNotified: false,
+        monetizationUnlocked: Boolean(creditRes.monetizationUnlocked),
+        atwUpgraded: false,
+      };
+    } catch {
+      return emptyFailure(
+        NextResponse.json(
+          {
+            success: false,
+            code: "CREDIT_VIEW_ERROR",
+            error: "Unable to record view right now.",
+          },
+          { status: 500 }
+        ),
+        adCreditCap,
+        adCreditCap
+      );
+    }
+  }
+
+  if (!isMonetized) {
+    return emptyFailure(
+      NextResponse.json(
+        {
+          success: false,
+          code: "MONETIZATION_REQUIRED",
+          error: "Account is not yet monetized.",
+        },
+        { status: 403 }
       )
     );
   }
@@ -268,7 +404,7 @@ export async function runEarnClaimFallback(
   }
 
   const adCpi = Number(adRow.cost_per_impression) || 0;
-  const plan = computeCampaignBroadeningPlan(adRow as any);
+  const plan = computeCampaignBroadeningPlan(adRow as any, now);
   let userFreqCap = plan.effectiveUserCap;
   let maxCap = plan.maxPossibleUserCap ?? userFreqCap;
   const impressionsTarget = Number(adRow.impressions || 0);

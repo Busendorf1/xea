@@ -1219,7 +1219,7 @@ export async function pruneEphemeralOperationalTablesTask(): Promise<void> {
       });
       if (error) {
         console.warn("⚠️ Cron: prune_ephemeral_operational_tables_batch skipped:", error.message);
-        return;
+        break;
       }
       const w = Math.max(0, Number((data as any)?.windowsDeleted || 0));
       const bm = Math.max(0, Number((data as any)?.bookmarkWindowsDeleted || 0));
@@ -1244,6 +1244,72 @@ export async function pruneEphemeralOperationalTablesTask(): Promise<void> {
     }
   } catch (err: any) {
     console.warn("⚠️ Cron: Ephemeral table TTL prune warning:", err?.message || err);
+  }
+}
+
+export async function pruneOldTrafficFallbackShardsTask(): Promise<void> {
+  // Prune fallback traffic shards independently so an unrelated RPC hiccup never stalls retention.
+  try {
+    const batchLimit = 5000;
+    let totalDailyDeleted = 0;
+    let totalGeoDeleted = 0;
+    for (let batch = 0; batch < CRON_DELETE_MAX_BATCHES; batch++) {
+      const fbRes = await supabaseAdmin.rpc("prune_old_traffic_fallback_shards", {
+        p_retain_days: 120,
+      });
+      if (fbRes?.error) {
+        const code = String((fbRes.error as { code?: string }).code || "");
+        if (code !== "42883" && code !== "PGRST202" && code !== "42P01") {
+          console.warn("⚠️ Cron: prune_old_traffic_fallback_shards warning:", fbRes.error.message);
+        }
+        return;
+      }
+      const data = fbRes?.data as { dailyDeleted?: unknown; geoDeleted?: unknown } | null | undefined;
+      const dailyDeleted = Math.max(0, Number(data?.dailyDeleted || 0) || 0);
+      const geoDeleted = Math.max(0, Number(data?.geoDeleted || 0) || 0);
+      totalDailyDeleted += dailyDeleted;
+      totalGeoDeleted += geoDeleted;
+      if (dailyDeleted < batchLimit && geoDeleted < batchLimit) break;
+    }
+    if (totalDailyDeleted > 0 || totalGeoDeleted > 0) {
+      console.log(
+        `🧹 Cron: Pruned fallback traffic shards (daily=${totalDailyDeleted}, geo=${totalGeoDeleted}).`
+      );
+    }
+  } catch (err: any) {
+    console.warn("⚠️ Cron: Fallback traffic shard prune warning:", err?.message || err);
+  }
+}
+
+export async function pruneExpiredReplayGuardKeysTask(): Promise<void> {
+  try {
+    const batchLimit = 5000;
+    let totalDeleted = 0;
+    for (let batch = 0; batch < CRON_DELETE_MAX_BATCHES; batch++) {
+      const { data, error } = await supabaseAdmin.rpc("prune_expired_replay_guard_keys", {
+        p_limit: batchLimit,
+      });
+      if (error) {
+        console.warn("⚠️ Cron: prune_expired_replay_guard_keys skipped:", error.message);
+        return;
+      }
+      const rawDeleted =
+        typeof data === "number" || (typeof data === "string" && data.trim() !== "")
+          ? Number(data)
+          : NaN;
+      if (!Number.isFinite(rawDeleted) || rawDeleted <= 0) break;
+      const deleted = Math.floor(rawDeleted);
+      totalDeleted += deleted;
+      if (deleted < batchLimit) break;
+    }
+    if (totalDeleted > 0) {
+      console.log(`🧹 Cron: Pruned ${totalDeleted} expired replay_guard_keys row(s).`);
+    }
+  } catch (err: unknown) {
+    console.warn(
+      "⚠️ Cron: Replay guard key prune warning:",
+      err instanceof Error ? err.message : String(err)
+    );
   }
 }
 

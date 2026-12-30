@@ -1,7 +1,7 @@
 "use client";
 
-import React from "react";
-import { AlertCircle, CheckCircle2, Info } from "lucide-react";
+import React, { useMemo, useState } from "react";
+import { AlertCircle, CheckCircle2, ChevronDown, Info, Search, X } from "lucide-react";
 import { useI18n } from "@/lib/i18n/I18nProvider";
 import { formatUiTemplate } from "@/lib/i18n/dictionaries";
 import type { AdCapacityAssessment } from "@/lib/hooks/useAdCapacityCheck";
@@ -26,6 +26,8 @@ interface Step1TargetingProps {
   onRetargetSpecChange?: (next: SavedAudienceSpec | null) => void;
   isEditingActive?: boolean;
   onSavedAudienceVisibilityChange?: (visible: boolean) => void;
+  /** Hides the duplicate inline capacity banner when the Studio Rail already displays it. */
+  hideCapacityBanner?: boolean;
 }
 
 export default function Step1Targeting({
@@ -41,47 +43,70 @@ export default function Step1Targeting({
   onRetargetSpecChange,
   isEditingActive = false,
   onSavedAudienceVisibilityChange,
+  hideCapacityBanner = false,
 }: Step1TargetingProps) {
   const { t } = useI18n();
-  const safeCapacity = hasSetAttentions ? normalizePrivacySafeCapacity(capacity) : null;
+  const safeCapacity =
+    !hideCapacityBanner && hasSetAttentions ? normalizePrivacySafeCapacity(capacity) : null;
+  const [searchByCat, setSearchByCat] = useState<Partial<Record<Category, string>>>({});
+  const [collapsedCats, setCollapsedCats] = useState<Partial<Record<Category, boolean>>>({});
+
+  const selectedChips = useMemo(() => {
+    const chips: Array<{ cat: Category; item: string }> = [];
+    for (const cat of activeCategories) {
+      const list = formSelections[cat] || [];
+      for (const item of list) {
+        chips.push({ cat, item });
+      }
+    }
+    return chips;
+  }, [activeCategories, formSelections]);
+
+  const toggleCollapse = (cat: Category) => {
+    setCollapsedCats((prev) => ({ ...prev, [cat]: !prev[cat] }));
+  };
 
   return (
     <>
-      {safeCapacity && safeCapacity.telemetryAvailable && (safeCapacity.availability === "unavailable" || safeCapacity.availability === "tight") && (
-        <div
-          className={`${styles.capacityStatusBox} ${styles.capacityBoxSpacedBottom} ${
-            safeCapacity.availability === "unavailable"
-              ? styles.capacityStatusUnavailable
-              : styles.capacityStatusTight
-          }`}
-          role="status"
-          aria-live="polite"
-        >
-          <div className={styles.capacityStatusHeaderRow}>
-            <span
-              className={`${styles.capacityBadgePill} ${
-                safeCapacity.availability === "unavailable"
-                  ? styles.capacityBadgeUnavailable
-                  : styles.capacityBadgeTight
-              }`}
-            >
-              {safeCapacity.availability === "unavailable" ? (
-                <AlertCircle size={12} />
-              ) : (
-                <Info size={12} />
+      {safeCapacity &&
+        safeCapacity.telemetryAvailable &&
+        (safeCapacity.availability === "unavailable" || safeCapacity.availability === "tight") && (
+          <div
+            className={`${styles.capacityStatusBox} ${styles.capacityBoxSpacedBottom} ${
+              safeCapacity.availability === "unavailable"
+                ? styles.capacityStatusUnavailable
+                : styles.capacityStatusTight
+            }`}
+            role="status"
+            aria-live="polite"
+          >
+            <div className={styles.capacityStatusHeaderRow}>
+              <span
+                className={`${styles.capacityBadgePill} ${
+                  safeCapacity.availability === "unavailable"
+                    ? styles.capacityBadgeUnavailable
+                    : styles.capacityBadgeTight
+                }`}
+              >
+                {safeCapacity.availability === "unavailable" ? (
+                  <AlertCircle size={12} />
+                ) : (
+                  <Info size={12} />
+                )}
+                <span>{safeCapacity.badgeLabel}</span>
+              </span>
+              {checkingCapacity && (
+                <span className={styles.capacityUpdatingText}>
+                  {t("common.updating", "Updating...")}
+                </span>
               )}
-              <span>{safeCapacity.badgeLabel}</span>
-            </span>
-            {checkingCapacity && (
-              <span className={styles.capacityUpdatingText}>{t("common.updating", "Updating...")}</span>
+            </div>
+            <span>{safeCapacity.message}</span>
+            {safeCapacity.actionableGuidance && (
+              <p className={styles.capacityGuidanceText}>{safeCapacity.actionableGuidance}</p>
             )}
           </div>
-          <span>{safeCapacity.message}</span>
-          {safeCapacity.actionableGuidance && (
-            <p className={styles.capacityGuidanceText}>{safeCapacity.actionableGuidance}</p>
-          )}
-        </div>
-      )}
+        )}
 
       {safeCapacity && safeCapacity.telemetryAvailable && safeCapacity.availability === "available" && (
         <div
@@ -95,12 +120,15 @@ export default function Step1Targeting({
               <span>{t("common.available", "Available")}</span>
             </span>
             {checkingCapacity && (
-              <span className={styles.capacityUpdatingText}>{t("common.updating", "Updating...")}</span>
+              <span className={styles.capacityUpdatingText}>
+                {t("common.updating", "Updating...")}
+              </span>
             )}
           </div>
           <span>{safeCapacity.message}</span>
         </div>
       )}
+
       {onRetargetSpecChange && (
         <SavedAudienceSection
           value={formSelections.retargetSpec ?? null}
@@ -109,45 +137,132 @@ export default function Step1Targeting({
           onVisibilityChange={onSavedAudienceVisibilityChange}
         />
       )}
+
+      {selectedChips.length > 0 && (
+        <div className={styles.selectedTray} aria-label="Selected audience traits">
+          <div className={styles.selectedTrayHeader}>
+            <span className={styles.selectedTrayLabel}>
+              {formatUiTemplate(t("form.selectedCount", "{count} selected"), {
+                count: selectedChips.length,
+              })}
+            </span>
+          </div>
+          <div className={styles.selectedTrayList}>
+            {selectedChips.slice(0, 14).map(({ cat, item }) => (
+              <button
+                key={`${cat}:${item}`}
+                type="button"
+                className={styles.selectedTrayChip}
+                onClick={() => toggleSelection(cat, item)}
+                title={`Remove ${item}`}
+              >
+                <span>{item}</span>
+                <X size={11} aria-hidden="true" />
+              </button>
+            ))}
+            {selectedChips.length > 14 && (
+              <span className={styles.selectedTrayMore}>
+                +{selectedChips.length - 14} more
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
       {activeCategories.map((cat) => {
         const items = optionsMap[cat] || [];
         const selectedList = formSelections[cat] || [];
         const isAllSelected = items.length > 0 && items.every((item) => selectedList.includes(item));
         const selectedCount = selectedList.length;
+        const isOpen = !collapsedCats[cat];
+        const query = (searchByCat[cat] || "").trim().toLowerCase();
+        const filteredItems = query
+          ? items.filter((item) => item.toLowerCase().includes(query))
+          : items;
+        const showSearch = items.length > 6;
 
         return (
           <div key={cat} className={`${styles.dropdownContainer} ${styles.modernSectionCard}`}>
-            <details open>
-              <summary className={`${styles.modernSectionHeader} ${styles.categorySummaryHeader}`}>
+            <div className={styles.catAccordionHeader}>
+              <button
+                type="button"
+                className={styles.catAccordionToggle}
+                aria-expanded={isOpen}
+                onClick={() => toggleCollapse(cat)}
+              >
+                <ChevronDown
+                  size={15}
+                  className={`${styles.catChevron} ${isOpen ? styles.catChevronOpen : ""}`}
+                  aria-hidden="true"
+                />
                 <span className={styles.modernSectionTitle}>
                   {cat.charAt(0).toUpperCase() + cat.slice(1)}
-                  {selectedCount > 0 && (
-                    <span className={styles.modernSectionBadge}>
-                      {formatUiTemplate(t("form.selectedCount", "{count} selected"), { count: selectedCount })}
-                    </span>
-                  )}
                 </span>
-                <button
-                  type="button"
-                  onClick={(e) => handleTargetAll(cat, e)}
-                  className={`${styles.targetAllBtn} ${isAllSelected ? styles.targetAllBtnActive : ""}`}
-                >
-                  {isAllSelected ? t("ad.deselectAll", "Deselect All") : t("ad.targetAll", "Target All")}
-                </button>
-              </summary>
-              <div className={`${styles.modernSectionBody} ${styles.categoryGridBody}`}>
-                {items.map((item, i) => (
-                  <label key={i} className={styles.categoryItemLabel}>
+                {selectedCount > 0 && (
+                  <span className={styles.catCountPill}>{selectedCount}</span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={(e) => handleTargetAll(cat, e)}
+                className={`${styles.targetAllBtn} ${isAllSelected ? styles.targetAllBtnActive : ""}`}
+              >
+                {isAllSelected ? t("ad.deselectAll", "Deselect All") : t("ad.targetAll", "Target All")}
+              </button>
+            </div>
+
+            {isOpen && (
+              <div className={styles.catAccordionBody}>
+                {showSearch && (
+                  <div className={styles.catSearchWrap}>
+                    <Search size={13} className={styles.catSearchIcon} aria-hidden="true" />
                     <input
-                      type="checkbox"
-                      checked={selectedList.includes(item)}
-                      onChange={() => toggleSelection(cat, item)}
+                      type="text"
+                      value={searchByCat[cat] || ""}
+                      onChange={(e) =>
+                        setSearchByCat((prev) => ({ ...prev, [cat]: e.target.value }))
+                      }
+                      placeholder={`Filter ${cat}...`}
+                      className={styles.catSearchInput}
+                      aria-label={`Filter ${cat}`}
                     />
-                    {item}
-                  </label>
-                ))}
+                    {query && (
+                      <button
+                        type="button"
+                        className={styles.catSearchClear}
+                        onClick={() => setSearchByCat((prev) => ({ ...prev, [cat]: "" }))}
+                        aria-label={`Clear ${cat} filter`}
+                      >
+                        <X size={12} />
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                <div className={styles.chipCloud} role="group" aria-label={`${cat} options`}>
+                  {filteredItems.map((item) => {
+                    const checked = selectedList.includes(item);
+                    return (
+                      <label
+                        key={item}
+                        className={`${styles.traitChip} ${checked ? styles.traitChipActive : ""}`}
+                      >
+                        <input
+                          type="checkbox"
+                          className={styles.traitChipInput}
+                          checked={checked}
+                          onChange={() => toggleSelection(cat, item)}
+                        />
+                        <span>{item}</span>
+                      </label>
+                    );
+                  })}
+                  {filteredItems.length === 0 && (
+                    <span className={styles.catEmptyHint}>No matches for &ldquo;{query}&rdquo;</span>
+                  )}
+                </div>
               </div>
-            </details>
+            )}
           </div>
         );
       })}

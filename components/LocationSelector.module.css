@@ -1,535 +1,781 @@
-/* ── Apple Grouped Inset Location Card ── */
-.appleLocationCard {
+/* ── Flush Stripe × Vercel Geist Monochrome Location Selector ── */
+
+.root {
   width: 100%;
   grid-column: 1 / -1;
-  background: var(--card-bg, #181816);
-  border: 1px solid var(--card-border, #2e2e2c);
-  border-radius: 14px;
-  padding: 0.75rem 1rem;
-  margin-bottom: 0.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-family: var(--font-geist-sans), "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
   box-sizing: border-box;
-  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
 }
 
-.appleLocationCard:hover {
-  border-color: var(--card-border-hover, #444440);
+/* ── Auto-Detect GPS Card ── */
+.autoCard {
+  width: 100%;
+  background: var(--card-bg, #ffffff);
+  border: 1px solid var(--card-border, #e5e5e3);
+  border-radius: 10px;
+  padding: 12px 14px;
+  box-sizing: border-box;
+  transition: border-color 0.15s ease;
 }
 
-.appleLocationRow {
+.autoCard:hover {
+  border-color: var(--foreground, #0a0a0a);
+}
+
+.autoRow {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.85rem;
+  gap: 12px;
   width: 100%;
 }
 
-.appleInfoGroup {
+.autoInfo {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
+  gap: 11px;
   min-width: 0;
   flex: 1;
 }
 
-.appleIconSquircle {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  background: var(--input-bg, #222220);
-  border: 1px solid var(--card-border, #333330);
+.autoIconBox {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--sidebar-bg, #f4f4f2);
+  border: 1px solid var(--card-border, #e5e5e3);
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  transition: all 0.25s ease;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
 }
 
-.appleIconSquircleActive {
-  background: rgba(0, 122, 255, 0.12);
-  border-color: rgba(0, 122, 255, 0.3);
+.autoIconBoxActive {
+  background: var(--foreground, #0a0a0a);
+  border-color: var(--foreground, #0a0a0a);
 }
 
-.appleNavActive {
-  color: #007aff;
+.navActive {
+  color: var(--background, #ffffff);
   transform: rotate(-45deg);
-  transition: transform 0.25s ease;
+  transition: transform 0.18s ease, color 0.16s ease;
 }
 
-.appleNavInactive {
-  color: var(--text-muted);
-  transform: rotate(0deg);
-  transition: transform 0.25s ease;
+.navInactive {
+  color: var(--text-muted, #666666);
+  transition: transform 0.18s ease, color 0.16s ease;
 }
 
-.appleTextStack {
+.autoText {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
-  text-align: left;
 }
 
-.appleTitle {
-  font-size: 0.92rem;
+.autoTitle {
+  font-size: 0.84375rem;
   font-weight: 600;
-  color: var(--foreground);
-  letter-spacing: -0.01em;
-  white-space: nowrap;
-  text-transform: none !important;
+  color: var(--foreground, #0a0a0a);
+  letter-spacing: -0.012em;
+  line-height: 1.3;
 }
 
-.appleSubtitle {
-  display: flex;
+.autoSubtitle {
+  display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 0.8rem;
-  color: var(--text-muted);
+  font-size: 0.78125rem;
+  color: var(--foreground, #0a0a0a);
   font-weight: 500;
+  min-width: 0;
+}
+
+.autoSubtitleText {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.applePinIcon {
-  color: #007aff;
+.autoPin {
+  color: var(--text-muted, #666666);
   flex-shrink: 0;
 }
 
-.appleSubtitleMuted {
-  font-size: 0.78rem;
-  color: var(--text-muted);
+.autoSubtitleMuted {
+  font-size: 0.78125rem;
+  color: var(--text-muted, #666666);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.appleActionsGroup {
+.autoActions {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
+  gap: 10px;
   flex-shrink: 0;
 }
 
-/* ── Apple Status Badges ── */
-.appleStatusPillSuccess {
+.statusPill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 3px 9px;
+  height: 22px;
+  padding: 0 8px;
   border-radius: 9999px;
-  background: rgba(52, 199, 89, 0.12);
-  border: 1px solid rgba(52, 199, 89, 0.3);
-  color: #34c759;
-  font-size: 0.76rem;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  white-space: nowrap;
-}
-
-.appleStatusPillLoading {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0;
-  background: transparent;
-  border: none;
-  color: var(--text-muted, #8e8e93);
-  font-size: 0.78rem;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.appleStatusPillError {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 9px;
-  border-radius: 9999px;
-  background: rgba(255, 59, 48, 0.12);
-  border: 1px solid rgba(255, 59, 48, 0.3);
-  color: #ff3b30;
-  font-size: 0.76rem;
+  background: var(--sidebar-bg, #f4f4f2);
+  border: 1px solid var(--card-border, #e5e5e3);
+  color: var(--text-muted, #666666);
+  font-size: 0.6875rem;
   font-weight: 600;
   white-space: nowrap;
 }
 
-/* ── iOS Switch Toggle ── */
-.appleSwitch {
+.statusPillSuccess {
+  background: rgba(16, 185, 129, 0.08);
+  border-color: rgba(16, 185, 129, 0.25);
+  color: #059669;
+}
+
+.statusPillError {
+  background: rgba(239, 68, 68, 0.08);
+  border-color: rgba(239, 68, 68, 0.25);
+  color: #dc2626;
+}
+
+/* Monochrome Switch */
+.switch {
   position: relative;
   display: inline-block;
-  width: 46px;
-  height: 28px;
+  width: 38px;
+  height: 22px;
   cursor: pointer;
   user-select: none;
   flex-shrink: 0;
 }
 
-.appleSwitchDisabled {
-  opacity: 0.5;
+.switchDisabled {
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
-.appleSwitchInput {
+.switchInput {
   opacity: 0;
   width: 0;
   height: 0;
   position: absolute;
 }
 
-.appleSwitchTrack {
+.switchTrack {
   position: absolute;
   inset: 0;
-  background-color: var(--card-border, #333330);
+  background-color: var(--card-border, #d4d4d0);
   border-radius: 9999px;
-  transition: background-color 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background-color 0.18s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.appleSwitchInput:checked + .appleSwitchTrack {
-  background-color: #34c759;
+.switchInput:checked + .switchTrack {
+  background-color: var(--foreground, #0a0a0a);
 }
 
-.appleSwitchKnob {
+.switchInput:focus-visible + .switchTrack {
+  box-shadow: 0 0 0 2px var(--background, #ffffff), 0 0 0 4px var(--foreground, #0a0a0a);
+}
+
+.switchKnob {
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 24px;
-  height: 24px;
-  background-color: #ffffff;
+  width: 18px;
+  height: 18px;
+  background-color: var(--background, #ffffff);
   border-radius: 50%;
-  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.25);
-  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.appleSwitchInput:checked + .appleSwitchTrack .appleSwitchKnob {
-  transform: translateX(18px);
+.switchInput:checked + .switchTrack .switchKnob {
+  transform: translateX(16px);
 }
 
-@media (max-width: 640px) {
-  .appleLocationCard {
-    padding: 0.65rem 0.85rem;
-  }
-  .appleLocationRow {
-    gap: 0.5rem;
-  }
-  .appleTitle {
-    font-size: 0.86rem;
-  }
-  .appleSubtitle {
-    font-size: 0.74rem;
-  }
-  .appleStatusPillSuccess,
-  .appleStatusPillLoading,
-  .appleStatusPillError {
-    padding: 2px 7px;
-    font-size: 0.72rem;
-  }
-}
-
-.gpsToggleWrapper {
-  grid-column: 1 / -1;
-  margin-bottom: 0.75rem;
-}
-
-.gpsCheckbox {
-  width: 1.15rem;
-  height: 1.15rem;
-  cursor: pointer;
-  accent-color: var(--primary);
-}
-
-.manualFallbackBtn {
-  background: transparent;
-  border: 1px dashed var(--card-border);
-  color: var(--text-muted);
-  font-size: 0.78rem;
-  font-weight: 600;
-  padding: 4px 10px;
-  border-radius: 6px;
-  cursor: pointer;
-  transition: all 0.2s ease;
-}
-
-.manualFallbackBtn:hover {
-  color: var(--foreground);
-  border-color: var(--primary);
-  background: var(--input-bg);
-}
-
-.radarPulse {
-  animation: radarPing 1.2s infinite ease-in-out;
-  color: var(--primary);
-}
-
-@keyframes radarPing {
-  0% { transform: scale(1); opacity: 1; }
-  50% { transform: scale(1.2); opacity: 0.7; }
-  100% { transform: scale(1); opacity: 1; }
-}
-
-.gpsStatusText {
-  font-size: 0.82rem;
-  margin-top: 0.45rem;
-  font-weight: 500;
-  color: var(--text-muted);
-}
-
-.gpsStatusSuccess {
-  color: var(--foreground);
-  font-weight: 500;
-  font-size: 0.85rem;
-}
-
-.gpsStatusNeutral {
-  color: var(--text-muted);
-  font-style: italic;
-}
-
-.gpsStatusError {
-  color: #ef4444;
-}
-
-.readOnlyInput {
-  width: 100%;
-  opacity: 0.85;
-  cursor: not-allowed;
-}
-
-.fullWidth {
-  width: 100%;
-}
-
-.selectWrapper {
-  position: relative;
-  width: 100%;
-}
-
-.selectStyled {
-  width: 100%;
-  appearance: none;
-  -webkit-appearance: none;
-  -moz-appearance: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23eab308' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 14px center;
-  background-size: 14px;
-  padding-right: 38px !important;
-  cursor: pointer;
-  border-radius: 10px;
-  background-color: var(--card-bg);
-  border: 1px solid var(--card-border);
-  color: var(--foreground);
-  transition: all 0.2s ease;
-}
-
-.selectStyled:hover:not(:disabled) {
-  border-color: var(--primary);
-}
-
-.selectStyled:focus {
-  outline: none;
-  border-color: var(--primary);
-  box-shadow: 0 0 0 2px var(--card-border);
-}
-
-.labelBlock {
-  display: block;
-  margin-bottom: 0.35rem;
-}
-
-.customInput {
-  width: 100%;
-  margin-top: 0.5rem;
-}
-
-.groupTopMargin {
-  margin-top: 1rem;
-}
-
-.multiLocationWrapper {
-  grid-column: 1 / -1;
-  margin-top: 0.5rem;
-}
-
-.addLocationBtn {
-  background-color: rgba(29, 155, 240, 0.12);
-  border: 1px solid rgba(29, 155, 240, 0.3);
-  color: #1d9bf0;
-  padding: 6px 14px;
-  border-radius: 4px;
-  font-size: 0.82rem;
-  font-weight: 600;
-  cursor: pointer;
+.fallbackLink {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  transition: all 0.2s ease;
-}
-
-.addLocationBtnDisabled {
-  background-color: rgba(148, 163, 184, 0.2);
-  border: 1px solid #64748b;
-  color: #94a3b8;
-  cursor: not-allowed;
-}
-
-.maxLocationWarning {
-  font-size: 0.78rem;
-  color: var(--primary);
-  margin-top: 0.4rem;
-  font-weight: 600;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.pillsContainer {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-  margin-top: 0.6rem;
-}
-
-.locationPill {
-  background-color: var(--sidebar-bg);
-  border: 1px solid var(--card-border);
-  padding: 4px 10px;
-  border-radius: 4px;
-  font-size: 0.78rem;
-  font-weight: 600;
-  color: var(--foreground);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.removePillBtn {
-  background: transparent;
-  border: none;
-  color: #ef4444;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  padding: 0;
-}
-
-
-/* ── Auto-Detect Location Apple Card Theme Compliance ── */
-.appleFallbackToggle {
   margin-top: 8px;
   background: transparent;
   border: none;
   padding: 0;
-  font-size: 12px;
-  font-weight: 600;
-  color: #1d9bf0;
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--text-muted, #666666);
   cursor: pointer;
   text-align: left;
-  transition: opacity 0.15s ease;
-}
-
-.appleFallbackToggle:hover {
-  opacity: 0.85;
   text-decoration: underline;
+  text-underline-offset: 3px;
+  transition: color 0.14s ease;
 }
 
-[data-theme='dark'] .appleLocationCard,
-:global([data-theme='dark']) .appleLocationCard {
-  background: #111215;
-  border: 1px solid #282a30;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+.fallbackLink:hover {
+  color: var(--foreground, #0a0a0a);
 }
 
-[data-theme='dark'] .appleLocationCard:hover,
-:global([data-theme='dark']) .appleLocationCard:hover {
-  border-color: #3d4049;
+/* ── Flush Manual Panel (zero nested box/border) ── */
+.panel {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  box-sizing: border-box;
 }
 
-[data-theme='dark'] .appleIconSquircle,
-:global([data-theme='dark']) .appleIconSquircle {
-  background: #1a1b20;
-  border: 1px solid #2e3038;
+/* ── Command-Style Search Combobox ── */
+.searchSection {
+  position: relative;
+  width: 100%;
 }
 
-[data-theme='dark'] .appleSwitchTrack,
-:global([data-theme='dark']) .appleSwitchTrack {
-  background-color: #39393d;
+.searchShell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 42px;
+  background: var(--input-bg, var(--card-bg, #ffffff));
+  border: 1px solid var(--card-border, #e2e2df);
+  border-radius: 10px;
+  padding: 0 12px;
+  gap: 10px;
+  box-sizing: border-box;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
 }
 
-[data-theme='dark'] .appleSwitchKnob,
-:global([data-theme='dark']) .appleSwitchKnob {
-  background-color: #ffffff;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+.searchShell:hover {
+  border-color: var(--text-muted, #8c8c88);
 }
 
-[data-theme='dark'] .appleFallbackToggle,
-:global([data-theme='dark']) .appleFallbackToggle {
-  color: #38bdf8;
+.searchShellFocused,
+.searchShell:focus-within {
+  border-color: var(--foreground, #0a0a0a);
+  background: var(--card-bg, #ffffff);
+  box-shadow: 0 0 0 3px rgba(128, 128, 128, 0.12);
 }
 
-[data-theme='dark'] .selectStyled,
-:global([data-theme='dark']) .selectStyled {
-  background-color: #121316;
-  border-color: #26282e;
-  color: #f8fafc;
+.searchIcon {
+  color: var(--text-muted, #737373);
+  flex-shrink: 0;
+  display: block;
 }
 
-[data-theme='dark'] .manualFallbackBtn,
-:global([data-theme='dark']) .manualFallbackBtn {
-  border-color: #2e3038;
-  color: #94a3b8;
+.root .searchShell input.searchInput,
+.root .searchShell input.searchInput:focus,
+.root .searchShell input.searchInput:focus-visible {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  max-width: none !important;
+  height: 100%;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  outline: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  font-family: inherit;
+  font-size: 0.875rem;
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--foreground, #0a0a0a);
+  box-shadow: none !important;
+  appearance: none;
+  -webkit-appearance: none;
 }
 
-[data-theme='dark'] .manualFallbackBtn:hover,
-:global([data-theme='dark']) .manualFallbackBtn:hover {
-  color: #f8fafc;
-  background: #1c1d22;
+.root .searchShell input.searchInput::placeholder {
+  color: var(--text-muted, #8c8c88);
 }
 
-/* Light / White Theme Polish */
-[data-theme='white'] .appleLocationCard,
-[data-theme='light'] .appleLocationCard,
-:global([data-theme='white']) .appleLocationCard,
-:global([data-theme='light']) .appleLocationCard {
-  background: #ffffff;
-  border: 1px solid #e6e5e1;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+.root .searchShell input.searchInput:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
-[data-theme='white'] .appleIconSquircle,
-[data-theme='light'] .appleIconSquircle,
-:global([data-theme='white']) .appleIconSquircle,
-:global([data-theme='light']) .appleIconSquircle {
-  background: #f4f4f2;
-  border: 1px solid #e6e5e1;
+.searchSpinner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-muted, #737373);
 }
 
-[data-theme='white'] .appleSwitchTrack,
-[data-theme='light'] .appleSwitchTrack,
-:global([data-theme='white']) .appleSwitchTrack,
-:global([data-theme='light']) .appleSwitchTrack {
-  background-color: #e5e5ea;
+.clearBtn {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted, #737373);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  flex-shrink: 0;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 
-[data-theme='white'] .selectStyled,
-[data-theme='light'] .selectStyled,
-:global([data-theme='white']) .selectStyled,
-:global([data-theme='light']) .selectStyled {
-  background-color: #ffffff;
-  border-color: #d8d7d2;
-  color: #000000;
+.clearBtn:hover {
+  background: var(--sidebar-bg, rgba(128, 128, 128, 0.12));
+  color: var(--foreground, #0a0a0a);
 }
 
-[data-theme='white'] .manualFallbackBtn,
-[data-theme='light'] .manualFallbackBtn,
-:global([data-theme='white']) .manualFallbackBtn,
-:global([data-theme='light']) .manualFallbackBtn {
-  border-color: #d8d7d2;
-  color: #52524e;
+/* ── Elevated Command Popover ── */
+.dropdown {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  right: 0;
+  z-index: 90;
+  background: var(--card-bg, #ffffff);
+  border: 1px solid var(--card-border, #e2e2df);
+  border-radius: 10px;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.02),
+    0 8px 24px rgba(0, 0, 0, 0.1),
+    0 2px 6px rgba(0, 0, 0, 0.04);
+  overflow: hidden;
+  box-sizing: border-box;
 }
 
-[data-theme='white'] .manualFallbackBtn:hover,
-[data-theme='light'] .manualFallbackBtn:hover,
-:global([data-theme='white']) .manualFallbackBtn:hover,
-:global([data-theme='light']) .manualFallbackBtn:hover {
-  color: #000000;
-  background: #f4f4f2;
+.dropdownHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 11px;
+  border-bottom: 1px solid var(--card-border, #ecece9);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--text-muted, #737373);
+  letter-spacing: 0.02em;
+}
+
+.dropdownCount {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--foreground, #0a0a0a);
+}
+
+.dropdownList {
+  max-height: 264px;
+  overflow-y: auto;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.optionRow {
+  width: 100%;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  padding: 7px 9px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  cursor: pointer;
+  color: var(--foreground, #0a0a0a);
+  font-family: inherit;
+  transition: background-color 0.1s ease;
+  box-sizing: border-box;
+}
+
+.optionRow:hover,
+.optionRowActive {
+  background: var(--sidebar-bg, rgba(128, 128, 128, 0.09));
+}
+
+.optionIconWrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.optionGlyph {
+  color: var(--text-muted, #737373);
+}
+
+.optionRowActive .optionGlyph {
+  color: var(--foreground, #0a0a0a);
+}
+
+.optionText {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.optionPrimary {
+  font-size: 0.84375rem;
+  font-weight: 500;
+  color: var(--foreground, #0a0a0a);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.optionSecondary {
+  font-size: 0.78125rem;
+  font-weight: 400;
+  color: var(--text-muted, #737373);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.optionMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.precisionBadge {
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--text-muted, #737373);
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--card-border, #e5e5e3);
+  background: var(--card-bg, #ffffff);
+  white-space: nowrap;
+}
+
+.enterHint {
+  color: var(--text-muted, #737373);
+}
+
+.dropdownEmpty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 18px 12px;
+  font-size: 0.8125rem;
+  color: var(--text-muted, #737373);
+}
+
+/* ── 3-Column Aligned Cascading Grid ── */
+.fieldsGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+}
+
+.fieldCol {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  margin: 0;
+}
+
+.root .fieldLabel {
+  display: block;
+  margin: 0;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--text-muted, #666666);
+  letter-spacing: 0;
+  line-height: 1.25;
+  text-transform: none;
+}
+
+.fieldsGrid .fieldSelect > button {
+  height: 40px;
+  min-height: 40px;
+  border-radius: 8px;
+  padding: 0 10px 0 12px;
+  font-size: 0.84375rem;
+  font-weight: 500;
+  background-color: var(--card-bg, #ffffff);
+  border-color: var(--card-border, #e2e2df);
+}
+
+.fieldsGrid .fieldSelect > button:hover:not(:disabled) {
+  border-color: var(--text-muted, #8c8c88);
+}
+
+.fieldsGrid .fieldSelect > button:focus-visible {
+  border-color: var(--foreground, #0a0a0a);
+  box-shadow: 0 0 0 3px rgba(10, 10, 10, 0.06);
+}
+
+.root .textInput {
+  width: 100%;
+  height: 40px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: var(--card-bg, #ffffff);
+  border: 1px solid var(--card-border, #e2e2df);
+  color: var(--foreground, #0a0a0a);
+  font-family: inherit;
+  font-size: 0.84375rem;
+  font-weight: 400;
+  outline: none;
+  box-shadow: none;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.root .textInput::placeholder {
+  color: var(--text-muted, #8c8c88);
+}
+
+.root .textInput:hover:not(:disabled) {
+  border-color: var(--text-muted, #8c8c88);
+}
+
+.root .textInput:focus {
+  border-color: var(--foreground, #0a0a0a);
+  box-shadow: 0 0 0 3px rgba(10, 10, 10, 0.06);
+}
+
+.root .textInput:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* ── Compact Multi-Location Bar & Chips ── */
+.multiSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.multiHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.addBtn {
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 7px;
+  background: var(--foreground, #0a0a0a);
+  border: 1px solid var(--foreground, #0a0a0a);
+  color: var(--background, #ffffff);
+  font-family: inherit;
+  font-size: 0.78125rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: opacity 0.14s ease, transform 0.1s ease;
+}
+
+.addBtn:hover:not(:disabled) {
+  opacity: 0.86;
+}
+
+.addBtn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.addBtnDisabled,
+.addBtn:disabled {
+  background: transparent;
+  border-color: var(--card-border, #e2e2df);
+  color: var(--text-muted, #8c8c88);
+  cursor: not-allowed;
+  opacity: 0.75;
+}
+
+.multiCounter {
+  font-size: 0.75rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted, #737373);
+}
+
+.maxWarning {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: rgba(239, 68, 68, 0.06);
+  border: 1px solid rgba(239, 68, 68, 0.2);
+  color: #dc2626;
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.pillsList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.locationPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 26px;
+  padding: 0 5px 0 8px;
+  border-radius: 6px;
+  background: var(--sidebar-bg, #f4f4f2);
+  border: 1px solid var(--card-border, #e2e2df);
+  color: var(--foreground, #0a0a0a);
+  font-size: 0.75rem;
+  font-weight: 500;
+  box-sizing: border-box;
+  transition: border-color 0.12s ease;
+}
+
+.locationPill:hover {
+  border-color: var(--text-muted, #8c8c88);
+}
+
+.pillPin {
+  color: var(--text-muted, #737373);
+  flex-shrink: 0;
+}
+
+.pillText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.removePillBtn {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted, #737373);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  flex-shrink: 0;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.removePillBtn:hover {
+  background: rgba(239, 68, 68, 0.12);
+  color: #dc2626;
+}
+
+/* ── Dark Mode ── */
+:global([data-theme="dark"]) .autoCard,
+:global([data-theme="dark"]) .searchShell,
+:global([data-theme="dark"]) .dropdown,
+:global([data-theme="dark"]) .fieldsGrid .fieldSelect > button,
+:global([data-theme="dark"]) .root .textInput,
+:global([data-theme="dark"]) .precisionBadge {
+  background-color: #0e0f12;
+  border-color: #24262c;
+  color: #f4f4f5;
+}
+
+:global([data-theme="dark"]) .searchShellFocused,
+:global([data-theme="dark"]) .searchShell:focus-within,
+:global([data-theme="dark"]) .root .textInput:focus,
+:global([data-theme="dark"]) .fieldsGrid .fieldSelect > button:focus-visible {
+  border-color: #f4f4f5;
+  box-shadow: 0 0 0 3px rgba(244, 244, 245, 0.08);
+}
+
+:global([data-theme="dark"]) .dropdown {
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.04),
+    0 16px 40px rgba(0, 0, 0, 0.6);
+}
+
+:global([data-theme="dark"]) .dropdownHeader {
+  border-bottom-color: #1f2127;
+}
+
+:global([data-theme="dark"]) .optionRow:hover,
+:global([data-theme="dark"]) .optionRowActive {
+  background-color: rgba(255, 255, 255, 0.07);
+}
+
+:global([data-theme="dark"]) .locationPill {
+  background-color: #141519;
+  border-color: #24262c;
+  color: #f4f4f5;
+}
+
+:global([data-theme="dark"]) .autoIconBoxActive,
+:global([data-theme="dark"]) .switchInput:checked + .switchTrack,
+:global([data-theme="dark"]) .addBtn {
+  background-color: #f4f4f5;
+  border-color: #f4f4f5;
+  color: #09090b;
+}
+
+:global([data-theme="dark"]) .navActive {
+  color: #09090b;
+}
+
+:global([data-theme="dark"]) .switchKnob {
+  background-color: #09090b;
+}
+
+:global([data-theme="dark"]) .addBtnDisabled,
+:global([data-theme="dark"]) .addBtn:disabled {
+  background: transparent;
+  border-color: #24262c;
+  color: #71717a;
+}
+
+:global([data-theme="dark"]) .statusPillSuccess {
+  color: #34d399;
+}
+
+:global([data-theme="dark"]) .statusPillError,
+:global([data-theme="dark"]) .maxWarning {
+  color: #f87171;
+}
+
+/* ── Mobile Responsive ── */
+@media (max-width: 640px) {
+  .fieldsGrid {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .optionText {
+    flex-direction: column;
+    gap: 1px;
+  }
 }

@@ -111,6 +111,7 @@ export async function assessAdDeliveryCapacity(
   const baseCap = clampFrequencyCap(input.userFrequencyCap, 1);
   const days = Math.max(1, Math.min(365, Math.floor(Number(input.campaignDays) || 1)));
   const isTargetingAll = Boolean(input.targetingAll);
+  const unmonetizedOnly = Boolean(input.unmonetizedOnly);
 
   const countries = normalizeTokenList(input.country);
   const states = [
@@ -134,7 +135,11 @@ export async function assessAdDeliveryCapacity(
   let primaryCountry: string | null = null;
   if (!isTargetingAll && countries.length === 1) {
     primaryCountry = countries[0];
-  } else if (!isTargetingAll && hasMultiLocations && typeof input.province === "string") {
+  } else if (
+    !isTargetingAll &&
+    typeof input.province === "string" &&
+    input.province.includes(";")
+  ) {
     const countryTokens = Array.from(
       new Set(
         input.province
@@ -172,6 +177,7 @@ export async function assessAdDeliveryCapacity(
     .update(
       JSON.stringify({
         isTargetingAll,
+        unmonetizedOnly,
         primaryCountry,
         primaryState,
         primaryGender,
@@ -222,7 +228,7 @@ export async function assessAdDeliveryCapacity(
   // O(1) Precomputed Rollup RPC fast-path (avoids O(N) table scans & DB locks at 500M+ users)
   if (!counts && typeof supabaseAdmin?.rpc === "function") {
     try {
-      const { data: rpcData, error: rpcErr } = await supabaseAdmin.rpc("get_ad_capacity_counts", {
+      const rpcParams: Record<string, unknown> = {
         p_country: primaryCountry,
         p_state: primaryState,
         p_gender: primaryGender,
@@ -231,7 +237,28 @@ export async function assessAdDeliveryCapacity(
         p_lifestyle: !isTargetingAll && lifestyles.length > 0 ? lifestyles : null,
         p_behavior: !isTargetingAll && behaviors.length > 0 ? behaviors : null,
         p_personality: !isTargetingAll && personalities.length > 0 ? personalities : null,
-      });
+      };
+      if (unmonetizedOnly) {
+        rpcParams.p_unmonetized_only = true;
+      }
+      let { data: rpcData, error: rpcErr } = await supabaseAdmin.rpc(
+        "get_ad_capacity_counts",
+        rpcParams
+      );
+      let usedLegacyAllUsersFallback = false;
+      if (
+        rpcErr &&
+        unmonetizedOnly &&
+        (String(rpcErr.code || "") === "PGRST202" ||
+          String(rpcErr.code || "") === "42883" ||
+          String(rpcErr.message || "").toLowerCase().includes("p_unmonetized_only"))
+      ) {
+        delete rpcParams.p_unmonetized_only;
+        const retry = await supabaseAdmin.rpc("get_ad_capacity_counts", rpcParams);
+        rpcData = retry.data;
+        rpcErr = retry.error;
+        usedLegacyAllUsersFallback = true;
+      }
 
       if (
         !rpcErr &&
@@ -250,13 +277,15 @@ export async function assessAdDeliveryCapacity(
           Math.floor(typeof rpcData.strict_users === "number" ? rpcData.strict_users : countryCount)
         );
         counts = { globalCount, countryCount, strictCount };
-        setL1CachedCounts(supabaseAdmin, filterCacheHash, counts);
-        if (canUseRedis) {
-          try {
-            const ttl = counts.globalCount < 1000 ? 15 : L2_REDIS_TTL_SECONDS;
-            await redisConnection.set(redisCacheKey, JSON.stringify(counts), "EX", ttl);
-          } catch {
-            // Non-fatal
+        if (!usedLegacyAllUsersFallback) {
+          setL1CachedCounts(supabaseAdmin, filterCacheHash, counts);
+          if (canUseRedis) {
+            try {
+              const ttl = counts.globalCount < 1000 ? 15 : L2_REDIS_TTL_SECONDS;
+              await redisConnection.set(redisCacheKey, JSON.stringify(counts), "EX", ttl);
+            } catch {
+              // Non-fatal
+            }
           }
         }
       }
@@ -279,6 +308,7 @@ export async function assessAdDeliveryCapacity(
       lifestyles,
       behaviors,
       personalities,
+      unmonetizedOnly,
     });
     if (!fallbackCounts) {
       return {

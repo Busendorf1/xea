@@ -8,6 +8,11 @@ import { AFFILIATE_EMAILS, errorResponse, jsonResponse } from "../_shared/cors.t
 import { evaluateKinematics } from "../_shared/kinematics.ts";
 import { checkAndInsertEdgeMilestoneNotifications } from "../_shared/milestoneNotifications.ts";
 import { checkEdgeRateLimit, upstashPipeline } from "../_shared/rateLimit.ts";
+import {
+  dbAcquireReplayGuard,
+  dbIncrReplayGuard,
+  dbReleaseReplayGuard,
+} from "../_shared/replayGuardDb.ts";
 import { primeUserIdCacheEdge } from "../_shared/userIdResolver.ts";
 import {
   applySeenFallbackWrites,
@@ -18,8 +23,12 @@ import {
   tryBurnSeenFeedProgressWithStatus,
 } from "./engagementHelpers.ts";
 
-async function tryBurnEdgeFeedProgress(token: string): Promise<"ok" | "duplicate" | "unavailable"> {
-  return tryBurnSeenFeedProgressWithStatus(token);
+async function tryBurnEdgeFeedProgress(
+  token: string,
+  // deno-lint-ignore no-explicit-any
+  supabase?: any,
+): Promise<"ok" | "duplicate" | "unavailable"> {
+  return tryBurnSeenFeedProgressWithStatus(token, supabase);
 }
 
 async function verifyEdgeFeedHmac(token: string, payload: string, secret: string): Promise<boolean> {
@@ -347,46 +356,34 @@ export async function handleVotePoll(
         Boolean(Deno.env.get("DENO_DEPLOYMENT_ID")) ||
         (Deno.env.get("SUPABASE_URL") || "").toLowerCase().includes(".supabase.co"));
 
-    if (!isPollRedisConfigured) {
-      if (isPollProdEdge) {
-        return errorResponse(
-          "Replay verification temporarily unavailable. Please try again in a moment.",
-          503,
-          { code: "REPLAY_GUARD_UNAVAILABLE" },
-        );
-      }
-    } else {
-      const tokBuf = await crypto.subtle
-        .digest("SHA-256", new TextEncoder().encode(token))
-        .catch(() => null);
-      if (!tokBuf) {
-        return errorResponse(
-          "Replay verification temporarily unavailable. Please try again in a moment.",
-          503,
-          { code: "REPLAY_GUARD_UNAVAILABLE" },
-        );
-      }
-      const tokHash = Array.from(new Uint8Array(tokBuf))
-        .map((b) => b.toString(16).padStart(2, "0"))
-        .join("");
-      const accKey = `used:accessible:${cleanEmail}:${tokHash}:poll`;
-      const accOwner = crypto.randomUUID();
-      const accRes = await upstashPipeline([
-        ["SET", accKey, accOwner, "EX", 7500, "NX"],
-        ["EVAL", ACCESSIBLE_POLL_RATE_LUA, 1, `rl:accessible:m:${cleanEmail}`, 60, 6],
-        ["EVAL", ACCESSIBLE_POLL_RATE_LUA, 1, `rl:accessible:h:${cleanEmail}`, 3600, 20],
-      ]).catch(() => null);
-      if (!Array.isArray(accRes) || accRes.length < 3 || accRes.some((r) => !r || r.error)) {
-        if (accRes?.[0]?.result === "OK") {
-          await upstashPipeline([["EVAL", RELEASE_ACCESSIBLE_POLL_LUA, 1, accKey, accOwner]]).catch(() => null);
+    const tokBuf = await crypto.subtle
+      .digest("SHA-256", new TextEncoder().encode(token))
+      .catch(() => null);
+    if (!tokBuf) {
+      return errorResponse(
+        "Replay verification temporarily unavailable. Please try again in a moment.",
+        503,
+        { code: "REPLAY_GUARD_UNAVAILABLE" },
+      );
+    }
+    const tokHash = Array.from(new Uint8Array(tokBuf))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    const accKey = `used:accessible:${cleanEmail}:${tokHash}:poll`;
+    const accOwner = crypto.randomUUID();
+
+    const tryDbAccessiblePoll = async (): Promise<Response | null> => {
+      const dbAcc = await dbAcquireReplayGuard(supabase, {
+        setNx: [{ key: accKey, value: accOwner, ttlSeconds: 7500 }],
+      });
+      if (!dbAcc.ok) {
+        if (dbAcc.unavailable) {
+          return errorResponse(
+            "Replay verification temporarily unavailable. Please try again in a moment.",
+            503,
+            { code: "REPLAY_GUARD_UNAVAILABLE" },
+          );
         }
-        return errorResponse(
-          "Replay verification temporarily unavailable. Please try again in a moment.",
-          503,
-          { code: "REPLAY_GUARD_UNAVAILABLE" },
-        );
-      }
-      if (accRes[0]?.result !== "OK") {
         await Promise.resolve(
           supabase.rpc("increment_ad_fraud_intercepted_atomic", { p_ad_id: adId, p_delta: 1 }),
         ).catch(() => {});
@@ -395,19 +392,77 @@ export async function handleVotePoll(
           intercepted: true,
         });
       }
-      let released = false;
+      let releasedDb = false;
       releaseAccessiblePollLock = async () => {
-        if (released) return;
-        released = true;
-        await upstashPipeline([["EVAL", RELEASE_ACCESSIBLE_POLL_LUA, 1, accKey, accOwner]]).catch(() => null);
+        if (releasedDb) return;
+        releasedDb = true;
+        await dbReleaseReplayGuard(supabase, [accKey], accOwner);
       };
-      const minOk = Array.isArray(accRes[1]?.result) ? Number(accRes[1].result[0]) === 1 : Boolean(accRes[1]?.result);
-      const hrOk = Array.isArray(accRes[2]?.result) ? Number(accRes[2].result[0]) === 1 : Boolean(accRes[2]?.result);
-      if (!minOk || !hrOk) {
+      const [minRes, hrRes] = await Promise.all([
+        dbIncrReplayGuard(supabase, `rl:accessible:m:${cleanEmail}`, 60, 6),
+        dbIncrReplayGuard(supabase, `rl:accessible:h:${cleanEmail}`, 3600, 20),
+      ]);
+      if (!minRes.ok || !hrRes.ok) {
+        await releaseAccessiblePollLock();
+        return errorResponse(
+          "Replay verification temporarily unavailable. Please try again in a moment.",
+          503,
+          { code: "REPLAY_GUARD_UNAVAILABLE" },
+        );
+      }
+      if (!minRes.allowed || !hrRes.allowed) {
         await releaseAccessiblePollLock();
         return errorResponse("Too many rapid requests. Please wait a moment and try again.", 429, {
           code: "ACCESSIBLE_RATE_LIMITED",
         });
+      }
+      return null;
+    };
+
+    if (!isPollRedisConfigured) {
+      if (isPollProdEdge) {
+        const fbAcc = await tryDbAccessiblePoll();
+        if (fbAcc) return fbAcc;
+      }
+    } else {
+      const accRes = await upstashPipeline([
+        ["SET", accKey, accOwner, "EX", 7500, "NX"],
+        ["EVAL", ACCESSIBLE_POLL_RATE_LUA, 1, `rl:accessible:m:${cleanEmail}`, 60, 6],
+        ["EVAL", ACCESSIBLE_POLL_RATE_LUA, 1, `rl:accessible:h:${cleanEmail}`, 3600, 20],
+      ]).catch(() => null);
+      if (
+        !Array.isArray(accRes) ||
+        accRes.length < 3 ||
+        accRes.some((r) => !r || typeof r !== "object" || Array.isArray(r) || r.error || !("result" in r))
+      ) {
+        if (accRes?.[0]?.result === "OK") {
+          await upstashPipeline([["EVAL", RELEASE_ACCESSIBLE_POLL_LUA, 1, accKey, accOwner]]).catch(() => null);
+        }
+        const fbAcc = await tryDbAccessiblePoll();
+        if (fbAcc) return fbAcc;
+      } else if (accRes[0]?.result !== "OK") {
+        await Promise.resolve(
+          supabase.rpc("increment_ad_fraud_intercepted_atomic", { p_ad_id: adId, p_delta: 1 }),
+        ).catch(() => {});
+        return errorResponse("Automated or fraudulent interaction blocked.", 403, {
+          code: "FRAUD_INTERCEPTED",
+          intercepted: true,
+        });
+      } else {
+        let released = false;
+        releaseAccessiblePollLock = async () => {
+          if (released) return;
+          released = true;
+          await upstashPipeline([["EVAL", RELEASE_ACCESSIBLE_POLL_LUA, 1, accKey, accOwner]]).catch(() => null);
+        };
+        const minOk = Array.isArray(accRes[1]?.result) ? Number(accRes[1].result[0]) === 1 : Boolean(accRes[1]?.result);
+        const hrOk = Array.isArray(accRes[2]?.result) ? Number(accRes[2].result[0]) === 1 : Boolean(accRes[2]?.result);
+        if (!minOk || !hrOk) {
+          await releaseAccessiblePollLock();
+          return errorResponse("Too many rapid requests. Please wait a moment and try again.", 429, {
+            code: "ACCESSIBLE_RATE_LIMITED",
+          });
+        }
       }
     }
   }
@@ -690,7 +745,7 @@ export async function handleVotePoll(
 
     const progressStatus = pollBudgetExhausted
       ? "duplicate"
-      : await tryBurnEdgeFeedProgress(token);
+      : await tryBurnEdgeFeedProgress(token, supabase);
     if (progressStatus === "unavailable") {
       if (budgetReservedForPoll && typeof releaseCampaignBudgetSlotEdge === "function") {
         await releaseCampaignBudgetSlotEdge(adId);

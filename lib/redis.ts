@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import Redis, { type ClusterOptions, type RedisOptions } from "ioredis";
 import {
   groupRedisKeysByClusterShard,
@@ -415,6 +416,18 @@ if (process.env.NODE_ENV !== "production") {
   globalForRedis.redisRaw = rawClient;
 }
 
+const strictRedisErrorsAls = new AsyncLocalStorage<boolean>();
+
+/**
+ * Runs an async Redis operation in strict error mode so transient connection,
+ * timeout, or quota failures throw instead of returning `offlineFallback()` values
+ * (e.g. `0` for `exists` or `null` for `set ... NX` while `status === "ready"`).
+ * Default behavior outside this scope is unchanged.
+ */
+export function runWithRedisErrorsThrown<T>(fn: () => Promise<T>): Promise<T> {
+  return strictRedisErrorsAls.run(true, fn);
+}
+
 /**
  * Creates a fail-safe Proxy around ioredis that guarantees callers NEVER crash
  * with "Error: Connection is closed."
@@ -449,7 +462,11 @@ function createSafeRedisProxy(client: Redis): Redis {
             if (batch && typeof batch.exec === "function") {
               const origExec = batch.exec;
               batch.exec = async (...execArgs: any[]) => {
+                const strictErrors = strictRedisErrorsAls.getStore() === true;
                 if (target.status !== "ready" || Date.now() < quotaExceededUntil) {
+                  if (strictErrors) {
+                    throw new Error("Redis unavailable");
+                  }
                   return [];
                 }
                 try {
@@ -460,6 +477,9 @@ function createSafeRedisProxy(client: Redis): Redis {
                         const itemErrMsg = String(item[0]?.message || item[0] || "");
                         if (isQuotaError(itemErrMsg)) {
                           markQuotaExceeded(itemErrMsg);
+                          if (strictErrors) {
+                            throw item[0] instanceof Error ? item[0] : new Error(itemErrMsg);
+                          }
                           return [];
                         }
                       }
@@ -470,6 +490,7 @@ function createSafeRedisProxy(client: Redis): Redis {
                   const msg = String(err?.message || "");
                   if (isQuotaError(msg)) {
                     markQuotaExceeded(msg);
+                    if (strictErrors) throw err;
                     return [];
                   }
                   if (
@@ -486,6 +507,7 @@ function createSafeRedisProxy(client: Redis): Redis {
                       try { target.connect().catch(() => {}); } catch {}
                     }
                   }
+                    if (strictErrors) throw err;
                     return [];
                   }
                   throw err;
@@ -555,8 +577,13 @@ function createSafeRedisProxy(client: Redis): Redis {
             return null;
           };
 
+          const strictErrors = strictRedisErrorsAls.getStore() === true;
+
           // If Redis is not ready or in quota cooldown, fail fast and return safe fallbacks instead of throwing
           if (!isReady) {
+            if (strictErrors) {
+              throw new Error("Redis unavailable");
+            }
             return offlineFallback();
           }
 
@@ -573,6 +600,7 @@ function createSafeRedisProxy(client: Redis): Redis {
             const errMsg = String(err?.message || "");
             if (isQuotaError(errMsg)) {
               markQuotaExceeded(errMsg);
+              if (strictErrors) throw err;
               return offlineFallback();
             }
             const isConnectionError =
@@ -592,6 +620,7 @@ function createSafeRedisProxy(client: Redis): Redis {
                   target.connect().catch(() => {});
                 } catch {}
               }
+              if (strictErrors) throw err;
               return offlineFallback();
             }
             throw err;

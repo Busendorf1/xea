@@ -17,6 +17,7 @@
   grid-template-columns: repeat(3, 1fr);
   gap: 8px;
   margin-top: 6px;
+  max-width: 420px;
 }
 
 .startModeGroup {
@@ -64,9 +65,10 @@
 /* Age Range Row */
 .ageRangeRow {
   display: flex;
-  gap: 1rem;
+  gap: 0.85rem;
   margin-top: 0.25rem;
   margin-bottom: 0.25rem;
+  max-width: 280px;
 }
 
 .ageRangeField {
@@ -146,8 +148,9 @@
 .impressionInputRow {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 0.5rem;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 0.6rem;
 }
 
 .impressionInputLabel {
@@ -157,15 +160,16 @@
 }
 
 .impressionInput {
-  width: 140px;
+  width: 148px !important;
+  max-width: 160px !important;
   text-align: right;
-  padding: 0.5rem;
+  padding: 0.5rem 0.75rem;
   font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
   font-size: var(--font-size-base, 0.9375rem);
   font-variant-numeric: tabular-nums;
-  border: 1px solid var(--input-border, var(--card-border));
+  border: 1px solid var(--ad-border, var(--input-border, #e6e5e1));
   border-radius: var(--radius-inner, 12px);
-  background-color: var(--input-bg, var(--card-bg));
+  background-color: var(--ad-surface-inset, var(--input-bg, #f7f7f5));
   color: var(--foreground);
 }
 
@@ -200,10 +204,11 @@
 
 .scheduleSummaryCard {
   margin-top: 10px;
+  max-width: 460px;
   padding: 10px 12px;
   border-radius: var(--radius-inner, 12px);
-  background: var(--surface-elevated, var(--card-bg));
-  border: 1px solid var(--card-border);
+  background: var(--ad-surface-inset, var(--surface-elevated, #f7f7f5));
+  border: 1px solid var(--ad-border, var(--card-border));
   font-size: var(--font-size-sm, 0.8125rem);
   color: var(--foreground);
   display: flex;
@@ -272,10 +277,11 @@
 
 .freqSummaryPanel {
   margin-top: 0.7rem;
-  border: 1px solid var(--card-border);
+  max-width: 480px;
+  border: 1px solid var(--ad-border, var(--card-border));
   border-radius: var(--radius-inner, 12px);
-  padding: 0.7rem 0.85rem;
-  background: var(--surface-elevated, var(--sidebar-bg));
+  padding: 0.75rem 0.9rem;
+  background: var(--ad-surface-inset, var(--surface-elevated, #f7f7f5));
   display: flex;
   flex-direction: column;
   gap: 0.45rem;
@@ -412,5 +418,80 @@
 
 .mutualActivatedHint {
   font-size: var(--font-size-xs, 0.75rem);
+  color: var(--text-muted);
+}
+
+/* Unified Apple-Style Switch Rows & Bookmark Disclosure */
+.budgetFieldset {
+  border: none;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+
+.budgetFieldsetDisabled {
+  opacity: 0.65;
+}
+
+.creditSwitchLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: 600;
+  cursor: pointer;
+  margin: 0;
+}
+
+.switchRowCard {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 14px;
+  background: var(--ad-surface-inset, #f7f7f5);
+  border: 1px solid var(--ad-border, var(--divider-hairline, #e6e5e1));
+  border-radius: 12px;
+}
+
+.daysCompactInput {
+  max-width: 160px !important;
+}
+
+.switchRowText {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.switchRowTitle {
+  font-size: var(--font-size-sm, 0.8125rem);
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.bookmarkMoreDetails {
+  margin-top: 4px;
+}
+
+.bookmarkMoreSummary {
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: 600;
+  color: var(--foreground);
+  cursor: pointer;
+  user-select: none;
+  display: inline-flex;
+  align-items: center;
+  list-style: none;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.bookmarkMoreBody {
+  margin: 6px 0 0;
+  font-size: var(--font-size-xs, 0.75rem);
+  line-height: 1.5;
   color: var(--text-muted);
 }

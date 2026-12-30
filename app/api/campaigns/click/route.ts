@@ -2,7 +2,20 @@ import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { getAuthenticatedEmail } from "@/lib/authHelper";
 import { resolveUserIdByEmail } from "@/lib/auth/userIdResolver";
-import redisConnection, { isRedisReady } from "@/lib/redis";
+import redisConnection, * as redisModule from "@/lib/redis";
+import { isRedisReady } from "@/lib/redis";
+import { dbAcquireReplayGuard, dbReleaseReplayGuard } from "@/lib/security/replayGuardDb";
+
+function runStrictRedisClick<T>(fn: () => Promise<T>): Promise<T> {
+  let runner: (<R>(cb: () => Promise<R>) => Promise<R>) | undefined;
+  try {
+    runner = (redisModule as { runWithRedisErrorsThrown?: <R>(cb: () => Promise<R>) => Promise<R> })
+      .runWithRedisErrorsThrown;
+  } catch {
+    runner = undefined;
+  }
+  return typeof runner === "function" ? runner(fn) : fn();
+}
 import { deleteRedisKeysClusterSafe } from "@/lib/redis/clusterKeys";
 import supabaseAdmin from "@/lib/utils/dbAdmin";
 import { streamImpressionsToClickHouse } from "@/lib/clickhouse";
@@ -37,7 +50,7 @@ import {
 } from "@/lib/ads/eightHourWindowCap";
 
 const FALLBACK_CLICK_AD_SELECT_FIELDS =
-  "id, ad_type, user_email, is_paused, completed_at, is_admin_post, cost_per_impression, impressions, impression_count, mutual_targets, mutual_impression_count, user_frequency_cap, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at, allow_bookmark, retarget_spec";
+  "id, ad_type, user_email, is_paused, completed_at, is_admin_post, cost_per_impression, impressions, impression_count, mutual_targets, mutual_impression_count, user_frequency_cap, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at, allow_bookmark, retarget_spec, is_ad_credit_campaign, unmonetized_only";
 const FALLBACK_CLICK_AD_SELECT_FIELDS_MIN =
   "id, ad_type, user_email, is_paused, completed_at, is_admin_post, cost_per_impression, impressions, impression_count, mutual_targets, user_frequency_cap, campaign_days, created_at, approved_at, scheduled_start_at, scheduled_end_at, allow_bookmark";
 const FALLBACK_CLICK_AD_SELECT_FIELDS_LEGACY =
@@ -193,7 +206,20 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true, duplicate: true });
     }
 
-    if (!isRedisReady() && process.env.NODE_ENV === "production" && !process.env.VITEST) {
+    const clickLockOwner = crypto.randomUUID();
+    let redisClickLockAcquired = false;
+    let dbClickLockAcquired = false;
+    const tryDbClickLockFallback = async (): Promise<NextResponse | null> => {
+      const dbRes = await dbAcquireReplayGuard({
+        setNx: [{ key: lockKey, value: clickLockOwner, ttlSeconds: 15 }],
+      });
+      if (dbRes.ok) {
+        dbClickLockAcquired = true;
+        return null;
+      }
+      if (!dbRes.unavailable) {
+        return NextResponse.json({ success: true, duplicate: true });
+      }
       return NextResponse.json(
         {
           error: "Click verification service temporarily unavailable. Please retry shortly.",
@@ -201,27 +227,32 @@ export async function POST(request: NextRequest) {
         },
         { status: 503, headers: { "Cache-Control": "no-store, max-age=0" } }
       );
-    }
+    };
 
-    let redisClickLockAcquired = false;
-    if (isRedisReady()) {
+    if (!isRedisReady()) {
+      if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
+        const fbRes = await tryDbClickLockFallback();
+        if (fbRes) return fbRes;
+      }
+    } else {
       let lockAcquired: string | null = null;
+      let lockErrOccurred = false;
       try {
-        lockAcquired = await redisConnection.set(lockKey, "1", "EX", 15, "NX");
+        lockAcquired = (await runStrictRedisClick(() =>
+          redisConnection.set(lockKey, clickLockOwner, "EX", 15, "NX")
+        )) as string | null;
       } catch (redisErr) {
-        console.error("[campaigns/click] Redis dedup lock error:", redisErr);
-        return NextResponse.json(
-          {
-            error: "Click verification service temporarily unavailable. Please retry shortly.",
-            code: "CLICK_DEDUP_UNAVAILABLE",
-          },
-          { status: 503, headers: { "Cache-Control": "no-store, max-age=0" } }
-        );
+        lockErrOccurred = true;
+        console.error("[campaigns/click] Redis dedup lock error; trying DB fallback:", redisErr);
       }
-      if (!lockAcquired) {
+      if (lockErrOccurred || (!lockAcquired && !isRedisReady())) {
+        const fbRes = await tryDbClickLockFallback();
+        if (fbRes) return fbRes;
+      } else if (!lockAcquired) {
         return NextResponse.json({ success: true, duplicate: true });
+      } else {
+        redisClickLockAcquired = true;
       }
-      redisClickLockAcquired = true;
     }
 
     l1ClickLocks.set(lockKey, now + 15_000);
@@ -233,7 +264,13 @@ export async function POST(request: NextRequest) {
 
     const releaseClickDedupLock = async () => {
       l1ClickLocks.delete(lockKey);
+      if (dbClickLockAcquired) {
+        dbClickLockAcquired = false;
+        await dbReleaseReplayGuard([lockKey], clickLockOwner);
+        return;
+      }
       if (redisClickLockAcquired && isRedisReady() && typeof (redisConnection as any).del === "function") {
+        redisClickLockAcquired = false;
         await redisConnection.del(lockKey).catch(() => {});
       }
     };
@@ -256,10 +293,16 @@ return 0
     ].filter((k, idx, arr) => Boolean(k) && arr.indexOf(k) === idx);
     const telemetryLockOwner = crypto.randomUUID();
     const acquiredTelemetryKeys: string[] = [];
+    let telemetryInDb = false;
 
     const releaseTelemetryLock = async () => {
       if (acquiredTelemetryKeys.length === 0) return;
       const toRelease = acquiredTelemetryKeys.splice(0, acquiredTelemetryKeys.length);
+      if (telemetryInDb) {
+        telemetryInDb = false;
+        await dbReleaseReplayGuard(toRelease, telemetryLockOwner);
+        return;
+      }
       if (!isRedisReady()) return;
       if (typeof (redisConnection as any).eval === "function") {
         await Promise.allSettled(
@@ -330,10 +373,16 @@ return 0
     const l1PreEntry = feedCachesRef?.l1AdDetailsCache?.get(String(adId));
     const hasFreshL1Ad = Boolean(l1PreEntry && l1PreEntry.expiresAt > now && l1PreEntry.ad);
 
-    if (accessibleTrigger) {
-      // Single-use replay key and strict per-user rate limit already verified above.
-    } else if (!isRedisReady()) {
-      if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
+    const tryDbTelemetryFallback = async (): Promise<NextResponse | null> => {
+      const dbTel = await dbAcquireReplayGuard({
+        setNx: telemetryKeys.map((k) => ({ key: k, value: telemetryLockOwner, ttlSeconds: 7500 })),
+      });
+      if (dbTel.ok) {
+        telemetryInDb = true;
+        acquiredTelemetryKeys.push(...telemetryKeys);
+        return null;
+      }
+      if (dbTel.unavailable) {
         await releaseClickDedupLock();
         releasePendingLocks = null;
         return NextResponse.json(
@@ -344,8 +393,25 @@ return 0
           { status: 503, headers: { "Cache-Control": "no-store, max-age=0" } }
         );
       }
+      await releaseClickDedupLock();
+      releasePendingLocks = null;
+      await recordFraudIntercepted(String(adId)).catch(() => {});
+      return NextResponse.json(
+        { error: "Automated or fraudulent click blocked.", code: "FRAUD_INTERCEPTED", intercepted: true },
+        { status: 403 }
+      );
+    };
+
+    if (accessibleTrigger) {
+      // Single-use replay key and strict per-user rate limit already verified above.
+    } else if (!isRedisReady()) {
+      if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
+        const fbTelRes = await tryDbTelemetryFallback();
+        if (fbTelRes) return fbTelRes;
+      }
     } else {
       let replayDetected = false;
+      let telemetryRedisFailed = false;
       try {
         const pipe =
           typeof (redisConnection as any).pipeline === "function"
@@ -359,7 +425,7 @@ return 0
           if (prefetchDetail) {
             pipe.get(`ad:detail:${adId}`);
           }
-          const pipeRes = await pipe.exec();
+          const pipeRes = await runStrictRedisClick(() => pipe.exec());
           if (!Array.isArray(pipeRes) || pipeRes.length < telemetryKeys.length) {
             throw new Error("Incomplete telemetry replay pipeline response");
           }
@@ -389,27 +455,29 @@ return 0
           }
         } else {
           for (const tKey of telemetryKeys) {
-            const tAcquired = await redisConnection.set(tKey, telemetryLockOwner, "EX", 7500, "NX");
+            const tAcquired = await runStrictRedisClick(() =>
+              redisConnection.set(tKey, telemetryLockOwner, "EX", 7500, "NX")
+            );
             if (!tAcquired) {
-              replayDetected = true;
+              if (!isRedisReady()) {
+                telemetryRedisFailed = true;
+              } else {
+                replayDetected = true;
+              }
               break;
             }
             acquiredTelemetryKeys.push(tKey);
           }
         }
       } catch (telemetryErr) {
-        console.error("[campaigns/click] Redis telemetry replay lock error (fail-closed):", telemetryErr);
-        await releaseLocks();
-        releasePendingLocks = null;
-        return NextResponse.json(
-          {
-            error: "Replay verification temporarily unavailable. Please try again in a moment.",
-            code: "REPLAY_GUARD_UNAVAILABLE",
-          },
-          { status: 503, headers: { "Cache-Control": "no-store, max-age=0" } }
-        );
+        telemetryRedisFailed = true;
+        console.error("[campaigns/click] Redis telemetry replay lock error; trying DB fallback:", telemetryErr);
       }
-      if (replayDetected) {
+      if (telemetryRedisFailed) {
+        await releaseTelemetryLock();
+        const fbTelRes = await tryDbTelemetryFallback();
+        if (fbTelRes) return fbTelRes;
+      } else if (replayDetected) {
         await releaseLocks();
         releasePendingLocks = null;
         await recordFraudIntercepted(String(adId)).catch(() => {});
@@ -531,6 +599,29 @@ return 0
         isOwner: true,
         message: "Owner CTA click ignored to preserve campaign metrics.",
       });
+    }
+
+    const isCreditAdClick =
+      (activeAd as any).is_ad_credit_campaign === true ||
+      (activeAd as any).unmonetized_only === true;
+    if (isCreditAdClick) {
+      const { data: viewerMonRow } = await supabaseAdmin
+        .from("users")
+        .select("monetized, monetization_clicks")
+        .eq("email", emailLower)
+        .maybeSingle();
+      const { isViewerMonetizedAccount } = await import("@/lib/ads/adCredits");
+      if (viewerMonRow && isViewerMonetizedAccount(viewerMonRow)) {
+        await releaseLocks();
+        releasePendingLocks = null;
+        return NextResponse.json(
+          {
+            error: "Ad-credit campaigns are shown only to unmonetized users.",
+            code: "AD_CREDIT_UNMONETIZED_ONLY",
+          },
+          { status: 403, headers: { "Cache-Control": "no-store, max-age=0" } }
+        );
+      }
     }
 
     const isBookmarkSource =
@@ -970,7 +1061,7 @@ return 0
             canCreditProgress = false;
           } else {
             canCreditProgress = true;
-            if (!isClickPlatformPost && !isClickMutualView) {
+            if (!isCreditAdClick && !isClickPlatformPost && !isClickMutualView) {
               await redisConnection.set(progressNonViewKey, "1", "EX", 7500, "NX").catch(() => {});
             }
             l1ProgressBurn.set(progressBurnKey, now + 7_500_000);
@@ -1032,8 +1123,53 @@ return 0
       recordCoalescedAdClick(adId, canonicalClickType as CanonicalClickType, adOwnerEmail, viewerGeo),
       bufferAdCtaClick(adId, emailLower, canonicalClickType).catch(() => {}),
       ...(canRecordSeenProgress
-        ? [
-            (async () => {
+        ? isCreditAdClick
+          ? [
+              (async () => {
+                const rollbackCreditBurn = async () => {
+                  l1ProgressBurn.delete(progressBurnKey);
+                  if (isRedisReady() && typeof (redisConnection as any).del === "function") {
+                    await redisConnection.del(progressBurnKey).catch(() => {});
+                  }
+                };
+                try {
+                  let { data: cRes, error: cErr } = await (supabaseAdmin as any).rpc(
+                    "record_unmonetized_credit_ad_view_atomic",
+                    { p_ad_id: adId, p_viewer_email: emailLower, p_use_shards: true }
+                  );
+                  if (
+                    cErr &&
+                    (String(cErr.code || "") === "PGRST202" ||
+                      String(cErr.code || "") === "42883" ||
+                      String(cErr.message || "").toLowerCase().includes("p_use_shards"))
+                  ) {
+                    const retry = await (supabaseAdmin as any).rpc(
+                      "record_unmonetized_credit_ad_view_atomic",
+                      { p_ad_id: adId, p_viewer_email: emailLower }
+                    );
+                    cRes = retry.data;
+                    cErr = retry.error;
+                  }
+                  if (!cErr && cRes && cRes.success !== false) {
+                    clicksCount = Number(cRes.liveClicks || 0);
+                    isMonetized = Boolean(cRes.monetizationUnlocked);
+                    monetizationUnlocked = Boolean(cRes.monetizationUnlocked);
+                    impressionCount = Number(cRes.impressionCount || 0);
+                    seenViewRecordedOk = true;
+                    if (cRes.campaignCompleted) {
+                      const { evictExhaustedAdCaches } = await import("@/lib/earn/claimPostProcess");
+                      await evictExhaustedAdCaches(adId).catch(() => {});
+                    }
+                  } else {
+                    await rollbackCreditBurn();
+                  }
+                } catch {
+                  await rollbackCreditBurn();
+                }
+              })(),
+            ]
+          : [
+              (async () => {
               let seenRecordedOk = false;
               try {
                 const updatedImp = await recordCoalescedAdSeen(adId, emailLower, {

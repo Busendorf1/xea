@@ -68,7 +68,7 @@ export function computeHighlightTierDailyNgnEdge(
 }
 
 export const NGN_AD_RATES: Record<string, number> = {
-  individual: 25,
+  individual: 35,
   creators_and_artist: 49,
   business: 76,
   product_sales: 89,
@@ -118,7 +118,7 @@ export function getLocalizedAdFloorRateEdge(category: string, country?: string |
   if (getUserCurrencyEdge(country) === "USD") {
     return USD_AD_RATES[cat] ?? LEGACY_USD_AD_RATES_EDGE[cat] ?? 0.07;
   }
-  return NGN_AD_RATES[cat] ?? LEGACY_NGN_AD_RATES_EDGE[cat] ?? 25;
+  return NGN_AD_RATES[cat] ?? LEGACY_NGN_AD_RATES_EDGE[cat] ?? 35;
 }
 
 const EDGE_CATEGORY_ALLOWED_BUTTONS: Partial<Record<string, readonly string[]>> = {

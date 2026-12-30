@@ -216,9 +216,6 @@ export default function AdvertisersExplorerSection({
                         <td className={styles.edTd}>
                           {adv.isCurrentlyRunning ? (
                             <span className={styles.edStatus}>
-                              <span
-                                className={`${styles.edStatusDot} ${styles.edStatusDotLive}`}
-                              />
                               Running ({adv.activeAdsCount})
                             </span>
                           ) : (
@@ -319,15 +316,15 @@ export default function AdvertisersExplorerSection({
                                           ad.status === "concluded" ? styles.edStatusMuted : ""
                                         }`}
                                       >
-                                        <span
-                                          className={`${styles.edStatusDot} ${
-                                            ad.status === "active"
-                                              ? styles.edStatusDotLive
-                                              : ad.status === "paused" || ad.status === "pending"
-                                              ? styles.edStatusDotPaused
-                                              : ""
-                                          }`}
-                                        />
+                                        {ad.status !== "active" && (
+                                          <span
+                                            className={`${styles.edStatusDot} ${
+                                              ad.status === "paused" || ad.status === "pending"
+                                                ? styles.edStatusDotPaused
+                                                : ""
+                                            }`}
+                                          />
+                                        )}
                                         {formatCampaignStatusLabel(ad.status)}
                                       </span>
                                       <div className={styles.edSubListMetricCol}>

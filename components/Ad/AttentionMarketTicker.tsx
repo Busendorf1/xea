@@ -1,8 +1,9 @@
 "use client";
 
 import React, { useEffect, useState, useCallback, useMemo, useRef } from "react";
-import { TrendingUp, ChevronRight, CheckCircle2 } from "lucide-react";
+import { TrendingUp } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
+import Switch from "@/components/ui/Switch";
 import styles from "./AttentionMarketTicker.module.css";
 import RollingCounter from "@/components/ui/RollingCounter";
 import { useI18n } from "@/lib/i18n/I18nProvider";
@@ -30,6 +31,8 @@ interface AttentionMarketTickerProps {
   bidPrice: number;
   onBidPriceChange: (price: number) => void;
   impressions: number;
+  /** Hides the duplicate total cost row when rendered alongside the Studio Rail ledger. */
+  hideTotalRow?: boolean;
 }
 
 function buildInitialMarketRates(): Record<string, MarketRate> {
@@ -48,6 +51,7 @@ function AttentionMarketTicker({
   bidPrice,
   onBidPriceChange,
   impressions,
+  hideTotalRow = false,
 }: AttentionMarketTickerProps) {
   const { t } = useI18n();
   const [rates, setRates] = useState<Record<string, MarketRate>>(buildInitialMarketRates);
@@ -236,15 +240,12 @@ function AttentionMarketTicker({
           </div>
         </div>
 
-        {/* Minimalist Apple Toggle */}
-        <label className={styles.switch} aria-label="Toggle Priority Spotlight Auction">
-          <input
-            type="checkbox"
-            checked={isBiddingEnabled}
-            onChange={(e) => onToggleBidding(e.target.checked)}
-          />
-          <span className={styles.slider}></span>
-        </label>
+        {/* Unified Apple Switch */}
+        <Switch
+          checked={isBiddingEnabled}
+          onChange={onToggleBidding}
+          ariaLabel="Toggle Priority Spotlight Auction"
+        />
       </div>
 
       {/* Bidding Delivery Speed Guidance (always visible in bidding section) */}
@@ -392,22 +393,24 @@ function AttentionMarketTicker({
             </div>
 
             {/* Real-time Impact Calculation Summary */}
-            <div className={styles.calcSummaryBox}>
-              <div className={styles.calcRow}>
-                <span className={styles.calcLabel}>{t("ad.targetAttentions", "Target Attentions")}:</span>
-                <strong className={styles.calcValue}>{impressions.toLocaleString()}</strong>
-              </div>
-              <div className={styles.calcRow}>
-                <span className={styles.calcLabel}>{t("ad.reviewRatePerAttn", "Rate / attention")}:</span>
-                <strong className={styles.calcValue}>{formatCurrency(activeBidRate)}</strong>
-              </div>
-              <div className={`${styles.calcRow} ${styles.calcTotalRow}`}>
-                <span className={styles.totalLabel}>{t("bid.totalCampaignCost", "Total Campaign Cost:")}</span>
-                <div className={styles.totalNumberWrap}>
-                  <RollingCounter value={totalBiddedCost} currencyPrefix={isUSD ? "$" : "₦"} decimals={isUSD ? 2 : 0} durationMs={600} />
+            {!hideTotalRow && (
+              <div className={styles.calcSummaryBox}>
+                <div className={styles.calcRow}>
+                  <span className={styles.calcLabel}>{t("ad.targetAttentions", "Target Attentions")}:</span>
+                  <strong className={styles.calcValue}>{impressions.toLocaleString()}</strong>
+                </div>
+                <div className={styles.calcRow}>
+                  <span className={styles.calcLabel}>{t("ad.reviewRatePerAttn", "Rate / attention")}:</span>
+                  <strong className={styles.calcValue}>{formatCurrency(activeBidRate)}</strong>
+                </div>
+                <div className={`${styles.calcRow} ${styles.calcTotalRow}`}>
+                  <span className={styles.totalLabel}>{t("bid.totalCampaignCost", "Total Campaign Cost:")}</span>
+                  <div className={styles.totalNumberWrap}>
+                    <RollingCounter value={totalBiddedCost} currencyPrefix={isUSD ? "$" : "₦"} decimals={isUSD ? 2 : 0} durationMs={600} />
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
           </motion.div>
         )}
       </AnimatePresence>

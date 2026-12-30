@@ -109,7 +109,7 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
       politics: 748,
       business: 76,
       government: 635,
-      individual: 25,
+      individual: 35,
       creators_and_artist: 49,
       product_sales: 89,
     });
@@ -582,7 +582,7 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
       expect(res.status).toBe(400);
     });
 
-    it("market-rates overrides stale DB RPC 1500/2000 values with authoritative floors (748/635/89/76/49/25) and omits religion", async () => {
+    it("market-rates overrides stale DB RPC 1500/2000 values with authoritative floors (748/635/89/76/49/35) and omits religion", async () => {
       const mockDb = createSupabaseMock({
         rpcRates: [
           { industry_name: "politics", floor_price: 1500, highest_bid: 1500, total_active_bids: 0 },
@@ -606,7 +606,7 @@ describe("Ad Pricing Floors, Billing Security & 100 Min Attentions", () => {
       expect(body.marketRates.religion).toBeUndefined();
       expect(body.marketRates.creators_and_artist.floorPrice).toBe(49);
       expect(body.marketRates.business.floorPrice).toBe(76);
-      expect(body.marketRates.individual.floorPrice).toBe(25);
+      expect(body.marketRates.individual.floorPrice).toBe(35);
       expect(body.marketRates.product_sales.floorPrice).toBe(89);
     });
 

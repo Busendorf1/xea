@@ -3,6 +3,11 @@ import { buildCompletedAdSnapshot } from "../_shared/completedAdSnapshot.ts";
 import { jsonResponse } from "../_shared/cors.ts";
 import { upstashPipeline } from "../_shared/rateLimit.ts";
 import {
+  dbAcquireReplayGuard,
+  dbCheckReplayGuardKeys,
+  dbReleaseReplayGuard,
+} from "../_shared/replayGuardDb.ts";
+import {
   invalidateActiveRetargetAdvertisersEdge,
   invalidateSavedAudienceCacheByEmailEdge,
 } from "../_shared/savedAudience.ts";
@@ -40,6 +45,26 @@ function isEdgeProduction(): boolean {
   return (Deno.env.get("SUPABASE_URL") || "").toLowerCase().includes(".supabase.co");
 }
 
+function isValidUpstashEntry(entry: unknown): entry is { result?: unknown; error?: string } {
+  return Boolean(
+    entry &&
+      typeof entry === "object" &&
+      !Array.isArray(entry) &&
+      !(entry as { error?: unknown }).error &&
+      "result" in entry,
+  );
+}
+
+function isValidUpstashExistsEntry(entry: unknown): entry is { result: number | string } {
+  if (!isValidUpstashEntry(entry)) return false;
+  const val = entry.result;
+  return (
+    (typeof val === "number" || (typeof val === "string" && val.trim() !== "")) &&
+    Number.isFinite(Number(val)) &&
+    Number(val) >= 0
+  );
+}
+
 export async function hashEdgeToken(token: string): Promise<string> {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
   return Array.from(new Uint8Array(buf))
@@ -50,27 +75,46 @@ export async function hashEdgeToken(token: string): Promise<string> {
 export async function tryBurnEdgeFeedProgressWithStatus(
   token: string,
   ttlSeconds = 7500,
+  // deno-lint-ignore no-explicit-any
+  supabase?: any,
+  outMeta?: { usedDb?: boolean },
 ): Promise<EdgeFeedProgressBurnStatus> {
   if (!token) return "unavailable";
   const tokenHash = await hashEdgeToken(token).catch(() => "");
   if (!tokenHash) return "unavailable";
-  if (!isEdgeRedisConfigured()) {
-    return isEdgeProduction() ? "unavailable" : "ok";
-  }
   const safeTtl = Math.max(60, Math.floor(Number(ttlSeconds) || 7500));
+  const progressKey = `used:feed_progress:${tokenHash}`;
+  const tryDbFallback = async (): Promise<EdgeFeedProgressBurnStatus> => {
+    if (!supabase) return "unavailable";
+    const dbRes = await dbAcquireReplayGuard(supabase, {
+      setNx: [{ key: progressKey, value: "1", ttlSeconds: safeTtl }],
+    });
+    if (dbRes.ok) {
+      if (outMeta) outMeta.usedDb = true;
+      return "ok";
+    }
+    return dbRes.unavailable ? "unavailable" : "duplicate";
+  };
+  if (!isEdgeRedisConfigured()) {
+    return isEdgeProduction() ? await tryDbFallback() : "ok";
+  }
   try {
     const res = await upstashPipeline([
-      ["SET", `used:feed_progress:${tokenHash}`, "1", "EX", safeTtl, "NX"],
+      ["SET", progressKey, "1", "EX", safeTtl, "NX"],
     ]);
-    if (!res || !Array.isArray(res) || res[0]?.error) return "unavailable";
-    return res[0]?.result === "OK" ? "ok" : "duplicate";
+    if (!res || !Array.isArray(res) || res.length < 1 || !isValidUpstashEntry(res[0])) return await tryDbFallback();
+    return res[0].result === "OK" ? "ok" : "duplicate";
   } catch {
-    return "unavailable";
+    return await tryDbFallback();
   }
 }
 
-export async function tryBurnEdgeFeedProgress(token: string): Promise<boolean> {
-  return (await tryBurnEdgeFeedProgressWithStatus(token)) === "ok";
+export async function tryBurnEdgeFeedProgress(
+  token: string,
+  // deno-lint-ignore no-explicit-any
+  supabase?: any,
+): Promise<boolean> {
+  return (await tryBurnEdgeFeedProgressWithStatus(token, 7500, supabase)) === "ok";
 }
 
 export async function checkEdgeEarnTokenReplay(
@@ -79,8 +123,10 @@ export async function checkEdgeEarnTokenReplay(
   telemetryReplayKey = "",
   telemetryReplayCoarseKey = "",
   extraTelemetryKeys: string[] = [],
+  // deno-lint-ignore no-explicit-any
+  supabase?: any,
 ): Promise<
-  | { ok: true; tokenHash: string; progressAlreadyCounted: boolean; mutualOnlyProgress: boolean }
+  | { ok: true; tokenHash: string; progressAlreadyCounted: boolean; mutualOnlyProgress: boolean; usedDb?: boolean }
   | { ok: false; code: string; status: number; error: string }
 > {
   if (!token) {
@@ -100,8 +146,23 @@ export async function checkEdgeEarnTokenReplay(
       error: "Replay verification temporarily unavailable. Please try again in a moment.",
     };
   }
-  if (!isEdgeRedisConfigured()) {
-    if (isEdgeProduction()) {
+  const telemetryKeys = [
+    telemetryReplayKey,
+    telemetryReplayCoarseKey,
+    ...(Array.isArray(extraTelemetryKeys) ? extraTelemetryKeys : []),
+  ].filter((k, idx, arr) => Boolean(k) && arr.indexOf(k) === idx);
+  const feedTokenKey = `used:feed_token:${tokenHash}`;
+  const earnTokenKey = `used:earn_token:${tokenHash}`;
+  const paceLockKey = `lock:attention_pace:${cleanEmail}`;
+  const progressKey = `used:feed_progress:${tokenHash}`;
+  const progressMutualKey = `used:feed_progress_mutual:${tokenHash}`;
+  const progressPaidKey = `used:feed_progress_paid:${tokenHash}`;
+
+  const tryDbCheckFallback = async (): Promise<
+    | { ok: true; tokenHash: string; progressAlreadyCounted: boolean; mutualOnlyProgress: boolean; usedDb: true }
+    | { ok: false; code: string; status: number; error: string }
+  > => {
+    if (!supabase) {
       return {
         ok: false,
         code: "REPLAY_GUARD_UNAVAILABLE",
@@ -109,20 +170,69 @@ export async function checkEdgeEarnTokenReplay(
         error: "Replay verification temporarily unavailable. Please try again in a moment.",
       };
     }
+    const dbRes = await dbCheckReplayGuardKeys(supabase, [
+      feedTokenKey,
+      earnTokenKey,
+      paceLockKey,
+      progressKey,
+      progressMutualKey,
+      progressPaidKey,
+      ...telemetryKeys,
+    ]);
+    if (!dbRes.ok) {
+      return {
+        ok: false,
+        code: "REPLAY_GUARD_UNAVAILABLE",
+        status: 503,
+        error: "Replay verification temporarily unavailable. Please try again in a moment.",
+      };
+    }
+    if (feedTokenKey in dbRes.present || earnTokenKey in dbRes.present) {
+      return {
+        ok: false,
+        code: "TOKEN_REPLAYED",
+        status: 409,
+        error: "Reward for this view session has already been claimed.",
+      };
+    }
+    if (paceLockKey in dbRes.present) {
+      return {
+        ok: false,
+        code: "RATE_PACING",
+        status: 429,
+        error: "Please spend time viewing this campaign before claiming again.",
+      };
+    }
+    const progressAlreadyCounted = progressKey in dbRes.present;
+    const progressFromMutual = progressMutualKey in dbRes.present;
+    const progressPaidClaimed = progressPaidKey in dbRes.present;
+    const mutualOnlyProgress = Boolean(progressAlreadyCounted && progressFromMutual && !progressPaidClaimed);
+    for (const k of telemetryKeys) {
+      if (k in dbRes.present) {
+        return {
+          ok: false,
+          code: "TELEMETRY_REPLAY",
+          status: 400,
+          error: "Synthetic or replayed interaction detected.",
+        };
+      }
+    }
+    return { ok: true, tokenHash, progressAlreadyCounted, mutualOnlyProgress, usedDb: true };
+  };
+
+  if (!isEdgeRedisConfigured()) {
+    if (isEdgeProduction()) {
+      return await tryDbCheckFallback();
+    }
     return { ok: true, tokenHash, progressAlreadyCounted: false, mutualOnlyProgress: false };
   }
-  const telemetryKeys = [
-    telemetryReplayKey,
-    telemetryReplayCoarseKey,
-    ...(Array.isArray(extraTelemetryKeys) ? extraTelemetryKeys : []),
-  ].filter((k, idx, arr) => Boolean(k) && arr.indexOf(k) === idx);
   const cmds: Array<Array<string | number>> = [
-    ["GET", `used:feed_token:${tokenHash}`],
-    ["GET", `used:earn_token:${tokenHash}`],
-    ["GET", `lock:attention_pace:${cleanEmail}`],
-    ["EXISTS", `used:feed_progress:${tokenHash}`],
-    ["EXISTS", `used:feed_progress_mutual:${tokenHash}`],
-    ["EXISTS", `used:feed_progress_paid:${tokenHash}`],
+    ["GET", feedTokenKey],
+    ["GET", earnTokenKey],
+    ["GET", paceLockKey],
+    ["EXISTS", progressKey],
+    ["EXISTS", progressMutualKey],
+    ["EXISTS", progressPaidKey],
     ...telemetryKeys.map((k) => ["GET", k] as Array<string | number>),
   ];
   let res: Array<{ result?: unknown; error?: string }> | null = null;
@@ -131,13 +241,16 @@ export async function checkEdgeEarnTokenReplay(
   } catch {
     res = null;
   }
-  if (!res || !Array.isArray(res) || res.length < cmds.length || res.some((entry) => !entry || entry.error)) {
-    return {
-      ok: false,
-      code: "REPLAY_GUARD_UNAVAILABLE",
-      status: 503,
-      error: "Replay verification temporarily unavailable. Please try again in a moment.",
-    };
+  if (
+    !res ||
+    !Array.isArray(res) ||
+    res.length < cmds.length ||
+    res.some((entry) => !isValidUpstashEntry(entry)) ||
+    !isValidUpstashExistsEntry(res[3]) ||
+    !isValidUpstashExistsEntry(res[4]) ||
+    !isValidUpstashExistsEntry(res[5])
+  ) {
+    return await tryDbCheckFallback();
   }
   if (res[0]?.result != null || res[1]?.result != null) {
     return {
@@ -185,8 +298,10 @@ return 0
 export async function acquireEdgeMutualLockAndPace(
   cleanEmail: string,
   tokenHash: string,
+  // deno-lint-ignore no-explicit-any
+  supabase?: any,
 ): Promise<
-  | { ok: true; lockOwner: string; lockedInRedis: boolean; progWasNew: boolean }
+  | { ok: true; lockOwner: string; lockedInRedis: boolean; lockedInDb?: boolean; progWasNew: boolean }
   | { ok: false; code: string; status: number; error: string }
 > {
   if (!tokenHash) {
@@ -197,8 +312,17 @@ export async function acquireEdgeMutualLockAndPace(
       error: "Replay verification temporarily unavailable. Please try again in a moment.",
     };
   }
-  if (!isEdgeRedisConfigured()) {
-    if (isEdgeProduction()) {
+  const lockOwner = crypto.randomUUID();
+  const mutualPaceKey = `lock:mutual_pace:${cleanEmail}`;
+  const mutualTokenKey = `used:mutual_token:${tokenHash}`;
+  const progressKey = `used:feed_progress:${tokenHash}`;
+  const progressMutualKey = `used:feed_progress_mutual:${tokenHash}`;
+
+  const tryDbMutualFallback = async (): Promise<
+    | { ok: true; lockOwner: string; lockedInRedis: false; lockedInDb: true; progWasNew: boolean }
+    | { ok: false; code: string; status: number; error: string }
+  > => {
+    if (!supabase) {
       return {
         ok: false,
         code: "REPLAY_GUARD_UNAVAILABLE",
@@ -206,12 +330,61 @@ export async function acquireEdgeMutualLockAndPace(
         error: "Replay verification temporarily unavailable. Please try again in a moment.",
       };
     }
-    return { ok: true, lockOwner: "", lockedInRedis: false, progWasNew: false };
+    const dbRes = await dbAcquireReplayGuard(supabase, {
+      checkAbsent: [mutualTokenKey],
+      setNx: [
+        { key: mutualPaceKey, value: lockOwner, ttlSeconds: 2 },
+        { key: mutualTokenKey, value: lockOwner, ttlSeconds: 7500 },
+        { key: progressKey, value: lockOwner, ttlSeconds: 7500, optional: true },
+        {
+          key: progressMutualKey,
+          value: lockOwner,
+          ttlSeconds: 7500,
+          optional: true,
+          ifNewKey: progressKey,
+        },
+      ],
+    });
+    if (!dbRes.ok) {
+      if (dbRes.unavailable) {
+        return {
+          ok: false,
+          code: "REPLAY_GUARD_UNAVAILABLE",
+          status: 503,
+          error: "Replay verification temporarily unavailable. Please try again in a moment.",
+        };
+      }
+      if (dbRes.conflictKey === mutualPaceKey) {
+        return {
+          ok: false,
+          code: "RATE_PACING",
+          status: 429,
+          error: "Please view one ad at a time before claiming the next action.",
+        };
+      }
+      return {
+        ok: false,
+        code: "TOKEN_REPLAYED",
+        status: 409,
+        error: "This verification token has already been used. Please refresh your feed.",
+      };
+    }
+    const progWasNew = dbRes.newKeys.includes(progressKey);
+    return {
+      ok: true,
+      lockOwner,
+      lockedInRedis: false,
+      lockedInDb: true,
+      progWasNew,
+    };
+  };
+
+  if (!isEdgeRedisConfigured()) {
+    if (isEdgeProduction()) {
+      return await tryDbMutualFallback();
+    }
+    return { ok: true, lockOwner: "", lockedInRedis: false, lockedInDb: false, progWasNew: false };
   }
-  const lockOwner = crypto.randomUUID();
-  const mutualPaceKey = `lock:mutual_pace:${cleanEmail}`;
-  const mutualTokenKey = `used:mutual_token:${tokenHash}`;
-  const progressKey = `used:feed_progress:${tokenHash}`;
 
   // Single-key atomic steps (zero CROSSSLOT across user pace key & token hash key)
   let preRes: Array<{ result?: unknown; error?: string }> | null = null;
@@ -220,15 +393,10 @@ export async function acquireEdgeMutualLockAndPace(
   } catch {
     preRes = null;
   }
-  if (!preRes || !Array.isArray(preRes) || preRes[0]?.error) {
-    return {
-      ok: false,
-      code: "REPLAY_GUARD_UNAVAILABLE",
-      status: 503,
-      error: "Replay verification temporarily unavailable. Please try again in a moment.",
-    };
+  if (!preRes || !Array.isArray(preRes) || preRes.length < 1 || !isValidUpstashExistsEntry(preRes[0])) {
+    return await tryDbMutualFallback();
   }
-  if (Number(preRes[0]?.result) === 1) {
+  if (Number(preRes[0].result) === 1) {
     return {
       ok: false,
       code: "TOKEN_REPLAYED",
@@ -243,15 +411,10 @@ export async function acquireEdgeMutualLockAndPace(
   } catch {
     paceRes = null;
   }
-  if (!paceRes || !Array.isArray(paceRes) || paceRes[0]?.error) {
-    return {
-      ok: false,
-      code: "REPLAY_GUARD_UNAVAILABLE",
-      status: 503,
-      error: "Replay verification temporarily unavailable. Please try again in a moment.",
-    };
+  if (!paceRes || !Array.isArray(paceRes) || paceRes.length < 1 || !isValidUpstashEntry(paceRes[0])) {
+    return await tryDbMutualFallback();
   }
-  if (paceRes[0]?.result !== "OK") {
+  if (paceRes[0].result !== "OK") {
     return {
       ok: false,
       code: "RATE_PACING",
@@ -269,18 +432,13 @@ export async function acquireEdgeMutualLockAndPace(
   } catch {
     burnRes = null;
   }
-  if (!burnRes || !Array.isArray(burnRes) || burnRes.length < 2 || burnRes.some((item) => Boolean(item?.error))) {
+  if (!burnRes || !Array.isArray(burnRes) || burnRes.length < 2 || burnRes.some((item) => !isValidUpstashEntry(item))) {
     await upstashPipeline([
       ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, mutualPaceKey, lockOwner],
       ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, mutualTokenKey, lockOwner],
       ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, progressKey, lockOwner],
     ]).catch(() => {});
-    return {
-      ok: false,
-      code: "REPLAY_GUARD_UNAVAILABLE",
-      status: 503,
-      error: "Replay verification temporarily unavailable. Please try again in a moment.",
-    };
+    return await tryDbMutualFallback();
   }
   if (burnRes[0]?.result !== "OK") {
     const rollbackCmds: Array<Array<string | number>> = [
@@ -303,7 +461,7 @@ export async function acquireEdgeMutualLockAndPace(
     // Earn+ or seen call still reserves ad:budget_rem and increments paid impression_count once.
     await Promise.resolve(
       upstashPipeline([
-        ["SET", `used:feed_progress_mutual:${tokenHash}`, lockOwner, "EX", 7500, "NX"],
+        ["SET", progressMutualKey, lockOwner, "EX", 7500, "NX"],
       ]),
     ).catch(() => {});
   }
@@ -311,6 +469,7 @@ export async function acquireEdgeMutualLockAndPace(
     ok: true,
     lockOwner,
     lockedInRedis: true,
+    lockedInDb: false,
     progWasNew,
   };
 }
@@ -319,17 +478,26 @@ export async function releaseEdgeMutualLock(
   tokenHash: string,
   lockOwner: string,
   releaseProgress: boolean,
+  // deno-lint-ignore no-explicit-any
+  supabase?: any,
+  lockedInDb = false,
 ): Promise<void> {
   if (!tokenHash || !lockOwner) return;
-  const cmds: Array<Array<string | number>> = [
-    ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, `used:mutual_token:${tokenHash}`, lockOwner],
-  ];
+  const keys = [`used:mutual_token:${tokenHash}`];
   if (releaseProgress) {
-    cmds.push(
-      ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, `used:feed_progress:${tokenHash}`, lockOwner],
-      ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, `used:feed_progress_mutual:${tokenHash}`, lockOwner],
-    );
+    keys.push(`used:feed_progress:${tokenHash}`, `used:feed_progress_mutual:${tokenHash}`);
   }
+  if (lockedInDb) {
+    await dbReleaseReplayGuard(supabase, keys, lockOwner);
+    return;
+  }
+  const cmds: Array<Array<string | number>> = keys.map((k) => [
+    "EVAL",
+    RELEASE_OWNER_LOCK_LUA,
+    1,
+    k,
+    lockOwner,
+  ]);
   await upstashPipeline(cmds).catch(() => {});
 }
 
@@ -339,8 +507,10 @@ export async function acquireEdgeEarnClaimLockAndPace(
   telemetryReplayKey = "",
   telemetryReplayCoarseKey = "",
   extraTelemetryKeys: string[] = [],
+  // deno-lint-ignore no-explicit-any
+  supabase?: any,
 ): Promise<
-  | { ok: true; lockOwner: string; lockedInRedis: boolean }
+  | { ok: true; lockOwner: string; lockedInRedis: boolean; lockedInDb?: boolean }
   | { ok: false; code: string; status: number; error: string }
 > {
   if (!tokenHash) {
@@ -350,18 +520,6 @@ export async function acquireEdgeEarnClaimLockAndPace(
       status: 503,
       error: "Replay verification temporarily unavailable. Please try again in a moment.",
     };
-  }
-  const hasRedisConfig = isEdgeRedisConfigured();
-  if (!hasRedisConfig) {
-    if (isEdgeProduction()) {
-      return {
-        ok: false,
-        code: "REPLAY_GUARD_UNAVAILABLE",
-        status: 503,
-        error: "Replay verification temporarily unavailable. Please try again in a moment.",
-      };
-    }
-    return { ok: true, lockOwner: "", lockedInRedis: false };
   }
   const lockOwner = crypto.randomUUID();
   const feedTokenKey = `used:feed_token:${tokenHash}`;
@@ -373,6 +531,77 @@ export async function acquireEdgeEarnClaimLockAndPace(
     telemetryReplayCoarseKey,
     ...(Array.isArray(extraTelemetryKeys) ? extraTelemetryKeys : []),
   ].filter((k, idx, arr) => Boolean(k) && arr.indexOf(k) === idx);
+
+  const tryDbAcquireFallback = async (): Promise<
+    | { ok: true; lockOwner: string; lockedInRedis: false; lockedInDb: true }
+    | { ok: false; code: string; status: number; error: string }
+  > => {
+    if (!supabase) {
+      return {
+        ok: false,
+        code: "REPLAY_GUARD_UNAVAILABLE",
+        status: 503,
+        error: "Replay verification temporarily unavailable. Please try again in a moment.",
+      };
+    }
+    const dbRes = await dbAcquireReplayGuard(supabase, {
+      checkAbsent: [feedTokenKey, earnTokenKey, ...telemetryKeys],
+      setNx: [
+        { key: claimLockKey, value: lockOwner, ttlSeconds: 30 },
+        { key: paceLockKey, value: lockOwner, ttlSeconds: ATTENTION_PACE_TTL_SEC },
+        ...telemetryKeys.map((k) => ({ key: k, value: lockOwner, ttlSeconds: 30 })),
+      ],
+    });
+    if (!dbRes.ok) {
+      if (dbRes.unavailable) {
+        return {
+          ok: false,
+          code: "REPLAY_GUARD_UNAVAILABLE",
+          status: 503,
+          error: "Replay verification temporarily unavailable. Please try again in a moment.",
+        };
+      }
+      if (dbRes.conflictKey === feedTokenKey || dbRes.conflictKey === earnTokenKey) {
+        return {
+          ok: false,
+          code: "TOKEN_REPLAYED",
+          status: 409,
+          error: "Reward for this view session has already been claimed.",
+        };
+      }
+      if (telemetryKeys.includes(dbRes.conflictKey)) {
+        return {
+          ok: false,
+          code: "TELEMETRY_REPLAY",
+          status: 400,
+          error: "Synthetic or replayed interaction detected.",
+        };
+      }
+      if (dbRes.conflictKey === claimLockKey) {
+        return {
+          ok: false,
+          code: "CONCURRENT_CLAIM",
+          status: 409,
+          error: "Reward claim already in progress. Please wait a moment.",
+        };
+      }
+      return {
+        ok: false,
+        code: "RATE_PACING",
+        status: 429,
+        error: "Please spend time viewing this campaign before claiming again.",
+      };
+    }
+    return { ok: true, lockOwner, lockedInRedis: false, lockedInDb: true };
+  };
+
+  const hasRedisConfig = isEdgeRedisConfigured();
+  if (!hasRedisConfig) {
+    if (isEdgeProduction()) {
+      return await tryDbAcquireFallback();
+    }
+    return { ok: true, lockOwner: "", lockedInRedis: false, lockedInDb: false };
+  }
 
   // Single-key atomic checks & SET NX EX locks with owner-token rollback (zero CROSSSLOT across user & token keys)
   let checkRes: Array<{ result?: unknown; error?: string }> | null = null;
@@ -391,14 +620,9 @@ export async function acquireEdgeEarnClaimLockAndPace(
     !checkRes ||
     !Array.isArray(checkRes) ||
     checkRes.length < expectedCheckLen ||
-    checkRes.some((item) => Boolean(item?.error))
+    checkRes.some((item) => !isValidUpstashExistsEntry(item))
   ) {
-    return {
-      ok: false,
-      code: "REPLAY_GUARD_UNAVAILABLE",
-      status: 503,
-      error: "Replay verification temporarily unavailable. Please try again in a moment.",
-    };
+    return await tryDbAcquireFallback();
   }
   if (Number(checkRes[0]?.result) === 1 || Number(checkRes[1]?.result) === 1) {
     return {
@@ -435,7 +659,7 @@ export async function acquireEdgeEarnClaimLockAndPace(
     !lockRes ||
     !Array.isArray(lockRes) ||
     lockRes.length < expectedLockLen ||
-    lockRes.some((item) => Boolean(item?.error))
+    lockRes.some((item) => !isValidUpstashEntry(item))
   ) {
     await upstashPipeline([
       ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, claimLockKey, lockOwner],
@@ -444,12 +668,7 @@ export async function acquireEdgeEarnClaimLockAndPace(
         (k) => ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, k, lockOwner] as Array<string | number>,
       ),
     ]).catch(() => {});
-    return {
-      ok: false,
-      code: "REPLAY_GUARD_UNAVAILABLE",
-      status: 503,
-      error: "Replay verification temporarily unavailable. Please try again in a moment.",
-    };
+    return await tryDbAcquireFallback();
   }
 
   const claimOk = lockRes[0]?.result === "OK";
@@ -492,7 +711,7 @@ export async function acquireEdgeEarnClaimLockAndPace(
       error: "Please spend time viewing this campaign before claiming again.",
     };
   }
-  return { ok: true, lockOwner, lockedInRedis: true };
+  return { ok: true, lockOwner, lockedInRedis: true, lockedInDb: false };
 }
 
 export async function commitEdgeEarnTokens(
@@ -502,6 +721,9 @@ export async function commitEdgeEarnTokens(
   telemetryReplayKey = "",
   telemetryReplayCoarseKey = "",
   extraTelemetryKeys: string[] = [],
+  // deno-lint-ignore no-explicit-any
+  supabase?: any,
+  lockedInDb = false,
 ): Promise<void> {
   if (!tokenHash) return;
   const telemetryKeys = [
@@ -509,6 +731,24 @@ export async function commitEdgeEarnTokens(
     telemetryReplayCoarseKey,
     ...(Array.isArray(extraTelemetryKeys) ? extraTelemetryKeys : []),
   ].filter((k, idx, arr) => Boolean(k) && arr.indexOf(k) === idx);
+  const commitToDb = async () => {
+    if (!supabase) return;
+    await dbAcquireReplayGuard(supabase, {
+      setNx: [
+        { key: `used:feed_token:${tokenHash}`, value: cleanEmail, ttlSeconds: 7500, optional: true },
+        { key: `used:earn_token:${tokenHash}`, value: cleanEmail, ttlSeconds: 7500, optional: true },
+        { key: `used:feed_progress:${tokenHash}`, value: "1", ttlSeconds: 7500, optional: true },
+      ],
+      setEx: telemetryKeys.map((k) => ({ key: k, value: cleanEmail, ttlSeconds: 7500 })),
+    }).catch(() => {});
+    if (lockOwner) {
+      await dbReleaseReplayGuard(supabase, [`lock:earn_claim:${tokenHash}`], lockOwner);
+    }
+  };
+  if (lockedInDb) {
+    await commitToDb();
+    return;
+  }
   const cmds: Array<Array<string | number>> = [
     ["SET", `used:feed_token:${tokenHash}`, cleanEmail, "EX", 7500, "NX"],
     ["SET", `used:earn_token:${tokenHash}`, cleanEmail, "EX", 7500, "NX"],
@@ -519,7 +759,16 @@ export async function commitEdgeEarnTokens(
   if (lockOwner) {
     cmds.push(["EVAL", RELEASE_OWNER_LOCK_LUA, 1, `lock:earn_claim:${tokenHash}`, lockOwner]);
   }
-  await upstashPipeline(cmds).catch(() => {});
+  const commitRes = await upstashPipeline(cmds).catch(() => null);
+  if (
+    supabase &&
+    (!commitRes ||
+      !Array.isArray(commitRes) ||
+      commitRes.length < cmds.length ||
+      commitRes.some((e) => !isValidUpstashEntry(e)))
+  ) {
+    await commitToDb();
+  }
 }
 
 export async function releaseEdgeEarnClaimLockAndPace(
@@ -529,6 +778,9 @@ export async function releaseEdgeEarnClaimLockAndPace(
   telemetryReplayKey = "",
   telemetryReplayCoarseKey = "",
   extraTelemetryKeys: string[] = [],
+  // deno-lint-ignore no-explicit-any
+  supabase?: any,
+  lockedInDb = false,
 ): Promise<void> {
   if (!tokenHash || !lockOwner) return;
   const telemetryKeys = [
@@ -536,13 +788,22 @@ export async function releaseEdgeEarnClaimLockAndPace(
     telemetryReplayCoarseKey,
     ...(Array.isArray(extraTelemetryKeys) ? extraTelemetryKeys : []),
   ].filter((k, idx, arr) => Boolean(k) && arr.indexOf(k) === idx);
-  const cmds: Array<Array<string | number>> = [
-    ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, `lock:earn_claim:${tokenHash}`, lockOwner],
-    ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, `lock:attention_pace:${cleanEmail}`, lockOwner],
-    ...telemetryKeys.map(
-      (k) => ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, k, lockOwner] as Array<string | number>,
-    ),
+  const keys = [
+    `lock:earn_claim:${tokenHash}`,
+    `lock:attention_pace:${cleanEmail}`,
+    ...telemetryKeys,
   ];
+  if (lockedInDb) {
+    await dbReleaseReplayGuard(supabase, keys, lockOwner);
+    return;
+  }
+  const cmds: Array<Array<string | number>> = keys.map((k) => [
+    "EVAL",
+    RELEASE_OWNER_LOCK_LUA,
+    1,
+    k,
+    lockOwner,
+  ]);
   await upstashPipeline(cmds).catch(() => {});
 }
 
@@ -552,6 +813,8 @@ export async function burnEdgeEarnTokensAndPace(
   telemetryReplayKey = "",
   telemetryReplayCoarseKey = "",
   extraTelemetryKeys: string[] = [],
+  // deno-lint-ignore no-explicit-any
+  supabase?: any,
 ): Promise<{ ok: true } | { ok: false; code: string; status: number; error: string }> {
   if (!tokenHash) {
     return {
@@ -560,18 +823,6 @@ export async function burnEdgeEarnTokensAndPace(
       status: 503,
       error: "Replay verification temporarily unavailable. Please try again in a moment.",
     };
-  }
-  const hasRedisConfig = isEdgeRedisConfigured();
-  if (!hasRedisConfig) {
-    if (isEdgeProduction()) {
-      return {
-        ok: false,
-        code: "REPLAY_GUARD_UNAVAILABLE",
-        status: 503,
-        error: "Replay verification temporarily unavailable. Please try again in a moment.",
-      };
-    }
-    return { ok: true };
   }
   const feedTokenKey = `used:feed_token:${tokenHash}`;
   const earnTokenKey = `used:earn_token:${tokenHash}`;
@@ -583,6 +834,78 @@ export async function burnEdgeEarnTokensAndPace(
     telemetryReplayCoarseKey,
     ...(Array.isArray(extraTelemetryKeys) ? extraTelemetryKeys : []),
   ].filter((k, idx, arr) => Boolean(k) && arr.indexOf(k) === idx);
+
+  const tryDbBurnFallback = async (): Promise<
+    { ok: true } | { ok: false; code: string; status: number; error: string }
+  > => {
+    if (!supabase) {
+      return {
+        ok: false,
+        code: "REPLAY_GUARD_UNAVAILABLE",
+        status: 503,
+        error: "Replay verification temporarily unavailable. Please try again in a moment.",
+      };
+    }
+    const dbRes = await dbAcquireReplayGuard(supabase, {
+      checkAbsent: [feedTokenKey, earnTokenKey, ...telemetryKeys],
+      setNx: [
+        { key: paceLockKey, value: lockOwner, ttlSeconds: ATTENTION_PACE_TTL_SEC },
+        { key: feedTokenKey, value: lockOwner, ttlSeconds: 7500 },
+        { key: earnTokenKey, value: lockOwner, ttlSeconds: 7500 },
+        { key: progressKey, value: lockOwner, ttlSeconds: 7500, optional: true },
+        ...telemetryKeys.map((k) => ({ key: k, value: lockOwner, ttlSeconds: 7500 })),
+      ],
+    });
+    if (!dbRes.ok) {
+      if (dbRes.unavailable) {
+        return {
+          ok: false,
+          code: "REPLAY_GUARD_UNAVAILABLE",
+          status: 503,
+          error: "Replay verification temporarily unavailable. Please try again in a moment.",
+        };
+      }
+      if (dbRes.conflictKey === feedTokenKey || dbRes.conflictKey === earnTokenKey) {
+        return {
+          ok: false,
+          code: "TOKEN_REPLAYED",
+          status: 409,
+          error: "Reward for this view session has already been claimed.",
+        };
+      }
+      if (telemetryKeys.includes(dbRes.conflictKey)) {
+        return {
+          ok: false,
+          code: "TELEMETRY_REPLAY",
+          status: 400,
+          error: "Synthetic or replayed interaction detected.",
+        };
+      }
+      if (dbRes.conflictKey === paceLockKey) {
+        return {
+          ok: false,
+          code: "RATE_PACING",
+          status: 429,
+          error: "Please spend time viewing this campaign before claiming again.",
+        };
+      }
+      return {
+        ok: false,
+        code: "TOKEN_REPLAYED",
+        status: 409,
+        error: "Reward for this view session has already been claimed.",
+      };
+    }
+    return { ok: true };
+  };
+
+  const hasRedisConfig = isEdgeRedisConfigured();
+  if (!hasRedisConfig) {
+    if (isEdgeProduction()) {
+      return await tryDbBurnFallback();
+    }
+    return { ok: true };
+  }
 
   // Single-key atomic replay checks & SET NX EX burns with owner-token rollback (zero CROSSSLOT)
   let existsRes: Array<{ result?: unknown; error?: string }> | null = null;
@@ -601,14 +924,9 @@ export async function burnEdgeEarnTokensAndPace(
     !existsRes ||
     !Array.isArray(existsRes) ||
     existsRes.length < expectedExistsLen ||
-    existsRes.some((item) => Boolean(item?.error))
+    existsRes.some((item) => !isValidUpstashExistsEntry(item))
   ) {
-    return {
-      ok: false,
-      code: "REPLAY_GUARD_UNAVAILABLE",
-      status: 503,
-      error: "Replay verification temporarily unavailable. Please try again in a moment.",
-    };
+    return await tryDbBurnFallback();
   }
   for (let i = 0; i < telemetryKeys.length; i++) {
     if (Number(existsRes[2 + i]?.result) === 1) {
@@ -642,13 +960,13 @@ export async function burnEdgeEarnTokensAndPace(
   } catch {
     burnRes = null;
   }
-  // Fail closed when replay store is configured or in production but unreachable (prevents replay drains during Redis blips)
+  // Fall back to atomic PostgreSQL guard when Redis is unreachable/quota-exceeded; fail closed otherwise
   const expectedBurnLen = 4 + telemetryKeys.length;
   if (
     !burnRes ||
     !Array.isArray(burnRes) ||
     burnRes.length < expectedBurnLen ||
-    burnRes.some((item) => Boolean(item?.error))
+    burnRes.some((item) => !isValidUpstashEntry(item))
   ) {
     await upstashPipeline([
       ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, paceLockKey, lockOwner],
@@ -659,12 +977,7 @@ export async function burnEdgeEarnTokensAndPace(
         (k) => ["EVAL", RELEASE_OWNER_LOCK_LUA, 1, k, lockOwner] as Array<string | number>,
       ),
     ]).catch(() => {});
-    return {
-      ok: false,
-      code: "REPLAY_GUARD_UNAVAILABLE",
-      status: 503,
-      error: "Replay verification temporarily unavailable. Please try again in a moment.",
-    };
+    return await tryDbBurnFallback();
   }
   const paceOk = burnRes[0]?.result === "OK";
   const feedOk = burnRes[1]?.result === "OK";

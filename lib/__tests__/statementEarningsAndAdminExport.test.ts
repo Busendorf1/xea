@@ -121,21 +121,23 @@ describe("Statement Earnings, Currency Formatting & Admin User Statement Downloa
   // 2. Statement Sheet Column Preservation & UI Contracts
   // ===========================================================================
   describe("2. Statement Sheet Column Count & UI Contracts", () => {
-    it("preserves exact 7 columns in desktop payments table & 6 columns in withdrawals table (zero new columns)", () => {
+    it("hides Reference/Tx ID and Ad ID from user statement tables (kept on receipt and admin statement)", () => {
       const tableSrc = readRepoFile("components/Statement/StatementTableViews.tsx");
       const theadMatches = Array.from(tableSrc.matchAll(/<thead>([\s\S]*?)<\/thead>/g));
       expect(theadMatches).toHaveLength(2);
 
       const paymentsThCount = (theadMatches[0][1].match(/<th\b/g) || []).length;
       const withdrawalsThCount = (theadMatches[1][1].match(/<th\b/g) || []).length;
-      expect(paymentsThCount).toBe(7);
-      expect(withdrawalsThCount).toBe(6);
+      expect(paymentsThCount).toBe(6);
+      expect(withdrawalsThCount).toBe(5);
 
       expect(tableSrc).toContain("Bidded Ad");
       expect(tableSrc).toContain("From Poll");
       expect(tableSrc).toContain("earning.brandName");
       expect(tableSrc).toContain("earning.categoryLabel");
-      expect(tableSrc).toContain("earning.adId");
+      expect(tableSrc).not.toContain("Ad ID:");
+      expect(tableSrc).not.toContain("Tx ID:");
+      expect(tableSrc).not.toContain("Ref: {");
       expect(tableSrc).toContain("userCountry");
     });
 
